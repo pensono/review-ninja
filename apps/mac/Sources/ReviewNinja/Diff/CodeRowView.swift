@@ -347,6 +347,14 @@ final class CodeRowView: NSView {
         if before?.cell.index != after?.cell.index || before?.side != after?.side { needsDisplay = true }
     }
 
+    /// Scrolling moves rows under a still pointer without sending them mouse
+    /// events, so the table asks the rows on screen to check where it is.
+    func refreshHover() {
+        guard let window, window.isKeyWindow else { return setHover(nil) }
+        let point = convert(window.mouseLocationOutsideOfEventStream, from: nil)
+        setHover(bounds.contains(point) ? point : nil)
+    }
+
     override func mouseEntered(with event: NSEvent) {
         setHover(convert(event.locationInWindow, from: nil))
     }

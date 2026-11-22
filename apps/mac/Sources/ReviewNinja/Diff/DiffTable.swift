@@ -431,6 +431,10 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
 
     @objc private func clipBoundsChanged() {
         if positioned { model.scrollMemory[parent.path] = clip.bounds.minY }
+        let visible = tableView.rows(in: tableView.visibleRect)
+        for row in visible.location..<NSMaxRange(visible) {
+            (tableView.view(atColumn: 0, row: row, makeIfNecessary: false) as? CodeRowView)?.refreshHover()
+        }
     }
 
     @objc private func clipFrameChanged() {
