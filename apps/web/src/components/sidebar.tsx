@@ -21,7 +21,7 @@ import { Avatar, CheckIcon, IconButton, PullStateIcon, ReviewStateIcon, Spinner 
 import { api, keys, type Session } from "@/lib/api";
 import type { PullSummary } from "@/lib/github/types";
 import { forgetInbox, useInbox } from "@/lib/inbox";
-import { setPrefs } from "@/lib/prefs";
+import { setPrefs, usePrefs } from "@/lib/prefs";
 import { pullQueryOptions } from "@/lib/pull-hooks";
 import { forgetSavedPulls, shownRecents, togglePin, useSavedPulls } from "@/lib/saved-pulls";
 import { cn, pullHref, timeAgo } from "@/lib/util";
@@ -89,17 +89,11 @@ function PullRow({ pull, active, pinned }: { pull: PullSummary; active: boolean;
 
 const NO_PULLS: PullSummary[] = [];
 
-function Section({
-  title,
-  pulls: all,
-  total,
-  error = null,
-  needsSetup = false,
-  hideEmpty = false,
-  filter,
-  activeHref,
-  pinned,
-}: {
+/** Rows a section lists until asked for more. */
+const SECTION_ROWS = 7;
+
+interface SectionData {
+  id: string;
   title: string;
   /** Undefined until first loaded. */
   pulls: PullSummary[] | undefined;
@@ -108,35 +102,66 @@ function Section({
   error?: Error | null;
   /** High Priority before it has rules. */
   needsSetup?: boolean;
-  /** Left out while it has nothing to list. */
+  /** Left out while it has nothing to list, unless it is the only section showing. */
   hideEmpty?: boolean;
+}
+
+function Section({
+  section: { title, pulls: all, total, error = null, needsSetup = false, hideEmpty = false },
+  alone,
+  onAloneChange,
+  filter,
+  activeHref,
+  pinned,
+}: {
+  section: SectionData;
+  /** Whether this is the only section showing, which lists everything it has. */
+  alone: boolean;
+  onAloneChange: (alone: boolean) => void;
   filter: string;
   activeHref: string;
   pinned: ReadonlySet<string>;
 }) {
   const [open, setOpen] = useState(true);
+  const [expanded, setExpanded] = useState(false);
   const pulls = useMemo(
     () => (all && filter ? all.filter((pull) => matches(pull, filter)) : (all ?? NO_PULLS)),
     [all, filter],
   );
   // While filtering, sections with no matches only add noise.
-  if (filter && (pulls.length === 0 || needsSetup)) return null;
-  if (hideEmpty && all?.length === 0) return null;
+  if (filter && !alone && (pulls.length === 0 || needsSetup)) return null;
+  if (hideEmpty && !alone && all?.length === 0) return null;
+
+  // Filtering already narrows the list, so every match shows.
+  const limited = !alone && !filter && pulls.length > SECTION_ROWS;
+  const shown = limited && !expanded ? pulls.slice(0, SECTION_ROWS) : pulls;
 
   return (
     <div className="mb-3">
-      <button
-        type="button"
-        onClick={() => setOpen((value) => !value)}
-        aria-expanded={open}
-        className="flex h-6 w-full items-center gap-1 rounded px-1 text-[11px] font-semibold text-fg-2 hover:text-fg"
-      >
-        {open ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
-        <span>{title}</span>
-        {!needsSetup && (
-          <span className="font-normal text-fg-3 tabular-nums">{filter ? pulls.length : total}</span>
-        )}
-      </button>
+      <div className="group flex h-6 items-center">
+        <button
+          type="button"
+          onClick={() => setOpen((value) => !value)}
+          aria-expanded={open}
+          className="flex h-full min-w-0 flex-1 items-center gap-1 rounded px-1 text-[11px] font-semibold text-fg-2 hover:text-fg"
+        >
+          {open ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+          <span className="truncate">{title}</span>
+          {!needsSetup && (
+            <span className="font-normal text-fg-3 tabular-nums">{filter ? pulls.length : total}</span>
+          )}
+        </button>
+        <button
+          type="button"
+          onClick={() => onAloneChange(!alone)}
+          className={cn(
+            "shrink-0 rounded px-1.5 text-[11px] text-fg-3 hover:text-fg",
+            !alone && "opacity-0 group-hover:opacity-100 focus-visible:opacity-100",
+          )}
+        >
+          {alone ? "Show all" : "Show only"}
+        </button>
+      </div>
       {open && needsSetup && (
         <button
           type="button"
@@ -148,9 +173,18 @@ function Section({
       )}
       {open && !needsSetup && (
         <div className="mt-0.5 flex flex-col gap-px">
-          {pulls.map((pull) => (
+          {shown.map((pull) => (
             <PullRow key={pull.id} pull={pull} active={pullHref(pull) === activeHref} pinned={pinned.has(pull.id)} />
           ))}
+          {limited && (
+            <button
+              type="button"
+              onClick={() => setExpanded((value) => !value)}
+              className="self-start rounded px-2 py-1 text-[11px] text-fg-3 hover:text-fg-2"
+            >
+              {expanded ? "Show fewer" : `Show ${pulls.length - SECTION_ROWS} more`}
+            </button>
+          )}
           {!all && !error && (
             <div className="px-2 py-1.5">
               <Spinner size={12} />
@@ -158,7 +192,7 @@ function Section({
           )}
           {!all && error && <div className="px-2 py-1 text-fg-2">Could not load: {error.message}</div>}
           {all && pulls.length === 0 && <div className="px-2 py-1 text-fg-3">Nothing here</div>}
-          {!filter && all && total !== undefined && total > all.length && (
+          {!filter && (alone || expanded) && all && total !== undefined && total > all.length && (
             <div className="px-2 py-1 text-[11px] text-fg-3">Showing the {all.length} most recently updated</div>
           )}
         </div>
@@ -172,9 +206,25 @@ export function Sidebar({ session }: { session: Session }) {
   const saved = useSavedPulls();
   const pinned = useMemo(() => new Set(saved.pinned.map((pull) => pull.id)), [saved.pinned]);
   const recents = useMemo(() => shownRecents(saved), [saved]);
+  const { sidebarSection } = usePrefs();
   const client = useQueryClient();
   const pathname = usePathname();
   const [filter, setFilter] = useState("");
+
+  const sections: SectionData[] = [
+    { id: "pinned", title: "Pinned", pulls: saved.pinned, hideEmpty: true },
+    { id: "recents", title: "Recents", pulls: recents, hideEmpty: true },
+    ...inbox.sections.map((section) => ({
+      id: section.id,
+      title: section.title,
+      pulls: section.data?.pulls,
+      total: section.data?.total,
+      error: section.error,
+      needsSetup: section.needsSetup,
+    })),
+  ];
+  const alone = sections.find((section) => section.id === sidebarSection);
+  const shownSections = alone ? [alone] : sections;
 
   // Pull request routes may carry a trailing GitHub tab such as /files.
   const activeHref = pathname.split("/").slice(0, 5).join("/");
@@ -218,30 +268,12 @@ export function Sidebar({ session }: { session: Session }) {
       </div>
 
       <nav className="min-h-0 flex-1 overflow-y-auto px-2 pb-2" aria-label="Pull requests">
-        <Section
-          title="Pinned"
-          pulls={saved.pinned}
-          hideEmpty
-          filter={filter.trim()}
-          activeHref={activeHref}
-          pinned={pinned}
-        />
-        <Section
-          title="Recents"
-          pulls={recents}
-          hideEmpty
-          filter={filter.trim()}
-          activeHref={activeHref}
-          pinned={pinned}
-        />
-        {inbox.sections.map((section) => (
+        {shownSections.map((section) => (
           <Section
             key={section.id}
-            title={section.title}
-            pulls={section.data?.pulls}
-            total={section.data?.total}
-            error={section.error}
-            needsSetup={section.needsSetup}
+            section={section}
+            alone={section.id === sidebarSection}
+            onAloneChange={(alone) => setPrefs({ sidebarSection: alone ? section.id : null })}
             filter={filter.trim()}
             activeHref={activeHref}
             pinned={pinned}

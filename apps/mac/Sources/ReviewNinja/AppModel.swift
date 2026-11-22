@@ -28,6 +28,8 @@ final class AppModel {
     var inboxFilter = ""
     /// Pinned and recently opened pull requests, listed above the inbox.
     private(set) var saved: SavedPulls
+    /// The one sidebar section showing, or nil for all of them.
+    private(set) var sidebarSection: String?
 
     /// The open pull request. Nil shows the empty state.
     private(set) var pull: PullModel?
@@ -59,6 +61,7 @@ final class AppModel {
         saved =
             defaults.data(forKey: "savedPulls").flatMap { try? JSONDecoder().decode(SavedPulls.self, from: $0) }
             ?? SavedPulls()
+        sidebarSection = defaults.string(forKey: "sidebarSection")
     }
 
     static func clampSplit(_ ratio: CGFloat) -> CGFloat {
@@ -89,6 +92,11 @@ final class AppModel {
     func setSearchContext(_ lines: Int) {
         searchContext = max(0, min(maxSearchContext, lines))
         defaults.set(searchContext, forKey: "searchContext")
+    }
+
+    func setSidebarSection(_ id: String?) {
+        sidebarSection = id
+        defaults.set(id, forKey: "sidebarSection")
     }
 
     func setPriorityRules(_ rules: PriorityRules) {

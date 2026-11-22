@@ -17,6 +17,8 @@ export interface Prefs {
   /** The share of split view's width taken by the old file, on the left. */
   splitRatio: number;
   priority: PriorityRules;
+  /** The one sidebar section showing, or null for all of them. */
+  sidebarSection: string | null;
 }
 
 const DEFAULTS: Prefs = {
@@ -30,6 +32,7 @@ const DEFAULTS: Prefs = {
   searchPanelHeight: 280,
   splitRatio: 0.5,
   priority: DEFAULT_PRIORITY,
+  sidebarSection: null,
 };
 
 const STORAGE_KEY = "review-ninja:prefs";

@@ -82,15 +82,47 @@ private struct PullRow: View {
     }
 }
 
+private struct SidebarSection: Identifiable {
+    var id: String
+    var title: String
+    /// Nil until first loaded.
+    var pulls: [PullSummary]?
+    /// Shown beside the title; how many match, when more than `pulls` holds.
+    var total: Int?
+    var error: String?
+    /// High Priority before it has rules.
+    var needsSetup = false
+    /// Left out while it has nothing to list, unless it is the only section showing.
+    var hideEmpty = false
+}
+
+/// Rows a section lists until asked for more.
+private let sectionRows = 7
+
 /// Pinned and recently opened pull requests, then the inbox: those the viewer's rules call
 /// high priority, waiting on the viewer, written by them, or reviewed by them.
 struct Sidebar: View {
     @Bindable var app: AppModel
+    @State private var expanded: Set<String> = []
+    @State private var hoveredHeader: String?
+
+    private var filter: String { app.inboxFilter.trimmingCharacters(in: .whitespaces) }
 
     private func filtered(_ all: [PullSummary]) -> [PullSummary] {
-        let filter = app.inboxFilter.trimmingCharacters(in: .whitespaces)
         guard !filter.isEmpty else { return all }
         return all.filter { fuzzyScore(filter, "\($0.ref.description) \($0.title) \($0.author?.login ?? "")") != nil }
+    }
+
+    private var sections: [SidebarSection] {
+        [
+            SidebarSection(id: "pinned", title: "Pinned", pulls: app.saved.pinned, hideEmpty: true),
+            SidebarSection(id: "recents", title: "Recents", pulls: app.saved.shownRecents, hideEmpty: true),
+        ]
+            + InboxSectionID.allCases.map { id in
+                SidebarSection(
+                    id: id.rawValue, title: id.title, pulls: app.inbox[id]?.pulls, total: app.inbox[id]?.total,
+                    error: app.inboxErrors[id], needsSetup: id == .highPriority && app.priorityRules.isEmpty)
+            }
     }
 
     private func row(_ pull: PullSummary) -> some View {
@@ -102,37 +134,66 @@ struct Sidebar: View {
     }
 
     var body: some View {
+        let all = sections
+        let shownSections = all.first { $0.id == app.sidebarSection }.map { [$0] } ?? all
         List(selection: Binding(get: { app.pull?.ref }, set: { app.open($0) })) {
-            ForEach([("Pinned", app.saved.pinned), ("Recents", app.saved.shownRecents)], id: \.0) { title, all in
-                let pulls = filtered(all)
-                // Left out while there is nothing to list.
-                if !pulls.isEmpty {
-                    Section(title) {
-                        ForEach(pulls) { row($0) }
-                    }
-                }
-            }
-            ForEach(InboxSectionID.allCases) { id in
-                let pulls = filtered(app.inbox[id]?.pulls ?? [])
-                let needsSetup = id == .highPriority && app.priorityRules.isEmpty
-                Section {
-                    ForEach(pulls) { row($0) }
-                    if needsSetup {
-                        SettingsLink { Text("Choose what counts in Settings") }
-                            .buttonStyle(.link)
+            ForEach(shownSections) { section in
+                let alone = section.id == app.sidebarSection
+                let pulls = filtered(section.pulls ?? [])
+                let empty = section.hideEmpty && section.pulls?.isEmpty == true
+                // While filtering, sections with no matches only add noise.
+                let unmatched = !filter.isEmpty && (pulls.isEmpty || section.needsSetup)
+                if alone || !(empty || unmatched) {
+                    // Filtering already narrows the list, so every match shows.
+                    let limited = !alone && filter.isEmpty && pulls.count > sectionRows
+                    let isExpanded = expanded.contains(section.id)
+                    Section {
+                        ForEach(limited && !isExpanded ? Array(pulls.prefix(sectionRows)) : pulls) { row($0) }
+                        if limited {
+                            Button(isExpanded ? "Show Fewer" : "Show \(pulls.count - sectionRows) More") {
+                                if isExpanded { expanded.remove(section.id) } else { expanded.insert(section.id) }
+                            }
+                            .buttonStyle(.plain)
                             .font(.caption)
-                    } else if let error = app.inboxErrors[id] {
-                        Text(error).font(.caption).foregroundStyle(.secondary)
-                    } else if pulls.isEmpty {
-                        Text(app.inbox[id] == nil ? "Loading…" : "Nothing here")
+                            .foregroundStyle(.secondary)
+                        }
+                        if section.needsSetup {
+                            SettingsLink { Text("Choose what counts in Settings…") }
+                                .buttonStyle(.plain)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        } else if let error = section.error {
+                            Text(error).font(.caption).foregroundStyle(.secondary)
+                        } else if pulls.isEmpty {
+                            Text(section.pulls == nil ? "Loading…" : "Nothing here")
+                                .font(.caption)
+                                .foregroundStyle(.tertiary)
+                        }
+                    } header: {
+                        HStack {
+                            Text(section.title)
+                            if !section.needsSetup, let total = section.total {
+                                Text(String(total)).foregroundStyle(.tertiary)
+                            }
+                            Spacer()
+                            Button(alone ? "Show All" : "Show Only") {
+                                app.setSidebarSection(alone ? nil : section.id)
+                            }
+                            .buttonStyle(.plain)
                             .font(.caption)
-                            .foregroundStyle(.tertiary)
-                    }
-                } header: {
-                    HStack {
-                        Text(id.title)
-                        if !needsSetup, let total = app.inbox[id]?.total {
-                            Text(String(total)).foregroundStyle(.tertiary)
+                            .foregroundStyle(.secondary)
+                            .opacity(alone || hoveredHeader == section.id ? 1 : 0)
+                            .help(alone ? "Show every section" : "Show only this section, with all it has")
+                        }
+                        // In line with the end of the rows rather than the edge of the list.
+                        .padding(.trailing, 10)
+                        .contentShape(Rectangle())
+                        .onHover { inside in
+                            if inside {
+                                hoveredHeader = section.id
+                            } else if hoveredHeader == section.id {
+                                hoveredHeader = nil
+                            }
                         }
                     }
                 }
