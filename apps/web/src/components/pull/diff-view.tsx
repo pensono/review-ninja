@@ -854,8 +854,8 @@ function SplitHandle({ ratio, width }: { ratio: number; width: number }) {
   );
 }
 
-/** Keys with which the browser scrolls a focused scroll container. */
-const SCROLL_KEYS = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "]);
+/** Keys with which the browser scrolls a focused scroll container. Space marks the file viewed instead. */
+const SCROLL_KEYS = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End"]);
 
 type Mark = "add" | "del" | "both" | "thread";
 

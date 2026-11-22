@@ -274,11 +274,11 @@ function PullWorkspace({
   );
 
   const toggleViewed = useCallback(
-    (file: ChangedFile) => {
+    (file: ChangedFile, advance = true) => {
       const viewed = file.viewed !== "VIEWED";
       actions.setViewed(file.path, viewed).catch(() => {});
       // Marking the open file as viewed means "done here": move to the next one still to read.
-      if (viewed && file.path === target.path) {
+      if (advance && viewed && file.path === target.path) {
         const next = ordered.slice(selectedIndex + 1).find((other) => other.viewed !== "VIEWED");
         if (next) open(next.path);
       }
@@ -423,6 +423,13 @@ function PullWorkspace({
         group: "Review",
         shortcut: key("v"),
         run: () => selectedFile && toggleViewed(selectedFile),
+      },
+      {
+        id: "file.viewed.stay",
+        title: "Toggle viewed",
+        group: "Review",
+        shortcut: key(" "),
+        run: () => selectedFile && toggleViewed(selectedFile, false),
       },
       {
         id: "comment",

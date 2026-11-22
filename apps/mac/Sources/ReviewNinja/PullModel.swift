@@ -999,12 +999,12 @@ final class PullModel {
         }
     }
 
-    /// Marks the current file viewed and moves on to the next one still to review.
-    func toggleViewed() {
+    /// Marks the current file viewed and, with `advance`, moves on to the next one still to review.
+    func toggleViewed(advance: Bool = true) {
         guard let file = selectedFile, isInPull(file.path) else { return }
         let wasViewed = isViewed(file.path)
         setViewed(file.path, !wasViewed)
-        guard !wasViewed, let index = orderedFiles.firstIndex(where: { $0.path == file.path }) else { return }
+        guard advance, !wasViewed, let index = orderedFiles.firstIndex(where: { $0.path == file.path }) else { return }
         let later = orderedFiles[(index + 1)...].first { !isViewed($0.path) }
         if let next = later ?? orderedFiles[..<index].first(where: { !isViewed($0.path) }) {
             select(.file(next.path))

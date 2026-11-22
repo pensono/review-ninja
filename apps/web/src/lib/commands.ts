@@ -105,12 +105,20 @@ export function useCommandList(): Command[] {
   );
 }
 
+const PRESSABLE =
+  "button, a[href], select, summary, [role=button], [role=checkbox], [role=switch], [role=option], [role=menuitem], [role=tab]";
+
+/** Space presses the focused button or checkbox, which keyboard users rely on. */
+function pressesControl(event: KeyboardEvent): boolean {
+  return event.key === " " && event.target instanceof Element && event.target.closest(PRESSABLE) !== null;
+}
+
 /**
  * Runs the command bound to a key press, if any. Shortcuts without a modifier
  * are ignored while the user is typing in a field.
  */
 export function dispatchShortcut(event: KeyboardEvent): boolean {
-  if (event.defaultPrevented) return false;
+  if (event.defaultPrevented || pressesControl(event)) return false;
   const typing = isTyping(event);
   for (const command of registry.values()) {
     if (!command.shortcut || !matches(event, command.shortcut)) continue;

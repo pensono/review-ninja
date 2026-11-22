@@ -49,6 +49,7 @@ enum KeyCommand: String, CaseIterable {
     case toggleTab = "g"
     case filterFiles = "f"
     case toggleViewed = "v"
+    case markViewed = " "
     case comment = "c"
     case review = "r"
     case toggleLayout = "s"
@@ -68,6 +69,7 @@ enum KeyCommand: String, CaseIterable {
         case .toggleTab: "Switch Between Overview and Changes"
         case .filterFiles: "Filter Files"
         case .toggleViewed: "Mark as Viewed and Continue"
+        case .markViewed: "Mark as Viewed"
         case .comment: "Comment"
         case .review: "Submit Review…"
         case .toggleLayout: "Switch Between Unified and Split"
@@ -114,6 +116,7 @@ final class KeyCommands {
             pull.showTab(.changes)
             pull.focusFileFilter += 1
         case .toggleViewed: pull.toggleViewed()
+        case .markViewed: pull.toggleViewed(advance: false)
         case .comment: pull.comment()
         case .review: if pull.detail != nil { app.showReview.toggle() }
         case .toggleLayout: app.setViewMode(app.viewMode == .unified ? .split : .unified)
@@ -134,6 +137,7 @@ final class KeyCommands {
         let down = 125
         let up = 126
         let escape = 53
+        let space = 49
         let code = Int(event.keyCode)
 
         if app.showQuickOpen {
@@ -178,6 +182,8 @@ final class KeyCommands {
             app.showReview = false
             return true
         }
+        // Space presses the focused button, which keyboard users rely on.
+        if code == space, window.firstResponder is NSButton { return false }
         guard let characters = event.charactersIgnoringModifiers, let command = KeyCommand(rawValue: characters),
             // Caps Lock alone also types upper case.
             modifiers.contains(.shift) == (characters != characters.lowercased())
@@ -242,6 +248,7 @@ struct AppCommands: Commands {
         }
         CommandMenu("Review") {
             item(.toggleViewed)
+            item(.markViewed)
             item(.comment).disabled(app.pull?.showsCommits == true)
             Button("Comment on File") { app.pull?.commentOnFile() }.disabled(app.pull?.showsCommits == true)
             Divider()
