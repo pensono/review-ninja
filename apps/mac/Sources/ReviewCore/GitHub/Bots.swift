@@ -27,6 +27,7 @@ private struct Reading {
     var links: [BotLink] = []
     /// Outranks the same service's other posts, however recent they are.
     var authoritative = false
+    var previews: [Preview] = []
 }
 
 private struct Bot: Sendable {
@@ -92,6 +93,7 @@ private func readVercel(_ body: String, _: Int) -> Reading? {
     var parts: [String] = []
     var ready: [String] = []
     var links: [BotLink] = []
+    var previews: [Preview] = []
     for project in active {
         let date = updated[project.name]
         let (word, status): (String, BotStatus) =
@@ -107,6 +109,7 @@ private func readVercel(_ body: String, _: Int) -> Reading? {
             let url = URL(string: preview.hasPrefix("http") ? preview : "https://\(preview)")
         {
             links.append(BotLink(label: named ? project.name : "Preview", url: url, date: date))
+            previews.append(Preview(name: project.name, url: url))
         } else if status == .failure, let inspector = project.inspectorUrl, let url = URL(string: inspector) {
             links.append(BotLink(label: named ? "\(project.name) logs" : "Build logs", url: url, date: date))
         }
@@ -119,7 +122,8 @@ private func readVercel(_ body: String, _: Int) -> Reading? {
         parts.append("\(ready.count) ready")
     }
     if skipped > 0 { parts.append("\(skipped) skipped") }
-    return Reading(status: statuses.max() ?? .neutral, text: parts.joined(separator: " · "), links: links)
+    return Reading(
+        status: statuses.max() ?? .neutral, text: parts.joined(separator: " · "), links: links, previews: previews)
 }
 
 // MARK: Supabase
@@ -234,7 +238,9 @@ public func isSummarizedBot(_ login: String) -> Bool {
 
 /// Sorts out the status reports of known services from the people's comments
 /// and reviews, keeping one summary per service: its most telling post.
-public func summarizeBots(_ posts: [BotPost], openCodexFindings: Int) -> (bots: [BotSummary], automated: Set<String>) {
+public func summarizeBots(_ posts: [BotPost], openCodexFindings: Int) -> (
+    bots: [BotSummary], automated: Set<String>, previews: [Preview]
+) {
     var automated: Set<String> = []
     var best: [String: (reading: Reading, post: BotPost)] = [:]
     for post in posts {
@@ -257,5 +263,5 @@ public func summarizeBots(_ posts: [BotPost], openCodexFindings: Int) -> (bots: 
             id: post.id, name: bot.name, avatarURL: post.avatarURL, status: reading.status, text: reading.text,
             links: reading.links, url: post.url, date: post.date)
     }
-    return (summaries, automated)
+    return (summaries, automated, bots.flatMap { best[$0.login]?.reading.previews ?? [] })
 }

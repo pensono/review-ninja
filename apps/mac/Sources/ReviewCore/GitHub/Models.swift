@@ -271,6 +271,24 @@ public struct BotSummary: Identifiable, Hashable, Sendable {
     public var date: Date
 }
 
+/// A project's ready deployment of the pull request.
+public struct Preview: Hashable, Sendable {
+    /// The project's name, which starts the domains of its deployments.
+    public var name: String
+    public var url: URL
+
+    public init(name: String, url: URL) {
+        self.name = name
+        self.url = url
+    }
+}
+
+/// A page the Preview tab offers: a deployment, or a page of one the description links to.
+public struct PreviewPage: Hashable, Sendable {
+    public var label: String
+    public var url: URL
+}
+
 public struct CheckItem: Hashable, Sendable {
     public var name: String
     public var state: CheckState?
@@ -304,6 +322,8 @@ public struct PullDetail: Sendable, Equatable {
     public var bots: [BotSummary]
     public var reviewers: [ReviewerState]
     public var checks: [CheckItem]
+    /// Empty when nothing is deployed, which hides the Preview tab.
+    public var previewPages: [PreviewPage]
 
     public var ref: PullRef { summary.ref }
 

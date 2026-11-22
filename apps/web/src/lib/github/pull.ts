@@ -1,4 +1,5 @@
 import { CODEX_LOGIN, isSummarizedBot, summarizeBots } from "./bots";
+import { previewPages } from "./previews";
 import { encodePath, GitHubError, graphql, rest, restRaw } from "./client";
 import {
   INBOX_SECTION_QUERY,
@@ -106,6 +107,7 @@ interface GqlPull extends GqlPullSummary {
   additions: number;
   deletions: number;
   changedFiles: number;
+  body: string;
   bodyHTML: string;
   baseRefName: string;
   baseRefOid: string;
@@ -368,7 +370,7 @@ export async function fetchPull(token: string, ref: PullRef): Promise<PullDetail
   const openCodexFindings = threads.filter(
     (t) => !t.isResolved && t.comments[0]?.author?.login === CODEX_LOGIN,
   ).length;
-  const { bots, automated } = summarizeBots(
+  const { bots, automated, previews } = summarizeBots(
     [
       ...pull.comments.nodes.map((c) => ({
         id: c.id,
@@ -432,6 +434,7 @@ export async function fetchPull(token: string, ref: PullRef): Promise<PullDetail
       })),
     bots,
     checks: contexts.map(checkItem),
+    previewPages: previewPages(previews, pull.body),
   };
 }
 

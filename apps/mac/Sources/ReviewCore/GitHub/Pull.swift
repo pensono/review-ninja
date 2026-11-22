@@ -393,7 +393,7 @@ extension GitHubClient {
                     id: $0.id, login: $0.author?.login ?? "", avatarURL: $0.author?.avatarUrl, body: $0.body,
                     url: $0.url, date: $0.submittedAt ?? .distantPast)
             }
-        let (bots, automated) = summarizeBots(posts, openCodexFindings: openCodexFindings)
+        let (bots, automated, previews) = summarizeBots(posts, openCodexFindings: openCodexFindings)
 
         var activity: [ActivityEntry] = pull.comments.nodes.filter { !automated.contains($0.id) }.map {
             ActivityEntry(id: $0.id, author: $0.author?.actor, date: $0.createdAt, reviewState: nil, body: $0.body)
@@ -453,7 +453,8 @@ extension GitHubClient {
             activity: activity,
             bots: bots,
             reviewers: reviewerOrder.compactMap { reviewers[$0] },
-            checks: pull.checkCommit.nodes.first?.commit.statusCheckRollup?.contexts.nodes.map(\.item) ?? []
+            checks: pull.checkCommit.nodes.first?.commit.statusCheckRollup?.contexts.nodes.map(\.item) ?? [],
+            previewPages: previewPages(previews, description: pull.body)
         )
     }
 

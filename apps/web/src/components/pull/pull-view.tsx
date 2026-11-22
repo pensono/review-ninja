@@ -15,12 +15,13 @@ import { prefetchFile, usePull, usePullActions } from "@/lib/pull-hooks";
 import type { SearchQuery } from "@/lib/search";
 import { showToast } from "@/lib/toast";
 import { buildTree, filesInTreeOrder } from "@/lib/tree";
-import { selectedText } from "@/lib/util";
+import { cn, selectedText } from "@/lib/util";
 
 import type { DiffViewHandle, InitialPosition, RevealTarget } from "./diff-view";
 import { FilePane, UnchangedFilePane } from "./file-pane";
 import { FileTree } from "./file-tree";
 import { Overview } from "./overview";
+import { PreviewPane } from "./preview-pane";
 import { PullHeader, type PullTab } from "./pull-header";
 import { ReviewDialog } from "./review-dialog";
 import { SearchPanel, type SearchHit } from "./search-panel";
@@ -76,18 +77,20 @@ export function PullView({ pullRef }: { pullRef: PullRef }) {
 /** What the viewer pane should scroll to when it opens a file. */
 type Position = InitialPosition;
 
-/** Stands in for a path while the overview is showing. */
+/** Stand in for a path while the overview or the preview is showing. */
 const OVERVIEW = "::overview";
+const PREVIEW = "::preview";
 
 interface Target {
-  /** A changed file, any other file of the repository, or the overview. */
+  /** A changed file, any other file of the repository, the overview, or the preview. */
   path: string;
   position: Position;
 }
 
-function initialTarget(): Target {
-  const requested = new URLSearchParams(window.location.search).get("file");
-  return { path: requested || OVERVIEW, position: null };
+function initialTarget(pull: PullDetail): Target {
+  const params = new URLSearchParams(window.location.search);
+  if (params.get("view") === "preview" && pull.previewPages.length > 0) return { path: PREVIEW, position: null };
+  return { path: params.get("file") || OVERVIEW, position: null };
 }
 
 function PullWorkspace({
@@ -103,7 +106,7 @@ function PullWorkspace({
   const client = useQueryClient();
   const actions = usePullActions(pullRef);
 
-  const [target, setTarget] = useState<Target>(initialTarget);
+  const [target, setTarget] = useState<Target>(() => initialTarget(pull));
   const [reviewing, setReviewing] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState<SearchQuery>(EMPTY_QUERY);
@@ -138,29 +141,40 @@ function PullWorkspace({
     return counts;
   }, [threadsByPath]);
 
-  /** The file Changes returns to after a visit to the overview. */
-  const lastFile = useRef(target.path === OVERVIEW ? null : target.path);
+  /** The file Changes returns to after a visit to another tab. */
+  const lastFile = useRef(target.path === OVERVIEW || target.path === PREVIEW ? null : target.path);
 
   const open = useCallback((path: string, position: Position = null) => {
     setTarget({ path, position });
-    if (path !== OVERVIEW) lastFile.current = path;
     const url = new URL(window.location.href);
-    if (path === OVERVIEW) url.searchParams.delete("file");
-    else url.searchParams.set("file", path);
+    url.searchParams.delete("file");
+    url.searchParams.delete("view");
+    if (path === PREVIEW) url.searchParams.set("view", "preview");
+    else if (path !== OVERVIEW) {
+      lastFile.current = path;
+      url.searchParams.set("file", path);
+    }
     window.history.replaceState(null, "", url);
   }, []);
 
-  const tab: PullTab = target.path === OVERVIEW ? "overview" : "changes";
+  const tab: PullTab = target.path === OVERVIEW ? "overview" : target.path === PREVIEW ? "preview" : "changes";
+  const hasPreview = pull.previewPages.length > 0;
   const showTab = useCallback(
     (next: PullTab) => {
       if (next === "overview") open(OVERVIEW);
-      else if (tab === "overview") {
+      else if (next === "preview") {
+        if (hasPreview) open(PREVIEW);
+      } else if (tab !== "changes") {
         const path = lastFile.current ?? ordered[0]?.path;
         if (path) open(path);
       }
     },
-    [open, tab, ordered],
+    [open, tab, ordered, hasPreview],
   );
+
+  // The preview stays loaded once opened, so a look at the code doesn't reload the page.
+  const [previewOpened, setPreviewOpened] = useState(tab === "preview");
+  if (tab === "preview" && !previewOpened) setPreviewOpened(true);
 
   // Load the files the reviewer is most likely to open next.
   useEffect(() => {
@@ -171,8 +185,8 @@ function PullWorkspace({
 
   const stepFile = useCallback(
     (direction: 1 | -1, position: Position = null): boolean => {
-      // From the overview, forward goes back to the changes and backward goes nowhere.
-      if (tab === "overview") {
+      // From another tab, forward goes back to the changes and backward goes nowhere.
+      if (tab !== "changes") {
         if (direction === -1 || ordered.length === 0) return false;
         if (position === null) {
           showTab("changes");
@@ -283,12 +297,23 @@ function PullWorkspace({
         shortcut: key("g"),
         run: () => showTab(tab === "overview" ? "changes" : "overview"),
       },
+      ...(hasPreview
+        ? [
+            {
+              id: "preview",
+              title: tab === "preview" ? "Show changes" : "Show preview",
+              group: "Navigate",
+              shortcut: key("b"),
+              run: () => showTab(tab === "preview" ? "changes" : "preview"),
+            },
+          ]
+        : []),
       {
         id: "status",
         title: statusOpen ? "Hide checks" : "Show checks",
         group: "View",
         shortcut: key("i"),
-        run: () => setStatusOpen((open) => (open ? null : pull.checks.length > 0 ? "checks" : (pull.bots[0]?.name ?? null))),
+        run: () => setStatusOpen((open) => (open ? null : pull.checks.length > 0 ? "checks" : "reviews")),
       },
       {
         id: "file.filter",
@@ -359,7 +384,7 @@ function PullWorkspace({
         run: () => diffView.current?.clearSelection(),
       },
     ],
-    [stepFile, stepChange, tab, showTab, toggleViewed, selectedFile, prefs, pull.url, openSearch, searchOpen, showingFile, statusOpen, pull.checks.length, pull.bots],
+    [stepFile, stepChange, tab, showTab, toggleViewed, selectedFile, prefs, pull.url, openSearch, searchOpen, showingFile, statusOpen, pull.checks.length, hasPreview],
   );
   useCommands(commands);
 
@@ -401,8 +426,13 @@ function PullWorkspace({
             />
           </>
         )}
-        <div className="min-w-0 flex-1">
-          {selectedFile ? (
+        <div className="relative min-w-0 flex-1">
+          {previewOpened && hasPreview && (
+            <div className={cn("absolute inset-0", tab !== "preview" && "hidden")}>
+              <PreviewPane pages={pull.previewPages} />
+            </div>
+          )}
+          {tab === "preview" ? null : selectedFile ? (
             <FilePane
               // Each file gets a fresh pane: selection and scroll must not leak between files.
               key={selectedFile.path}

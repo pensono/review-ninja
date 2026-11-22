@@ -194,6 +194,10 @@ private struct PullView: View {
                                 FilePane(app: app, model: model, file: file)
                             }
                         }
+                    case .preview:
+                        if let browser = model.previewBrowser {
+                            PreviewView(browser: browser, pages: detail.previewPages)
+                        }
                     }
                 } bottom: {
                     SearchPanel(app: app, model: model)
@@ -221,13 +225,16 @@ private struct PullView: View {
             Picker("Show", selection: Binding(get: { model.tab }, set: { model.showTab($0) })) {
                 Text("Overview").tag(PullTab.overview)
                 Text("Changes").tag(PullTab.changes)
+                if model.detail?.previewPages.isEmpty == false {
+                    Text("Preview").tag(PullTab.preview)
+                }
             }
             .pickerStyle(.segmented)
             .disabled(model.orderedFiles.isEmpty)
-            .help("Overview or changes (G)")
+            .help("Overview, changes, or the deployment (G, B)")
         }
         ToolbarItem {
-            if let detail = model.detail, !detail.checks.isEmpty || !detail.bots.isEmpty {
+            if let detail = model.detail {
                 StatusItems(model: model, detail: detail)
             }
         }

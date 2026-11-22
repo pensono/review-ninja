@@ -1,6 +1,7 @@
 import AppKit
 import ReviewCore
 import SwiftUI
+import WebKit
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -54,6 +55,7 @@ enum KeyCommand: String, CaseIterable {
     case openOnGitHub = "o"
     case openQuickly = "t"
     case toggleStatus = "i"
+    case togglePreview = "b"
 
     var title: String {
         switch self {
@@ -71,6 +73,7 @@ enum KeyCommand: String, CaseIterable {
         case .openOnGitHub: "Open on GitHub"
         case .openQuickly: "Open Quickly…"
         case .toggleStatus: "Show or Hide Checks"
+        case .togglePreview: "Switch Between Preview and Changes"
         }
     }
 }
@@ -114,6 +117,7 @@ final class KeyCommands {
         case .toggleCollapse: app.setCollapseUnchanged(!app.collapseUnchanged)
         case .openOnGitHub: if let url = pull.detail?.summary.url { NSWorkspace.shared.open(url) }
         case .toggleStatus: pull.toggleStatus()
+        case .togglePreview: pull.showTab(pull.tab == .preview ? .changes : .preview)
         case .openQuickly: break
         }
     }
@@ -157,8 +161,13 @@ final class KeyCommands {
         }
 
         guard modifiers.isEmpty else { return false }
-        // Typing in a text field is typing, not a command.
+        // Typing in a text field, or in a web page, is typing, not a command.
         if window.firstResponder is NSText { return false }
+        if let responder = window.firstResponder as? NSView,
+            sequence(first: responder, next: \.superview).contains(where: { $0 is WKWebView })
+        {
+            return false
+        }
         if code == escape { return app.pull?.cancel() ?? false }
         guard let characters = event.charactersIgnoringModifiers, let command = KeyCommand(rawValue: characters) else {
             return false
@@ -212,6 +221,7 @@ struct AppCommands: Commands {
             item(.previousChange)
             Divider()
             item(.toggleTab)
+            item(.togglePreview)
             item(.filterFiles)
             item(.openQuickly)
             Divider()

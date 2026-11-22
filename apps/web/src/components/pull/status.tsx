@@ -4,8 +4,8 @@ import { Check, CircleDot, ExternalLink, Minus, TriangleAlert, X } from "lucide-
 import { useMemo } from "react";
 
 import { BOT_LOGOS } from "@/components/logos";
-import { Avatar, CheckIcon } from "@/components/ui";
-import type { BotStatus, BotSummary, PullDetail } from "@/lib/github/types";
+import { Avatar, CheckIcon, ReviewStateIcon, reviewDecisionLabel } from "@/components/ui";
+import type { BotStatus, BotSummary, PullDetail, ReviewState } from "@/lib/github/types";
 import { cn, timeAgoPhrase } from "@/lib/util";
 
 export function BotStatusIcon({ status }: { status: BotStatus }) {
@@ -103,6 +103,104 @@ export function BotDetail({ bot }: { bot: BotSummary }) {
           ))}
         </div>
       )}
+    </div>
+  );
+}
+
+/** Automations that review code, which are shown among the reviewers rather than on their own. */
+export const REVIEWING_BOTS = new Set(["Codex"]);
+
+const REVIEW_LABEL: Record<ReviewState, string> = {
+  APPROVED: "Approved",
+  CHANGES_REQUESTED: "Changes requested",
+  COMMENTED: "Commented",
+  DISMISSED: "Dismissed",
+  PENDING: "Pending",
+};
+
+/** A reviewing bot's summary without the "Code review:" its row already implies. */
+function reviewText(text: string): string {
+  const rest = text.replace(/^Code review: /, "");
+  return rest.charAt(0).toUpperCase() + rest.slice(1);
+}
+
+/** A bot's logo in place of an avatar. */
+export function BotFace({ bot, size }: { bot: BotSummary; size: number }) {
+  const Logo = BOT_LOGOS[bot.name];
+  if (!Logo) return <Avatar src={bot.avatarUrl} name={bot.name} size={size} />;
+  return (
+    <span
+      style={{ width: size, height: size }}
+      className="flex shrink-0 items-center justify-center rounded-full bg-active text-fg"
+      title={bot.name}
+    >
+      <Logo size={Math.round(size * 0.62)} />
+    </span>
+  );
+}
+
+/** Everyone reviewing the pull request, people and automations alike. */
+export function ReviewsDetail({ pull, bots }: { pull: PullDetail; bots: readonly BotSummary[] }) {
+  const decision = reviewDecisionLabel(pull.reviewDecision);
+  return (
+    <div className="flex w-[340px] flex-col">
+      <div className="flex items-center justify-between gap-3 pb-2">
+        <span className="font-medium">Reviews</span>
+        {decision && (
+          <span
+            className={cn(
+              pull.reviewDecision === "APPROVED"
+                ? "text-add"
+                : pull.reviewDecision === "CHANGES_REQUESTED"
+                  ? "text-del"
+                  : "text-fg-3",
+            )}
+          >
+            {decision}
+          </span>
+        )}
+      </div>
+      {pull.reviewers.length === 0 && bots.length === 0 && <span className="py-1 text-fg-3">No reviewers yet</span>}
+      <div className="-mx-1.5 flex flex-col">
+        {pull.reviewers.map(({ reviewer, state }) => (
+          <div key={reviewer.login} className="flex h-8 items-center gap-2 px-1.5">
+            <Avatar src={reviewer.avatarUrl} name={reviewer.login} size={20} />
+            <span className="truncate font-medium">{reviewer.login}</span>
+            <span className="ml-auto flex shrink-0 items-center gap-1.5 text-fg-2">
+              <ReviewStateIcon state={state} size={12} />
+              {state ? REVIEW_LABEL[state] : "Requested"}
+            </span>
+          </div>
+        ))}
+        {bots.map((bot) => {
+          const row = (
+            <>
+              <BotFace bot={bot} size={20} />
+              <span className="shrink-0 font-medium">{bot.name}</span>
+              <span className="ml-auto flex min-w-0 items-center gap-1.5 text-right text-fg-2">
+                <BotStatusIcon status={bot.status} />
+                <span className="selectable">{reviewText(bot.text)}</span>
+              </span>
+            </>
+          );
+          return bot.url ? (
+            <a
+              key={bot.id}
+              href={bot.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              title="Open the review on GitHub"
+              className="flex min-h-8 items-center gap-2 rounded-md px-1.5 py-1 hover:bg-hover"
+            >
+              {row}
+            </a>
+          ) : (
+            <div key={bot.id} className="flex min-h-8 items-center gap-2 px-1.5 py-1">
+              {row}
+            </div>
+          );
+        })}
+      </div>
     </div>
   );
 }

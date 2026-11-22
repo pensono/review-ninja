@@ -1,25 +1,18 @@
 "use client";
 
-import { ArrowRight, Columns2, FoldVertical, PanelLeft, Rows2, TestTubes, WrapText } from "lucide-react";
+import { ArrowRight, Columns2, FoldVertical, PanelLeft, Rows2, TestTubes, Users, WrapText } from "lucide-react";
 import { useEffect, useRef } from "react";
 
 import { BOT_LOGOS } from "@/components/logos";
-import {
-  Avatar,
-  Button,
-  IconButton,
-  PullStateIcon,
-  ReviewStateIcon,
-  reviewDecisionLabel,
-} from "@/components/ui";
-import type { PullDetail } from "@/lib/github/types";
+import { Avatar, Button, IconButton, PullStateIcon, reviewDecisionLabel } from "@/components/ui";
+import type { PullDetail, ReviewerState } from "@/lib/github/types";
 import { setPrefs, type Prefs } from "@/lib/prefs";
 import { pendingCommentCount } from "@/lib/pull-hooks";
 import { cn } from "@/lib/util";
 
-import { BotDetail, ChecksList, passingChecks } from "./status";
+import { BotDetail, ChecksList, passingChecks, REVIEWING_BOTS, ReviewsDetail } from "./status";
 
-export type PullTab = "overview" | "changes";
+export type PullTab = "overview" | "changes" | "preview";
 
 interface PullHeaderProps {
   pull: PullDetail;
@@ -132,7 +125,42 @@ function checksBadge(pull: PullDetail): { tone: Tone; count?: number } {
   return { tone: "success" };
 }
 
-/** One button for the checks and one per automation, each with its details a click away. */
+/** The reviewers who decide the review: those who approved, and those yet to review. */
+function deciders(pull: PullDetail): ReviewerState[] {
+  return pull.reviewers.filter(({ state }) => state === "APPROVED" || state === null);
+}
+
+/** Amber while anyone is yet to review, green once everyone has approved. */
+function reviewsBadge(pull: PullDetail): Tone | null {
+  const people = deciders(pull);
+  if (people.length === 0) return null;
+  return people.some(({ state }) => state === null) ? "warning" : "success";
+}
+
+/** The deciding reviewers' faces, overlapping. */
+function ReviewFaces({ pull }: { pull: PullDetail }) {
+  const faces = deciders(pull).map(({ reviewer }) => (
+    <Avatar key={reviewer.login} src={reviewer.avatarUrl} name={reviewer.login} size={18} />
+  ));
+  if (faces.length === 0) return <Users size={14} className="text-fg" />;
+  const shown = faces.slice(0, 3);
+  return (
+    <span className="flex items-center -space-x-1.5">
+      {shown.map((face) => (
+        <span key={face.key} className="rounded-full ring-2 ring-panel">
+          {face}
+        </span>
+      ))}
+      {faces.length > shown.length && (
+        <span className="z-10 flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-active px-1 text-[10px] font-medium text-fg-2 ring-2 ring-panel">
+          +{faces.length - shown.length}
+        </span>
+      )}
+    </span>
+  );
+}
+
+/** One button for the checks, then one for the reviews, then one per other automation, each with its details a click away. */
 function StatusItems({
   pull,
   open,
@@ -143,6 +171,9 @@ function StatusItems({
   onOpenChange: (item: string | null) => void;
 }) {
   const toggle = (item: string) => (next: boolean) => onOpenChange(next ? item : open === item ? null : open);
+  const reviewing = pull.bots.filter((bot) => REVIEWING_BOTS.has(bot.name));
+  const others = pull.bots.filter((bot) => !REVIEWING_BOTS.has(bot.name));
+  const decision = reviewDecisionLabel(pull.reviewDecision);
 
   return (
     <>
@@ -161,7 +192,20 @@ function StatusItems({
           <ChecksList pull={pull} className="max-h-80 w-[400px]" />
         </StatusItem>
       )}
-      {pull.bots.map((bot) => {
+      <StatusItem
+        label={`Reviews${decision ? `: ${decision}` : ""}`}
+        title="Reviews"
+        open={open === "reviews"}
+        onOpenChange={toggle("reviews")}
+        button={
+          <CornerBadge tone={reviewsBadge(pull)}>
+            <ReviewFaces pull={pull} />
+          </CornerBadge>
+        }
+      >
+        <ReviewsDetail pull={pull} bots={reviewing} />
+      </StatusItem>
+      {others.map((bot) => {
         const Logo = BOT_LOGOS[bot.name];
         return (
           <StatusItem
@@ -195,7 +239,6 @@ export function PullHeader({
   onReview,
 }: PullHeaderProps) {
   const pending = pendingCommentCount(pull);
-  const decision = reviewDecisionLabel(pull.reviewDecision);
 
   return (
     <header className="flex h-[52px] shrink-0 items-center gap-3 border-b border-line bg-panel pr-3 pl-2">
@@ -230,15 +273,18 @@ export function PullHeader({
         <div className="flex rounded-md bg-active p-0.5" role="group" aria-label="Show">
           {(
             [
-              { id: "overview", label: "Overview", count: null },
-              { id: "changes", label: "Changes", count: pull.changedFiles },
+              { id: "overview", label: "Overview", count: null, title: "Overview (G)" },
+              { id: "changes", label: "Changes", count: pull.changedFiles, title: "Changes (G)" },
+              ...(pull.previewPages.length > 0
+                ? [{ id: "preview", label: "Preview", count: null, title: "Browse the deployment (B)" } as const]
+                : []),
             ] as const
-          ).map(({ id, label, count }) => (
+          ).map(({ id, label, count, title }) => (
             <button
               key={id}
               type="button"
               aria-pressed={tab === id}
-              title={`${label} (G)`}
+              title={title}
               disabled={id === "changes" && pull.files.length === 0}
               onClick={() => onShowTab(id)}
               className={cn(
@@ -255,12 +301,6 @@ export function PullHeader({
         <div className="mx-1.5 h-4 w-px bg-line" />
 
         <StatusItems pull={pull} open={statusOpen} onOpenChange={onStatusOpenChange} />
-        {decision && (
-          <Button variant="ghost" size="sm" onClick={() => onShowTab("overview")} title="Review status">
-            <ReviewStateIcon state={pull.reviewDecision} />
-            {decision}
-          </Button>
-        )}
 
         <div className="mx-1.5 h-4 w-px bg-line" />
 

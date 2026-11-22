@@ -142,6 +142,19 @@ export interface BotLink {
   at?: string;
 }
 
+/** A deployment of the pull request's head that can be browsed. */
+export interface Preview {
+  /** The project deployed, e.g. "web". */
+  name: string;
+  url: string;
+}
+
+/** A page to open in the Preview tab: a deployment, or a page of one the description links to. */
+export interface PreviewPage {
+  label: string;
+  url: string;
+}
+
 export interface BotSummary {
   /** The comment or review the summary was read from. */
   id: string;
@@ -189,6 +202,8 @@ export interface PullDetail extends PullSummary {
   comments: IssueComment[];
   bots: BotSummary[];
   checks: CheckItem[];
+  /** Empty when nothing is deployed, which hides the Preview tab. */
+  previewPages: PreviewPage[];
 }
 
 export interface FileContent {

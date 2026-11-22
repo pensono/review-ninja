@@ -6,10 +6,11 @@ enum PullSelection: Hashable {
     case overview
     /// A changed file, or any other file of the repository opened from search.
     case file(String)
+    case preview
 }
 
 enum PullTab: Hashable {
-    case overview, changes
+    case overview, changes, preview
 }
 
 enum FileDiffState {
@@ -131,13 +132,14 @@ final class PullModel {
     /// The last focus request the filter field acted on. The field comes and goes with the
     /// changes, so it can miss a request made while it was gone.
     @ObservationIgnored var handledFileFilterFocus = 0
-    /// The status item whose popover is showing: `checksStatus` or a bot's name.
+    /// The status item whose popover is showing: `checksStatus`, `reviewsStatus`, or a bot's name.
     var statusOpen: String?
     static let checksStatus = "checks"
+    static let reviewsStatus = "reviews"
 
     func toggleStatus() {
         guard let detail else { return }
-        statusOpen = statusOpen != nil ? nil : detail.checks.isEmpty ? detail.bots.first?.name : Self.checksStatus
+        statusOpen = statusOpen != nil ? nil : detail.checks.isEmpty ? Self.reviewsStatus : Self.checksStatus
     }
 
     private(set) var selection: PullSelection = .overview
@@ -158,7 +160,7 @@ final class PullModel {
     /// Actions in flight, by an id naming what is being acted on.
     private(set) var busy: Set<String> = []
 
-    /// The file the changes return to after a visit to the overview.
+    /// The file the changes return to after a visit to another tab.
     @ObservationIgnored private var lastFile: String?
     @ObservationIgnored var initialPosition: InitialPosition = .automatic
     @ObservationIgnored var scrollMemory: [String: CGFloat] = [:]
@@ -276,17 +278,34 @@ final class PullModel {
         }
     }
 
-    var tab: PullTab { selection == .overview ? .overview : .changes }
+    var tab: PullTab {
+        switch selection {
+        case .overview: .overview
+        case .file: .changes
+        case .preview: .preview
+        }
+    }
 
-    /// Shows the overview, or the changes at the file last open there.
+    /// Shows the overview, the preview, or the changes at the file last open there.
     func showTab(_ new: PullTab) {
         switch new {
         case .overview: select(.overview)
+        case .preview: if previewBrowser != nil { select(.preview) }
         case .changes:
-            guard tab == .overview, let path = lastFile ?? orderedFiles.first?.path else { return }
+            guard tab != .changes, let path = lastFile ?? orderedFiles.first?.path else { return }
             select(.file(path))
         }
     }
+
+    /// The browser of the Preview tab, made on first need and kept so the page survives a look at the code.
+    var previewBrowser: PreviewBrowser? {
+        if let storedBrowser { return storedBrowser }
+        guard let first = detail?.previewPages.first else { return nil }
+        let browser = PreviewBrowser(url: first.url)
+        storedBrowser = browser
+        return browser
+    }
+    @ObservationIgnored private var storedBrowser: PreviewBrowser?
 
     /// Moves to the next or previous file. Returns false at either end.
     @discardableResult
@@ -294,7 +313,7 @@ final class PullModel {
         guard !orderedFiles.isEmpty else { return false }
         let index: Int
         switch selection {
-        case .overview:
+        case .overview, .preview:
             // Forward goes back to the changes; backward goes nowhere.
             guard direction > 0 else { return false }
             if position == .automatic {
@@ -317,7 +336,7 @@ final class PullModel {
         // Skip files with nothing to stop at, such as pure renames.
         var index: Int
         switch selection {
-        case .overview: index = direction > 0 ? 0 : -1
+        case .overview, .preview: index = direction > 0 ? 0 : -1
         case .file(let path):
             index = (orderedFiles.firstIndex { $0.path == path } ?? -1) + direction
         }

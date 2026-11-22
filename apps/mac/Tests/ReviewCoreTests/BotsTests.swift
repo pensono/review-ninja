@@ -40,6 +40,10 @@ private func one(_ posts: [BotPost], openFindings: Int = 0) throws -> BotSummary
         #expect(bot.status == .failure)
         #expect(bot.text == "web failed · docs ready")
         #expect(bot.links.map(\.label) == ["web logs", "docs"])
+        #expect(
+            summarizeBots([post("vercel", body)], openCodexFindings: 0).previews == [
+                Preview(name: "docs", url: URL(string: "https://docs.vercel.app")!)
+            ])
     }
 
     @Test func countsReadyDeploymentsRatherThanNamingThem() throws {

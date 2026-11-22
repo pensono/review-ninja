@@ -49,6 +49,9 @@ describe("Vercel", () => {
         { label: "docs", url: "https://docs.vercel.app" },
       ],
     });
+    expect(summarizeBots([post("vercel", body)], 0).previews).toEqual([
+      { name: "docs", url: "https://docs.vercel.app" },
+    ]);
   });
 
   it("counts ready deployments rather than naming them all", () => {

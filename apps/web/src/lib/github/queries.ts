@@ -106,6 +106,7 @@ export const PULL_QUERY = /* GraphQL */ `
         additions
         deletions
         changedFiles
+        body
         bodyHTML
         baseRefName
         baseRefOid

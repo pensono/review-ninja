@@ -1,4 +1,4 @@
-import type { BotLink, BotStatus, BotSummary } from "./types";
+import type { BotLink, BotStatus, BotSummary, Preview } from "./types";
 
 /** A comment or review, with the Markdown source the services hide their data in. */
 export interface BotPost {
@@ -14,6 +14,7 @@ interface Reading {
   status: BotStatus;
   text: string;
   links?: BotLink[];
+  previews?: Preview[];
   /** Outranks the same service's other posts, however recent they are. */
   authoritative?: boolean;
 }
@@ -84,6 +85,7 @@ function readVercel(body: string): Reading | null {
   const parts: string[] = [];
   const ready: string[] = [];
   const links: BotLink[] = [];
+  const previews: Preview[] = [];
   for (const project of active) {
     const [word, status] = VERCEL_STATUS[project.nextCommitStatus ?? ""] ?? ["building", "pending"];
     statuses.push(status);
@@ -94,6 +96,7 @@ function readVercel(body: string): Reading | null {
     if (status === "success" && project.previewUrl) {
       const url = /^https?:/.test(project.previewUrl) ? project.previewUrl : `https://${project.previewUrl}`;
       links.push(link(named ? project.name : "Preview", url));
+      previews.push({ name: project.name, url });
     } else if (status === "failure" && project.inspectorUrl) {
       links.push(link(named ? `${project.name} logs` : "Build logs", project.inspectorUrl));
     }
@@ -102,7 +105,7 @@ function readVercel(body: string): Reading | null {
   else if (ready.length === active.length) parts.push(`${ready.length} deployments ready`);
   else if (ready.length > 1) parts.push(`${ready.length} ready`);
   if (skipped > 0) parts.push(`${skipped} skipped`);
-  return { status: worst(statuses), text: parts.join(" · "), links };
+  return { status: worst(statuses), text: parts.join(" · "), links, previews };
 }
 
 /** Supabase reports on the preview database it makes for the branch, in status tables of emoji. */
@@ -207,7 +210,7 @@ export const isSummarizedBot = (login: string) => BOTS.some((bot) => bot.login =
 export function summarizeBots(
   posts: BotPost[],
   openCodexFindings: number,
-): { bots: BotSummary[]; automated: Set<string> } {
+): { bots: BotSummary[]; automated: Set<string>; previews: Preview[] } {
   const automated = new Set<string>();
   const best = new Map<Bot, { reading: Reading; post: BotPost }>();
   for (const post of posts) {
@@ -240,5 +243,6 @@ export function summarizeBots(
       },
     ];
   });
-  return { bots, automated };
+  const previews = BOTS.flatMap((bot) => best.get(bot)?.reading.previews ?? []);
+  return { bots, automated, previews };
 }

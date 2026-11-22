@@ -280,7 +280,7 @@ private struct StatusItem<Face: View, Details: View>: View {
     }
 }
 
-/// One toolbar button for the checks and one per automation, each with its details a click away.
+/// Toolbar buttons for the checks, the reviews, and each other automation, with their details a click away.
 struct StatusItems: View {
     let model: PullModel
     let detail: PullDetail
@@ -301,10 +301,15 @@ struct StatusItems: View {
                         // Leaves room for the badge, which hangs past the icon's edge.
                         .padding(.trailing, detail.checksBadge.count == nil ? 0 : 6)
                 } details: {
-                    ChecksList(detail: detail, maxHeight: 320).frame(width: 400).padding(12)
+                    ChecksPopover(checks: detail.checks)
                 }
             }
-            ForEach(detail.bots, id: \.name) { bot in
+            StatusItem(model: model, id: PullModel.reviewsStatus, label: "Reviews", help: "Reviews") {
+                ReviewFaces(detail: detail).cornerBadge(detail.reviewsBadge)
+            } details: {
+                ReviewsPopover(detail: detail)
+            }
+            ForEach(detail.bots.filter { !reviewingBots.contains($0.name) }, id: \.name) { bot in
                 StatusItem(model: model, id: bot.name, label: "\(bot.name): \(bot.text)", help: bot.name) {
                     Group {
                         if let logo = BrandLogo.bots[bot.name] {
