@@ -6,7 +6,7 @@ public struct PriorityRules: Codable, Equatable, Sendable {
     public var requestedByName = false
     /// Logins whose open pull requests all count, drafts included.
     public var people: [String] = []
-    /// `owner/repo` names whose pull requests waiting for your review count.
+    /// `owner/repo` names whose open pull requests all count, drafts included.
     public var repos: [String] = []
     /// Labels that make a pull request waiting for your review count.
     public var labels: [String] = []
@@ -40,7 +40,7 @@ public struct PriorityRules: Codable, Equatable, Sendable {
         if requestedByName { queries.append("\(base) user-review-requested:@me \(sort)") }
         for person in people { queries.append("\(base) author:\(person) \(sort)") }
         if !repos.isEmpty {
-            queries.append("\(waiting) \(repos.map { "repo:\($0)" }.joined(separator: " ")) \(sort)")
+            queries.append("\(base) \(repos.map { "repo:\($0)" }.joined(separator: " ")) \(sort)")
         }
         if !labels.isEmpty {
             queries.append("\(waiting) label:\(labels.map { "\"\($0)\"" }.joined(separator: ",")) \(sort)")

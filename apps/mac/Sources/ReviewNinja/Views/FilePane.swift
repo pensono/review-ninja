@@ -5,6 +5,8 @@ import SwiftUI
 /// conversations are, however long the file is. Clicking jumps there.
 private struct OverviewRuler: View {
     let items: [DisplayItem]
+    /// Conversations shown only as a gutter mark, by row.
+    let hiddenThreads: [Int: [ReviewThread]]
     let onJump: (Int) -> Void
 
     private enum Mark { case add, del, both, thread }
@@ -15,9 +17,12 @@ private struct OverviewRuler: View {
             let mark: Mark?
             switch item {
             case .thread: mark = .thread
+            case .line(let cell) where hiddenThreads[cell.index] != nil: mark = .thread
             case .line(let cell): mark = cell.row.kind == .add ? .add : cell.row.kind == .del ? .del : nil
             case .pair(let left, let right):
-                if left?.index == right?.index {
+                if [left, right].contains(where: { $0.map { hiddenThreads[$0.index] != nil } ?? false }) {
+                    mark = .thread
+                } else if left?.index == right?.index {
                     mark = nil
                 } else {
                     mark = left != nil && right != nil ? .both : left != nil ? .del : .add
@@ -220,7 +225,9 @@ struct FilePane: View {
                 )
                 // A different file or a rebuilt diff gets a fresh table, with nothing left over.
                 .id(id)
-                OverviewRuler(items: layout.items) { model.requestScroll(.item($0)) }
+                OverviewRuler(items: layout.items, hiddenThreads: layout.collapsedThreads) {
+                    model.requestScroll(.item($0))
+                }
             }
             .overlay(alignment: .topTrailing) {
                 if model.find != nil {

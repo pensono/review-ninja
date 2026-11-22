@@ -133,7 +133,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
         />
         <RuleField
           label="In these repositories"
-          detail="Waiting for your review in one of them."
+          detail="Every open pull request in one of them, drafts included."
           placeholder="owner/repo, owner/other"
           value={prefs.priority.repos.join(", ")}
           onCommit={(text) => setPriority({ repos: parseRepos(text) })}

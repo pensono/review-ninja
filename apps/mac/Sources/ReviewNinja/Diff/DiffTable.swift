@@ -577,6 +577,15 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
         model.openComposer(at: rowIndex, side: side)
     }
 
+    /// Collapsed conversations on a row, which its gutter marks.
+    func collapsedThreads(_ rowIndex: Int) -> [ReviewThread] {
+        parent.layout.collapsedThreads[rowIndex] ?? []
+    }
+
+    func expand(_ threads: [ReviewThread]) {
+        for thread in threads { model.threadExpanded[thread.id] = true }
+    }
+
     /// A line of code with its syntax colors and the parts that changed marked.
     func text(for rowIndex: Int) -> NSAttributedString {
         if let cached = texts[rowIndex] { return cached }

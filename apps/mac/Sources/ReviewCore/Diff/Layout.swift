@@ -61,6 +61,9 @@ public struct DiffLayout: Equatable, Sendable {
     /// Threads that could not be placed on a line: outdated, or on the whole
     /// file. They are listed first in `items`, ahead of the code.
     public var unanchored: [ReviewThread] = []
+    /// Collapsed threads on a line, by the row they belong to. They take no
+    /// item of their own; the line shows a mark that opens them.
+    public var collapsedThreads: [Int: [ReviewThread]] = [:]
 
     public init() {}
 }
@@ -160,6 +163,8 @@ public func buildLayout(
     /// Folds the user has opened, identified by fold id.
     expandedFolds: Set<Int> = [],
     threads: [ReviewThread] = [],
+    /// Ids of threads shown only as a mark on their line, until opened.
+    collapsedThreads: Set<String> = [],
     composer: ComposerPlacement? = nil
 ) -> DiffLayout {
     let rows = diff.rows
@@ -172,7 +177,11 @@ public func buildLayout(
     var layout = DiffLayout()
     for thread in threads {
         if let row = index.row(of: thread) {
-            threadsByRow[row, default: []].append(thread)
+            if collapsedThreads.contains(thread.id) {
+                layout.collapsedThreads[row, default: []].append(thread)
+            } else {
+                threadsByRow[row, default: []].append(thread)
+            }
         } else {
             layout.unanchored.append(thread)
         }
@@ -184,6 +193,7 @@ public func buildLayout(
     if collapseUnchanged {
         var interesting = rows.map { $0.kind != .context }
         for row in threadsByRow.keys { interesting[row] = true }
+        for row in layout.collapsedThreads.keys { interesting[row] = true }
         if let anchor {
             for i in anchor.startRowIndex...anchor.rowIndex where interesting.indices.contains(i) {
                 interesting[i] = true

@@ -1,12 +1,12 @@
 "use client";
 
-import { Plus } from "lucide-react";
+import { MessageSquareCheck, MessageSquareText, Plus } from "lucide-react";
 import { memo, type ReactNode } from "react";
 
 import type { Range } from "@/lib/diff/intraline";
 import type { Cell } from "@/lib/diff/layout";
 import type { DiffRow } from "@/lib/diff/model";
-import type { DiffSide } from "@/lib/github/types";
+import type { DiffSide, ReviewThread } from "@/lib/github/types";
 import type { LineTokens } from "@/lib/highlight/protocol";
 
 /** The side of the diff a row's comments attach to. */
@@ -92,6 +92,15 @@ function layersFor(changed: Range[] | undefined, found: FoundInLine | undefined)
 
 export type SelectHandler = (rowIndex: number, side: DiffSide, extend: boolean) => void;
 export type CommentHandler = (rowIndex: number, side: DiffSide) => void;
+export type OpenThreadsHandler = (threads: readonly ReviewThread[]) => void;
+
+function conversations(threads: readonly ReviewThread[]): string {
+  const resolved = threads.filter((thread) => thread.isResolved).length;
+  const count = threads.length === 1 ? "1 conversation" : `${threads.length} conversations`;
+  if (resolved === 0) return count;
+  if (resolved === threads.length) return threads.length === 1 ? "1 resolved conversation" : `${count}, resolved`;
+  return `${count}, ${resolved} resolved`;
+}
 
 interface CodeCellProps {
   cell: Cell;
@@ -103,8 +112,11 @@ interface CodeCellProps {
   classes: string[];
   found: FoundInLine | undefined;
   selected: boolean;
+  /** Hidden conversations on this line, marked in the gutter. */
+  collapsed: readonly ReviewThread[] | undefined;
   onSelect: SelectHandler;
   onComment: CommentHandler;
+  onOpenThreads: OpenThreadsHandler;
 }
 
 const MARKS = { add: "+", del: "−", context: "" } as const;
@@ -125,8 +137,10 @@ function CodeCell({
   classes,
   found,
   selected,
+  collapsed,
   onSelect,
   onComment,
+  onOpenThreads,
 }: CodeCellProps) {
   const { row, index } = cell;
   const side = rowSide(row);
@@ -144,6 +158,22 @@ function CodeCell({
       data-selected={selected || undefined}
     >
       <div className="diff-gutter">
+        {collapsed && (
+          <button
+            type="button"
+            className="diff-thread-mark"
+            data-open={collapsed.some((thread) => !thread.isResolved) || undefined}
+            aria-label={`Show ${conversations(collapsed)}`}
+            title={`${conversations(collapsed)}. Click to show.`}
+            onClick={() => onOpenThreads(collapsed)}
+          >
+            {collapsed.some((thread) => !thread.isResolved) ? (
+              <MessageSquareText size={12} />
+            ) : (
+              <MessageSquareCheck size={12} />
+            )}
+          </button>
+        )}
         {numbers !== "new" && (
           <span className="diff-ln" data-clickable={canComment || undefined} onClick={select}>
             {row.oldLine}
@@ -183,11 +213,13 @@ interface LineRowProps {
   classes: string[];
   found: FoundInLine | undefined;
   selected: boolean;
+  collapsed: readonly ReviewThread[] | undefined;
   active: boolean;
   /** No selecting or commenting. */
   readOnly: boolean;
   onSelect: SelectHandler;
   onComment: CommentHandler;
+  onOpenThreads: OpenThreadsHandler;
 }
 
 /** One line of the unified view. */
@@ -210,10 +242,13 @@ interface PairRowProps {
   rightFound: FoundInLine | undefined;
   leftSelected: boolean;
   rightSelected: boolean;
+  leftCollapsed: readonly ReviewThread[] | undefined;
+  rightCollapsed: readonly ReviewThread[] | undefined;
   active: boolean;
   readOnly: boolean;
   onSelect: SelectHandler;
   onComment: CommentHandler;
+  onOpenThreads: OpenThreadsHandler;
 }
 
 /** One line of the split view: the old file on the left, the new file on the right. */
@@ -228,10 +263,13 @@ export const PairRow = memo(function PairRow({
   rightFound,
   leftSelected,
   rightSelected,
+  leftCollapsed,
+  rightCollapsed,
   active,
   readOnly,
   onSelect,
   onComment,
+  onOpenThreads,
 }: PairRowProps) {
   // An unchanged line appears on both sides but is one line of the new file,
   // so only its right half takes comments.
@@ -247,8 +285,10 @@ export const PairRow = memo(function PairRow({
           classes={leftClasses}
           found={leftFound}
           selected={leftSelected}
+          collapsed={leftCollapsed}
           onSelect={onSelect}
           onComment={onComment}
+          onOpenThreads={onOpenThreads}
         />
       ) : (
         <div className="diff-cell" data-kind="empty" />
@@ -262,8 +302,10 @@ export const PairRow = memo(function PairRow({
           classes={rightClasses}
           found={rightFound}
           selected={rightSelected}
+          collapsed={rightCollapsed}
           onSelect={onSelect}
           onComment={onComment}
+          onOpenThreads={onOpenThreads}
         />
       ) : (
         <div className="diff-cell" data-kind="empty" />

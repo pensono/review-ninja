@@ -184,11 +184,48 @@ export function DiffView({
   // Split view always wraps: each half is too narrow to scroll sideways usefully.
   const wrapping = wrap || mode === "split";
 
+  // Conversations start as a mark in the gutter, except ones that appear while the file is
+  // open, such as one just posted. Whatever the user opens or hides sticks.
+  const [threadOpen, setThreadOpen] = useState<ReadonlyMap<string, boolean>>(() =>
+    initialPosition && typeof initialPosition === "object" && "threadId" in initialPosition
+      ? new Map([[initialPosition.threadId, true]])
+      : new Map(),
+  );
+  const [initialThreads] = useState(() => new Set(threads.map((thread) => thread.id)));
+  const isOpen = useCallback(
+    (thread: ReviewThread) => threadOpen.get(thread.id) ?? !initialThreads.has(thread.id),
+    [threadOpen, initialThreads],
+  );
+  const setOpen = useCallback((threadId: string, open: boolean) => {
+    setThreadOpen((current) => new Map(current).set(threadId, open));
+  }, []);
+  const openThreads = useCallback((list: readonly ReviewThread[]) => {
+    setThreadOpen((current) => {
+      const next = new Map(current);
+      for (const thread of list) next.set(thread.id, true);
+      return next;
+    });
+  }, []);
+  const collapsedThreads = useMemo(
+    () => new Set(threads.filter((thread) => !isOpen(thread)).map((thread) => thread.id)),
+    [threads, isOpen],
+  );
+
   const layout = useMemo(
-    () => buildLayout({ diff, mode, collapseUnchanged, expandedFolds, threads, composer }),
-    [diff, mode, collapseUnchanged, expandedFolds, threads, composer],
+    () => buildLayout({ diff, mode, collapseUnchanged, expandedFolds, threads, collapsedThreads, composer }),
+    [diff, mode, collapseUnchanged, expandedFolds, threads, collapsedThreads, composer],
   );
   const { items } = layout;
+  const collapsedBySide = useMemo(() => {
+    const bySide = { LEFT: new Map<number, ReviewThread[]>(), RIGHT: new Map<number, ReviewThread[]>() };
+    for (const [row, list] of layout.collapsedThreads) {
+      for (const side of ["LEFT", "RIGHT"] as const) {
+        const onSide = list.filter((thread) => thread.side === side);
+        if (onSide.length > 0) bySide[side].set(row, onSide);
+      }
+    }
+    return bySide;
+  }, [layout.collapsedThreads]);
 
   useLayoutEffect(() => {
     const element = scroller.current;
@@ -404,6 +441,17 @@ export function DiffView({
     }
   }, [viewport.height, initialPosition, items, layout.changeItems, virtualizer, jumpTo, scrollMemory, path, revealRow, diff.rows]);
 
+  // A conversation revealed while collapsed is scrolled to once it has been laid out.
+  const pendingThread = useRef<string | null>(null);
+  useEffect(() => {
+    const threadId = pendingThread.current;
+    if (threadId === null) return;
+    const index = items.findIndex((item) => item.type === "thread" && item.thread.id === threadId);
+    if (index === -1) return;
+    pendingThread.current = null;
+    virtualizer.scrollToIndex(index, { align: "center" });
+  }, [items, virtualizer]);
+
   const forgetCursor = useCallback(() => {
     cursor.current = null;
   }, []);
@@ -569,10 +617,15 @@ export function DiffView({
       },
       revealThread(threadId) {
         const index = items.findIndex((item) => item.type === "thread" && item.thread.id === threadId);
-        if (index !== -1) virtualizer.scrollToIndex(index, { align: "center" });
+        if (index !== -1) {
+          virtualizer.scrollToIndex(index, { align: "center" });
+        } else {
+          pendingThread.current = threadId;
+          setOpen(threadId, true);
+        }
       },
     }),
-    [goToChange, virtualizer, find, topVisible, stepFind, diff.rows, revealRow, items, readOnly],
+    [goToChange, virtualizer, find, topVisible, stepFind, diff.rows, revealRow, items, readOnly, setOpen],
   );
 
   const closeComposer = useCallback(() => {
@@ -655,10 +708,12 @@ export function DiffView({
             classes={highlight?.classes(item.cell.index) ?? NO_CLASSES}
             found={foundByRow.get(item.cell.index)}
             selected={isSelected(item.cell.index, rowSide(item.cell.row))}
+            collapsed={layout.collapsedThreads.get(item.cell.index)}
             active={activeItem === index}
             readOnly={readOnly}
             onSelect={select}
             onComment={openComposer}
+            onOpenThreads={openThreads}
           />
         );
       case "pair":
@@ -674,10 +729,13 @@ export function DiffView({
             rightFound={item.right ? foundByRow.get(item.right.index) : undefined}
             leftSelected={item.left !== null && item.left !== item.right && isSelected(item.left.index, "LEFT")}
             rightSelected={item.right !== null && isSelected(item.right.index, "RIGHT")}
+            leftCollapsed={item.left ? collapsedBySide.LEFT.get(item.left.index) : undefined}
+            rightCollapsed={item.right ? collapsedBySide.RIGHT.get(item.right.index) : undefined}
             active={activeItem === index}
             readOnly={readOnly}
             onSelect={select}
             onComment={openComposer}
+            onOpenThreads={openThreads}
           />
         );
       case "fold":
@@ -706,6 +764,8 @@ export function DiffView({
             hasPendingReview={hasPendingReview}
             actions={actions}
             location={item.detached && item.thread.subjectType === "FILE" ? "Whole file" : undefined}
+            expanded={isOpen(item.thread)}
+            onExpandedChange={setOpen}
           />,
         );
       case "composer": {
@@ -777,6 +837,7 @@ export function DiffView({
       {mode === "split" && viewport.width > 0 && <SplitHandle ratio={splitRatio} width={viewport.width} />}
       <OverviewRuler
         items={items}
+        hiddenThreads={layout.collapsedThreads}
         onJump={(index) => {
           forgetCursor();
           virtualizer.scrollToIndex(index, { align: "center" });
@@ -865,9 +926,12 @@ type Mark = "add" | "del" | "both" | "thread";
  */
 const OverviewRuler = memo(function OverviewRuler({
   items,
+  hiddenThreads,
   onJump,
 }: {
   items: DisplayItem[];
+  /** Conversations shown only as a gutter mark, by row. */
+  hiddenThreads: ReadonlyMap<number, unknown>;
   onJump: (index: number) => void;
 }) {
   const marks = useMemo(() => {
@@ -887,7 +951,13 @@ const OverviewRuler = memo(function OverviewRuler({
     items.forEach((item, index) => {
       let mark: Mark | null = null;
       if (item.type === "thread") mark = "thread";
-      else if (item.type === "line" && item.cell.row.kind !== "context") mark = item.cell.row.kind;
+      else if (item.type === "line" && hiddenThreads.has(item.cell.index)) mark = "thread";
+      else if (
+        item.type === "pair" &&
+        ((item.left && hiddenThreads.has(item.left.index)) || (item.right && hiddenThreads.has(item.right.index)))
+      ) {
+        mark = "thread";
+      } else if (item.type === "line" && item.cell.row.kind !== "context") mark = item.cell.row.kind;
       else if (item.type === "pair" && item.left !== item.right) {
         mark = item.left && item.right ? "both" : item.left ? "del" : "add";
       }
@@ -900,7 +970,7 @@ const OverviewRuler = memo(function OverviewRuler({
     });
     flush();
     return out;
-  }, [items]);
+  }, [items, hiddenThreads]);
 
   return (
     <div

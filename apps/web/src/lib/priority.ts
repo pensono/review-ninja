@@ -4,7 +4,7 @@ export interface PriorityRules {
   requestedByName: boolean;
   /** Logins whose open pull requests all count, drafts included. */
   people: string[];
-  /** `owner/repo` names whose pull requests waiting for your review count. */
+  /** `owner/repo` names whose open pull requests all count, drafts included. */
   repos: string[];
   /** Labels that make a pull request waiting for your review count. */
   labels: string[];
@@ -44,7 +44,7 @@ export function priorityQueries(rules: PriorityRules): string[] {
   if (rules.requestedByName) queries.push(`${BASE} user-review-requested:@me ${SORT}`);
   for (const person of rules.people) queries.push(`${BASE} author:${person} ${SORT}`);
   if (rules.repos.length > 0) {
-    queries.push(`${WAITING} ${rules.repos.map((repo) => `repo:${repo}`).join(" ")} ${SORT}`);
+    queries.push(`${BASE} ${rules.repos.map((repo) => `repo:${repo}`).join(" ")} ${SORT}`);
   }
   if (rules.labels.length > 0) {
     queries.push(`${WAITING} label:${rules.labels.map((label) => `"${label}"`).join(",")} ${SORT}`);

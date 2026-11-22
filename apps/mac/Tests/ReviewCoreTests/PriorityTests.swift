@@ -30,7 +30,7 @@ private func pull(_ id: String, _ updated: TimeInterval) -> PullSummary {
             rules.queries == [
                 "is:pr is:open archived:false author:ann sort:updated-desc",
                 "is:pr is:open archived:false author:bob sort:updated-desc",
-                "is:pr is:open archived:false review-requested:@me repo:a/x repo:a/y sort:updated-desc",
+                "is:pr is:open archived:false repo:a/x repo:a/y sort:updated-desc",
                 #"is:pr is:open archived:false review-requested:@me label:"p0","needs review" sort:updated-desc"#,
             ])
     }

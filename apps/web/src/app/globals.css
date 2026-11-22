@@ -236,6 +236,29 @@ a {
   color: var(--fg);
 }
 
+/* Hidden conversations on this line, at the gutter's leading edge. */
+.diff-thread-mark {
+  position: absolute;
+  top: 0;
+  left: 1px;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: var(--row-h);
+  border-radius: 4px;
+  color: var(--fg-3);
+  cursor: pointer;
+}
+.diff-thread-mark:hover {
+  color: var(--fg);
+  background: var(--hover);
+}
+.diff-thread-mark[data-open="true"] {
+  color: var(--accent);
+}
+
 .diff-mark {
   position: relative;
   width: var(--mark-w);

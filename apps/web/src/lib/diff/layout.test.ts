@@ -170,6 +170,26 @@ describe("buildLayout", () => {
     expect(described.slice(0, 2)).toEqual(["thread:outdated", "thread:file"]);
   });
 
+  it("marks collapsed threads on their line and keeps that line out of folds", () => {
+    const threads = [
+      thread({ id: "resolved", line: 28, side: "RIGHT", isResolved: true }),
+      thread({ id: "open", line: 10, side: "LEFT" }),
+    ];
+    const { items, collapsedThreads } = layout({
+      threads,
+      collapseUnchanged: true,
+      collapsedThreads: new Set(["resolved"]),
+    });
+    const described = items.map(describeItem);
+    expect(described).not.toContain("thread:resolved");
+    expect(described).toContain("thread:open");
+    // New line 28 is base line 26.
+    expect(described).toContain("context:line 26");
+    const [[row, marked]] = [...collapsedThreads];
+    expect(sampleDiff().rows[row].newLine).toBe(28);
+    expect(marked.map((t) => t.id)).toEqual(["resolved"]);
+  });
+
   it("puts a whole-file composer first", () => {
     const { items, changeItems } = layout({ composer: "file" });
     expect(describeItem(items[0])).toBe("composer");

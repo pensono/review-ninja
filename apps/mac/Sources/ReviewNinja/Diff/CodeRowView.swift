@@ -32,6 +32,76 @@ final class CodeRowView: NSView {
         lineElements = nil
         needsDisplay = true
         window?.invalidateCursorRects(for: self)
+        updateThreadTips()
+    }
+
+    // MARK: Collapsed conversations
+
+    /// The hidden conversations the row marks, and where. In split view each
+    /// half marks those on its own side.
+    private var threadMarks: [(rect: NSRect, threads: [ReviewThread])] {
+        guard let coordinator, let item else { return [] }
+        let markRect = { (rect: NSRect) in NSRect(x: rect.minX + 2, y: 0, width: 12, height: rect.height) }
+        var marks: [(rect: NSRect, threads: [ReviewThread])] = []
+        switch item {
+        case .line(let cell):
+            let threads = coordinator.collapsedThreads(cell.index)
+            if !threads.isEmpty { marks.append((markRect(bounds), threads)) }
+        case .pair(let left, let right):
+            let halves = halves
+            for (cell, side, rect) in [(left, DiffSide.left, halves.left), (right, .right, halves.right)] {
+                guard let cell else { continue }
+                let threads = coordinator.collapsedThreads(cell.index).filter { $0.side == side }
+                if !threads.isEmpty { marks.append((markRect(rect), threads)) }
+            }
+        default:
+            break
+        }
+        return marks
+    }
+
+    private static func conversations(_ threads: [ReviewThread]) -> String {
+        let resolved = threads.filter(\.isResolved).count
+        let count = threads.count == 1 ? "1 conversation" : "\(threads.count) conversations"
+        if resolved == 0 { return count }
+        if resolved == threads.count { return threads.count == 1 ? "1 resolved conversation" : "\(count), resolved" }
+        return "\(count), \(resolved) resolved"
+    }
+
+    private func updateThreadTips() {
+        removeAllToolTips()
+        for mark in threadMarks {
+            addToolTip(mark.rect, owner: "\(Self.conversations(mark.threads)). Click to show." as NSString, userData: nil)
+        }
+    }
+
+    private static func threadIcon(_ name: String, _ color: NSColor) -> NSImage? {
+        NSImage(systemSymbolName: name, accessibilityDescription: nil)?
+            .withSymbolConfiguration(
+                NSImage.SymbolConfiguration(pointSize: 9.5, weight: .medium)
+                    .applying(NSImage.SymbolConfiguration(hierarchicalColor: color)))
+    }
+
+    private static let resolvedIcons = (
+        rest: threadIcon("checkmark.bubble", .tertiaryLabelColor),
+        hovered: threadIcon("checkmark.bubble", .secondaryLabelColor)
+    )
+    private static let openIcons = (
+        rest: threadIcon("text.bubble", .controlAccentColor),
+        hovered: threadIcon("text.bubble", .controlAccentColor.blended(withFraction: 0.3, of: .labelColor) ?? .labelColor)
+    )
+
+    private func drawThreadMarks() {
+        for mark in threadMarks {
+            let hovered = hover.map(mark.rect.contains) ?? false
+            let icons = mark.threads.allSatisfy(\.isResolved) ? Self.resolvedIcons : Self.openIcons
+            guard let icon = hovered ? icons.hovered : icons.rest else { continue }
+            let size = icon.size
+            icon.draw(
+                in: NSRect(
+                    x: mark.rect.midX - size.width / 2, y: mark.rect.midY - size.height / 2, width: size.width,
+                    height: size.height))
+        }
     }
 
     // MARK: Accessibility
@@ -48,6 +118,7 @@ final class CodeRowView: NSView {
         super.setFrameSize(newSize)
         // The elements carry frames, which a new width makes stale.
         lineElements = nil
+        updateThreadTips()
     }
 
     override func accessibilityChildren() -> [Any]? {
@@ -79,6 +150,9 @@ final class CodeRowView: NSView {
             }
         if let number { label += " \(number)" }
         if row.noEol { label += ", no newline at end of file" }
+        if let threads = coordinator?.collapsedThreads(cell.index), !threads.isEmpty {
+            label += ", \(Self.conversations(threads))"
+        }
 
         let element = NSAccessibilityElement()
         element.setAccessibilityRole(.staticText)
@@ -188,6 +262,7 @@ final class CodeRowView: NSView {
             break
         }
 
+        drawThreadMarks()
         if coordinator.activeItem == itemIndex {
             NSColor.controlAccentColor.setFill()
             NSRect(x: 0, y: 0, width: 3, height: bounds.height).fill()
@@ -343,8 +418,13 @@ final class CodeRowView: NSView {
         // Only the cell under the pointer matters, so redraw only when that changes.
         let before = hover.flatMap(hit)
         let after = point.flatMap(hit)
+        let marks = threadMarks.map(\.rect)
+        let markBefore = hover.flatMap { point in marks.firstIndex { $0.contains(point) } }
+        let markAfter = point.flatMap { point in marks.firstIndex { $0.contains(point) } }
         hover = point
-        if before?.cell.index != after?.cell.index || before?.side != after?.side { needsDisplay = true }
+        if before?.cell.index != after?.cell.index || before?.side != after?.side || markBefore != markAfter {
+            needsDisplay = true
+        }
     }
 
     /// Scrolling moves rows under a still pointer without sending them mouse
@@ -369,6 +449,7 @@ final class CodeRowView: NSView {
 
     override func resetCursorRects() {
         for rect in codeRects { addCursorRect(rect, cursor: .iBeam) }
+        for mark in threadMarks { addCursorRect(mark.rect, cursor: .pointingHand) }
     }
 
     /// Whether the mouse went down on code and is selecting text.
@@ -378,6 +459,10 @@ final class CodeRowView: NSView {
         let point = convert(event.locationInWindow, from: nil)
         guard let coordinator else {
             super.mouseDown(with: event)
+            return
+        }
+        if let mark = threadMarks.first(where: { $0.rect.contains(point) }) {
+            coordinator.expand(mark.threads)
             return
         }
         if let hit = hit(at: point), hit.zone != .code {

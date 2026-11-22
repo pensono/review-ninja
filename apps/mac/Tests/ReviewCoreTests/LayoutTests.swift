@@ -113,6 +113,24 @@ private func describe(_ item: DisplayItem) -> String {
         #expect(Array(described.prefix(2)) == ["thread:outdated", "thread:file"])
     }
 
+    @Test func marksCollapsedThreadsOnTheirLineAndKeepsItOutOfFolds() {
+        let threads = [
+            ReviewThread(id: "resolved", path: "file.ts", line: 28, side: .right, isResolved: true),
+            ReviewThread(id: "open", path: "file.ts", line: 10, side: .left),
+        ]
+        let layout = buildLayout(
+            diff: sampleDiff(), mode: .unified, collapseUnchanged: true, threads: threads,
+            collapsedThreads: ["resolved"])
+        let described = layout.items.map(describe)
+        #expect(!described.contains("thread:resolved"))
+        #expect(described.contains("thread:open"))
+        // New line 28 is base line 26.
+        #expect(described.contains("context:line 26"))
+        let row = layout.collapsedThreads.keys.first
+        #expect(layout.collapsedThreads.values.flatMap { $0 }.map(\.id) == ["resolved"])
+        #expect(row.map { sampleDiff().rows[$0].newLine } == 28)
+    }
+
     @Test func putsAWholeFileComposerFirst() {
         let layout = buildLayout(diff: sampleDiff(), mode: .unified, collapseUnchanged: false, composer: .file)
         #expect(describe(layout.items[0]) == "composer")

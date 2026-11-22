@@ -147,8 +147,7 @@ struct ThreadCard: View {
     /// Shows where the thread belongs, for threads listed away from their code.
     var location: String?
 
-    /// Resolved conversations start collapsed; anything the user opens stays open.
-    private var expanded: Bool { model.threadExpanded[thread.id] ?? !thread.isResolved }
+    private var expanded: Bool { model.isExpanded(thread) }
     private var draftKey: String { "reply:\(thread.id)" }
 
     var body: some View {
@@ -166,8 +165,12 @@ struct ThreadCard: View {
         } label: {
             HStack(spacing: 6) {
                 Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold)).foregroundStyle(.tertiary)
-                Image(systemName: "checkmark").font(.system(size: 10, weight: .semibold)).foregroundStyle(Color.diffAdd)
-                Text("Resolved").fontWeight(.medium)
+                if thread.isResolved {
+                    Image(systemName: "checkmark").font(.system(size: 10, weight: .semibold)).foregroundStyle(Color.diffAdd)
+                    Text("Resolved").fontWeight(.medium)
+                } else {
+                    Image(systemName: "text.bubble").font(.system(size: 10, weight: .semibold)).foregroundStyle(.tint)
+                }
                 if let first = thread.comments.first {
                     Text("\(first.author?.login ?? "ghost"): \(Markdown.excerpt(first.body))")
                         .foregroundStyle(.tertiary)
@@ -188,26 +191,26 @@ struct ThreadCard: View {
 
     private var full: some View {
         VStack(spacing: 0) {
-            if location != nil || thread.isOutdated || thread.isResolved {
-                HStack(spacing: 6) {
-                    if let location { Text(location).font(.system(size: 11, design: .monospaced)).lineLimit(1) }
-                    if thread.isOutdated { Badge(text: "Outdated") }
-                    Spacer()
+            HStack(spacing: 6) {
+                if let location { Text(location).font(.system(size: 11, design: .monospaced)).lineLimit(1) }
+                if thread.isOutdated { Badge(text: "Outdated") }
+                Spacer()
+                Button {
+                    model.threadExpanded[thread.id] = false
+                } label: {
                     if thread.isResolved {
-                        Button {
-                            model.threadExpanded[thread.id] = false
-                        } label: {
-                            Label("Resolved · Hide", systemImage: "checkmark")
-                        }
-                        .buttonStyle(.plain)
+                        Label("Resolved · Hide", systemImage: "checkmark")
+                    } else {
+                        Text("Hide")
                     }
                 }
-                .font(.system(size: 11))
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 12)
-                .frame(height: 28)
-                Divider()
+                .buttonStyle(.plain)
             }
+            .font(.system(size: 11))
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 12)
+            .frame(height: 28)
+            Divider()
 
             ForEach(thread.comments) { comment in
                 CommentView(comment: comment, model: model)

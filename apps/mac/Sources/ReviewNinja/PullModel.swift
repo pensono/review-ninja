@@ -108,6 +108,7 @@ private struct LayoutKey: Equatable {
     var collapse: Bool
     var folds: Set<Int>
     var threads: [ReviewThread]
+    var collapsedThreads: Set<String>
     var composer: ComposerPlacement?
 }
 
@@ -161,6 +162,14 @@ final class PullModel {
     var drafts: [String: String] = [:]
     /// Conversations the user has opened or closed, overriding the default.
     var threadExpanded: [String: Bool] = [:]
+
+    /// Conversations there when the pull request first loaded, which start as a mark in the gutter.
+    /// Ones that turn up later, such as one just posted, start open.
+    private var seenThreads: Set<String>?
+
+    func isExpanded(_ thread: ReviewThread) -> Bool {
+        threadExpanded[thread.id] ?? false
+    }
     var replyingTo: Set<String> = []
     /// Actions in flight, by an id naming what is being acted on.
     private(set) var busy: Set<String> = []
@@ -231,6 +240,12 @@ final class PullModel {
                 highlightKeys[file.path] = nil
             }
         }
+        if let seenThreads {
+            for thread in new.threads where !seenThreads.contains(thread.id) && threadExpanded[thread.id] == nil {
+                threadExpanded[thread.id] = true
+            }
+        }
+        seenThreads = (seenThreads ?? []).union(new.threads.map(\.id))
         detail = new
         app.visit(new.summary)
         // A viewed toggle still on its way to GitHub is newer than what GitHub just reported.
@@ -377,6 +392,8 @@ final class PullModel {
 
     /// Opens a conversation, which is on the whole pull request's diff.
     func openThread(path: String, id: String) {
+        // A collapsed conversation has no place in the diff to scroll to.
+        threadExpanded[id] = true
         if showsCommits {
             showCommits(nil)
             // The diff is reloading, so the position applies once it is back.
@@ -561,13 +578,15 @@ final class PullModel {
 
     /// The rows to display for a file, rebuilt only when something they depend on changes.
     func layout(for path: String, diff: FileDiff, diffID: Int) -> (layout: DiffLayout, version: Int) {
+        let threads = threads(for: path)
         let key = LayoutKey(
             path: path, diffID: diffID, mode: app.viewMode, collapse: app.collapseUnchanged,
-            folds: expandedFolds[path] ?? [], threads: threads(for: path), composer: composer)
+            folds: expandedFolds[path] ?? [], threads: threads,
+            collapsedThreads: Set(threads.filter { !isExpanded($0) }.map(\.id)), composer: composer)
         if let cached = layoutCache, cached.key == key { return (cached.layout, cached.version) }
         let layout = buildLayout(
             diff: diff, mode: key.mode, collapseUnchanged: key.collapse, expandedFolds: key.folds,
-            threads: key.threads, composer: key.composer)
+            threads: key.threads, collapsedThreads: key.collapsedThreads, composer: key.composer)
         let version = makeID()
         layoutCache = (key, layout, version)
         return (layout, version)

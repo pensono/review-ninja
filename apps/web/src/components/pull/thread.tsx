@@ -1,7 +1,7 @@
 "use client";
 
 import DOMPurify from "dompurify";
-import { Check, ChevronRight, Trash2 } from "lucide-react";
+import { Check, ChevronRight, MessageSquare, Trash2 } from "lucide-react";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { Avatar, Button, IconButton, Kbd } from "@/components/ui";
@@ -223,6 +223,8 @@ interface ThreadCardProps {
   actions: PullActions;
   /** Shows the file and line, for threads listed away from their code. */
   location?: string;
+  expanded: boolean;
+  onExpandedChange: (threadId: string, expanded: boolean) => void;
 }
 
 export const ThreadCard = memo(function ThreadCard({
@@ -230,9 +232,10 @@ export const ThreadCard = memo(function ThreadCard({
   hasPendingReview,
   actions,
   location,
+  expanded,
+  onExpandedChange,
 }: ThreadCardProps) {
-  // Resolved conversations start collapsed; anything the user opens stays open.
-  const [expanded, setExpanded] = useState(!thread.isResolved);
+  const setExpanded = (value: boolean) => onExpandedChange(thread.id, value);
   const draftKey = `reply:${thread.id}`;
   const [replying, setReplying] = useState(() => hasDraft(draftKey));
   const [resolving, setResolving] = useState(false);
@@ -260,8 +263,14 @@ export const ThreadCard = memo(function ThreadCard({
         className="flex h-8 w-full items-center gap-2 rounded-lg border border-line bg-raised px-3 text-left font-sans text-fg-2 hover:bg-hover"
       >
         <ChevronRight size={13} className="shrink-0 text-fg-3" />
-        <Check size={13} className="shrink-0 text-add" />
-        <span className="shrink-0 font-medium">Resolved</span>
+        {thread.isResolved ? (
+          <>
+            <Check size={13} className="shrink-0 text-add" />
+            <span className="shrink-0 font-medium">Resolved</span>
+          </>
+        ) : (
+          <MessageSquare size={13} className="shrink-0 text-accent" />
+        )}
         {first && (
           <span className="truncate text-fg-3">
             {first.author?.login ?? "ghost"}: {excerpt(first)}
@@ -276,23 +285,25 @@ export const ThreadCard = memo(function ThreadCard({
 
   return (
     <div className="overflow-hidden rounded-lg border border-line bg-raised font-sans shadow-[0_1px_2px_rgb(0_0_0/0.04)]">
-      {(location || thread.isOutdated || thread.isResolved) && (
-        <div className="flex h-7 items-center gap-2 border-b border-line-soft bg-panel px-3 text-[11px] text-fg-2">
-          {location && <span className="truncate font-mono">{location}</span>}
-          {thread.isOutdated && (
-            <span className="rounded bg-active px-1.5 font-medium">Outdated</span>
-          )}
-          {thread.isResolved && (
-            <button
-              type="button"
-              className="ml-auto flex items-center gap-1 hover:text-fg"
-              onClick={() => setExpanded(false)}
-            >
+      <div className="flex h-7 items-center gap-2 border-b border-line-soft bg-panel px-3 text-[11px] text-fg-2">
+        {location && <span className="truncate font-mono">{location}</span>}
+        {thread.isOutdated && (
+          <span className="rounded bg-active px-1.5 font-medium">Outdated</span>
+        )}
+        <button
+          type="button"
+          className="ml-auto flex items-center gap-1 hover:text-fg"
+          onClick={() => setExpanded(false)}
+        >
+          {thread.isResolved ? (
+            <>
               <Check size={12} className="text-add" /> Resolved · Hide
-            </button>
+            </>
+          ) : (
+            "Hide"
           )}
-        </div>
-      )}
+        </button>
+      </div>
       <div className="divide-y divide-line-soft">
         {thread.comments.map((comment) => (
           <CommentView

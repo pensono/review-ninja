@@ -29,6 +29,7 @@ mkdir -p "$staging/Contents/MacOS" "$staging/Contents/Resources"
 
 cp "$build/ReviewNinja" "$staging/Contents/MacOS/$name"
 cp Resources/Info.plist "$staging/Contents/Info.plist"
+cp Resources/AppIcon.icns "$staging/Contents/Resources/AppIcon.icns"
 # SwiftPM's generated resource lookup expects a package's resource bundle at the
 # top of the app, beside Contents, so the syntax themes go there.
 cp -R "$build/Highlightr_Highlightr.bundle" "$staging/Highlightr_Highlightr.bundle"

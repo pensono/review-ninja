@@ -43,6 +43,8 @@ export interface LayoutInput {
   /** Folds the user has opened, identified by `foldId`. */
   expandedFolds: ReadonlySet<number>;
   threads: readonly ReviewThread[];
+  /** Ids of threads shown only as a mark on their line, until opened. */
+  collapsedThreads?: ReadonlySet<string>;
   /** Where a comment is being written; `"file"` for a comment on the whole file. */
   composer: ComposerAnchor | "file" | null;
 }
@@ -58,6 +60,11 @@ export interface Layout {
    * file. They are listed first in `items`, ahead of the code.
    */
   unanchored: ReviewThread[];
+  /**
+   * Collapsed threads on a line, by the row they belong to. They take no item
+   * of their own; the line shows a mark that opens them.
+   */
+  collapsedThreads: Map<number, ReviewThread[]>;
 }
 
 /** Unchanged lines kept visible around each change when collapsing. */
@@ -155,6 +162,7 @@ export function buildLayout(input: LayoutInput): Layout {
 
   // Group anchored threads by the row they follow.
   const threadsByRow = new Map<number, ReviewThread[]>();
+  const collapsedThreads = new Map<number, ReviewThread[]>();
   const unanchored: ReviewThread[] = [];
   for (const thread of input.threads) {
     const row = threadRow(diff, thread, index);
@@ -162,9 +170,10 @@ export function buildLayout(input: LayoutInput): Layout {
       unanchored.push(thread);
       continue;
     }
-    const list = threadsByRow.get(row);
+    const byRow = input.collapsedThreads?.has(thread.id) ? collapsedThreads : threadsByRow;
+    const list = byRow.get(row);
     if (list) list.push(thread);
-    else threadsByRow.set(row, [thread]);
+    else byRow.set(row, [thread]);
   }
 
   // Rows that must stay visible when collapsing: changes and anything with a
@@ -176,6 +185,7 @@ export function buildLayout(input: LayoutInput): Layout {
       if (row.kind !== "context") interesting[i] = 1;
     });
     for (const row of threadsByRow.keys()) interesting[row] = 1;
+    for (const row of collapsedThreads.keys()) interesting[row] = 1;
     if (composer) {
       for (let i = composer.startRowIndex; i <= composer.rowIndex; i++) interesting[i] = 1;
     }
@@ -266,5 +276,5 @@ export function buildLayout(input: LayoutInput): Layout {
     if (item !== -1 && changeItems[changeItems.length - 1] !== item) changeItems.push(item);
   }
 
-  return { items, changeItems, rowToItem, unanchored };
+  return { items, changeItems, rowToItem, unanchored, collapsedThreads };
 }

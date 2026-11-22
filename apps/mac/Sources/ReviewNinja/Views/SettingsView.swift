@@ -40,8 +40,9 @@ struct SettingsView: View {
             } footer: {
                 Text(
                     "Pull requests matching any of these are listed under High Priority, at the top of the sidebar. "
-                        + "People count every open pull request they wrote; repositories and labels count those "
-                        + "waiting for your review; the search can be any GitHub search, limited to open pull requests."
+                        + "People and repositories count every open pull request, drafts included; labels count "
+                        + "those waiting for your review; the search can be any GitHub search, limited to open pull "
+                        + "requests."
                 )
                 .font(.caption)
                 .foregroundStyle(.secondary)
