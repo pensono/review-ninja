@@ -17,6 +17,8 @@
   --accent: #0a6cff;
   --accent-soft: rgb(10 108 255 / 0.12);
   --accent-fg: #ffffff;
+  /* Tailwind's blue-500, as an sRGB value so wide-gamut screens don't make it more vivid. */
+  --drag: #3b82f6;
 
   --add: #1a7f37;
   --add-bg: #e8f6ec;
@@ -85,6 +87,7 @@
   --color-accent: var(--accent);
   --color-accent-soft: var(--accent-soft);
   --color-accent-fg: var(--accent-fg);
+  --color-drag: var(--drag);
   --color-add: var(--add);
   --color-add-bg: var(--add-bg);
   --color-del: var(--del);
@@ -185,6 +188,10 @@ a {
 }
 .diff-cell + .diff-cell {
   border-left: 1px solid var(--line);
+}
+/* The left half of a split row, sized by the adjustable split. */
+.diff-pair > .diff-cell:first-child {
+  flex: 0 0 var(--split, 50%);
 }
 
 /*

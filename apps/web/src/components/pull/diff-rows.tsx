@@ -233,7 +233,7 @@ export const PairRow = memo(function PairRow({
   // so only its right half takes comments.
   const isContext = left !== null && left === right;
   return (
-    <div className="diff-row" data-active={active || undefined}>
+    <div className="diff-row diff-pair" data-active={active || undefined}>
       {left ? (
         <CodeCell
           cell={left}

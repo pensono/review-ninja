@@ -191,7 +191,8 @@ struct FilePane: View {
                 DiffTable(
                     model: model, path: file.path, diff: diff, layout: layout, layoutVersion: version,
                     mode: app.viewMode, selection: model.lineSelection, highlight: model.highlights[file.path],
-                    scrollRequest: model.scrollRequest, find: model.find, revealRequest: model.revealRequest
+                    scrollRequest: model.scrollRequest, find: model.find, revealRequest: model.revealRequest,
+                    splitRatio: app.splitRatio, onSplitChange: { app.setSplitRatio($0) }
                 )
                 // A different file or a rebuilt diff gets a fresh table, with nothing left over.
                 .id(id)

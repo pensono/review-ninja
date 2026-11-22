@@ -288,10 +288,40 @@ struct NewCommentCard: View {
 }
 
 /// What a non-code row of the diff shows.
+/// Two columns side by side, the first taking `ratio` of the width, as tall as the taller one.
+struct SplitColumns: Layout {
+    var ratio: CGFloat
+
+    private func widths(_ total: CGFloat) -> [CGFloat] {
+        let left = (total * ratio).rounded(.down)
+        return [left, total - left]
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let total = proposal.width ?? 0
+        let height = zip(subviews, widths(total))
+            .map { $0.sizeThatFits(ProposedViewSize(width: $1, height: nil)).height }
+            .max() ?? 0
+        return CGSize(width: total, height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var x = bounds.minX
+        for (subview, width) in zip(subviews, widths(bounds.width)) {
+            subview.place(
+                at: CGPoint(x: x, y: bounds.minY), anchor: .topLeading,
+                proposal: ProposedViewSize(width: width, height: bounds.height))
+            x += width
+        }
+    }
+}
+
 struct HostedRowContent: View {
     let item: DisplayItem
     let model: PullModel
     let mode: ViewMode
+    /// The share of the width the left half of split view takes.
+    let split: CGFloat
     let diff: FileDiff
 
     var body: some View {
@@ -349,7 +379,7 @@ struct HostedRowContent: View {
         let card = content().frame(maxWidth: 760, alignment: .leading)
         Group {
             if mode == .split && !detached {
-                HStack(alignment: .top, spacing: 0) {
+                SplitColumns(ratio: split) {
                     Group {
                         if side == .left { card } else { Color.clear.frame(height: 1) }
                     }

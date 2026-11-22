@@ -26,8 +26,10 @@ import {
 import type { DiffRow, FileDiff } from "@/lib/diff/model";
 import type { DiffSide, PullDetail, ReviewThread } from "@/lib/github/types";
 import { useDiffHighlight } from "@/lib/highlight/client";
+import { setPrefs, usePrefs } from "@/lib/prefs";
 import type { PullActions } from "@/lib/pull-hooks";
 import { compileQuery, findInLines, type SearchQuery } from "@/lib/search";
+import { cn } from "@/lib/util";
 
 import { LineRow, PairRow, rowSide, type FoundInLine } from "./diff-rows";
 import { FindBar } from "./find-bar";
@@ -195,13 +197,21 @@ export function DiffView({
     return () => observer.disconnect();
   }, []);
 
+  const { splitRatio } = usePrefs();
+
   /** Characters that fit on one visual line of code, used to predict wrapped heights. */
   const columns = useMemo(() => {
-    const gutter =
-      mode === "split" ? LINE_NUMBER_WIDTH + MARK_WIDTH : LINE_NUMBER_WIDTH * 2 + MARK_WIDTH;
-    const cell = mode === "split" ? viewport.width / 2 : viewport.width;
-    return Math.max(20, Math.floor((cell - gutter - CODE_PADDING) / charWidth));
-  }, [mode, viewport.width, charWidth]);
+    const fit = (cell: number, gutter: number) => Math.max(20, Math.floor((cell - gutter - CODE_PADDING) / charWidth));
+    if (mode !== "split") {
+      const unified = fit(viewport.width, LINE_NUMBER_WIDTH * 2 + MARK_WIDTH);
+      return { left: unified, right: unified };
+    }
+    const gutter = LINE_NUMBER_WIDTH + MARK_WIDTH;
+    return {
+      left: fit(viewport.width * splitRatio, gutter),
+      right: fit(viewport.width * (1 - splitRatio), gutter),
+    };
+  }, [mode, viewport.width, charWidth, splitRatio]);
 
   const layoutKey = `${mode}:${wrapping ? "wrap" : "nowrap"}`;
 
@@ -211,14 +221,14 @@ export function DiffView({
       switch (item.type) {
         case "line":
           return wrapping
-            ? Math.max(1, Math.ceil(visualLength(item.cell.row.text) / columns)) * ROW_HEIGHT
+            ? Math.max(1, Math.ceil(visualLength(item.cell.row.text) / columns.right)) * ROW_HEIGHT
             : ROW_HEIGHT;
         case "pair": {
-          const longest = Math.max(
-            item.left ? visualLength(item.left.row.text) : 0,
-            item.right ? visualLength(item.right.row.text) : 0,
+          const lines = Math.max(
+            item.left ? Math.ceil(visualLength(item.left.row.text) / columns.left) : 0,
+            item.right ? Math.ceil(visualLength(item.right.row.text) / columns.right) : 0,
           );
-          return Math.max(1, Math.ceil(longest / columns)) * ROW_HEIGHT;
+          return Math.max(1, lines) * ROW_HEIGHT;
         }
         case "fold":
         case "gap":
@@ -603,8 +613,8 @@ export function DiffView({
     if (mode === "split" && !detached) {
       return (
         <div className="flex border-y border-line-soft bg-panel">
-          <div className="w-1/2 min-w-0 py-2 pr-3 pl-[68px]">{side === "LEFT" && card}</div>
-          <div className="w-1/2 min-w-0 border-l border-line py-2 pr-3 pl-[68px]">
+          <div className="min-w-0 shrink-0 basis-(--split) py-2 pr-3 pl-[68px]">{side === "LEFT" && card}</div>
+          <div className="min-w-0 flex-1 border-l border-line py-2 pr-3 pl-[68px]">
             {side === "RIGHT" && card}
           </div>
         </div>
@@ -718,6 +728,7 @@ export function DiffView({
       <div
         ref={scroller}
         className="diff min-w-0 flex-1 overflow-auto bg-bg outline-none"
+        style={{ "--split": `${splitRatio * 100}%` } as React.CSSProperties}
         data-wrap={wrapping}
         tabIndex={-1}
         onWheel={forgetCursor}
@@ -752,6 +763,7 @@ export function DiffView({
           })}
         </div>
       </div>
+      {mode === "split" && viewport.width > 0 && <SplitHandle ratio={splitRatio} width={viewport.width} />}
       <OverviewRuler
         items={items}
         onJump={(index) => {
@@ -779,6 +791,57 @@ export function DiffView({
 }
 
 const NO_CLASSES: string[] = [];
+
+const MIN_SPLIT = 0.2;
+const MAX_SPLIT = 0.8;
+
+const clampSplit = (ratio: number) => Math.min(MAX_SPLIT, Math.max(MIN_SPLIT, ratio));
+
+/** Drags the line between the halves of split view. Double-click puts it back in the middle. */
+function SplitHandle({ ratio, width }: { ratio: number; width: number }) {
+  const pressed = useRef(false);
+  const [dragging, setDragging] = useState(false);
+  const end = () => {
+    pressed.current = false;
+    setDragging(false);
+  };
+  return (
+    <div
+      role="separator"
+      aria-orientation="vertical"
+      aria-label="Resize split view"
+      aria-valuemin={MIN_SPLIT * 100}
+      aria-valuemax={MAX_SPLIT * 100}
+      aria-valuenow={Math.round(ratio * 100)}
+      tabIndex={0}
+      title="Drag to resize. Double-click to center."
+      className="absolute inset-y-0 z-[5] w-[7px] -translate-x-[3px] cursor-col-resize outline-none"
+      style={{ left: Math.round(width * ratio) }}
+      onPointerDown={(event) => {
+        event.preventDefault();
+        event.currentTarget.setPointerCapture(event.pointerId);
+        pressed.current = true;
+        setDragging(true);
+      }}
+      onPointerMove={(event) => {
+        const container = event.currentTarget.parentElement;
+        if (!pressed.current || !container) return;
+        const left = container.getBoundingClientRect().left;
+        setPrefs({ splitRatio: clampSplit((event.clientX - left) / width) });
+      }}
+      onPointerUp={end}
+      onPointerCancel={end}
+      onDoubleClick={() => setPrefs({ splitRatio: 0.5 })}
+      onKeyDown={(event) => {
+        if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+        event.preventDefault();
+        setPrefs({ splitRatio: clampSplit(ratio + (event.key === "ArrowLeft" ? -0.02 : 0.02)) });
+      }}
+    >
+      <div className={cn("mx-auto h-full w-px", dragging && "bg-drag")} />
+    </div>
+  );
+}
 
 /** Keys with which the browser scrolls a focused scroll container. */
 const SCROLL_KEYS = new Set(["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "]);

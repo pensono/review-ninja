@@ -48,6 +48,8 @@ enum Theme {
     static let background = NSColor.textBackgroundColor
     static let panel = NSColor.dynamic(light: 0xF6F6F7, dark: 0x232325)
     static let separator = NSColor.separatorColor
+    /// A divider being dragged: Tailwind's blue-500, matching the web app.
+    static let dragging = NSColor(hex: 0x3B82F6)
 
     static let addBackground = NSColor.dynamic(light: 0xE6FFEC, dark: 0x16291E)
     static let addGutter = NSColor.dynamic(light: 0xCCFFD8, dark: 0x1D3D2A)

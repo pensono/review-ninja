@@ -34,6 +34,8 @@ final class AppModel {
     private(set) var collapseUnchanged: Bool
     /// Lines shown around each repository search result.
     private(set) var searchContext: Int
+    /// The share of split view's width taken by the old file, on the left.
+    private(set) var splitRatio: CGFloat
 
     var showQuickOpen = false
     var showReview = false
@@ -46,6 +48,11 @@ final class AppModel {
         viewMode = ViewMode(rawValue: defaults.string(forKey: "viewMode") ?? "") ?? .unified
         collapseUnchanged = defaults.bool(forKey: "collapseUnchanged")
         searchContext = defaults.object(forKey: "searchContext") == nil ? 1 : defaults.integer(forKey: "searchContext")
+        splitRatio = defaults.object(forKey: "splitRatio") == nil ? 0.5 : Self.clampSplit(defaults.double(forKey: "splitRatio"))
+    }
+
+    static func clampSplit(_ ratio: CGFloat) -> CGFloat {
+        min(0.8, max(0.2, ratio))
     }
 
     var viewer: Viewer? {
@@ -62,6 +69,11 @@ final class AppModel {
     func setCollapseUnchanged(_ collapse: Bool) {
         collapseUnchanged = collapse
         defaults.set(collapse, forKey: "collapseUnchanged")
+    }
+
+    func setSplitRatio(_ ratio: CGFloat) {
+        splitRatio = Self.clampSplit(ratio)
+        defaults.set(Double(splitRatio), forKey: "splitRatio")
     }
 
     func setSearchContext(_ lines: Int) {

@@ -15,6 +15,9 @@ struct DiffTable: NSViewRepresentable {
     let scrollRequest: ScrollRequest?
     let find: FindState?
     let revealRequest: RevealRequest?
+    let splitRatio: CGFloat
+    /// Called once the user finishes dragging the line between the halves of split view.
+    let onSplitChange: (CGFloat) -> Void
 
     func makeCoordinator() -> DiffCoordinator {
         DiffCoordinator(self)
@@ -68,6 +71,7 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
     private let scrollView = DiffScrollView()
     private let tableView = NSTableView()
     private let scrollBar = HorizontalScrollBar()
+    private let splitHandle = SplitHandleView()
     private let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("diff"))
 
     private var items: [DisplayItem] = []
@@ -85,6 +89,9 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
     private var appliedFind: FindState?
     private var appliedReveal: Int?
     private var pendingReveal: RevealRequest?
+    /// Followed live while the split is dragged, and saved when the drag ends.
+    private(set) var splitRatio: CGFloat
+    private var draggingSplit = false
 
     private var appliedLayoutVersion: Int?
     private var appliedHighlight: ObjectIdentifier?
@@ -113,6 +120,7 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
 
     init(_ parent: DiffTable) {
         self.parent = parent
+        splitRatio = parent.splitRatio
         // Very long lines are usually generated; scrolling to their end is not worth the width.
         maxColumns = min(2000, parent.diff.rows.reduce(0) { max($0, visualLength($1.text)) })
         super.init()
@@ -151,10 +159,23 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
         container.selectAllText = { [weak self] in self?.selectAllText() }
         // The window records the new first responder only after asking it.
         container.focusChanged = { [weak self] in DispatchQueue.main.async { self?.redrawVisibleRows() } }
+        container.splitPosition = { [weak self] in
+            guard let self, self.mode == .split else { return nil }
+            return self.splitX(self.viewportWidth)
+        }
+        splitHandle.scrollView = scrollView
+        splitHandle.onDrag = { [weak self] x in self?.dragSplit(to: x) }
+        splitHandle.onEnd = { [weak self] in self?.endSplitDrag() }
+        splitHandle.onReset = { [weak self] in
+            self?.setSplit(0.5)
+            self?.parent.onSplitChange(0.5)
+        }
+        container.splitHandle = splitHandle
         container.scrollView = scrollView
         container.scrollBar = scrollBar
         container.addSubview(scrollView)
         container.addSubview(scrollBar)
+        container.addSubview(splitHandle)
 
         let clip = scrollView.contentView
         clip.postsBoundsChangedNotifications = true
@@ -201,7 +222,9 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
             // Each side of a split view is selected separately, so a selection does not carry over.
             textSelection = nil
             setHOffset(hOffset)
+            container.needsLayout = true
         }
+        if !draggingSplit, new.splitRatio != splitRatio { setSplit(new.splitRatio) }
         if appliedSelection != new.selection {
             appliedSelection = new.selection
             redrawVisibleRows()
@@ -359,8 +382,7 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
     }
 
     private func revealColumn(_ offset: Int, row: Int) {
-        let cell = mode == .split ? viewportWidth / 2 : viewportWidth
-        let codeWidth = cell - Theme.gutterWidth(mode) - Theme.codePadding * 2
+        let codeWidth = cellWidth - Theme.gutterWidth(mode) - Theme.codePadding * 2
         let x = xOffset(offset, row: row)
         if x < hOffset || x > hOffset + codeWidth - 4 * Theme.charWidth {
             setHOffset(x - codeWidth / 3)
@@ -457,12 +479,55 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
         NSAnimationContext.endGrouping()
     }
 
+    // MARK: Split
+
+    /// Where the right half of split view begins, in a row of the given width.
+    func splitX(_ width: CGFloat) -> CGFloat {
+        (width * splitRatio).rounded(.down)
+    }
+
+    /// Width of a cell of code: the whole row, or the narrower half of split view.
+    private var cellWidth: CGFloat {
+        guard mode == .split else { return viewportWidth }
+        let left = splitX(viewportWidth)
+        return min(left, viewportWidth - left)
+    }
+
+    private func setSplit(_ ratio: CGFloat) {
+        let ratio = AppModel.clampSplit(ratio)
+        guard ratio != splitRatio else { return }
+        splitRatio = ratio
+        container.needsLayout = true
+        setHOffset(hOffset)
+        redrawVisibleRows()
+        // Comment cards follow the split, and wrap to new heights.
+        let visible = tableView.rows(in: tableView.visibleRect)
+        let hosted = IndexSet(
+            (visible.location..<NSMaxRange(visible)).filter { items.indices.contains($0) && isHosted(items[$0]) })
+        if !hosted.isEmpty { tableView.reloadData(forRowIndexes: hosted, columnIndexes: [0]) }
+        widthSettled?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.remeasureHostedRows() }
+        widthSettled = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: work)
+    }
+
+    private func dragSplit(to x: CGFloat) {
+        guard viewportWidth > 0 else { return }
+        draggingSplit = true
+        setSplit(x / viewportWidth)
+    }
+
+    private func endSplitDrag() {
+        guard draggingSplit else { return }
+        draggingSplit = false
+        parent.onSplitChange(splitRatio)
+    }
+
     // MARK: Sideways scrolling
 
     /// How much wider the longest line is than the space for code.
     private var overflow: CGFloat {
-        let cell = mode == .split ? viewportWidth / 2 : viewportWidth
-        let codeWidth = cell - Theme.gutterWidth(mode) - Theme.codePadding * 2
+        let codeWidth = cellWidth - Theme.gutterWidth(mode) - Theme.codePadding * 2
         return max(0, (CGFloat(maxColumns) * Theme.charWidth).rounded(.up) - codeWidth)
     }
 
@@ -594,7 +659,7 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
     /// text, or between lines, it snaps to the nearest line on the same side.
     private func textPoint(at point: NSPoint, side fixed: DiffSide?) -> (point: TextPoint, side: DiffSide)? {
         guard !items.isEmpty else { return nil }
-        let half = (column.width / 2).rounded(.down)
+        let half = splitX(column.width)
         let side = fixed ?? (mode == .split && point.x < half ? .left : .right)
         var index = tableView.row(at: NSPoint(x: 1, y: point.y))
         if index < 0 { index = point.y < 0 ? 0 : items.count - 1 }
@@ -723,7 +788,7 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
     }
 
     private func content(for item: DisplayItem) -> HostedRowContent {
-        HostedRowContent(item: item, model: model, mode: mode, diff: parent.diff)
+        HostedRowContent(item: item, model: model, mode: mode, split: splitRatio, diff: parent.diff)
     }
 
     private func measure(_ item: DisplayItem) -> CGFloat {
@@ -823,6 +888,9 @@ final class DiffContainerView: NSView, NSMenuItemValidation {
     var hasSelection: (() -> Bool)?
     var selectAllText: (() -> Void)?
     var focusChanged: (() -> Void)?
+    /// Where the halves of split view meet, or nil in unified view.
+    var splitPosition: (() -> CGFloat?)?
+    weak var splitHandle: NSView?
 
     override var isFlipped: Bool { true }
 
@@ -865,6 +933,65 @@ final class DiffContainerView: NSView, NSMenuItemValidation {
         scrollView?.frame = bounds
         let height = HorizontalScrollBar.height
         scrollBar?.frame = NSRect(x: 0, y: bounds.height - height, width: max(0, bounds.width - 16), height: height)
+        if let splitHandle {
+            let x = splitPosition?()
+            splitHandle.isHidden = x == nil
+            splitHandle.frame = NSRect(
+                x: (x ?? 0) - SplitHandleView.reach, y: 0, width: SplitHandleView.reach * 2 + 1,
+                height: max(0, bounds.height - height))
+            window?.invalidateCursorRects(for: splitHandle)
+        }
+    }
+}
+
+/// The grip on the line between the halves of split view. Dragging moves the
+/// line; a double click puts it back in the middle.
+final class SplitHandleView: NSView {
+    /// How far either side of the line the grip reaches.
+    static let reach: CGFloat = 3
+
+    var onDrag: ((CGFloat) -> Void)?
+    var onEnd: (() -> Void)?
+    var onReset: (() -> Void)?
+    weak var scrollView: NSScrollView?
+    private var dragging = false { didSet { needsDisplay = true } }
+
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .splitter }
+    override func accessibilityLabel() -> String? { "Resize split view" }
+
+    override func resetCursorRects() {
+        addCursorRect(bounds, cursor: .resizeLeftRight)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        if event.clickCount == 2 {
+            onReset?()
+            return
+        }
+        dragging = true
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard dragging, let superview else { return }
+        onDrag?(superview.convert(event.locationInWindow, from: nil).x)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard dragging else { return }
+        dragging = false
+        onEnd?()
+    }
+
+    // The grip sits over the code, which should still scroll under it.
+    override func scrollWheel(with event: NSEvent) {
+        scrollView?.scrollWheel(with: event)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard dragging else { return }
+        Theme.dragging.setFill()
+        NSRect(x: Self.reach, y: 0, width: 1, height: bounds.height).fill()
     }
 }
 

@@ -13,6 +13,8 @@ export interface Prefs {
   /** Lines shown above and below each match in repository search results. */
   searchContext: number;
   searchPanelHeight: number;
+  /** The share of split view's width taken by the old file, on the left. */
+  splitRatio: number;
 }
 
 const DEFAULTS: Prefs = {
@@ -24,6 +26,7 @@ const DEFAULTS: Prefs = {
   treeWidth: 270,
   searchContext: 1,
   searchPanelHeight: 280,
+  splitRatio: 0.5,
 };
 
 const STORAGE_KEY = "review-ninja:prefs";

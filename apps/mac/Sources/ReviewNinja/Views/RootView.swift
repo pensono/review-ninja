@@ -100,6 +100,7 @@ private struct SidePane<Side: View, Main: View>: View {
             HStack(spacing: 0) {
                 side.frame(width: min(max(180, width), limit))
                 Divider()
+                    .overlay { if widthAtDragStart != nil { Color(nsColor: Theme.dragging) } }
                     .overlay {
                         // The line is one point wide; this makes it easy to grab.
                         Color.clear
@@ -111,7 +112,7 @@ private struct SidePane<Side: View, Main: View>: View {
                                 if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
                             }
                             .gesture(
-                                DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                                DragGesture(minimumDistance: 0, coordinateSpace: .global)
                                     .onChanged { drag in
                                         let start = widthAtDragStart ?? min(max(180, width), limit)
                                         widthAtDragStart = start
@@ -146,6 +147,7 @@ private struct BottomPane<Main: View, Bottom: View>: View {
                 main.frame(maxWidth: .infinity, maxHeight: .infinity)
                 if isOpen {
                     Divider()
+                        .overlay { if heightAtDragStart != nil { Color(nsColor: Theme.dragging) } }
                         .overlay {
                             Color.clear
                                 .frame(height: 9)
@@ -156,7 +158,7 @@ private struct BottomPane<Main: View, Bottom: View>: View {
                                     if inside { NSCursor.resizeUpDown.push() } else { NSCursor.pop() }
                                 }
                                 .gesture(
-                                    DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                                    DragGesture(minimumDistance: 0, coordinateSpace: .global)
                                         .onChanged { drag in
                                             let start = heightAtDragStart ?? min(max(minimum, height), limit)
                                             heightAtDragStart = start

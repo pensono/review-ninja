@@ -39,6 +39,8 @@ final class CodeRowView: NSView {
     /// The lines are drawn, not built from views, so assistive apps are told
     /// about each one here: what kind of line it is, its number, and its text.
     private var lineElements: [NSAccessibilityElement]?
+    /// The split the elements' frames were laid out for.
+    private var elementsSplit: CGFloat?
 
     override func isAccessibilityElement() -> Bool { false }
 
@@ -49,7 +51,9 @@ final class CodeRowView: NSView {
     }
 
     override func accessibilityChildren() -> [Any]? {
-        if let lineElements { return lineElements }
+        let split = coordinator?.splitRatio
+        if let lineElements, split == elementsSplit { return lineElements }
+        elementsSplit = split
         var elements: [NSAccessibilityElement] = []
         switch item {
         case .line(let cell):
@@ -89,7 +93,7 @@ final class CodeRowView: NSView {
 
     /// The two halves of a split row. Unified rows use only the first.
     private var halves: (left: NSRect, right: NSRect) {
-        let half = (bounds.width / 2).rounded(.down)
+        let half = coordinator?.splitX(bounds.width) ?? (bounds.width / 2).rounded(.down)
         return (
             NSRect(x: 0, y: 0, width: half, height: bounds.height),
             NSRect(x: half, y: 0, width: bounds.width - half, height: bounds.height)
