@@ -7,15 +7,7 @@ let reviewingBots: Set<String> = ["Codex"]
 extension PullDetail {
     var reviewBots: [BotSummary] { bots.filter { reviewingBots.contains($0.name) } }
 
-    /// The reviewers who decide the review: those who approved, and those yet to review.
-    var deciders: [ReviewerState] { reviewers.filter { $0.state == .approved || $0.state == nil } }
-
-    /// Amber while anyone is yet to review, green once everyone has approved.
-    var reviewsBadge: BotStatus? {
-        let people = deciders
-        if people.isEmpty { return nil }
-        return people.contains { $0.state == nil } ? .warning : .success
-    }
+    var featured: FeaturedReviewers { featuredReviewers(reviewers, threads: threads, reviewingBots: reviewBots) }
 }
 
 private func reviewLabel(_ state: ReviewState?) -> String {
@@ -67,12 +59,14 @@ struct BotFace: View {
     }
 }
 
-/// The deciding reviewers' faces, overlapping.
+/// The featured reviewers' faces, overlapping.
 struct ReviewFaces: View {
-    let detail: PullDetail
+    let featured: FeaturedReviewers
 
     var body: some View {
-        let faces = detail.deciders.map { Avatar(actor: $0.reviewer, size: 18) }
+        let faces =
+            featured.people.map { AnyView(Avatar(actor: $0.reviewer, size: 18)) }
+            + featured.bots.map { AnyView(BotFace(bot: $0, size: 18)) }
         if faces.isEmpty {
             Image(systemName: "person.2").font(.system(size: 13)).foregroundStyle(.primary)
         } else {

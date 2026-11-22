@@ -305,7 +305,8 @@ struct StatusItems: View {
                 }
             }
             StatusItem(model: model, id: PullModel.reviewsStatus, label: "Reviews", help: "Reviews") {
-                ReviewFaces(detail: detail).cornerBadge(detail.reviewsBadge)
+                let featured = detail.featured
+                ReviewFaces(featured: featured).cornerBadge(featured.tone)
             } details: {
                 ReviewsPopover(detail: detail)
             }

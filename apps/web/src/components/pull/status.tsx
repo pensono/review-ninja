@@ -131,7 +131,8 @@ export function BotFace({ bot, size }: { bot: BotSummary; size: number }) {
   return (
     <span
       style={{ width: size, height: size }}
-      className="flex shrink-0 items-center justify-center rounded-full bg-active text-fg"
+      // Opaque under the tint, as the faces overlap.
+      className="flex shrink-0 items-center justify-center rounded-full bg-panel bg-[image:linear-gradient(var(--active),var(--active))] text-fg"
       title={bot.name}
     >
       <Logo size={Math.round(size * 0.62)} />

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import type { ReviewComment, ReviewThread } from "./github/types";
-import { pendingComments, threadPlace } from "./review";
+import type { BotSummary, PullDetail, ReviewComment, ReviewerState, ReviewThread } from "./github/types";
+import { featuredReviewers, pendingComments, threadPlace } from "./review";
 
 const comment = (id: string, options: Partial<ReviewComment> = {}): ReviewComment => ({
   id,
@@ -71,5 +71,62 @@ describe("threadPlace", () => {
     expect(threadPlace(thread("t", "a", 9, [], { startLine: 4 }))).toBe("Lines 4–9");
     expect(threadPlace(thread("t", "a", null, [], { subjectType: "FILE" }))).toBe("File");
     expect(threadPlace(thread("t", "a", null, []))).toBe("Outdated");
+  });
+});
+
+describe("featuredReviewers", () => {
+  const person = (login: string, state: ReviewerState["state"]): ReviewerState => ({
+    reviewer: { login, avatarUrl: "" },
+    state,
+  });
+  const by = (login: string, options: Partial<ReviewComment> = {}) =>
+    comment(login, { author: { login, avatarUrl: "" }, isPending: false, ...options });
+  const codex = (status: BotSummary["status"]): BotSummary => ({
+    id: "c",
+    name: "Codex",
+    avatarUrl: null,
+    status,
+    text: "",
+    links: [],
+    url: null,
+    at: "",
+  });
+  const pull = (reviewers: ReviewerState[], threads: ReviewThread[] = []) => ({ reviewers, threads }) as PullDetail;
+
+  it("shows approvers and those yet to review, amber while anyone is yet to review", () => {
+    const featured = featuredReviewers(
+      pull([person("ann", "APPROVED"), person("bob", null), person("cat", "COMMENTED"), person("dan", "CHANGES_REQUESTED")]),
+      [codex("success")],
+    );
+    expect(featured.people.map(({ reviewer }) => reviewer.login)).toEqual(["ann", "bob"]);
+    expect(featured.bots).toEqual([]);
+    expect(featured.tone).toBe("warning");
+  });
+
+  it("adds anyone with a conversation still open, keeping the dot amber", () => {
+    const featured = featuredReviewers(
+      pull(
+        [person("ann", "APPROVED"), person("cat", "COMMENTED"), person("dan", "CHANGES_REQUESTED")],
+        [
+          thread("t1", "a.ts", 1, [by("cat")]),
+          thread("t2", "a.ts", 2, [by("dan")], { isResolved: true }),
+          thread("t3", "a.ts", 3, [by("dan", { isPending: true })]),
+        ],
+      ),
+      [],
+    );
+    expect(featured.people.map(({ reviewer }) => reviewer.login)).toEqual(["ann", "cat"]);
+    expect(featured.tone).toBe("warning");
+  });
+
+  it("adds a reviewing bot with open findings", () => {
+    const featured = featuredReviewers(pull([person("ann", "APPROVED")]), [codex("warning")]);
+    expect(featured.bots.map((bot) => bot.name)).toEqual(["Codex"]);
+    expect(featured.tone).toBe("warning");
+  });
+
+  it("is green once everyone shown has approved, and empty with no one to show", () => {
+    expect(featuredReviewers(pull([person("ann", "APPROVED")]), [codex("success")]).tone).toBe("success");
+    expect(featuredReviewers(pull([person("cat", "COMMENTED")]), []).tone).toBeNull();
   });
 });

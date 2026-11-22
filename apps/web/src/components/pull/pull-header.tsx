@@ -5,12 +5,13 @@ import { useEffect, useRef } from "react";
 
 import { BOT_LOGOS } from "@/components/logos";
 import { Avatar, Button, IconButton, PullStateIcon, reviewDecisionLabel } from "@/components/ui";
-import type { PullDetail, ReviewerState } from "@/lib/github/types";
+import type { PullDetail } from "@/lib/github/types";
 import { setPrefs, type Prefs } from "@/lib/prefs";
 import { pendingCommentCount } from "@/lib/pull-hooks";
+import { featuredReviewers, type FeaturedReviewers } from "@/lib/review";
 import { cn } from "@/lib/util";
 
-import { BotDetail, ChecksList, passingChecks, REVIEWING_BOTS, ReviewsDetail } from "./status";
+import { BotDetail, BotFace, ChecksList, passingChecks, REVIEWING_BOTS, ReviewsDetail } from "./status";
 
 export type PullTab = "overview" | "changes" | "preview";
 
@@ -132,23 +133,14 @@ function checksBadge(pull: PullDetail): { tone: Tone; count?: number } {
   return { tone: "success" };
 }
 
-/** The reviewers who decide the review: those who approved, and those yet to review. */
-function deciders(pull: PullDetail): ReviewerState[] {
-  return pull.reviewers.filter(({ state }) => state === "APPROVED" || state === null);
-}
-
-/** Amber while anyone is yet to review, green once everyone has approved. */
-function reviewsBadge(pull: PullDetail): Tone | null {
-  const people = deciders(pull);
-  if (people.length === 0) return null;
-  return people.some(({ state }) => state === null) ? "warning" : "success";
-}
-
-/** The deciding reviewers' faces, overlapping. */
-function ReviewFaces({ pull }: { pull: PullDetail }) {
-  const faces = deciders(pull).map(({ reviewer }) => (
-    <Avatar key={reviewer.login} src={reviewer.avatarUrl} name={reviewer.login} size={18} />
-  ));
+/** The featured reviewers' faces, overlapping. */
+function ReviewFaces({ featured }: { featured: FeaturedReviewers }) {
+  const faces = [
+    ...featured.people.map(({ reviewer }) => (
+      <Avatar key={reviewer.login} src={reviewer.avatarUrl} name={reviewer.login} size={18} />
+    )),
+    ...featured.bots.map((bot) => <BotFace key={bot.name} bot={bot} size={18} />),
+  ];
   if (faces.length === 0) return <Users size={14} className="text-fg" />;
   const shown = faces.slice(0, 3);
   return (
@@ -181,6 +173,7 @@ function StatusItems({
   const reviewing = pull.bots.filter((bot) => REVIEWING_BOTS.has(bot.name));
   const others = pull.bots.filter((bot) => !REVIEWING_BOTS.has(bot.name));
   const decision = reviewDecisionLabel(pull.reviewDecision);
+  const featured = featuredReviewers(pull, reviewing);
 
   return (
     <>
@@ -205,8 +198,8 @@ function StatusItems({
         open={open === "reviews"}
         onOpenChange={toggle("reviews")}
         button={
-          <CornerBadge tone={reviewsBadge(pull)}>
-            <ReviewFaces pull={pull} />
+          <CornerBadge tone={featured.tone}>
+            <ReviewFaces featured={featured} />
           </CornerBadge>
         }
       >

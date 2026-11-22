@@ -1,4 +1,36 @@
-import type { ReviewComment, ReviewThread } from "@/lib/github/types";
+import type { BotSummary, PullDetail, ReviewComment, ReviewerState, ReviewThread } from "@/lib/github/types";
+
+/** Who started each unresolved conversation. A pending comment is not open to anyone yet. */
+export function openThreadStarters(threads: readonly ReviewThread[]): Set<string> {
+  const starters = new Set<string>();
+  for (const thread of threads) {
+    const first = thread.comments[0];
+    if (!thread.isResolved && first && !first.isPending && first.author) starters.add(first.author.login);
+  }
+  return starters;
+}
+
+export interface FeaturedReviewers {
+  people: ReviewerState[];
+  bots: BotSummary[];
+  /** Amber while anyone shown is yet to review or has something open, green once all of them approved. */
+  tone: "warning" | "success" | null;
+}
+
+/**
+ * Who the Reviews button shows: people who approved or are yet to review, and
+ * any reviewer, person or automation, with a finding or comment still open.
+ */
+export function featuredReviewers(pull: PullDetail, reviewingBots: readonly BotSummary[]): FeaturedReviewers {
+  const open = openThreadStarters(pull.threads);
+  const people = pull.reviewers.filter(
+    ({ reviewer, state }) => state === "APPROVED" || state === null || open.has(reviewer.login),
+  );
+  const bots = reviewingBots.filter((bot) => bot.status === "warning" || bot.status === "failure");
+  if (people.length === 0 && bots.length === 0) return { people, bots, tone: null };
+  const waiting = bots.length > 0 || people.some(({ reviewer, state }) => state === null || open.has(reviewer.login));
+  return { people, bots, tone: waiting ? "warning" : "success" };
+}
 
 export interface PendingComment {
   thread: ReviewThread;
