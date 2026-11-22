@@ -490,6 +490,8 @@ final class CodeRowView: NSView {
 
     /// Whether the mouse went down on code and is selecting text.
     private var selectingText = false
+    /// Whether the mouse went down on a line number or comment button and is selecting lines.
+    private var draggingLines = false
 
     override func mouseDown(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
@@ -502,14 +504,11 @@ final class CodeRowView: NSView {
             return
         }
         if let hit = hit(at: point), hit.zone != .code {
-            switch hit.zone {
-            case .number:
+            if hit.zone == .number {
                 coordinator.select(hit.cell.index, side: hit.side, extend: event.modifierFlags.contains(.shift))
-            case .mark:
-                coordinator.comment(hit.cell.index, side: hit.side)
-            case .code:
-                break
             }
+            draggingLines = true
+            coordinator.beginLineDrag(hit.cell.index, side: hit.side, comment: hit.zone == .mark)
             return
         }
         guard codeRects.contains(where: { $0.contains(point) }) else {
@@ -524,6 +523,8 @@ final class CodeRowView: NSView {
         // Drag events keep coming here even after the row scrolls away or is reused.
         if selectingText {
             coordinator?.dragTextSelection(event)
+        } else if draggingLines {
+            coordinator?.dragLines(event)
         } else {
             super.mouseDragged(with: event)
         }
@@ -532,6 +533,9 @@ final class CodeRowView: NSView {
     override func mouseUp(with event: NSEvent) {
         if selectingText {
             selectingText = false
+        } else if draggingLines {
+            draggingLines = false
+            coordinator?.endLineDrag()
         } else {
             super.mouseUp(with: event)
         }

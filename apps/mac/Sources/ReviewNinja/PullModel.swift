@@ -889,6 +889,16 @@ final class PullModel {
         }
     }
 
+    /// Selects the lines from where a drag began to where it is, unless one
+    /// comment cannot span them, in which case the selection stays as it was.
+    func dragLines(from anchor: Int, to rowIndex: Int, side: DiffSide, in diff: FileDiff) {
+        let range = validRange(diff.rows, side, anchor, rowIndex)
+        guard range.start == min(anchor, rowIndex), range.end == max(anchor, rowIndex), range != lineSelection else {
+            return
+        }
+        lineSelection = range
+    }
+
     /// GitHub accepts a multi-line comment only when every line of the range is
     /// part of the diff. Returns the range if it qualifies, otherwise just its end.
     private func validRange(_ rows: [DiffRow], _ side: DiffSide, _ a: Int, _ b: Int) -> LineSelection {

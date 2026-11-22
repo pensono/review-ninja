@@ -92,6 +92,8 @@ function layersFor(changed: Range[] | undefined, found: FoundInLine | undefined)
 
 export type SelectHandler = (rowIndex: number, side: DiffSide, extend: boolean) => void;
 export type CommentHandler = (rowIndex: number, side: DiffSide) => void;
+/** A press on a line number, or on its comment button with `comment`, which a drag extends over more lines. */
+export type LineDragHandler = (rowIndex: number, side: DiffSide, comment: boolean) => void;
 export type OpenThreadsHandler = (threads: readonly ReviewThread[]) => void;
 
 function conversations(threads: readonly ReviewThread[]): string {
@@ -116,6 +118,7 @@ interface CodeCellProps {
   collapsed: readonly ReviewThread[] | undefined;
   onSelect: SelectHandler;
   onComment: CommentHandler;
+  onLineDrag: LineDragHandler;
   onOpenThreads: OpenThreadsHandler;
 }
 
@@ -140,6 +143,7 @@ function CodeCell({
   collapsed,
   onSelect,
   onComment,
+  onLineDrag,
   onOpenThreads,
 }: CodeCellProps) {
   const { row, index } = cell;
@@ -148,10 +152,20 @@ function CodeCell({
   const select = canComment
     ? (event: React.MouseEvent) => onSelect(index, side, event.shiftKey)
     : undefined;
+  const drag = (comment: boolean) =>
+    canComment
+      ? (event: React.PointerEvent) => {
+          if (event.button !== 0) return;
+          // Keeps the press from starting a text selection.
+          event.preventDefault();
+          onLineDrag(index, side, comment);
+        }
+      : undefined;
 
   return (
     <div
       className="diff-cell"
+      data-row={index}
       role="group"
       aria-label={lineLabel(row, numbers)}
       data-kind={row.kind}
@@ -175,12 +189,22 @@ function CodeCell({
           </button>
         )}
         {numbers !== "new" && (
-          <span className="diff-ln" data-clickable={canComment || undefined} onClick={select}>
+          <span
+            className="diff-ln"
+            data-clickable={canComment || undefined}
+            onClick={select}
+            onPointerDown={drag(false)}
+          >
             {row.oldLine}
           </span>
         )}
         {numbers !== "old" && (
-          <span className="diff-ln" data-clickable={canComment || undefined} onClick={select}>
+          <span
+            className="diff-ln"
+            data-clickable={canComment || undefined}
+            onClick={select}
+            onPointerDown={drag(false)}
+          >
             {row.newLine}
           </span>
         )}
@@ -191,8 +215,9 @@ function CodeCell({
               type="button"
               className="diff-add-comment"
               aria-label="Comment on this line"
-              title="Comment on this line"
+              title="Comment on this line. Drag to comment on several."
               onClick={() => onComment(index, side)}
+              onPointerDown={drag(true)}
             >
               <Plus size={13} strokeWidth={2.5} />
             </button>
@@ -219,6 +244,7 @@ interface LineRowProps {
   readOnly: boolean;
   onSelect: SelectHandler;
   onComment: CommentHandler;
+  onLineDrag: LineDragHandler;
   onOpenThreads: OpenThreadsHandler;
 }
 
@@ -248,6 +274,7 @@ interface PairRowProps {
   readOnly: boolean;
   onSelect: SelectHandler;
   onComment: CommentHandler;
+  onLineDrag: LineDragHandler;
   onOpenThreads: OpenThreadsHandler;
 }
 
@@ -269,6 +296,7 @@ export const PairRow = memo(function PairRow({
   readOnly,
   onSelect,
   onComment,
+  onLineDrag,
   onOpenThreads,
 }: PairRowProps) {
   // An unchanged line appears on both sides but is one line of the new file,
@@ -288,6 +316,7 @@ export const PairRow = memo(function PairRow({
           collapsed={leftCollapsed}
           onSelect={onSelect}
           onComment={onComment}
+          onLineDrag={onLineDrag}
           onOpenThreads={onOpenThreads}
         />
       ) : (
@@ -305,6 +334,7 @@ export const PairRow = memo(function PairRow({
           collapsed={rightCollapsed}
           onSelect={onSelect}
           onComment={onComment}
+          onLineDrag={onLineDrag}
           onOpenThreads={onOpenThreads}
         />
       ) : (

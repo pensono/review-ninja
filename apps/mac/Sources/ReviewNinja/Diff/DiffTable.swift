@@ -90,6 +90,14 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
     private(set) var textSelection: TextSelection?
     /// What a double or triple click selected, which dragging then extends by words or lines.
     private var selectionUnit: (start: TextPoint, end: TextPoint, clicks: Int)?
+    private var lineDrag: LineDrag?
+
+    private struct LineDrag {
+        var anchor: Int
+        var side: DiffSide
+        var comment: Bool
+        var moved: Bool
+    }
     private(set) var findHighlights: FindHighlights?
     private var appliedFind: FindState?
     private var appliedReveal: Int?
@@ -603,6 +611,38 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
 
     func comment(_ rowIndex: Int, side: DiffSide) {
         model.openComposer(at: rowIndex, side: side)
+    }
+
+    /// Starts a drag over lines, from a line number or the comment button. A
+    /// drag from the button comments on the lines it covers when it ends.
+    func beginLineDrag(_ rowIndex: Int, side: DiffSide, comment: Bool) {
+        var anchor = rowIndex
+        // A shift-click extends the selection, so a drag from it moves the end that was clicked.
+        if !comment, let selection = model.lineSelection, selection.side == side, selection.start != selection.end {
+            anchor = rowIndex == selection.start ? selection.end : selection.start
+        }
+        lineDrag = LineDrag(anchor: anchor, side: side, comment: comment, moved: false)
+    }
+
+    func dragLines(_ event: NSEvent) {
+        guard var drag = lineDrag else { return }
+        tableView.autoscroll(with: event)
+        let location = tableView.convert(event.locationInWindow, from: nil)
+        let index = tableView.row(at: NSPoint(x: 1, y: location.y))
+        guard index >= 0, let cell = cell(at: index, drag.side),
+            drag.side == .left ? cell.row.kind != .add : cell.row.kind != .del
+        else { return }
+        // Until it leaves its line, a drag is a click, which keeps the selection it was on.
+        guard drag.moved || cell.index != drag.anchor else { return }
+        drag.moved = true
+        lineDrag = drag
+        model.dragLines(from: drag.anchor, to: cell.index, side: drag.side, in: parent.diff)
+    }
+
+    func endLineDrag() {
+        guard let drag = lineDrag else { return }
+        lineDrag = nil
+        if drag.comment { model.openComposer(at: drag.anchor, side: drag.side) }
     }
 
     /// Collapsed conversations on a row, which its gutter marks.

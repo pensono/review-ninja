@@ -545,8 +545,12 @@ export function DiffView({
 
   const rows = diff.rows;
 
+  // The click that ends a drag over lines is not a click on the line it ends on.
+  const draggedLines = useRef(false);
+
   const select = useCallback(
     (rowIndex: number, side: DiffSide, extend: boolean) => {
+      if (draggedLines.current) return;
       setSelection((current) => {
         if (extend && current && current.side === side) {
           // Extend from whichever end is farther from the click.
@@ -571,6 +575,7 @@ export function DiffView({
   }, [selection]);
 
   const openComposer = useCallback((rowIndex: number, side: DiffSide) => {
+    if (draggedLines.current) return;
     const current = selectionRef.current;
     const inSelection =
       current && current.side === side && rowIndex >= current.start && rowIndex <= current.end;
@@ -578,6 +583,55 @@ export function DiffView({
     setSelection(range);
     setComposer({ side, startRowIndex: range.start, rowIndex: range.end });
   }, []);
+
+  const endLineDrag = useRef<(() => void) | null>(null);
+  useEffect(() => () => endLineDrag.current?.(), []);
+
+  /**
+   * Follows a press on a line number or comment button across lines, selecting
+   * those one comment can span. A drag from the button comments on them.
+   */
+  const startLineDrag = useCallback(
+    (anchor: number, side: DiffSide, comment: boolean) => {
+      endLineDrag.current?.();
+      let range: Selection | null = null;
+      const move = (event: PointerEvent) => {
+        const view = scroller.current;
+        if (view) {
+          const box = view.getBoundingClientRect();
+          if (event.clientY < box.top + 24) view.scrollBy(0, -20);
+          else if (event.clientY > box.bottom - 24) view.scrollBy(0, 20);
+        }
+        const cell = document.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLElement>("[data-row]");
+        if (!cell) return;
+        const index = Number(cell.dataset.row);
+        // Until it leaves its line, a drag is a click, which keeps the selection it was on.
+        if ((range === null && index === anchor) || !rows[index] || !onSide(rows[index], side)) return;
+        const next = validRange(rows, side, anchor, index);
+        if (next.start !== Math.min(anchor, index) || next.end !== Math.max(anchor, index)) return;
+        range = next;
+        setSelection(next);
+      };
+      const end = () => {
+        window.removeEventListener("pointermove", move);
+        window.removeEventListener("pointerup", up);
+        window.removeEventListener("pointercancel", end);
+        endLineDrag.current = null;
+      };
+      const up = () => {
+        end();
+        if (!range) return;
+        draggedLines.current = true;
+        setTimeout(() => (draggedLines.current = false));
+        if (comment) setComposer({ side, startRowIndex: range.start, rowIndex: range.end });
+      };
+      window.addEventListener("pointermove", move);
+      window.addEventListener("pointerup", up);
+      window.addEventListener("pointercancel", end);
+      endLineDrag.current = end;
+    },
+    [rows],
+  );
 
   useImperativeHandle(
     ref,
@@ -723,6 +777,7 @@ export function DiffView({
             readOnly={readOnly}
             onSelect={select}
             onComment={openComposer}
+            onLineDrag={startLineDrag}
             onOpenThreads={openThreads}
           />
         );
@@ -745,6 +800,7 @@ export function DiffView({
             readOnly={readOnly}
             onSelect={select}
             onComment={openComposer}
+            onLineDrag={startLineDrag}
             onOpenThreads={openThreads}
           />
         );
