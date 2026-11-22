@@ -257,6 +257,41 @@ final class PullModel {
         }
         viewedPaths = viewed
         listFiles()
+        restorePlace()
+        rememberPlace()
+    }
+
+    /// Whether the place from an earlier visit has been returned to. Until then the place is the
+    /// default one, which must not replace it.
+    @ObservationIgnored private var restoredPlace = false
+
+    private func restorePlace() {
+        guard !restoredPlace, let detail else { return }
+        restoredPlace = true
+        guard selection == .overview, commitRange == nil, let place = app.place(for: ref) else { return }
+        if let oids = place.commits, oids.allSatisfy({ oid in detail.commits.contains { $0.oid == oid } }),
+            let range = rangeOf(detail.commits, oids: oids)
+        {
+            showCommits(range)
+        }
+        if let file = place.file, showsCommits || isInPull(file) { lastFile = file }
+        switch place.tab {
+        case .overview: break
+        case .changes: if let path = lastFile { select(.file(path)) }
+        case .preview: showTab(.preview)
+        }
+    }
+
+    private func rememberPlace() {
+        guard restoredPlace, let detail else { return }
+        let tab: AppModel.PullPlace.Tab =
+            switch selection {
+            case .overview: .overview
+            case .file: .changes
+            case .preview: .preview
+            }
+        let commits = commitRange.map { [detail.commits[$0.from].oid, detail.commits[$0.to].oid] }
+        app.remember(.init(tab: tab, file: lastFile, commits: commits), for: ref)
     }
 
     /// Rebuilds the file list from the files on show, and loads the open file's diff.
@@ -387,6 +422,7 @@ final class PullModel {
         find = nil
         listFiles()
         loadLaterFiles()
+        rememberPlace()
         guard let next, let revision else { return }
         let ref = ref
         let client = client
@@ -469,6 +505,7 @@ final class PullModel {
                 loadDiff(orderedFiles[index + 1])
             }
         }
+        rememberPlace()
     }
 
     var tab: PullTab {

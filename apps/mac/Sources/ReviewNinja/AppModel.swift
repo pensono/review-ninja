@@ -107,6 +107,46 @@ final class AppModel {
         defaults.set(id, forKey: "sidebarSection")
     }
 
+    // MARK: Places in pull requests
+
+    /// Where the user was in a pull request, to return there when it opens again.
+    struct PullPlace: Codable, Equatable {
+        enum Tab: String, Codable { case overview, changes, preview }
+
+        var tab: Tab
+        /// The file the changes were showing, or last showed.
+        var file: String?
+        /// The first and last of the commits on show; nil for the whole pull request.
+        var commits: [String]?
+        var date = Date()
+    }
+
+    private static let placesKey = "pullPlaces"
+    private static let placesKept = 100
+
+    func place(for ref: PullRef) -> PullPlace? {
+        places()[ref.description]
+    }
+
+    func remember(_ place: PullPlace, for ref: PullRef) {
+        var all = places()
+        guard all[ref.description].map({ $0.tab != place.tab || $0.file != place.file || $0.commits != place.commits })
+            ?? true
+        else { return }
+        all[ref.description] = place
+        if all.count > Self.placesKept {
+            for (key, _) in all.sorted(by: { $0.value.date > $1.value.date }).dropFirst(Self.placesKept) {
+                all[key] = nil
+            }
+        }
+        defaults.set(try? JSONEncoder().encode(all), forKey: Self.placesKey)
+    }
+
+    private func places() -> [String: PullPlace] {
+        defaults.data(forKey: Self.placesKey).flatMap { try? JSONDecoder().decode([String: PullPlace].self, from: $0) }
+            ?? [:]
+    }
+
     func setPriorityRules(_ rules: PriorityRules) {
         guard rules != priorityRules else { return }
         priorityRules = rules
@@ -175,6 +215,7 @@ final class AppModel {
         Credentials.deleteFromKeychain()
         defaults.removeObject(forKey: "tokenSource")
         defaults.removeObject(forKey: "lastPull")
+        defaults.removeObject(forKey: Self.placesKey)
         setSaved(SavedPulls())
         client = nil
         pull = nil

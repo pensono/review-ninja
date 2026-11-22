@@ -22,6 +22,7 @@ import type { ChangedFile, PullDetail, PullRef, ReviewThread } from "@/lib/githu
 import { useProvidePaletteFiles } from "@/lib/palette";
 import { setPrefs, usePrefs } from "@/lib/prefs";
 import { prefetchFile, pullRevision, useCompare, usePull, usePullActions } from "@/lib/pull-hooks";
+import { pullPlace, rememberPlace } from "@/lib/pull-places";
 import { togglePin, usePinned, visitPull } from "@/lib/saved-pulls";
 import type { SearchQuery } from "@/lib/search";
 import { showToast } from "@/lib/toast";
@@ -103,10 +104,20 @@ interface Target {
   position: Position;
 }
 
-function initialTarget(pull: PullDetail): Target {
+/** Where the pull request opens: at the place in the URL, or else where the viewer last was. */
+function initialPlace(pullRef: PullRef, pull: PullDetail): { path: string; lastFile: string | null; commits: string | null } {
   const params = new URLSearchParams(window.location.search);
-  if (params.get("view") === "preview" && pull.previewPages.length > 0) return { path: PREVIEW, position: null };
-  return { path: params.get("file") || OVERVIEW, position: null };
+  const hasPreview = pull.previewPages.length > 0;
+  if (params.has("file") || params.has("view") || params.has("commits")) {
+    const file = params.get("file") || null;
+    const path = params.get("view") === "preview" && hasPreview ? PREVIEW : (file ?? OVERVIEW);
+    return { path, lastFile: file, commits: params.get("commits") };
+  }
+  const place = pullPlace(pullRef);
+  if (!place) return { path: OVERVIEW, lastFile: null, commits: null };
+  const file = place.file && (place.commits || pull.files.some((f) => f.path === place.file)) ? place.file : null;
+  const path = place.tab === "preview" && hasPreview ? PREVIEW : place.tab === "changes" && file ? file : OVERVIEW;
+  return { path, lastFile: file, commits: place.commits };
 }
 
 function PullWorkspace({
@@ -123,7 +134,8 @@ function PullWorkspace({
   const actions = usePullActions(pullRef);
   const pinned = usePinned(pull.id);
 
-  const [target, setTarget] = useState<Target>(() => initialTarget(pull));
+  const [initial] = useState(() => initialPlace(pullRef, pull));
+  const [target, setTarget] = useState<Target>({ path: initial.path, position: null });
   const [reviewing, setReviewing] = useState(false);
   const [reviewSummary, setReviewSummary] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
@@ -135,7 +147,7 @@ function PullWorkspace({
   const [scrollMemory] = useState(() => new Map<string, number>());
 
   // The run of commits whose changes are shown, as its URL parameter; null for the whole pull request.
-  const [commitsParam, setCommitsParam] = useState(() => new URLSearchParams(window.location.search).get("commits"));
+  const [commitsParam, setCommitsParam] = useState(initial.commits);
   const range = useMemo(() => {
     const parsed = narrowed(parseRange(commitsParam, pull.commits), pull.commits, pull.commitCount);
     return parsed && rangeRevision(pull.commits, parsed) ? parsed : null;
@@ -207,32 +219,33 @@ function PullWorkspace({
   }, [threadsByPath]);
 
   /** The file Changes returns to after a visit to another tab. */
-  const lastFile = useRef(target.path === OVERVIEW || target.path === PREVIEW ? null : target.path);
+  const lastFile = useRef(initial.lastFile);
 
   const open = useCallback((path: string, position: Position = null) => setTarget({ path, position }), []);
 
+  const { owner, repo, number } = pullRef;
+  const rememberedCommits = range ? commitsParam : null;
   useEffect(() => {
     const url = new URL(window.location.href);
     url.searchParams.delete("file");
     url.searchParams.delete("view");
+    url.searchParams.delete("commits");
     if (target.path === PREVIEW) url.searchParams.set("view", "preview");
     else if (target.path !== OVERVIEW) {
       lastFile.current = target.path;
       url.searchParams.set("file", target.path);
     }
+    if (commitsParam) url.searchParams.set("commits", commitsParam);
     window.history.replaceState(null, "", url);
-  }, [target.path]);
+    const tab = target.path === OVERVIEW ? "overview" : target.path === PREVIEW ? "preview" : "changes";
+    rememberPlace({ owner, repo, number }, { tab, file: lastFile.current, commits: rememberedCommits });
+  }, [target.path, commitsParam, rememberedCommits, owner, repo, number]);
 
   const showCommits = useCallback(
     (next: CommitRange | null) => {
       const shown = narrowed(next, pull.commits, pull.commitCount);
-      const param = shown ? rangeParam(pull.commits, shown) : null;
-      setCommitsParam(param);
+      setCommitsParam(shown ? rangeParam(pull.commits, shown) : null);
       setChoosingFile(true);
-      const url = new URL(window.location.href);
-      if (param) url.searchParams.set("commits", param);
-      else url.searchParams.delete("commits");
-      window.history.replaceState(null, "", url);
     },
     [pull.commits, pull.commitCount],
   );

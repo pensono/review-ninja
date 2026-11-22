@@ -25,6 +25,7 @@ import type { CheckState, PullSummary, ReviewDecision } from "@/lib/github/types
 import { forgetInbox, useInbox } from "@/lib/inbox";
 import { setPrefs, usePrefs } from "@/lib/prefs";
 import { pullQueryOptions } from "@/lib/pull-hooks";
+import { forgetPlaces } from "@/lib/pull-places";
 import { forgetSavedPulls, shownRecents, togglePin, useSavedPulls } from "@/lib/saved-pulls";
 import { cn, pullHref, timeAgo } from "@/lib/util";
 
@@ -289,6 +290,7 @@ export function Sidebar({ session }: { session: Session }) {
     await api.signOut();
     forgetInbox();
     forgetSavedPulls();
+    forgetPlaces();
     client.clear();
     await client.invalidateQueries({ queryKey: keys.session });
   };
