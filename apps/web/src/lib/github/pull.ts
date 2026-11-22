@@ -117,6 +117,7 @@ interface GqlPull extends GqlPullSummary {
   headRepositoryOwner: { login: string } | null;
   viewerDidAuthor: boolean;
   pendingReviews: { nodes: { id: string; viewerDidAuthor: boolean }[] };
+  viewerLatestReview: { state: ReviewState } | null;
   files: { pageInfo: PageInfo; nodes: GqlViewedFile[] } | null;
   reviewThreads: { pageInfo: PageInfo; nodes: GqlThread[] };
   reviews: {
@@ -410,6 +411,7 @@ export async function fetchPull(token: string, ref: PullRef): Promise<PullDetail
     commitCount: pull.commits.totalCount,
     viewerDidAuthor: pull.viewerDidAuthor,
     pendingReviewId: pull.pendingReviews.nodes.find((r) => r.viewerDidAuthor)?.id ?? null,
+    viewerHasReviewed: !!pull.viewerLatestReview && pull.viewerLatestReview.state !== "PENDING",
     files,
     filesTruncated: pull.changedFiles > files.length,
     threads,

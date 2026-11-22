@@ -50,11 +50,6 @@ struct RootView: View {
             }
         }
         .animation(.easeOut(duration: 0.18), value: app.toast)
-        .sheet(isPresented: $app.showReview) {
-            if let pull = app.pull, let detail = pull.detail {
-                ReviewSheet(model: pull, detail: detail)
-            }
-        }
     }
 }
 
@@ -283,14 +278,23 @@ private struct PullView: View {
         }
         ToolbarItem(placement: .primaryAction) {
             let pending = model.detail?.pendingCommentCount ?? 0
+            let verb = model.detail?.viewerHasReviewed == true ? "Update" : "Submit"
             Button {
-                app.showReview = true
+                app.showReview.toggle()
             } label: {
-                Text(pending > 0 ? "Review (\(pending))" : "Review")
+                Text(pending > 0 ? "\(verb) Review (\(pending))" : "\(verb) Review")
             }
             .buttonStyle(.borderedProminent)
             .disabled(model.detail == nil)
-            .help("Finish your review (R)")
+            .help("\(verb) your review (R)")
+            .popover(
+                isPresented: Binding(get: { app.showReview && model.detail != nil }, set: { app.showReview = $0 }),
+                arrowEdge: .bottom
+            ) {
+                if let detail = model.detail {
+                    ReviewPopover(model: model, detail: detail) { app.showReview = false }
+                }
+            }
         }
     }
 }

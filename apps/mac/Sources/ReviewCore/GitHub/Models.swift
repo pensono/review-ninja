@@ -314,6 +314,8 @@ public struct PullDetail: Sendable, Equatable {
     public var commitCount: Int
     public var viewerDidAuthor: Bool
     public var pendingReviewID: String?
+    /// Whether the viewer has submitted a review before, which a new one would update.
+    public var viewerHasReviewed: Bool
     public var files: [ChangedFile]
     public var filesTruncated: Bool
     public var threads: [ReviewThread]

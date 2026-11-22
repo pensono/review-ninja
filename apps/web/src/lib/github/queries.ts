@@ -123,6 +123,9 @@ export const PULL_QUERY = /* GraphQL */ `
             viewerDidAuthor
           }
         }
+        viewerLatestReview {
+          state
+        }
         files(first: 100) {
           pageInfo {
             hasNextPage

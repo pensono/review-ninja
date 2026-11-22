@@ -67,7 +67,7 @@ enum KeyCommand: String, CaseIterable {
         case .filterFiles: "Filter Files"
         case .toggleViewed: "Mark as Viewed and Continue"
         case .comment: "Comment"
-        case .review: "Finish Review…"
+        case .review: "Submit Review…"
         case .toggleLayout: "Switch Between Unified and Split"
         case .toggleCollapse: "Collapse Unchanged Lines"
         case .openOnGitHub: "Open on GitHub"
@@ -112,7 +112,7 @@ final class KeyCommands {
             pull.focusFileFilter += 1
         case .toggleViewed: pull.toggleViewed()
         case .comment: pull.comment()
-        case .review: if pull.detail != nil { app.showReview = true }
+        case .review: if pull.detail != nil { app.showReview.toggle() }
         case .toggleLayout: app.setViewMode(app.viewMode == .unified ? .split : .unified)
         case .toggleCollapse: app.setCollapseUnchanged(!app.collapseUnchanged)
         case .openOnGitHub: if let url = pull.detail?.summary.url { NSWorkspace.shared.open(url) }
@@ -168,7 +168,12 @@ final class KeyCommands {
         {
             return false
         }
-        if code == escape { return app.pull?.cancel() ?? false }
+        if code == escape {
+            if app.pull?.cancel() == true { return true }
+            guard app.showReview else { return false }
+            app.showReview = false
+            return true
+        }
         guard let characters = event.charactersIgnoringModifiers, let command = KeyCommand(rawValue: characters) else {
             return false
         }

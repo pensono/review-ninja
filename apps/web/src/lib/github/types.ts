@@ -191,6 +191,8 @@ export interface PullDetail extends PullSummary {
   viewerDidAuthor: boolean;
   /** Node id of the viewer's unsubmitted review, if one exists. */
   pendingReviewId: string | null;
+  /** Whether the viewer has submitted a review before, which a new one would update. */
+  viewerHasReviewed: boolean;
   files: ChangedFile[];
   /** True when the pull request has more files than GitHub will list. */
   filesTruncated: boolean;

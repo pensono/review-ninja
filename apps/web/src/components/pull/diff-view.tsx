@@ -95,6 +95,7 @@ export interface DiffViewHandle {
   findNext(direction: 1 | -1): boolean;
   /** Scrolls to a line, making a find match on it current when given. */
   reveal(target: RevealTarget): void;
+  revealThread(threadId: string): void;
 }
 
 interface Selection {
@@ -562,8 +563,12 @@ export function DiffView({
           revealRow(row, null);
         }
       },
+      revealThread(threadId) {
+        const index = items.findIndex((item) => item.type === "thread" && item.thread.id === threadId);
+        if (index !== -1) virtualizer.scrollToIndex(index, { align: "center" });
+      },
     }),
-    [goToChange, virtualizer, find, topVisible, stepFind, diff.rows, revealRow],
+    [goToChange, virtualizer, find, topVisible, stepFind, diff.rows, revealRow, items],
   );
 
   const closeComposer = useCallback(() => {

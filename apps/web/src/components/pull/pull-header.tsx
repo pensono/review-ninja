@@ -23,7 +23,32 @@ interface PullHeaderProps {
   /** The status item whose popover is showing: `"checks"` or a bot's name. */
   statusOpen: string | null;
   onStatusOpenChange: (item: string | null) => void;
-  onReview: () => void;
+  reviewOpen: boolean;
+  onReviewOpenChange: (open: boolean) => void;
+  /** What the review button opens. */
+  review: React.ReactNode;
+}
+
+/** Closes a popover on Escape or a click outside `root`. */
+function useDismiss(open: boolean, root: React.RefObject<HTMLElement | null>, onClose: () => void) {
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.stopPropagation();
+        onClose();
+      }
+    };
+    const onPointer = (event: PointerEvent) => {
+      if (!root.current?.contains(event.target as Node)) onClose();
+    };
+    window.addEventListener("keydown", onKey, true);
+    window.addEventListener("pointerdown", onPointer, true);
+    return () => {
+      window.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("pointerdown", onPointer, true);
+    };
+  }, [open, root, onClose]);
 }
 
 /** A header button whose details open in a popover, so the diff stays in view. */
@@ -43,25 +68,7 @@ function StatusItem({
   children: React.ReactNode;
 }) {
   const root = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.stopPropagation();
-        onOpenChange(false);
-      }
-    };
-    const onPointer = (event: PointerEvent) => {
-      if (!root.current?.contains(event.target as Node)) onOpenChange(false);
-    };
-    window.addEventListener("keydown", onKey, true);
-    window.addEventListener("pointerdown", onPointer, true);
-    return () => {
-      window.removeEventListener("keydown", onKey, true);
-      window.removeEventListener("pointerdown", onPointer, true);
-    };
-  }, [open, onOpenChange]);
+  useDismiss(open, root, () => onOpenChange(false));
 
   return (
     <div ref={root} className="relative">
@@ -236,9 +243,13 @@ export function PullHeader({
   onShowTab,
   statusOpen,
   onStatusOpenChange,
-  onReview,
+  reviewOpen,
+  onReviewOpenChange,
+  review,
 }: PullHeaderProps) {
   const pending = pendingCommentCount(pull);
+  const reviewRoot = useRef<HTMLDivElement>(null);
+  useDismiss(reviewOpen, reviewRoot, () => onReviewOpenChange(false));
 
   return (
     <header className="flex h-[52px] shrink-0 items-center gap-3 border-b border-line bg-panel pr-3 pl-2">
@@ -354,12 +365,29 @@ export function PullHeader({
 
         <div className="mx-1.5 h-4 w-px bg-line" />
 
-        <Button variant="primary" onClick={onReview} title="Finish your review (R)">
-          Review
-          {pending > 0 && (
-            <span className="rounded-full bg-white/25 px-1.5 text-[11px] leading-4 tabular-nums">{pending}</span>
+        <div ref={reviewRoot} className="relative">
+          <Button
+            variant="primary"
+            aria-expanded={reviewOpen}
+            aria-haspopup="dialog"
+            onClick={() => onReviewOpenChange(!reviewOpen)}
+            title={`${pull.viewerHasReviewed ? "Update" : "Submit"} your review (R)`}
+          >
+            {pull.viewerHasReviewed ? "Update Review" : "Submit Review"}
+            {pending > 0 && (
+              <span className="rounded-full bg-white/25 px-1.5 text-[11px] leading-4 tabular-nums">{pending}</span>
+            )}
+          </Button>
+          {reviewOpen && (
+            <div
+              role="dialog"
+              aria-label={`${pull.viewerHasReviewed ? "Update" : "Submit"} review`}
+              className="absolute top-full right-0 z-30 mt-1.5 overflow-hidden rounded-xl bg-raised text-[13px] shadow-popover"
+            >
+              {review}
+            </div>
           )}
-        </Button>
+        </div>
       </div>
     </header>
   );

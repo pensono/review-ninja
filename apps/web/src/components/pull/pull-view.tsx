@@ -23,7 +23,7 @@ import { FileTree } from "./file-tree";
 import { Overview } from "./overview";
 import { PreviewPane } from "./preview-pane";
 import { PullHeader, type PullTab } from "./pull-header";
-import { ReviewDialog } from "./review-dialog";
+import { ReviewPopover } from "./review-popover";
 import { SearchPanel, type SearchHit } from "./search-panel";
 
 export function PullView({ pullRef }: { pullRef: PullRef }) {
@@ -108,6 +108,7 @@ function PullWorkspace({
 
   const [target, setTarget] = useState<Target>(() => initialTarget(pull));
   const [reviewing, setReviewing] = useState(false);
+  const [reviewSummary, setReviewSummary] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState<SearchQuery>(EMPTY_QUERY);
   const [searchFocus, setSearchFocus] = useState(0);
@@ -118,6 +119,7 @@ function PullWorkspace({
 
   const tree = useMemo(() => buildTree(pull.files), [pull.files]);
   const ordered = useMemo(() => filesInTreeOrder(tree), [tree]);
+  const orderedPaths = useMemo(() => ordered.map((file) => file.path), [ordered]);
   const changedByPath = useMemo(() => new Map(pull.files.map((file) => [file.path, file])), [pull.files]);
   const selectedIndex = ordered.findIndex((file) => file.path === target.path);
   const selectedFile: ChangedFile | undefined = ordered[selectedIndex];
@@ -240,6 +242,19 @@ function PullWorkspace({
     [target.path, open],
   );
 
+  const openThread = useCallback(
+    (thread: ReviewThread) => {
+      if (!ordered.some((file) => file.path === thread.path)) {
+        showToast("That file is no longer part of this pull request.");
+      } else if (thread.path === target.path && diffView.current) {
+        diffView.current.revealThread(thread.id);
+      } else {
+        open(thread.path, { threadId: thread.id });
+      }
+    },
+    [ordered, target.path, open],
+  );
+
   const showingFile = tab === "changes";
 
   const commands = useMemo<Command[]>(
@@ -342,10 +357,10 @@ function PullWorkspace({
       },
       {
         id: "review",
-        title: "Finish review…",
+        title: pull.viewerHasReviewed ? "Update review…" : "Submit review…",
         group: "Review",
         shortcut: key("r"),
-        run: () => setReviewing(true),
+        run: () => setReviewing((open) => !open),
       },
       {
         id: "view.split",
@@ -384,7 +399,7 @@ function PullWorkspace({
         run: () => diffView.current?.clearSelection(),
       },
     ],
-    [stepFile, stepChange, tab, showTab, toggleViewed, selectedFile, prefs, pull.url, openSearch, searchOpen, showingFile, statusOpen, pull.checks.length, hasPreview],
+    [stepFile, stepChange, tab, showTab, toggleViewed, selectedFile, prefs, pull.url, openSearch, searchOpen, showingFile, statusOpen, pull.checks.length, hasPreview, pull.viewerHasReviewed],
   );
   useCommands(commands);
 
@@ -401,7 +416,25 @@ function PullWorkspace({
         onShowTab={showTab}
         statusOpen={statusOpen}
         onStatusOpenChange={setStatusOpen}
-        onReview={() => setReviewing(true)}
+        reviewOpen={reviewing}
+        onReviewOpenChange={setReviewing}
+        review={
+          <ReviewPopover
+            pull={pull}
+            actions={actions}
+            order={orderedPaths}
+            summary={reviewSummary}
+            onSummaryChange={setReviewSummary}
+            onOpenThread={(thread) => {
+              setReviewing(false);
+              openThread(thread);
+            }}
+            onSubmitted={() => {
+              setReviewing(false);
+              setReviewSummary("");
+            }}
+          />
+        }
       />
       <div className="flex min-h-0 flex-1">
         {tab === "changes" && (
@@ -464,16 +497,7 @@ function PullWorkspace({
               scrollMemory={scrollMemory}
             />
           ) : (
-            <Overview
-              pull={pull}
-              onOpenThread={(thread) => {
-                if (ordered.some((file) => file.path === thread.path)) {
-                  open(thread.path, { threadId: thread.id });
-                } else {
-                  showToast("That file is no longer part of this pull request.");
-                }
-              }}
-            />
+            <Overview pull={pull} onOpenThread={openThread} />
           )}
         </div>
       </div>
@@ -501,7 +525,6 @@ function PullWorkspace({
           </div>
         </>
       )}
-      {reviewing && <ReviewDialog pull={pull} actions={actions} onClose={() => setReviewing(false)} />}
     </div>
   );
 }

@@ -145,6 +145,10 @@ private struct WirePendingReview: Decodable, Sendable {
     var viewerDidAuthor: Bool
 }
 
+private struct WireViewerReview: Decodable, Sendable {
+    var state: String
+}
+
 struct WireCheckContext: Decodable, Sendable {
     var __typename: String
     var name: String?
@@ -226,6 +230,7 @@ private struct WirePull: Decodable, Sendable {
     var headRepositoryOwner: Owner?
     var viewerDidAuthor: Bool
     var pendingReviews: Nodes<WirePendingReview>
+    var viewerLatestReview: WireViewerReview?
     var files: Page<WireViewedFile>?
     var reviewThreads: Page<WireThread>
     var reviews: Nodes<Review>
@@ -447,6 +452,7 @@ extension GitHubClient {
             commitCount: combined.summary.commits.totalCount,
             viewerDidAuthor: pull.viewerDidAuthor,
             pendingReviewID: pull.pendingReviews.nodes.first(where: \.viewerDidAuthor)?.id,
+            viewerHasReviewed: pull.viewerLatestReview.map { $0.state != "PENDING" } ?? false,
             files: files,
             filesTruncated: pull.changedFiles > files.count,
             threads: threads,

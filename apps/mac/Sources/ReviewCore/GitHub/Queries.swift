@@ -95,6 +95,7 @@ enum Queries {
               pendingReviews: reviews(states: [PENDING], first: 5) {
                 nodes { id viewerDidAuthor }
               }
+              viewerLatestReview { state }
               files(first: 100) {
                 pageInfo { hasNextPage endCursor }
                 nodes { path viewerViewedState }
