@@ -158,23 +158,10 @@ struct OverviewView: View {
 
                 if !detail.activity.isEmpty {
                     SectionBox(title: "Activity", count: detail.activity.count) {
-                        VStack(spacing: 10) {
+                        VStack(spacing: 8) {
                             ForEach(detail.activity) { entry in
-                                Card {
-                                    VStack(alignment: .leading, spacing: 0) {
-                                        HStack(spacing: 6) {
-                                            Avatar(actor: entry.author, size: 16)
-                                            Text(entry.author?.login ?? "ghost").fontWeight(.medium)
-                                            Text(verb(entry.reviewState)).foregroundStyle(.secondary)
-                                            Text(timeAgoPhrase(entry.date)).foregroundStyle(.tertiary)
-                                        }
-                                        .padding(.horizontal, 12)
-                                        .frame(height: 32)
-                                        if !entry.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                                            Divider()
-                                            MarkdownView(source: entry.body).padding(12)
-                                        }
-                                    }
+                                ActivityRow(entry: entry) { item in
+                                    model.select(.file(item.path), position: .thread(item.threadID))
                                 }
                             }
                         }
@@ -217,17 +204,6 @@ struct OverviewView: View {
         }
     }
 
-    private func verb(_ state: ReviewState?) -> String {
-        switch state {
-        case .approved: "approved"
-        case .changesRequested: "requested changes"
-        case .commented: "reviewed"
-        case .dismissed: "review dismissed"
-        case .pending: "pending"
-        case nil: "commented"
-        }
-    }
-
     private func conversationRow(_ thread: ReviewThread) -> some View {
         Button {
             model.select(.file(thread.path), position: .thread(thread.id))
@@ -261,6 +237,159 @@ struct OverviewView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+    }
+}
+
+/// A post, push or force push; the header toggles whatever it has to show.
+struct ActivityRow: View {
+    let entry: ActivityEntry
+    let onOpenThread: (InlineComment) -> Void
+    @State private var open: Bool
+
+    init(entry: ActivityEntry, onOpenThread: @escaping (InlineComment) -> Void) {
+        self.entry = entry
+        self.onOpenThread = onOpenThread
+        _open = State(initialValue: !entry.collapsedByDefault)
+    }
+
+    private var hasBody: Bool { !entry.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+    private var commits: [PushedCommit] {
+        if case .push(let commits) = entry.kind { commits } else { [] }
+    }
+
+    private var inline: [InlineComment] {
+        if case .review(_, _, let inline) = entry.kind { inline } else { [] }
+    }
+
+    private var expandable: Bool { hasBody || !commits.isEmpty || !inline.isEmpty }
+
+    private var verb: String {
+        switch entry.kind {
+        case .comment: "commented"
+        case .review(let state, _, _):
+            switch state {
+            case .approved: "approved"
+            case .changesRequested: "requested changes"
+            case .commented: "reviewed"
+            case .dismissed: "review dismissed"
+            case .pending: "pending"
+            }
+        case .push(let commits): "pushed \(commits.count) \(commits.count == 1 ? "commit" : "commits")"
+        case .forcePush: "force-pushed"
+        }
+    }
+
+    private var collapsedText: String {
+        if open { return "" }
+        if hasBody { return Markdown.excerpt(entry.body) }
+        if commits.count == 1 { return commits[0].headline }
+        return ""
+    }
+
+    var body: some View {
+        Card {
+            VStack(alignment: .leading, spacing: 0) {
+                if expandable {
+                    Button { open.toggle() } label: { header.contentShape(Rectangle()) }
+                        .buttonStyle(.plain)
+                        .accessibilityValue(open ? "Expanded" : "Collapsed")
+                } else {
+                    header
+                }
+                if open && hasBody {
+                    Divider()
+                    MarkdownView(source: entry.body).padding(12)
+                }
+                if open && !inline.isEmpty {
+                    ForEach(inline, id: \.comment.id) { item in
+                        Divider()
+                        inlineComment(item)
+                    }
+                }
+                if open && !commits.isEmpty {
+                    Divider()
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(commits, id: \.oid) { commit in
+                            commitRow(commit)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                }
+            }
+        }
+    }
+
+    private var header: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "chevron.right")
+                .font(.system(size: 9, weight: .semibold))
+                .foregroundStyle(.tertiary)
+                .rotationEffect(.degrees(open ? 90 : 0))
+                .opacity(expandable ? 1 : 0)
+            Avatar(actor: entry.author, size: 16)
+            Text(entry.author?.login ?? "ghost").fontWeight(.medium).fixedSize()
+            Text(verb).foregroundStyle(.secondary).fixedSize()
+            if case .forcePush(let before, let after) = entry.kind {
+                Text("\(before ?? "?") → \(after ?? "?")")
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .fixedSize()
+            }
+            Text(timeAgoPhrase(entry.date)).foregroundStyle(.tertiary).fixedSize()
+            Text(collapsedText).foregroundStyle(.tertiary).lineLimit(1)
+            Spacer(minLength: 0)
+            if case .review(_, let count, _) = entry.kind, count > 0 {
+                Text("\(count) inline \(count == 1 ? "comment" : "comments")").foregroundStyle(.tertiary).fixedSize()
+            }
+            if let reason = entry.hiddenReason {
+                Badge(text: reason.isEmpty ? "Hidden" : "Hidden as \(reason)")
+            }
+            if entry.isAutomated { Badge(text: "Bot") }
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 32)
+    }
+
+    private func inlineComment(_ item: InlineComment) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Button { onOpenThread(item) } label: {
+                HStack(spacing: 8) {
+                    Text(item.path + (item.line.map { ":\($0)" } ?? ""))
+                        .font(.system(size: 11, design: .monospaced))
+                        .lineLimit(1)
+                        .truncationMode(.head)
+                    if let replyTo = item.replyTo {
+                        Text("replying to \(replyTo)").font(.system(size: 11)).foregroundStyle(.tertiary).fixedSize()
+                    }
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.secondary)
+            .help("Open in the file")
+            MarkdownView(source: item.comment.body)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder
+    private func commitRow(_ commit: PushedCommit) -> some View {
+        let row = HStack(spacing: 8) {
+            Text(commit.shortOid).font(.system(size: 11, design: .monospaced)).foregroundStyle(.tertiary)
+            Text(commit.headline).lineLimit(1)
+            Spacer(minLength: 8)
+            Text(timeAgoPhrase(commit.date)).foregroundStyle(.tertiary).fixedSize()
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 22)
+        .contentShape(Rectangle())
+        if let url = commit.url {
+            Link(destination: url) { row }.buttonStyle(.plain).foregroundStyle(.primary)
+        } else {
+            row
+        }
     }
 }
 

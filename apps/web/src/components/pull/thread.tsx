@@ -45,7 +45,7 @@ const excerpts = new Map<string, string>();
  * First line of a comment as plain text, for one-line summaries. Derived from
  * the rendered HTML because the Markdown source is full of badges and markup.
  */
-export function excerpt(comment: ReviewComment): string {
+export function excerpt(comment: Pick<ReviewComment, "id" | "bodyHTML">): string {
   const cached = excerpts.get(comment.id);
   if (cached !== undefined) return cached;
   // A parsed document is inert: nothing in it loads or runs.

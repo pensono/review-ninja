@@ -1,11 +1,12 @@
 "use client";
 
-import { ArrowRight, Check, ExternalLink } from "lucide-react";
-import { useMemo, useState } from "react";
+import { ArrowRight, Check, ChevronRight, ExternalLink } from "lucide-react";
+import { useState } from "react";
 
 import { Avatar, DiffStat, PullStateIcon, ReviewStateIcon } from "@/components/ui";
-import type { PullDetail, ReviewState, ReviewThread } from "@/lib/github/types";
-import { timeAgoPhrase } from "@/lib/util";
+import { collapsedByDefault } from "@/lib/github/activity";
+import type { ActivityEntry, ActivityKind, PullDetail, ReviewState, ReviewThread } from "@/lib/github/types";
+import { cn, timeAgoPhrase } from "@/lib/util";
 
 import { BotList, ChecksList } from "./status";
 import { excerpt, Markdown } from "./thread";
@@ -52,6 +53,126 @@ function Section({
   );
 }
 
+function activityVerb(kind: ActivityKind): string {
+  switch (kind.type) {
+    case "comment":
+      return "commented";
+    case "review":
+      return REVIEW_VERB[kind.state];
+    case "push":
+      return `pushed ${kind.commits.length} ${kind.commits.length === 1 ? "commit" : "commits"}`;
+    case "force-push":
+      return "force-pushed";
+  }
+}
+
+/** A post, push or force push; the header toggles whatever it has to show. */
+function ActivityItem({ entry, onOpenThread }: { entry: ActivityEntry; onOpenThread: (threadId: string) => void }) {
+  const [open, setOpen] = useState(() => !collapsedByDefault(entry));
+  const { kind } = entry;
+  const inline = kind.type === "review" ? kind.inline : [];
+  const expandable = !!entry.bodyHTML || kind.type === "push" || inline.length > 0;
+  const author = entry.author?.login ?? "ghost";
+  let collapsedText = "";
+  if (!open && entry.bodyHTML) collapsedText = excerpt(entry);
+  else if (!open && kind.type === "push" && kind.commits.length === 1) collapsedText = kind.commits[0].headline;
+
+  const header = (
+    <>
+      <ChevronRight
+        size={12}
+        aria-hidden
+        className={cn("-ml-1 shrink-0 text-fg-3", open && "rotate-90", !expandable && "invisible")}
+      />
+      <Avatar src={entry.author?.avatarUrl} name={author} size={16} />
+      <span className="shrink-0 font-medium text-fg">{author}</span>
+      <span className="shrink-0">{activityVerb(kind)}</span>
+      {kind.type === "force-push" && (
+        <span className="shrink-0 font-mono text-[11px]">
+          {kind.before ?? "?"} → {kind.after ?? "?"}
+        </span>
+      )}
+      <span className="shrink-0 text-fg-3" title={new Date(entry.at).toLocaleString()}>
+        {timeAgoPhrase(entry.at)}
+      </span>
+      <span className="min-w-0 flex-1 truncate text-fg-3">{collapsedText}</span>
+      {kind.type === "review" && kind.inlineComments > 0 && (
+        <span className="shrink-0 text-fg-3">
+          {kind.inlineComments} inline {kind.inlineComments === 1 ? "comment" : "comments"}
+        </span>
+      )}
+      {entry.hiddenReason !== null && (
+        <span className="shrink-0 rounded bg-active px-1 text-[11px]">
+          {entry.hiddenReason ? `Hidden as ${entry.hiddenReason}` : "Hidden"}
+        </span>
+      )}
+      {entry.automated && <span className="shrink-0 rounded bg-active px-1 text-[11px]">Bot</span>}
+    </>
+  );
+
+  return (
+    <div className="rounded-lg border border-line">
+      {expandable ? (
+        <button
+          type="button"
+          aria-expanded={open}
+          onClick={() => setOpen((value) => !value)}
+          className="flex h-8 w-full items-center gap-2 rounded-lg px-3 text-left text-fg-2 hover:bg-hover"
+        >
+          {header}
+        </button>
+      ) : (
+        <div className="flex h-8 items-center gap-2 px-3 text-fg-2">{header}</div>
+      )}
+      {open && entry.bodyHTML && (
+        <div className="border-t border-line-soft px-3 py-2.5">
+          <Markdown html={entry.bodyHTML} />
+        </div>
+      )}
+      {open && inline.length > 0 && (
+        <div className="divide-y divide-line-soft border-t border-line-soft">
+          {inline.map(({ threadId, path, line, replyTo, comment }) => (
+            <div key={comment.id} className="px-3 py-2.5">
+              <button
+                type="button"
+                onClick={() => onOpenThread(threadId)}
+                title="Open in the file"
+                className="mb-1.5 flex max-w-full items-center gap-2 font-mono text-[11px] text-fg-2 hover:text-fg"
+              >
+                <span className="truncate">
+                  {path}
+                  {line !== null && `:${line}`}
+                </span>
+                {replyTo && <span className="shrink-0 font-sans text-fg-3">replying to {replyTo}</span>}
+              </button>
+              <Markdown html={comment.bodyHTML} />
+            </div>
+          ))}
+        </div>
+      )}
+      {open && kind.type === "push" && (
+        <div className="border-t border-line-soft py-1">
+          {kind.commits.map((commit) => (
+            <a
+              key={commit.oid}
+              href={commit.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="flex h-6 items-center gap-2 px-3 hover:bg-hover"
+            >
+              <code className="shrink-0 font-mono text-[11px] text-fg-3">{commit.shortOid}</code>
+              <span className="selectable truncate">{commit.headline}</span>
+              <span className="ml-auto shrink-0 text-fg-3" title={new Date(commit.at).toLocaleString()}>
+                {timeAgoPhrase(commit.at)}
+              </span>
+            </a>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 interface OverviewProps {
   pull: PullDetail;
   onOpenThread: (thread: ReviewThread) => void;
@@ -64,28 +185,6 @@ export function Overview({ pull, onOpenThread }: OverviewProps) {
   const openThreads = pull.threads.filter((thread) => !thread.isResolved);
   const resolvedCount = pull.threads.length - openThreads.length;
   const listedThreads = showResolved ? pull.threads : openThreads;
-
-  const activity = useMemo(() => {
-    const entries = [
-      ...pull.comments.map((comment) => ({
-        id: comment.id,
-        author: comment.author,
-        at: comment.createdAt,
-        verb: "commented",
-        bodyHTML: comment.bodyHTML,
-      })),
-      ...pull.reviews
-        .filter((review) => review.submittedAt && (review.bodyHTML || review.state !== "COMMENTED"))
-        .map((review) => ({
-          id: review.id,
-          author: review.author,
-          at: review.submittedAt!,
-          verb: REVIEW_VERB[review.state],
-          bodyHTML: review.bodyHTML,
-        })),
-    ];
-    return entries.sort((a, b) => a.at.localeCompare(b.at));
-  }, [pull.comments, pull.reviews]);
 
   return (
     <div className="h-full overflow-y-auto bg-bg">
@@ -223,25 +322,18 @@ export function Overview({ pull, onOpenThread }: OverviewProps) {
           </Section>
         )}
 
-        {activity.length > 0 && (
-          <Section title="Activity" count={activity.length}>
-            <div className="flex flex-col gap-3">
-              {activity.map((entry) => (
-                <div key={entry.id} className="rounded-lg border border-line">
-                  <div className="flex h-8 items-center gap-2 px-3 text-fg-2">
-                    <Avatar src={entry.author?.avatarUrl} name={entry.author?.login ?? "ghost"} size={16} />
-                    <span className="font-medium text-fg">{entry.author?.login ?? "ghost"}</span>
-                    <span>{entry.verb}</span>
-                    <span className="text-fg-3" title={new Date(entry.at).toLocaleString()}>
-                      {timeAgoPhrase(entry.at)}
-                    </span>
-                  </div>
-                  {entry.bodyHTML && (
-                    <div className="border-t border-line-soft px-3 py-2.5">
-                      <Markdown html={entry.bodyHTML} />
-                    </div>
-                  )}
-                </div>
+        {pull.activity.length > 0 && (
+          <Section title="Activity" count={pull.activity.length}>
+            <div className="flex flex-col gap-2">
+              {pull.activity.map((entry) => (
+                <ActivityItem
+                  key={entry.id}
+                  entry={entry}
+                  onOpenThread={(threadId) => {
+                    const thread = pull.threads.find((t) => t.id === threadId);
+                    if (thread) onOpenThread(thread);
+                  }}
+                />
               ))}
             </div>
           </Section>

@@ -120,7 +120,10 @@ enum Queries {
                   body
                   submittedAt
                   url
-                  author { ...ActorFields }
+                  isMinimized
+                  minimizedReason
+                  comments(first: 100) { totalCount nodes { id } }
+                  author { __typename ...ActorFields }
                 }
               }
               latestReviews(first: 50) {
@@ -145,7 +148,32 @@ enum Queries {
                   createdAt
                   updatedAt
                   url
-                  author { ...ActorFields }
+                  isMinimized
+                  minimizedReason
+                  author { __typename ...ActorFields }
+                }
+              }
+              timelineItems(last: 100, itemTypes: [PULL_REQUEST_COMMIT, HEAD_REF_FORCE_PUSHED_EVENT]) {
+                nodes {
+                  __typename
+                  ... on PullRequestCommit {
+                    id
+                    url
+                    commit {
+                      oid
+                      abbreviatedOid
+                      messageHeadline
+                      committedDate
+                      author { name user { ...ActorFields } }
+                    }
+                  }
+                  ... on HeadRefForcePushedEvent {
+                    id
+                    createdAt
+                    actor { ...ActorFields }
+                    beforeCommit { abbreviatedOid }
+                    afterCommit { abbreviatedOid }
+                  }
                 }
               }
               checkCommit: commits(last: 1) {

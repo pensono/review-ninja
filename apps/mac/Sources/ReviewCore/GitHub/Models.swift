@@ -231,14 +231,128 @@ public struct ReviewThread: Identifiable, Hashable, Sendable {
     }
 }
 
-/// A review or a top-level comment, for the pull request's activity list.
+public struct PushedCommit: Hashable, Sendable {
+    public var oid: String
+    public var shortOid: String
+    public var headline: String
+    public var url: URL?
+    public var date: Date
+
+    public init(oid: String, shortOid: String, headline: String, url: URL? = nil, date: Date) {
+        self.oid = oid
+        self.shortOid = shortOid
+        self.headline = headline
+        self.url = url
+        self.date = date
+    }
+}
+
+/// A review's comment on the code, with where it was left.
+public struct InlineComment: Hashable, Sendable {
+    public var threadID: String
+    public var path: String
+    public var line: Int?
+    /// Who started the thread, when the comment is a reply to someone else.
+    public var replyTo: String?
+    public var comment: ReviewComment
+}
+
+/// One item of the pull request's history: a comment, a review, a push or a force push.
 public struct ActivityEntry: Identifiable, Hashable, Sendable {
+    public enum Kind: Hashable, Sendable {
+        case comment
+        /// `inlineComments` counts them all; `inline` has those in threads that were loaded.
+        case review(ReviewState, inlineComments: Int, inline: [InlineComment])
+        case push([PushedCommit])
+        case forcePush(before: String?, after: String?)
+    }
+
     public var id: String
+    /// Commit authors without a GitHub account have no avatar.
     public var author: Actor?
     public var date: Date
-    /// Set for reviews; nil for plain comments.
-    public var reviewState: ReviewState?
+    public var kind: Kind
+    /// Markdown source; empty for pushes, and for reviews that only left inline comments.
     public var body: String
+    /// Posted by an app rather than a person.
+    public var isAutomated: Bool
+    /// Why the post is hidden on GitHub, such as "outdated"; empty when GitHub gives no reason.
+    public var hiddenReason: String?
+
+    public init(
+        id: String, author: Actor? = nil, date: Date, kind: Kind, body: String = "", isAutomated: Bool = false,
+        hiddenReason: String? = nil
+    ) {
+        self.id = id
+        self.author = author
+        self.date = date
+        self.kind = kind
+        self.body = body
+        self.isAutomated = isAutomated
+        self.hiddenReason = hiddenReason
+    }
+
+    /// Pushes, automated posts and hidden posts start collapsed; people's posts start open.
+    public var collapsedByDefault: Bool {
+        switch kind {
+        case .push, .forcePush: true
+        case .comment, .review: isAutomated || hiddenReason != nil
+        }
+    }
+}
+
+/// A commit as the timeline lists it, before runs of them are gathered into pushes.
+public struct TimelineCommit: Sendable {
+    public var id: String
+    public var author: Actor?
+    public var commit: PushedCommit
+
+    public init(id: String, author: Actor?, commit: PushedCommit) {
+        self.id = id
+        self.author = author
+        self.commit = commit
+    }
+}
+
+/// GitHub's reason for hiding a post, in words: "OFF_TOPIC" is "off topic".
+public func hiddenReason(isMinimized: Bool, reason: String?) -> String? {
+    guard isMinimized else { return nil }
+    return (reason ?? "").lowercased().replacingOccurrences(of: "_", with: " ").replacingOccurrences(of: "-", with: " ")
+}
+
+/// Orders the posts and force pushes with the commits, gathering each run of
+/// commits by one author with nothing between them into a push. GitHub doesn't
+/// say when commits were pushed, so their commit dates stand in.
+public func buildActivity(_ entries: [ActivityEntry], commits: [TimelineCommit]) -> [ActivityEntry] {
+    enum Item {
+        case entry(ActivityEntry)
+        case commit(TimelineCommit)
+        var date: Date {
+            switch self {
+            case .entry(let entry): entry.date
+            case .commit(let commit): commit.commit.date
+            }
+        }
+    }
+    let items = (entries.map(Item.entry) + commits.map(Item.commit)).enumerated()
+        .sorted { ($0.element.date, $0.offset) < ($1.element.date, $1.offset) }
+        .map(\.element)
+    var out: [ActivityEntry] = []
+    for item in items {
+        switch item {
+        case .entry(let entry):
+            out.append(entry)
+        case .commit(let timeline):
+            if let last = out.last, case .push(let pushed) = last.kind, last.author?.login == timeline.author?.login {
+                out[out.count - 1].kind = .push(pushed + [timeline.commit])
+                out[out.count - 1].date = timeline.commit.date
+            } else {
+                out.append(
+                    ActivityEntry(id: timeline.id, author: timeline.author, date: timeline.commit.date, kind: .push([timeline.commit])))
+            }
+        }
+    }
+    return out
 }
 
 public enum BotStatus: Int, Comparable, Sendable {
@@ -323,7 +437,7 @@ public struct PullDetail: Sendable, Equatable {
     public var files: [ChangedFile]
     public var filesTruncated: Bool
     public var threads: [ReviewThread]
-    /// People's comments and reviews; automated ones are summarized in `bots`.
+    /// Oldest first. Automated posts are listed here too, besides being summarized in `bots`.
     public var activity: [ActivityEntry]
     public var bots: [BotSummary]
     public var reviewers: [ReviewerState]

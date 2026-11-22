@@ -181,13 +181,28 @@ struct WireCheckContext: Decodable, Sendable {
 
 private struct WirePull: Decodable, Sendable {
     struct Owner: Decodable, Sendable { var login: String }
+    struct Author: Decodable, Sendable {
+        var __typename: String
+        var login: String
+        var avatarUrl: URL?
+
+        var actor: Actor { Actor(login: login, avatarURL: avatarUrl) }
+    }
     struct Review: Decodable, Sendable {
+        struct Comments: Decodable, Sendable {
+            struct ID: Decodable, Sendable { var id: String }
+            var totalCount: Int
+            var nodes: [ID]
+        }
         var id: String
         var state: String
         var body: String
         var submittedAt: Date?
         var url: URL?
-        var author: WireActor?
+        var isMinimized: Bool
+        var minimizedReason: String?
+        var comments: Comments
+        var author: Author?
     }
     struct LatestReview: Decodable, Sendable {
         var state: String
@@ -208,7 +223,32 @@ private struct WirePull: Decodable, Sendable {
         var createdAt: Date
         var updatedAt: Date
         var url: URL?
-        var author: WireActor?
+        var isMinimized: Bool
+        var minimizedReason: String?
+        var author: Author?
+    }
+    /// A commit or a force push; the fields of the other kind are nil.
+    struct TimelineItem: Decodable, Sendable {
+        struct Commit: Decodable, Sendable {
+            struct GitAuthor: Decodable, Sendable {
+                var name: String?
+                var user: WireActor?
+            }
+            var oid: String
+            var abbreviatedOid: String
+            var messageHeadline: String
+            var committedDate: Date
+            var author: GitAuthor?
+        }
+        struct ShortCommit: Decodable, Sendable { var abbreviatedOid: String }
+        var __typename: String
+        var id: String
+        var url: URL?
+        var commit: Commit?
+        var createdAt: Date?
+        var actor: WireActor?
+        var beforeCommit: ShortCommit?
+        var afterCommit: ShortCommit?
     }
     struct CheckCommit: Decodable, Sendable {
         struct Commit: Decodable, Sendable {
@@ -237,7 +277,59 @@ private struct WirePull: Decodable, Sendable {
     var latestReviews: Nodes<LatestReview>?
     var reviewRequests: Nodes<ReviewRequest>?
     var comments: Nodes<Comment>
+    var timelineItems: Nodes<TimelineItem>
     var checkCommit: Nodes<CheckCommit>
+
+    func activity(summarized: Set<String>, threads: [ReviewThread]) -> [ActivityEntry] {
+        func isAutomated(_ id: String, _ author: Author?) -> Bool {
+            summarized.contains(id) || author?.__typename == "Bot"
+        }
+        var inlineByID: [String: InlineComment] = [:]
+        for thread in threads {
+            let starter = thread.comments.first?.author?.login ?? "ghost"
+            for (index, comment) in thread.comments.enumerated() {
+                let replyTo = index > 0 && starter != comment.author?.login ? starter : nil
+                inlineByID[comment.id] = InlineComment(
+                    threadID: thread.id, path: thread.path, line: thread.line, replyTo: replyTo, comment: comment)
+            }
+        }
+        var entries = comments.nodes.map {
+            ActivityEntry(
+                id: $0.id, author: $0.author?.actor, date: $0.createdAt, kind: .comment, body: $0.body,
+                isAutomated: isAutomated($0.id, $0.author),
+                hiddenReason: hiddenReason(isMinimized: $0.isMinimized, reason: $0.minimizedReason))
+        }
+        for review in reviews.nodes {
+            guard let date = review.submittedAt, let state = ReviewState(rawValue: review.state) else { continue }
+            let count = review.comments.totalCount
+            if state == .commented && review.body.isEmpty && count == 0 { continue }
+            let inline = review.comments.nodes.compactMap { inlineByID[$0.id] }
+            entries.append(
+                ActivityEntry(
+                    id: review.id, author: review.author?.actor, date: date,
+                    kind: .review(state, inlineComments: count, inline: inline),
+                    body: review.body, isAutomated: isAutomated(review.id, review.author),
+                    hiddenReason: hiddenReason(isMinimized: review.isMinimized, reason: review.minimizedReason)))
+        }
+        var commits: [TimelineCommit] = []
+        for item in timelineItems.nodes {
+            if let commit = item.commit {
+                let author = commit.author?.user?.actor ?? commit.author?.name.map { Actor(login: $0) }
+                commits.append(
+                    TimelineCommit(
+                        id: item.id, author: author,
+                        commit: PushedCommit(
+                            oid: commit.oid, shortOid: commit.abbreviatedOid, headline: commit.messageHeadline, url: item.url,
+                            date: commit.committedDate)))
+            } else if item.__typename == "HeadRefForcePushedEvent", let date = item.createdAt {
+                entries.append(
+                    ActivityEntry(
+                        id: item.id, author: item.actor?.actor, date: date,
+                        kind: .forcePush(before: item.beforeCommit?.abbreviatedOid, after: item.afterCommit?.abbreviatedOid)))
+            }
+        }
+        return buildActivity(entries, commits: commits)
+    }
 }
 
 private struct RestFile: Decodable, Sendable {
@@ -424,17 +516,7 @@ extension GitHubClient {
             }
         let (bots, automated, previews) = summarizeBots(posts, openCodexFindings: openCodexFindings)
 
-        var activity: [ActivityEntry] = pull.comments.nodes.filter { !automated.contains($0.id) }.map {
-            ActivityEntry(id: $0.id, author: $0.author?.actor, date: $0.createdAt, reviewState: nil, body: $0.body)
-        }
-        for review in pull.reviews.nodes where !automated.contains(review.id) {
-            guard let date = review.submittedAt, let state = ReviewState(rawValue: review.state) else { continue }
-            // A bare "commented" review only says that inline comments exist, which the threads already show.
-            if review.body.isEmpty && state == .commented { continue }
-            activity.append(
-                ActivityEntry(id: review.id, author: review.author?.actor, date: date, reviewState: state, body: review.body))
-        }
-        activity.sort { $0.date < $1.date }
+        let activity = pull.activity(summarized: automated, threads: threads)
 
         // A pending request wins over an earlier review: the author is waiting on a re-review.
         var reviewers: [String: ReviewerState] = [:]

@@ -1,5 +1,6 @@
 import { DEFAULT_PRIORITY, mergeSearches, priorityQueries, type PriorityRules } from "@/lib/priority";
 
+import { buildActivity, hiddenReason, type TimelineCommit } from "./activity";
 import { CODEX_LOGIN, isSummarizedBot, summarizeBots } from "./bots";
 import { previewPages } from "./previews";
 import { encodePath, GitHubError, graphql, rest, restRaw } from "./client";
@@ -13,12 +14,14 @@ import {
 } from "./queries";
 import {
   INBOX_SECTIONS,
+  type ActivityEntry,
   type Actor,
   type ChangedFile,
   type CheckItem,
   type CheckState,
   type FileContent,
   type FileStatus,
+  type InlineComment,
   type InboxSection,
   type InboxSectionId,
   type PullDetail,
@@ -41,6 +44,32 @@ interface GqlActor {
   login: string;
   avatarUrl: string;
 }
+
+interface GqlAuthor extends GqlActor {
+  __typename: string;
+}
+
+type GqlTimelineItem =
+  | {
+      __typename: "PullRequestCommit";
+      id: string;
+      url: string;
+      commit: {
+        oid: string;
+        abbreviatedOid: string;
+        messageHeadline: string;
+        committedDate: string;
+        author: { name: string | null; user: GqlActor | null } | null;
+      };
+    }
+  | {
+      __typename: "HeadRefForcePushedEvent";
+      id: string;
+      createdAt: string;
+      actor: GqlActor | null;
+      beforeCommit: { abbreviatedOid: string } | null;
+      afterCommit: { abbreviatedOid: string } | null;
+    };
 
 interface GqlPullSummary {
   id: string;
@@ -131,7 +160,10 @@ interface GqlPull extends GqlPullSummary {
       bodyHTML: string;
       submittedAt: string | null;
       url: string;
-      author: GqlActor | null;
+      isMinimized: boolean;
+      minimizedReason: string | null;
+      comments: { totalCount: number; nodes: { id: string }[] };
+      author: GqlAuthor | null;
     }[];
   };
   latestReviews: { nodes: { state: ReviewState; author: GqlActor | null }[] } | null;
@@ -151,9 +183,12 @@ interface GqlPull extends GqlPullSummary {
       createdAt: string;
       updatedAt: string;
       url: string;
-      author: GqlActor | null;
+      isMinimized: boolean;
+      minimizedReason: string | null;
+      author: GqlAuthor | null;
     }[];
   };
+  timelineItems: { nodes: GqlTimelineItem[] };
   checkCommit: {
     nodes: {
       commit: { statusCheckRollup: { contexts: { nodes: GqlCheckContext[] } } | null };
@@ -230,6 +265,76 @@ export function checkItem(c: GqlCheckContext): CheckItem {
   else if (c.conclusion === "STALE") state = null;
   else state = "FAILURE";
   return { name: c.name, state, url: c.detailsUrl };
+}
+
+function activity(p: GqlPull, summarized: Set<string>, threads: ReviewThread[]): ActivityEntry[] {
+  const isAutomated = (id: string, author: GqlAuthor | null) => summarized.has(id) || author?.__typename === "Bot";
+  const inlineById = new Map<string, InlineComment>();
+  for (const t of threads) {
+    const starter = t.comments[0]?.author?.login ?? "ghost";
+    t.comments.forEach((comment, index) => {
+      const replyTo = index > 0 && starter !== comment.author?.login ? starter : null;
+      inlineById.set(comment.id, { threadId: t.id, path: t.path, line: t.line, replyTo, comment });
+    });
+  }
+  const entries: ActivityEntry[] = p.comments.nodes.map((c) => ({
+    id: c.id,
+    author: actor(c.author),
+    at: c.createdAt,
+    kind: { type: "comment" },
+    bodyHTML: c.bodyHTML,
+    automated: isAutomated(c.id, c.author),
+    hiddenReason: hiddenReason(c.isMinimized, c.minimizedReason),
+  }));
+  for (const r of p.reviews.nodes) {
+    const inlineComments = r.comments.totalCount;
+    if (!r.submittedAt || (r.state === "COMMENTED" && !r.bodyHTML && inlineComments === 0)) continue;
+    entries.push({
+      id: r.id,
+      author: actor(r.author),
+      at: r.submittedAt,
+      kind: {
+        type: "review",
+        state: r.state,
+        inlineComments,
+        inline: r.comments.nodes.flatMap((c) => inlineById.get(c.id) ?? []),
+      },
+      bodyHTML: r.bodyHTML,
+      automated: isAutomated(r.id, r.author),
+      hiddenReason: hiddenReason(r.isMinimized, r.minimizedReason),
+    });
+  }
+  const commits: TimelineCommit[] = [];
+  for (const item of p.timelineItems.nodes) {
+    if (item.__typename === "PullRequestCommit") {
+      const { commit } = item;
+      const user = commit.author?.user;
+      commits.push({
+        id: item.id,
+        author: user ? actor(user) : commit.author?.name ? { login: commit.author.name, avatarUrl: null } : null,
+        oid: commit.oid,
+        shortOid: commit.abbreviatedOid,
+        headline: commit.messageHeadline,
+        url: item.url,
+        at: commit.committedDate,
+      });
+    } else {
+      entries.push({
+        id: item.id,
+        author: actor(item.actor),
+        at: item.createdAt,
+        kind: {
+          type: "force-push",
+          before: item.beforeCommit?.abbreviatedOid ?? null,
+          after: item.afterCommit?.abbreviatedOid ?? null,
+        },
+        bodyHTML: "",
+        automated: false,
+        hiddenReason: null,
+      });
+    }
+  }
+  return buildActivity(entries, commits);
 }
 
 function reviewers(p: GqlPull): ReviewerState[] {
@@ -443,25 +548,8 @@ export async function fetchPull(token: string, ref: PullRef): Promise<PullDetail
     files,
     filesTruncated: pull.changedFiles > files.length,
     threads,
-    reviews: pull.reviews.nodes
-      .filter((r) => !automated.has(r.id))
-      .map((r) => ({
-        id: r.id,
-        author: actor(r.author),
-        state: r.state,
-        bodyHTML: r.bodyHTML,
-        submittedAt: r.submittedAt,
-      })),
     reviewers: reviewers(pull),
-    comments: pull.comments.nodes
-      .filter((c) => !automated.has(c.id))
-      .map((c) => ({
-        id: c.id,
-        author: actor(c.author),
-        bodyHTML: c.bodyHTML,
-        createdAt: c.createdAt,
-        url: c.url,
-      })),
+    activity: activity(pull, automated, threads),
     bots,
     checks: contexts.map(checkItem),
     previewPages: previewPages(previews, pull.body),

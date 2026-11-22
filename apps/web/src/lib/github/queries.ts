@@ -164,7 +164,16 @@ export const PULL_QUERY = /* GraphQL */ `
             bodyHTML
             submittedAt
             url
+            isMinimized
+            minimizedReason
+            comments(first: 100) {
+              totalCount
+              nodes {
+                id
+              }
+            }
             author {
+              __typename
               ...ActorFields
             }
           }
@@ -198,8 +207,45 @@ export const PULL_QUERY = /* GraphQL */ `
             createdAt
             updatedAt
             url
+            isMinimized
+            minimizedReason
             author {
+              __typename
               ...ActorFields
+            }
+          }
+        }
+        timelineItems(last: 100, itemTypes: [PULL_REQUEST_COMMIT, HEAD_REF_FORCE_PUSHED_EVENT]) {
+          nodes {
+            __typename
+            ... on PullRequestCommit {
+              id
+              url
+              commit {
+                oid
+                abbreviatedOid
+                messageHeadline
+                committedDate
+                author {
+                  name
+                  user {
+                    ...ActorFields
+                  }
+                }
+              }
+            }
+            ... on HeadRefForcePushedEvent {
+              id
+              createdAt
+              actor {
+                ...ActorFields
+              }
+              beforeCommit {
+                abbreviatedOid
+              }
+              afterCommit {
+                abbreviatedOid
+              }
             }
           }
         }

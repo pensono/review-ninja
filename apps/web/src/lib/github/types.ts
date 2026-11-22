@@ -111,20 +111,49 @@ export interface ReviewThread {
 
 export type ReviewState = "APPROVED" | "CHANGES_REQUESTED" | "COMMENTED" | "DISMISSED" | "PENDING";
 
-export interface ReviewSummary {
-  id: string;
-  author: Actor | null;
-  state: ReviewState;
-  bodyHTML: string;
-  submittedAt: string | null;
+/** Who did something; commit authors without a GitHub account have no avatar. */
+export interface ActivityAuthor {
+  login: string;
+  avatarUrl: string | null;
 }
 
-export interface IssueComment {
-  id: string;
-  author: Actor | null;
-  bodyHTML: string;
-  createdAt: string;
+export interface PushedCommit {
+  oid: string;
+  shortOid: string;
+  headline: string;
   url: string;
+  at: string;
+}
+
+/** A review's comment on the code, with where it was left. */
+export interface InlineComment {
+  threadId: string;
+  path: string;
+  line: number | null;
+  /** Who started the thread, when the comment is a reply to someone else. */
+  replyTo: string | null;
+  comment: ReviewComment;
+}
+
+export type ActivityKind =
+  | { type: "comment" }
+  /** `inlineComments` counts them all; `inline` has those in threads that were loaded. */
+  | { type: "review"; state: ReviewState; inlineComments: number; inline: InlineComment[] }
+  | { type: "push"; commits: PushedCommit[] }
+  | { type: "force-push"; before: string | null; after: string | null };
+
+/** One item of the pull request's history: a comment, a review, a push or a force push. */
+export interface ActivityEntry {
+  id: string;
+  author: ActivityAuthor | null;
+  at: string;
+  kind: ActivityKind;
+  /** Empty for pushes, and for reviews that only left inline comments. */
+  bodyHTML: string;
+  /** Posted by an app rather than a person. */
+  automated: boolean;
+  /** Why the post is hidden on GitHub, such as "outdated"; null when it isn't. */
+  hiddenReason: string | null;
 }
 
 export interface CheckItem {
@@ -198,11 +227,9 @@ export interface PullDetail extends PullSummary {
   /** True when the pull request has more files than GitHub will list. */
   filesTruncated: boolean;
   threads: ReviewThread[];
-  /** People's reviews; automated ones are summarized in `bots`. */
-  reviews: ReviewSummary[];
   reviewers: ReviewerState[];
-  /** People's comments; automated ones are summarized in `bots`. */
-  comments: IssueComment[];
+  /** Oldest first. Automated posts are listed here too, besides being summarized in `bots`. */
+  activity: ActivityEntry[];
   bots: BotSummary[];
   checks: CheckItem[];
   /** Empty when nothing is deployed, which hides the Preview tab. */
