@@ -237,6 +237,32 @@ public struct ActivityEntry: Identifiable, Hashable, Sendable {
     public var body: String
 }
 
+public enum BotStatus: Int, Comparable, Sendable {
+    case neutral, success, warning, pending, failure
+
+    public static func < (a: BotStatus, b: BotStatus) -> Bool { a.rawValue < b.rawValue }
+}
+
+public struct BotLink: Hashable, Sendable {
+    public var label: String
+    public var url: URL
+}
+
+/// The gist of an automated service's comments: a deploy, a preview database, a code review.
+public struct BotSummary: Identifiable, Hashable, Sendable {
+    /// The comment or review the summary was read from.
+    public var id: String
+    public var name: String
+    public var avatarURL: URL?
+    public var status: BotStatus
+    /// One line, such as "regbase-research ready · 3 skipped".
+    public var text: String
+    public var links: [BotLink]
+    /// The full comment on GitHub.
+    public var url: URL?
+    public var date: Date
+}
+
 public struct CheckItem: Hashable, Sendable {
     public var name: String
     public var state: CheckState?
@@ -265,7 +291,9 @@ public struct PullDetail: Sendable, Equatable {
     public var files: [ChangedFile]
     public var filesTruncated: Bool
     public var threads: [ReviewThread]
+    /// People's comments and reviews; automated ones are summarized in `bots`.
     public var activity: [ActivityEntry]
+    public var bots: [BotSummary]
     public var reviewers: [ReviewerState]
     public var checks: [CheckItem]
 

@@ -109,6 +109,7 @@ enum Queries {
                   state
                   body
                   submittedAt
+                  url
                   author { ...ActorFields }
                 }
               }
@@ -132,6 +133,8 @@ enum Queries {
                   id
                   body
                   createdAt
+                  updatedAt
+                  url
                   author { ...ActorFields }
                 }
               }

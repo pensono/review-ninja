@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowRight, Check, ExternalLink } from "lucide-react";
+import { ArrowRight, Check, CircleDot, ExternalLink, Minus, TriangleAlert, X } from "lucide-react";
 import { useMemo, useState } from "react";
 
 import {
@@ -10,7 +10,7 @@ import {
   PullStateIcon,
   ReviewStateIcon,
 } from "@/components/ui";
-import type { PullDetail, ReviewState, ReviewThread } from "@/lib/github/types";
+import type { BotStatus, PullDetail, ReviewState, ReviewThread } from "@/lib/github/types";
 import { timeAgoPhrase } from "@/lib/util";
 
 import { excerpt, Markdown } from "./thread";
@@ -30,6 +30,15 @@ const REVIEWER_LABEL: Record<ReviewState, string> = {
   DISMISSED: "Dismissed",
   PENDING: "Pending",
 };
+
+function BotStatusIcon({ status }: { status: BotStatus }) {
+  const props = { size: 13, "aria-label": status };
+  if (status === "success") return <Check {...props} className="shrink-0 text-add" />;
+  if (status === "failure") return <X {...props} className="shrink-0 text-del" />;
+  if (status === "warning") return <TriangleAlert {...props} className="shrink-0 text-warn" />;
+  if (status === "pending") return <CircleDot {...props} className="shrink-0 text-warn" />;
+  return <Minus {...props} className="shrink-0 text-fg-3" />;
+}
 
 function stateLabel(pull: PullDetail): string {
   if (pull.state === "MERGED") return "Merged";
@@ -190,6 +199,48 @@ export function Overview({ pull, onOpenThread }: OverviewProps) {
                   </a>
                 ))}
               </div>
+            </div>
+          </Section>
+        )}
+
+        {pull.bots.length > 0 && (
+          <Section title="Automated">
+            <div className="divide-y divide-line-soft overflow-hidden rounded-lg border border-line">
+              {pull.bots.map((bot) => (
+                <div key={bot.id} className="flex min-h-8 flex-wrap items-center gap-x-2 gap-y-0.5 px-3 py-1.5">
+                  <Avatar src={bot.avatarUrl} name={bot.name} size={16} />
+                  <span className="shrink-0 font-medium">{bot.name}</span>
+                  <BotStatusIcon status={bot.status} />
+                  <span className="selectable text-fg-2">{bot.text}</span>
+                  <span className="ml-auto flex shrink-0 flex-wrap items-center justify-end gap-x-3">
+                    {bot.links.map((link) => (
+                      <a
+                        key={link.url}
+                        href={link.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-accent hover:underline"
+                      >
+                        {link.label}
+                      </a>
+                    ))}
+                    <span className="text-fg-3" title={new Date(bot.at).toLocaleString()}>
+                      {timeAgoPhrase(bot.at)}
+                    </span>
+                    {bot.url && (
+                      <a
+                        href={bot.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        title="Open the full comment on GitHub"
+                        className="text-fg-3 hover:text-fg"
+                      >
+                        <ExternalLink size={12} />
+                      </a>
+                    )}
+                  </span>
+                </div>
+              ))}
             </div>
           </Section>
         )}

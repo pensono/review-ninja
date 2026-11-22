@@ -182,6 +182,7 @@ private struct WirePull: Decodable, Sendable {
         var state: String
         var body: String
         var submittedAt: Date?
+        var url: URL?
         var author: WireActor?
     }
     struct LatestReview: Decodable, Sendable {
@@ -201,6 +202,8 @@ private struct WirePull: Decodable, Sendable {
         var id: String
         var body: String
         var createdAt: Date
+        var updatedAt: Date
+        var url: URL?
         var author: WireActor?
     }
     struct CheckCommit: Decodable, Sendable {
@@ -376,10 +379,26 @@ extension GitHubClient {
                 viewed: viewed[file.filename] ?? false)
         }
 
-        var activity: [ActivityEntry] = pull.comments.nodes.map {
+        let threads = (pull.reviewThreads.nodes + (try await moreThreads)).map(\.thread)
+        let openCodexFindings = threads.filter { !$0.isResolved && $0.comments.first?.author?.login == codexLogin }.count
+        let posts =
+            pull.comments.nodes.map {
+                // Services edit one comment as they go, so its last edit is the news.
+                BotPost(
+                    id: $0.id, login: $0.author?.login ?? "", avatarURL: $0.author?.avatarUrl, body: $0.body,
+                    url: $0.url, date: $0.updatedAt)
+            }
+            + pull.reviews.nodes.map {
+                BotPost(
+                    id: $0.id, login: $0.author?.login ?? "", avatarURL: $0.author?.avatarUrl, body: $0.body,
+                    url: $0.url, date: $0.submittedAt ?? .distantPast)
+            }
+        let (bots, automated) = summarizeBots(posts, openCodexFindings: openCodexFindings)
+
+        var activity: [ActivityEntry] = pull.comments.nodes.filter { !automated.contains($0.id) }.map {
             ActivityEntry(id: $0.id, author: $0.author?.actor, date: $0.createdAt, reviewState: nil, body: $0.body)
         }
-        for review in pull.reviews.nodes {
+        for review in pull.reviews.nodes where !automated.contains(review.id) {
             guard let date = review.submittedAt, let state = ReviewState(rawValue: review.state) else { continue }
             // A bare "commented" review only says that inline comments exist, which the threads already show.
             if review.body.isEmpty && state == .commented { continue }
@@ -396,7 +415,7 @@ extension GitHubClient {
             reviewers[key] = state
         }
         for review in pull.latestReviews?.nodes ?? [] {
-            guard let author = review.author else { continue }
+            guard let author = review.author, !isSummarizedBot(author.login) else { continue }
             setReviewer(author.login, ReviewerState(reviewer: author.actor, state: ReviewState(rawValue: review.state)))
         }
         for request in pull.reviewRequests?.nodes ?? [] {
@@ -430,8 +449,9 @@ extension GitHubClient {
             pendingReviewID: pull.pendingReviews.nodes.first(where: \.viewerDidAuthor)?.id,
             files: files,
             filesTruncated: pull.changedFiles > files.count,
-            threads: (pull.reviewThreads.nodes + (try await moreThreads)).map(\.thread),
+            threads: threads,
             activity: activity,
+            bots: bots,
             reviewers: reviewerOrder.compactMap { reviewers[$0] },
             checks: pull.checkCommit.nodes.first?.commit.statusCheckRollup?.contexts.nodes.map(\.item) ?? []
         )

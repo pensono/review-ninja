@@ -1,0 +1,235 @@
+import type { BotStatus, BotSummary } from "./types";
+
+/** A comment or review, with the Markdown source the services hide their data in. */
+export interface BotPost {
+  id: string;
+  login: string;
+  avatarUrl: string | null;
+  body: string;
+  url: string | null;
+  at: string;
+}
+
+interface Reading {
+  status: BotStatus;
+  text: string;
+  links?: { label: string; url: string }[];
+  /** Outranks the same service's other posts, however recent they are. */
+  authoritative?: boolean;
+}
+
+interface Bot {
+  login: string;
+  name: string;
+  /** Null for posts that aren't status reports, which are shown as written. */
+  read: (body: string, context: { openCodexFindings: number }) => Reading | null;
+}
+
+export const CODEX_LOGIN = "chatgpt-codex-connector";
+
+const RANK: Record<BotStatus, number> = { failure: 4, pending: 3, warning: 2, success: 1, neutral: 0 };
+
+function worst(statuses: BotStatus[]): BotStatus {
+  return statuses.reduce<BotStatus>((a, b) => (RANK[b] > RANK[a] ? b : a), "neutral");
+}
+
+const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
+
+/** The first line of prose, without Markdown decoration. */
+function firstLine(markdown: string): string {
+  const line = markdown
+    .split("\n")
+    .map((l) => l.trim())
+    .find((l) => l && !l.startsWith("[") && !l.startsWith("<") && !l.startsWith("|"));
+  return (line ?? "")
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/[*_`]/g, "")
+    .trim();
+}
+
+function decodeBase64(text: string): string {
+  return new TextDecoder().decode(Uint8Array.from(atob(text), (c) => c.charCodeAt(0)));
+}
+
+const VERCEL_STATUS: Record<string, [word: string, status: BotStatus]> = {
+  DEPLOYED: ["ready", "success"],
+  FAILED: ["failed", "failure"],
+  CANCELED: ["canceled", "neutral"],
+};
+
+/** Vercel keeps one comment up to date, with its deployments as base64 JSON in a hidden link definition. */
+function readVercel(body: string): Reading | null {
+  const data = body.match(/^\[vc\]: #[^:\s]*:(\S+)/m)?.[1];
+  if (!data) return null;
+  let projects: { name: string; nextCommitStatus?: string; previewUrl?: string; inspectorUrl?: string }[];
+  try {
+    projects = JSON.parse(decodeBase64(data)).projects ?? [];
+  } catch {
+    return null;
+  }
+  const active = projects.filter((p) => p.nextCommitStatus !== "SKIPPED");
+  const skipped = projects.length - active.length;
+  if (active.length === 0) {
+    return { status: "neutral", text: skipped > 0 ? "All deployments skipped" : "No deployments" };
+  }
+  const named = active.length > 1;
+  const statuses: BotStatus[] = [];
+  const parts: string[] = [];
+  const ready: string[] = [];
+  const links: { label: string; url: string }[] = [];
+  for (const project of active) {
+    const [word, status] = VERCEL_STATUS[project.nextCommitStatus ?? ""] ?? ["building", "pending"];
+    statuses.push(status);
+    if (status === "success") ready.push(project.name);
+    else parts.push(`${project.name} ${word}`);
+    if (status === "success" && project.previewUrl) {
+      const url = /^https?:/.test(project.previewUrl) ? project.previewUrl : `https://${project.previewUrl}`;
+      links.push({ label: named ? project.name : "Preview", url });
+    } else if (status === "failure" && project.inspectorUrl) {
+      links.push({ label: named ? `${project.name} logs` : "Build logs", url: project.inspectorUrl });
+    }
+  }
+  if (ready.length === 1) parts.push(`${ready[0]} ready`);
+  else if (ready.length === active.length) parts.push(`${ready.length} deployments ready`);
+  else if (ready.length > 1) parts.push(`${ready.length} ready`);
+  if (skipped > 0) parts.push(`${skipped} skipped`);
+  return { status: worst(statuses), text: parts.join(" · "), links };
+}
+
+/** Supabase reports on the preview database it makes for the branch, in status tables of emoji. */
+function readSupabase(body: string): Reading | null {
+  if (!/^\[supa\]:/m.test(body)) return null;
+  if (/has been ignored/.test(body)) {
+    if (/no changes detected/.test(body)) {
+      return { status: "neutral", text: "Skipped: no changes to the supabase directory" };
+    }
+    if (/limit of concurrent preview branches/.test(body)) {
+      return { status: "warning", text: "Skipped: preview branch limit reached" };
+    }
+    return { status: "neutral", text: "Skipped" };
+  }
+  const branch = body.match(/\[Preview Branch \(([^)]+)\)[^\]]*\]\((https?:\/\/[^)\s]+)\)/);
+  if (!branch) return { status: "neutral", text: firstLine(body.replace(/^\[supa\]:.*$/m, "")) };
+
+  const failed: string[] = [];
+  const warned: string[] = [];
+  let pending = false;
+  for (const row of body.matchAll(/^\|\s*([^|]+?)\s*\|\s*([^|]*?)\s*\|/gm)) {
+    const [, name, cell] = row;
+    if (!cell || /^-+$/.test(cell) || cell === "Status") continue;
+    if (cell.includes("❌")) failed.push(name);
+    else if (cell.includes("⚠")) warned.push(name);
+    else if (!cell.includes("✅")) pending = true;
+  }
+  const links = [{ label: "Branch", url: branch[2] }];
+  if (failed.length) return { status: "failure", text: `Preview branch failed: ${failed.join(", ")}`, links };
+  if (pending) return { status: "pending", text: "Preview branch updating", links };
+  if (warned.length) {
+    return { status: "warning", text: `Preview branch has warnings: ${warned.join(", ")}`, links };
+  }
+  return { status: "success", text: "Preview branch ready", links };
+}
+
+interface CodexReview {
+  status: string | null;
+  has_any_findings: boolean | null;
+  has_unresolved_findings: boolean | null;
+}
+
+function codexReview(label: string, review: CodexReview | undefined, open: number | null): Reading | null {
+  if (!review?.status) return null;
+  if (review.status === "completed") {
+    if (review.has_unresolved_findings) {
+      return { status: "warning", text: `${label}: ${open ? plural(open, "open finding") : "open findings"}` };
+    }
+    if (review.has_any_findings) return { status: "success", text: `${label}: findings resolved` };
+    return { status: "success", text: `${label}: no major issues` };
+  }
+  if (/fail|error/.test(review.status)) return { status: "failure", text: `${label} failed` };
+  return { status: "pending", text: `${label} running` };
+}
+
+/**
+ * Codex keeps a summary comment with its state as hidden JSON, and posts a
+ * receipt for each review. Its findings are review threads, listed with the
+ * other conversations.
+ */
+function readCodex(body: string, { openCodexFindings }: { openCodexFindings: number }): Reading | null {
+  const state = body.match(/<!-- codex-review-state:v1 (\{.*?\}) -->/)?.[1];
+  if (state) {
+    let parsed: { code_review?: CodexReview; security_review?: CodexReview };
+    try {
+      parsed = JSON.parse(state);
+    } catch {
+      return null;
+    }
+    const readings = [
+      codexReview("Code review", parsed.code_review, openCodexFindings),
+      codexReview("Security review", parsed.security_review, null),
+    ].filter((r): r is Reading => r !== null);
+    if (readings.length === 0) return { status: "neutral", text: "No reviews yet", authoritative: true };
+    return {
+      status: worst(readings.map((r) => r.status)),
+      text: readings.map((r) => r.text).join(" · "),
+      authoritative: true,
+    };
+  }
+  if (!body.includes("codex-review-receipt")) return null;
+  if (/Didn't find any major issues/.test(body)) return { status: "success", text: "Code review: no major issues" };
+  if (openCodexFindings > 0) {
+    return { status: "warning", text: `Code review: ${plural(openCodexFindings, "open finding")}` };
+  }
+  return { status: "success", text: "Code review: findings resolved" };
+}
+
+const BOTS: Bot[] = [
+  { login: "vercel", name: "Vercel", read: readVercel },
+  { login: "supabase", name: "Supabase", read: readSupabase },
+  { login: CODEX_LOGIN, name: "Codex", read: readCodex },
+];
+
+/** True for the services whose activity is summarized rather than listed. */
+export const isSummarizedBot = (login: string) => BOTS.some((bot) => bot.login === login);
+
+/**
+ * Sorts out the status reports of known services from the people's comments
+ * and reviews, keeping one summary per service: its most telling post.
+ */
+export function summarizeBots(
+  posts: BotPost[],
+  openCodexFindings: number,
+): { bots: BotSummary[]; automated: Set<string> } {
+  const automated = new Set<string>();
+  const best = new Map<Bot, { reading: Reading; post: BotPost }>();
+  for (const post of posts) {
+    const bot = BOTS.find((b) => b.login === post.login);
+    const reading = bot?.read(post.body, { openCodexFindings });
+    if (!bot || !reading) continue;
+    automated.add(post.id);
+    const current = best.get(bot);
+    const rank = (r: Reading) => (r.authoritative ? 1 : 0);
+    const outranks =
+      !current ||
+      rank(reading) > rank(current.reading) ||
+      (rank(reading) === rank(current.reading) && post.at > current.post.at);
+    if (outranks) best.set(bot, { reading, post });
+  }
+  const bots = BOTS.flatMap((bot) => {
+    const found = best.get(bot);
+    if (!found) return [];
+    const { reading, post } = found;
+    return [
+      {
+        id: post.id,
+        name: bot.name,
+        avatarUrl: post.avatarUrl,
+        status: reading.status,
+        text: reading.text,
+        links: reading.links ?? [],
+        url: post.url,
+        at: post.at,
+      },
+    ];
+  });
+  return { bots, automated };
+}

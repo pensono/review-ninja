@@ -145,8 +145,10 @@ export const PULL_QUERY = /* GraphQL */ `
           nodes {
             id
             state
+            body
             bodyHTML
             submittedAt
+            url
             author {
               ...ActorFields
             }
@@ -176,8 +178,10 @@ export const PULL_QUERY = /* GraphQL */ `
         comments(last: 50) {
           nodes {
             id
+            body
             bodyHTML
             createdAt
+            updatedAt
             url
             author {
               ...ActorFields

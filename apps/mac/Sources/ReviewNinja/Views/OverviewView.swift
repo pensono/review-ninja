@@ -158,6 +158,19 @@ struct OverviewView: View {
                     }
                 }
 
+                if !detail.bots.isEmpty {
+                    SectionBox(title: "Automated") {
+                        Card {
+                            VStack(alignment: .leading, spacing: 0) {
+                                ForEach(Array(detail.bots.enumerated()), id: \.element.id) { index, bot in
+                                    if index > 0 { Divider() }
+                                    botRow(bot)
+                                }
+                            }
+                        }
+                    }
+                }
+
                 if !detail.threads.isEmpty {
                     SectionBox(title: "Conversations", count: open.count) {
                         Card {
@@ -277,6 +290,42 @@ struct OverviewView: View {
         }
     }
 
+    private func botRow(_ bot: BotSummary) -> some View {
+        let status = HStack(spacing: 6) {
+            Avatar(actor: Actor(login: bot.name, avatarURL: bot.avatarURL), size: 16)
+            Text(bot.name).fontWeight(.medium)
+            BotStatusIcon(status: bot.status).font(.system(size: 10, weight: .bold))
+            Text(bot.text).foregroundStyle(.secondary).textSelection(.enabled)
+        }
+        .fixedSize()
+        let links = HStack(spacing: 12) {
+            ForEach(bot.links, id: \.url) { link in
+                Link(link.label, destination: link.url)
+            }
+            Text(timeAgoPhrase(bot.date)).foregroundStyle(.tertiary)
+            if let url = bot.url {
+                Link(destination: url) { Image(systemName: "arrow.up.right.square") }
+                    .foregroundStyle(.tertiary)
+                    .help("Open the full comment on GitHub")
+            }
+        }
+        .fixedSize()
+        // Links move under the status when the row is too narrow for both.
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) {
+                status
+                Spacer(minLength: 0)
+                links
+            }
+            VStack(alignment: .trailing, spacing: 4) {
+                status.frame(maxWidth: .infinity, alignment: .leading)
+                links
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+    }
+
     private func conversationRow(_ thread: ReviewThread) -> some View {
         Button {
             model.select(.file(thread.path), position: .thread(thread.id))
@@ -310,6 +359,20 @@ struct OverviewView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+    }
+}
+
+private struct BotStatusIcon: View {
+    let status: BotStatus
+
+    var body: some View {
+        switch status {
+        case .success: Image(systemName: "checkmark").foregroundStyle(Color.diffAdd)
+        case .failure: Image(systemName: "xmark").foregroundStyle(Color.diffDel)
+        case .warning: Image(systemName: "exclamationmark.triangle").foregroundStyle(Color.warning)
+        case .pending: Image(systemName: "circle.dotted").foregroundStyle(Color.warning)
+        case .neutral: Image(systemName: "minus").foregroundStyle(.tertiary)
+        }
     }
 }
 

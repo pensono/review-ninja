@@ -1,3 +1,4 @@
+import { CODEX_LOGIN, isSummarizedBot, summarizeBots } from "./bots";
 import { encodePath, GitHubError, graphql, rest, restRaw } from "./client";
 import {
   INBOX_SECTION_QUERY,
@@ -120,8 +121,10 @@ interface GqlPull extends GqlPullSummary {
     nodes: {
       id: string;
       state: ReviewState;
+      body: string;
       bodyHTML: string;
       submittedAt: string | null;
+      url: string;
       author: GqlActor | null;
     }[];
   };
@@ -137,8 +140,10 @@ interface GqlPull extends GqlPullSummary {
   comments: {
     nodes: {
       id: string;
+      body: string;
       bodyHTML: string;
       createdAt: string;
+      updatedAt: string;
       url: string;
       author: GqlActor | null;
     }[];
@@ -224,7 +229,9 @@ export function checkItem(c: GqlCheckContext): CheckItem {
 function reviewers(p: GqlPull): ReviewerState[] {
   const byLogin = new Map<string, ReviewerState>();
   for (const r of p.latestReviews?.nodes ?? []) {
-    if (r.author) byLogin.set(r.author.login, { reviewer: r.author, state: r.state });
+    if (r.author && !isSummarizedBot(r.author.login)) {
+      byLogin.set(r.author.login, { reviewer: r.author, state: r.state });
+    }
   }
   // A pending request wins over an earlier review: the author is waiting on a re-review.
   for (const r of p.reviewRequests?.nodes ?? []) {
@@ -357,6 +364,33 @@ export async function fetchPull(token: string, ref: PullRef): Promise<PullDetail
 
   const contexts = pull.checkCommit.nodes[0]?.commit.statusCheckRollup?.contexts.nodes ?? [];
 
+  const threads = [...pull.reviewThreads.nodes, ...moreThreads].map(thread);
+  const openCodexFindings = threads.filter(
+    (t) => !t.isResolved && t.comments[0]?.author?.login === CODEX_LOGIN,
+  ).length;
+  const { bots, automated } = summarizeBots(
+    [
+      ...pull.comments.nodes.map((c) => ({
+        id: c.id,
+        login: c.author?.login ?? "",
+        avatarUrl: c.author?.avatarUrl ?? null,
+        body: c.body,
+        url: c.url,
+        // Services edit one comment as they go, so its last edit is the news.
+        at: c.updatedAt,
+      })),
+      ...pull.reviews.nodes.map((r) => ({
+        id: r.id,
+        login: r.author?.login ?? "",
+        avatarUrl: r.author?.avatarUrl ?? null,
+        body: r.body,
+        url: r.url,
+        at: r.submittedAt ?? "",
+      })),
+    ],
+    openCodexFindings,
+  );
+
   return {
     ...summary(pull),
     additions: pull.additions,
@@ -376,22 +410,27 @@ export async function fetchPull(token: string, ref: PullRef): Promise<PullDetail
     pendingReviewId: pull.pendingReviews.nodes.find((r) => r.viewerDidAuthor)?.id ?? null,
     files,
     filesTruncated: pull.changedFiles > files.length,
-    threads: [...pull.reviewThreads.nodes, ...moreThreads].map(thread),
-    reviews: pull.reviews.nodes.map((r) => ({
-      id: r.id,
-      author: actor(r.author),
-      state: r.state,
-      bodyHTML: r.bodyHTML,
-      submittedAt: r.submittedAt,
-    })),
+    threads,
+    reviews: pull.reviews.nodes
+      .filter((r) => !automated.has(r.id))
+      .map((r) => ({
+        id: r.id,
+        author: actor(r.author),
+        state: r.state,
+        bodyHTML: r.bodyHTML,
+        submittedAt: r.submittedAt,
+      })),
     reviewers: reviewers(pull),
-    comments: pull.comments.nodes.map((c) => ({
-      id: c.id,
-      author: actor(c.author),
-      bodyHTML: c.bodyHTML,
-      createdAt: c.createdAt,
-      url: c.url,
-    })),
+    comments: pull.comments.nodes
+      .filter((c) => !automated.has(c.id))
+      .map((c) => ({
+        id: c.id,
+        author: actor(c.author),
+        bodyHTML: c.bodyHTML,
+        createdAt: c.createdAt,
+        url: c.url,
+      })),
+    bots,
     checks: contexts.map(checkItem),
   };
 }

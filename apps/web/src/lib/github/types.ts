@@ -132,6 +132,23 @@ export interface CheckItem {
   url: string | null;
 }
 
+export type BotStatus = "success" | "failure" | "warning" | "pending" | "neutral";
+
+/** The gist of an automated service's comments: a deploy, a preview database, a code review. */
+export interface BotSummary {
+  /** The comment or review the summary was read from. */
+  id: string;
+  name: string;
+  avatarUrl: string | null;
+  status: BotStatus;
+  /** One line, e.g. "regbase-research ready · 3 skipped". */
+  text: string;
+  links: { label: string; url: string }[];
+  /** The full comment on GitHub. */
+  url: string | null;
+  at: string;
+}
+
 export interface ReviewerState {
   reviewer: Actor | { login: string; avatarUrl: null };
   /** Null while a review has been requested but not given. */
@@ -158,9 +175,12 @@ export interface PullDetail extends PullSummary {
   /** True when the pull request has more files than GitHub will list. */
   filesTruncated: boolean;
   threads: ReviewThread[];
+  /** People's reviews; automated ones are summarized in `bots`. */
   reviews: ReviewSummary[];
   reviewers: ReviewerState[];
+  /** People's comments; automated ones are summarized in `bots`. */
   comments: IssueComment[];
+  bots: BotSummary[];
   checks: CheckItem[];
 }
 

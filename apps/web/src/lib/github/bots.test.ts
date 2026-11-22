@@ -1,0 +1,197 @@
+import { describe, expect, it } from "vitest";
+
+import { CODEX_LOGIN, summarizeBots, type BotPost } from "./bots";
+
+const post = (login: string, body: string, extra: Partial<BotPost> = {}): BotPost => ({
+  id: `${login}:${extra.at ?? "1"}`,
+  login,
+  avatarUrl: null,
+  body,
+  url: "https://github.com/o/r/pull/1#issuecomment-1",
+  at: "2026-11-20T00:00:00Z",
+  ...extra,
+});
+
+const vercel = (projects: object[]) =>
+  `[vc]: #abc=:${btoa(JSON.stringify({ isMonorepo: true, projects }))}\nThe latest updates on your projects.\n\n| Project | Deployment |`;
+
+const one = (posts: BotPost[], openCodexFindings = 0) => {
+  const { bots } = summarizeBots(posts, openCodexFindings);
+  expect(bots).toHaveLength(1);
+  const [{ status, text, links }] = bots;
+  return { status, text, links };
+};
+
+describe("Vercel", () => {
+  it("names the ready deployment, links its preview, and counts the skipped ones", () => {
+    const body = vercel([
+      { name: "web", nextCommitStatus: "DEPLOYED", previewUrl: "web-git-x.vercel.app", inspectorUrl: "https://vercel.com/i/1" },
+      { name: "admin", nextCommitStatus: "SKIPPED", previewUrl: "" },
+      { name: "api", nextCommitStatus: "SKIPPED", previewUrl: "" },
+    ]);
+    expect(one([post("vercel", body)])).toEqual({
+      status: "success",
+      text: "web ready · 2 skipped",
+      links: [{ label: "Preview", url: "https://web-git-x.vercel.app" }],
+    });
+  });
+
+  it("links the build logs of a failed deployment", () => {
+    const body = vercel([
+      { name: "web", nextCommitStatus: "FAILED", previewUrl: "web.vercel.app", inspectorUrl: "https://vercel.com/i/2" },
+      { name: "docs", nextCommitStatus: "DEPLOYED", previewUrl: "docs.vercel.app" },
+    ]);
+    expect(one([post("vercel", body)])).toEqual({
+      status: "failure",
+      text: "web failed · docs ready",
+      links: [
+        { label: "web logs", url: "https://vercel.com/i/2" },
+        { label: "docs", url: "https://docs.vercel.app" },
+      ],
+    });
+  });
+
+  it("counts ready deployments rather than naming them all", () => {
+    const ready = (name: string) => ({ name, nextCommitStatus: "DEPLOYED", previewUrl: `${name}.vercel.app` });
+    expect(one([post("vercel", vercel([ready("web"), ready("docs"), ready("api")]))]).text).toBe(
+      "3 deployments ready",
+    );
+    expect(
+      one([post("vercel", vercel([ready("web"), ready("docs"), { name: "api", nextCommitStatus: "QUEUED" }]))]).text,
+    ).toBe("api building · 2 ready");
+  });
+
+  it("treats other states as a build in progress", () => {
+    expect(one([post("vercel", vercel([{ name: "web", nextCommitStatus: "BUILDING" }]))]).status).toBe("pending");
+  });
+
+  it("says when every deployment was skipped", () => {
+    expect(one([post("vercel", vercel([{ name: "web", nextCommitStatus: "SKIPPED" }]))]).text).toBe(
+      "All deployments skipped",
+    );
+  });
+
+  it("leaves a comment without the hidden data alone", () => {
+    expect(summarizeBots([post("vercel", "Thanks for the PR!")], 0).bots).toEqual([]);
+  });
+});
+
+describe("Supabase", () => {
+  it("reads why the pull request was ignored", () => {
+    expect(
+      one([
+        post(
+          "supabase",
+          "[supa]:abc\nThis pull request has been ignored for the connected project `abc` because there are no changes detected in `supabase` directory.",
+        ),
+      ]),
+    ).toEqual({ status: "neutral", text: "Skipped: no changes to the supabase directory", links: [] });
+    expect(
+      one([
+        post(
+          "supabase",
+          "[supa]:abc\nThis pull request has been ignored for the connected project `abc` due to reaching the limit of concurrent preview branches.",
+        ),
+      ]).status,
+    ).toBe("warning");
+  });
+
+  const branch = (migrations: string) => `[supa]:xyz
+**Updates to [Preview Branch (feature/x) ↗︎](https://supabase.com/dashboard/project/xyz)**
+
+| Deployments | Status                      | Updated                   |
+| ----------- | --------------------------- | ------------------------- |
+| Database    | ✅ | Sun, 22 Nov 2026 04:00:24 UTC |
+| APIs        | ✅      | Sun, 22 Nov 2026 04:00:24 UTC      |
+
+| Tasks          | Status                       | Updated                    |
+| -------------- | ---------------------------- | -------------------------- |
+| Migrations     | ${migrations} | Sun, 22 Nov 2026 04:00:24 UTC |
+| Seeding        | ✅   | Sun, 22 Nov 2026 04:00:25 UTC   |`;
+
+  it("summarizes the preview branch's status tables", () => {
+    const links = [{ label: "Branch", url: "https://supabase.com/dashboard/project/xyz" }];
+    expect(one([post("supabase", branch("✅"))])).toEqual({ status: "success", text: "Preview branch ready", links });
+    expect(one([post("supabase", branch("⚠️"))])).toEqual({
+      status: "warning",
+      text: "Preview branch has warnings: Migrations",
+      links,
+    });
+    expect(one([post("supabase", branch("❌"))])).toEqual({
+      status: "failure",
+      text: "Preview branch failed: Migrations",
+      links,
+    });
+    expect(one([post("supabase", branch("⏳"))]).status).toBe("pending");
+  });
+});
+
+describe("Codex", () => {
+  const summary = (codeReview: object, securityReview: object = { status: null }) =>
+    `<!-- codex-pull-request-review-summary -->\n<!-- codex-review-state:v1 ${JSON.stringify({
+      code_review: { commit_sha: "665d4b0", ...codeReview },
+      security_review: { commit_sha: null, has_any_findings: null, has_unresolved_findings: null, ...securityReview },
+    })} -->\n\n<details>\n<summary><strong>Codex Review Summary</strong>: ✅ Completed</summary>`;
+  const done = (any: boolean, unresolved: boolean) => ({
+    status: "completed",
+    has_any_findings: any,
+    has_unresolved_findings: unresolved,
+  });
+
+  it("counts the open findings from the review state", () => {
+    expect(one([post(CODEX_LOGIN, summary(done(true, true)))], 2)).toEqual({
+      status: "warning",
+      text: "Code review: 2 open findings",
+      links: [],
+    });
+    expect(one([post(CODEX_LOGIN, summary(done(true, false)))]).text).toBe("Code review: findings resolved");
+    expect(one([post(CODEX_LOGIN, summary(done(false, false)))]).text).toBe("Code review: no major issues");
+    expect(one([post(CODEX_LOGIN, summary({ status: "in_progress" }))]).status).toBe("pending");
+  });
+
+  it("adds the security review when there is one", () => {
+    expect(one([post(CODEX_LOGIN, summary(done(false, false), done(true, true)))]).text).toBe(
+      "Code review: no major issues · Security review: open findings",
+    );
+  });
+
+  it("prefers the review state to receipts, even newer ones", () => {
+    const receipt = "<!-- codex-review-receipt:v1 -->\n\nCodex Review: Didn't find any major issues. :rocket:";
+    const posts = [
+      post(CODEX_LOGIN, summary(done(true, true)), { at: "2026-11-20T00:00:00Z" }),
+      post(CODEX_LOGIN, receipt, { at: "2026-11-21T00:00:00Z" }),
+    ];
+    const { bots, automated } = summarizeBots(posts, 1);
+    expect(bots.map((b) => b.text)).toEqual(["Code review: 1 open finding"]);
+    expect(automated.size).toBe(2);
+  });
+
+  it("reads receipts on their own, latest first", () => {
+    const clean = "<!-- codex-review-receipt:v1 -->\n\nCodex Review: Didn't find any major issues. Delightful!";
+    const suggestions = "<!-- codex-review-receipt:v1 -->\n\n### 💡 Codex Review\n\nHere are some automated review suggestions for this pull request.";
+    expect(
+      one([
+        post(CODEX_LOGIN, suggestions, { at: "2026-11-20T00:00:00Z" }),
+        post(CODEX_LOGIN, clean, { at: "2026-11-21T00:00:00Z" }),
+      ]).text,
+    ).toBe("Code review: no major issues");
+    expect(one([post(CODEX_LOGIN, suggestions)], 3).text).toBe("Code review: 3 open findings");
+  });
+
+  it("leaves Codex's other comments, such as task replies, in the activity", () => {
+    expect(summarizeBots([post(CODEX_LOGIN, "I've updated the PR to address the feedback.")], 0).automated.size).toBe(0);
+  });
+});
+
+it("lists services in a fixed order and ignores people", () => {
+  const { bots, automated } = summarizeBots(
+    [
+      post(CODEX_LOGIN, "<!-- codex-review-receipt:v1 -->\nCodex Review: Didn't find any major issues."),
+      post("someone", "[vc]: #x:e30=\nlooks good"),
+      post("vercel", vercel([{ name: "web", nextCommitStatus: "DEPLOYED" }])),
+    ],
+    0,
+  );
+  expect(bots.map((b) => b.name)).toEqual(["Vercel", "Codex"]);
+  expect(automated.size).toBe(2);
+});
