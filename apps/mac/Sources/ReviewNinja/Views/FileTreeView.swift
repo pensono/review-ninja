@@ -31,6 +31,57 @@ struct StatusBadge: View {
     }
 }
 
+extension FileKind {
+    fileprivate var symbol: String {
+        switch self {
+        case .test: "testtube.2"
+        case .source: "chevron.left.forwardslash.chevron.right"
+        case .style: "paintpalette"
+        case .docs: "doc.text"
+        case .config: "gearshape"
+        case .asset: "photo"
+        case .other: "doc"
+        }
+    }
+
+    fileprivate var label: String {
+        switch self {
+        case .test: "Test"
+        case .source: "Source"
+        case .style: "Style"
+        case .docs: "Docs"
+        case .config: "Config"
+        case .asset: "Asset"
+        case .other: "File"
+        }
+    }
+
+    fileprivate var color: Color {
+        switch self {
+        case .test: Color(nsColor: .dynamic(light: 0xD4570B, dark: 0xF0883E))
+        case .source: Color(nsColor: .dynamic(light: 0x2F6FD0, dark: 0x6AA6FF))
+        case .style: Color(nsColor: .dynamic(light: 0xC03F8F, dark: 0xF17AB9))
+        case .docs: Color(nsColor: .dynamic(light: 0x1B8189, dark: 0x4EC3CB))
+        case .config: .secondary
+        case .asset: Color(nsColor: .dynamic(light: 0x8250DF, dark: 0xB28CF7))
+        case .other: Color(nsColor: .tertiaryLabelColor)
+        }
+    }
+}
+
+private struct FileIcon: View {
+    let path: String
+
+    var body: some View {
+        let kind = fileKind(path)
+        Image(systemName: kind.symbol)
+            .font(.system(size: 10.5, weight: .medium))
+            .foregroundStyle(kind.color)
+            .frame(width: 16)
+            .accessibilityLabel(kind.label)
+    }
+}
+
 private struct FileRow: View {
     let file: ChangedFile
     let name: String
@@ -40,7 +91,7 @@ private struct FileRow: View {
         let viewed = model.isViewed(file.path)
         let threads = model.threads(for: file.path).filter { !$0.isResolved }.count
         HStack(spacing: 6) {
-            StatusBadge(status: file.status)
+            FileIcon(path: file.path)
             Text(name)
                 .lineLimit(1)
                 .truncationMode(.middle)
@@ -55,6 +106,7 @@ private struct FileRow: View {
             if viewed {
                 Image(systemName: "checkmark").font(.system(size: 9, weight: .bold)).foregroundStyle(.tertiary)
             }
+            StatusBadge(status: file.status)
         }
         .help(file.previousPath.map { "\($0) → \(file.path)" } ?? file.path)
     }

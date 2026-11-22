@@ -1,8 +1,24 @@
 "use client";
 
-import { Check, ChevronDown, ChevronRight, Folder, MessageSquare, Search } from "lucide-react";
+import {
+  Check,
+  ChevronDown,
+  ChevronRight,
+  File,
+  FileCode,
+  FileCog,
+  FileImage,
+  FileText,
+  FlaskConical,
+  Folder,
+  MessageSquare,
+  Palette,
+  Search,
+  type LucideIcon,
+} from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
 
+import { fileKind, type FileKind } from "@/lib/file-kind";
 import type { ChangedFile, FileStatus } from "@/lib/github/types";
 import { flattenTree, type TreeNode } from "@/lib/tree";
 import { basename, cn, dirname, fuzzyScore } from "@/lib/util";
@@ -27,6 +43,21 @@ export function StatusBadge({ status }: { status: FileStatus }) {
       {letter}
     </span>
   );
+}
+
+const KIND: Record<FileKind, { icon: LucideIcon; label: string; className: string }> = {
+  test: { icon: FlaskConical, label: "Test", className: "text-kind-test" },
+  source: { icon: FileCode, label: "Source", className: "text-kind-source" },
+  style: { icon: Palette, label: "Style", className: "text-kind-style" },
+  docs: { icon: FileText, label: "Docs", className: "text-kind-docs" },
+  config: { icon: FileCog, label: "Config", className: "text-fg-2" },
+  asset: { icon: FileImage, label: "Asset", className: "text-kind-asset" },
+  other: { icon: File, label: "File", className: "text-fg-3" },
+};
+
+function FileIcon({ path }: { path: string }) {
+  const { icon: Icon, label, className } = KIND[fileKind(path)];
+  return <Icon size={13} aria-label={label} className={cn("shrink-0", className)} />;
 }
 
 interface FileTreeProps {
@@ -107,7 +138,7 @@ export function FileTree({
           selected === file.path ? "bg-accent-soft" : "hover:bg-hover",
         )}
       >
-        <StatusBadge status={file.status} />
+        <FileIcon path={file.path} />
         <span className={cn("truncate", isViewed && selected !== file.path && "text-fg-3")}>{label}</span>
         {detail && <span className="truncate text-[11px] text-fg-3">{detail}</span>}
         <span className="ml-auto flex shrink-0 items-center gap-1.5">
@@ -137,6 +168,7 @@ export function FileTree({
           >
             <Check size={11} strokeWidth={3} />
           </button>
+          <StatusBadge status={file.status} />
         </span>
       </div>
     );

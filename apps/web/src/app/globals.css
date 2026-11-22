@@ -34,6 +34,12 @@
   --find-current-bg: rgb(255 196 0 / 0.55);
   --find-current-ring: rgb(214 140 0);
 
+  --kind-test: #d4570b;
+  --kind-source: #2f6fd0;
+  --kind-style: #c03f8f;
+  --kind-docs: #1b8189;
+  --kind-asset: #8250df;
+
   --shadow: 0 0 0 1px rgb(0 0 0 / 0.08), 0 12px 40px rgb(0 0 0 / 0.18);
 }
 
@@ -68,6 +74,12 @@
     --find-current-bg: rgb(81 92 106);
     --find-current-ring: rgb(255 170 0 / 0.8);
 
+    --kind-test: #f0883e;
+    --kind-source: #6aa6ff;
+    --kind-style: #f17ab9;
+    --kind-docs: #4ec3cb;
+    --kind-asset: #b28cf7;
+
     --shadow: 0 0 0 1px rgb(255 255 255 / 0.1), 0 12px 40px rgb(0 0 0 / 0.6);
   }
 }
@@ -95,6 +107,11 @@
   --color-warn: var(--warn);
   --color-warn-bg: var(--warn-bg);
   --color-done: var(--done);
+  --color-kind-test: var(--kind-test);
+  --color-kind-source: var(--kind-source);
+  --color-kind-style: var(--kind-style);
+  --color-kind-docs: var(--kind-docs);
+  --color-kind-asset: var(--kind-asset);
 
   --font-sans:
     -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif;
