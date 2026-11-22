@@ -1,0 +1,199 @@
+/**
+ * Wire types shared by the route handlers and the client. Everything here is
+ * plain JSON: no classes, no Dates.
+ */
+
+export interface Actor {
+  login: string;
+  avatarUrl: string;
+}
+
+export interface Viewer extends Actor {
+  name: string | null;
+}
+
+export type PullState = "OPEN" | "CLOSED" | "MERGED";
+export type ReviewDecision = "APPROVED" | "CHANGES_REQUESTED" | "REVIEW_REQUIRED" | null;
+export type CheckState = "SUCCESS" | "FAILURE" | "ERROR" | "PENDING" | "EXPECTED" | null;
+
+export interface PullRef {
+  owner: string;
+  repo: string;
+  number: number;
+}
+
+export interface PullSummary extends PullRef {
+  id: string;
+  title: string;
+  url: string;
+  state: PullState;
+  isDraft: boolean;
+  author: Actor | null;
+  createdAt: string;
+  updatedAt: string;
+  reviewDecision: ReviewDecision;
+  checkState: CheckState;
+}
+
+export type InboxSectionId = "review-requested" | "authored" | "reviewed";
+
+export interface InboxSection {
+  id: InboxSectionId;
+  title: string;
+  /** How many pull requests match; `pulls` holds only the most recently updated. */
+  total: number;
+  pulls: PullSummary[];
+}
+
+/** The inbox sections in display order. */
+export const INBOX_SECTIONS: readonly { id: InboxSectionId; title: string }[] = [
+  { id: "review-requested", title: "Needs your review" },
+  { id: "authored", title: "Your pull requests" },
+  { id: "reviewed", title: "Reviewed by you" },
+];
+
+export type FileStatus =
+  | "added"
+  | "removed"
+  | "modified"
+  | "renamed"
+  | "copied"
+  | "changed"
+  | "unchanged";
+
+export type ViewedState = "VIEWED" | "UNVIEWED" | "DISMISSED";
+
+export interface ChangedFile {
+  path: string;
+  /** Set for renames and copies. */
+  previousPath: string | null;
+  status: FileStatus;
+  additions: number;
+  deletions: number;
+  /**
+   * GitHub's unified diff for the file. Null when GitHub omits it: binary
+   * files, pure renames, and diffs too large to inline.
+   */
+  patch: string | null;
+  viewed: ViewedState;
+}
+
+export type DiffSide = "LEFT" | "RIGHT";
+
+export interface ReviewComment {
+  id: string;
+  author: Actor | null;
+  bodyHTML: string;
+  createdAt: string;
+  /** True while the comment belongs to the viewer's unsubmitted review. */
+  isPending: boolean;
+  viewerCanDelete: boolean;
+  url: string;
+}
+
+export interface ReviewThread {
+  id: string;
+  path: string;
+  /** Null when the thread is outdated or attached to the whole file. */
+  line: number | null;
+  startLine: number | null;
+  side: DiffSide;
+  startSide: DiffSide | null;
+  subjectType: "LINE" | "FILE";
+  isResolved: boolean;
+  isOutdated: boolean;
+  viewerCanReply: boolean;
+  viewerCanResolve: boolean;
+  viewerCanUnresolve: boolean;
+  comments: ReviewComment[];
+}
+
+export type ReviewState = "APPROVED" | "CHANGES_REQUESTED" | "COMMENTED" | "DISMISSED" | "PENDING";
+
+export interface ReviewSummary {
+  id: string;
+  author: Actor | null;
+  state: ReviewState;
+  bodyHTML: string;
+  submittedAt: string | null;
+}
+
+export interface IssueComment {
+  id: string;
+  author: Actor | null;
+  bodyHTML: string;
+  createdAt: string;
+  url: string;
+}
+
+export interface CheckItem {
+  name: string;
+  state: CheckState;
+  url: string | null;
+}
+
+export interface ReviewerState {
+  reviewer: Actor | { login: string; avatarUrl: null };
+  /** Null while a review has been requested but not given. */
+  state: ReviewState | null;
+}
+
+export interface PullDetail extends PullSummary {
+  additions: number;
+  deletions: number;
+  changedFiles: number;
+  bodyHTML: string;
+  baseRefName: string;
+  /** Tip of the base branch. The diff is against its merge base with the head. */
+  baseRefOid: string;
+  headRefName: string;
+  headRefOid: string;
+  /** `owner:branch` label for cross-repository pull requests. */
+  headLabel: string;
+  commitCount: number;
+  viewerDidAuthor: boolean;
+  /** Node id of the viewer's unsubmitted review, if one exists. */
+  pendingReviewId: string | null;
+  files: ChangedFile[];
+  /** True when the pull request has more files than GitHub will list. */
+  filesTruncated: boolean;
+  threads: ReviewThread[];
+  reviews: ReviewSummary[];
+  reviewers: ReviewerState[];
+  comments: IssueComment[];
+  checks: CheckItem[];
+}
+
+export interface FileContent {
+  /** Null when the file is binary, too large, or absent at this commit. */
+  text: string | null;
+  reason: "binary" | "too-large" | "missing" | null;
+}
+
+export type ReviewEvent = "APPROVE" | "REQUEST_CHANGES" | "COMMENT";
+
+/** Mutations accepted by `POST /api/pulls/:owner/:repo/:number/actions`. */
+export type PullAction =
+  | {
+      type: "add-thread";
+      path: string;
+      body: string;
+      /** Omit `line` for a comment on the whole file. */
+      line?: number;
+      side?: DiffSide;
+      startLine?: number;
+      startSide?: DiffSide;
+      /** Publish immediately instead of adding to the pending review. */
+      publish: boolean;
+    }
+  | { type: "reply"; threadId: string; body: string; publish: boolean }
+  | { type: "delete-comment"; commentId: string }
+  | { type: "resolve"; threadId: string; resolved: boolean }
+  | { type: "viewed"; path: string; viewed: boolean }
+  | { type: "submit-review"; event: ReviewEvent; body: string }
+  | { type: "discard-review" };
+
+export interface ApiError {
+  error: string;
+  status: number;
+}

@@ -1,0 +1,90 @@
+import Foundation
+import Security
+
+/// Where the GitHub token in use came from.
+enum TokenSource: String {
+    /// The `GITHUB_TOKEN` environment variable.
+    case environment
+    /// The GitHub CLI's signed-in account.
+    case cli
+    /// A token the user pasted, kept in the Keychain.
+    case keychain
+
+    var label: String {
+        switch self {
+        case .environment: "GITHUB_TOKEN"
+        case .cli: "GitHub CLI"
+        case .keychain: "Keychain"
+        }
+    }
+}
+
+enum Credentials {
+    private static let service = "dev.review-ninja.github"
+    private static let account = "token"
+
+    static var environmentToken: String? {
+        guard let token = ProcessInfo.processInfo.environment["GITHUB_TOKEN"], !token.isEmpty else { return nil }
+        return token
+    }
+
+    private static var keychainQuery: [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: account]
+    }
+
+    static func keychainToken() -> String? {
+        var query = keychainQuery
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        var result: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess, let data = result as? Data else {
+            return nil
+        }
+        return String(data: data, encoding: .utf8)
+    }
+
+    static func saveToKeychain(_ token: String) -> Bool {
+        SecItemDelete(keychainQuery as CFDictionary)
+        var item = keychainQuery
+        item[kSecValueData as String] = Data(token.utf8)
+        return SecItemAdd(item as CFDictionary, nil) == errSecSuccess
+    }
+
+    static func deleteFromKeychain() {
+        SecItemDelete(keychainQuery as CFDictionary)
+    }
+
+    /// The GitHub CLI, if installed. Apps launched from Finder do not inherit the
+    /// shell's PATH, so the usual install locations are checked directly.
+    static var cliPath: String? {
+        let candidates =
+            ["/opt/homebrew/bin/gh", "/usr/local/bin/gh", "/usr/bin/gh"]
+            + (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":").map { "\($0)/gh" }
+        return candidates.first { FileManager.default.isExecutableFile(atPath: $0) }
+    }
+
+    /// Asks the GitHub CLI for the token of its signed-in account.
+    static func cliToken() async -> String? {
+        guard let path = cliPath else { return nil }
+        return await withCheckedContinuation { continuation in
+            let process = Process()
+            let output = Pipe()
+            process.executableURL = URL(fileURLWithPath: path)
+            process.arguments = ["auth", "token"]
+            process.standardOutput = output
+            process.standardError = Pipe()
+            process.terminationHandler = { process in
+                let data = output.fileHandleForReading.readDataToEndOfFile()
+                let token = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let usable = process.terminationStatus == 0 && token?.isEmpty == false
+                continuation.resume(returning: usable ? token : nil)
+            }
+            do {
+                try process.run()
+            } catch {
+                process.terminationHandler = nil
+                continuation.resume(returning: nil)
+            }
+        }
+    }
+}

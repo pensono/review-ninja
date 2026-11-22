@@ -1,0 +1,338 @@
+"use client";
+
+import DOMPurify from "dompurify";
+import { Check, ChevronRight, Trash2 } from "lucide-react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+
+import { Avatar, Button, IconButton, Kbd } from "@/components/ui";
+import type { ReviewComment, ReviewThread } from "@/lib/github/types";
+import type { PullActions } from "@/lib/pull-hooks";
+import { cn, timeAgo } from "@/lib/util";
+
+let hooked = false;
+
+/**
+ * GitHub's rendered HTML is already sanitized, but it is still remote content
+ * injected into this origin, so it is sanitized again before use.
+ */
+function sanitize(html: string): string {
+  if (!hooked) {
+    hooked = true;
+    DOMPurify.addHook("afterSanitizeAttributes", (node) => {
+      if (node.tagName === "A") {
+        node.setAttribute("target", "_blank");
+        node.setAttribute("rel", "noopener noreferrer");
+      }
+    });
+  }
+  return DOMPurify.sanitize(html, { USE_PROFILES: { html: true } });
+}
+
+export const Markdown = memo(function Markdown({
+  html,
+  className,
+}: {
+  html: string;
+  className?: string;
+}) {
+  const clean = useMemo(() => sanitize(html), [html]);
+  return <div className={cn("markdown", className)} dangerouslySetInnerHTML={{ __html: clean }} />;
+});
+
+const excerpts = new Map<string, string>();
+
+/**
+ * First line of a comment as plain text, for one-line summaries. Derived from
+ * the rendered HTML because the Markdown source is full of badges and markup.
+ */
+export function excerpt(comment: ReviewComment): string {
+  const cached = excerpts.get(comment.id);
+  if (cached !== undefined) return cached;
+  // A parsed document is inert: nothing in it loads or runs.
+  const text = new DOMParser().parseFromString(comment.bodyHTML, "text/html").body.textContent ?? "";
+  const line =
+    text
+      .split("\n")
+      .map((part) => part.trim())
+      .find((part) => part !== "") ?? "";
+  const short = line.length > 200 ? `${line.slice(0, 200)}…` : line;
+  excerpts.set(comment.id, short);
+  return short;
+}
+
+// Unsent text survives the composer being scrolled out of view or closed by
+// accident: virtualized rows unmount, and losing a half-written comment is costly.
+const drafts = new Map<string, string>();
+
+export function hasDraft(draftKey: string): boolean {
+  return (drafts.get(draftKey) ?? "").trim() !== "";
+}
+
+interface ComposerProps {
+  draftKey: string;
+  placeholder: string;
+  /** Whether the viewer already has an unsubmitted review to add to. */
+  hasPendingReview: boolean;
+  autoFocus?: boolean;
+  onSubmit: (body: string, publish: boolean) => Promise<void>;
+  onCancel: () => void;
+}
+
+export function Composer({
+  draftKey,
+  placeholder,
+  hasPendingReview,
+  autoFocus = true,
+  onSubmit,
+  onCancel,
+}: ComposerProps) {
+  const [body, setBody] = useState(() => drafts.get(draftKey) ?? "");
+  const [busy, setBusy] = useState<"review" | "publish" | null>(null);
+  const textarea = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    if (autoFocus) textarea.current?.focus({ preventScroll: true });
+  }, [autoFocus]);
+
+  // Grow with the content instead of scrolling inside a small box.
+  useLayoutEffect(() => {
+    const el = textarea.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.max(64, el.scrollHeight + 2)}px`;
+  }, [body]);
+
+  const change = (value: string) => {
+    setBody(value);
+    drafts.set(draftKey, value);
+  };
+
+  const submit = async (publish: boolean) => {
+    if (body.trim() === "" || busy) return;
+    setBusy(publish ? "publish" : "review");
+    try {
+      await onSubmit(body, publish);
+      drafts.delete(draftKey);
+    } catch {
+      // The failure is reported by the caller; keep the text so nothing is lost.
+      setBusy(null);
+    }
+  };
+
+  const empty = body.trim() === "";
+
+  return (
+    <div className="flex flex-col gap-2 font-sans">
+      <textarea
+        ref={textarea}
+        value={body}
+        placeholder={placeholder}
+        disabled={busy !== null}
+        onChange={(event) => change(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+            event.preventDefault();
+            // Shift publishes immediately, which only makes sense outside a pending review.
+            void submit(event.shiftKey && !hasPendingReview);
+          } else if (event.key === "Escape") {
+            event.preventDefault();
+            event.stopPropagation();
+            onCancel();
+          }
+        }}
+        className="selectable w-full resize-none rounded-md border border-line bg-bg px-2.5 py-2 text-[13px] leading-snug outline-none placeholder:text-fg-3 focus:border-accent"
+      />
+      <div className="flex items-center gap-2">
+        <span className="mr-auto flex items-center gap-1 text-[11px] text-fg-3">
+          <Kbd>⌘</Kbd>
+          <Kbd>↵</Kbd>
+          <span className="ml-0.5">{hasPendingReview ? "to add" : "to start a review"}</span>
+        </span>
+        <Button variant="ghost" size="sm" onClick={onCancel} disabled={busy !== null}>
+          Cancel
+        </Button>
+        {!hasPendingReview && (
+          <Button
+            size="sm"
+            disabled={empty || busy !== null}
+            busy={busy === "publish"}
+            onClick={() => void submit(true)}
+            title="Post this comment now (⇧⌘↵)"
+          >
+            Comment now
+          </Button>
+        )}
+        <Button
+          variant="primary"
+          size="sm"
+          disabled={empty || busy !== null}
+          busy={busy === "review"}
+          onClick={() => void submit(false)}
+        >
+          {hasPendingReview ? "Add to review" : "Start review"}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+function CommentView({
+  comment,
+  onDelete,
+}: {
+  comment: ReviewComment;
+  onDelete: (() => Promise<void>) | null;
+}) {
+  const [deleting, setDeleting] = useState(false);
+  const login = comment.author?.login ?? "ghost";
+  return (
+    <div className="group/comment flex gap-2.5 px-3 py-2.5">
+      <Avatar src={comment.author?.avatarUrl} name={login} size={20} />
+      <div className="min-w-0 flex-1">
+        <div className="flex h-5 items-center gap-2">
+          <span className="truncate font-semibold">{login}</span>
+          <span className="text-fg-3" title={new Date(comment.createdAt).toLocaleString()}>
+            {timeAgo(comment.createdAt)}
+          </span>
+          {comment.isPending && (
+            <span className="rounded bg-warn-bg px-1.5 text-[11px] font-medium text-warn">Pending</span>
+          )}
+          {onDelete && (
+            <IconButton
+              label="Delete comment"
+              className="ml-auto size-5 opacity-0 group-hover/comment:opacity-100 focus-visible:opacity-100"
+              disabled={deleting}
+              onClick={() => {
+                setDeleting(true);
+                onDelete().catch(() => setDeleting(false));
+              }}
+            >
+              <Trash2 size={12} />
+            </IconButton>
+          )}
+        </div>
+        <Markdown html={comment.bodyHTML} className="mt-0.5" />
+      </div>
+    </div>
+  );
+}
+
+interface ThreadCardProps {
+  thread: ReviewThread;
+  hasPendingReview: boolean;
+  actions: PullActions;
+  /** Shows the file and line, for threads listed away from their code. */
+  location?: string;
+}
+
+export const ThreadCard = memo(function ThreadCard({
+  thread,
+  hasPendingReview,
+  actions,
+  location,
+}: ThreadCardProps) {
+  // Resolved conversations start collapsed; anything the user opens stays open.
+  const [expanded, setExpanded] = useState(!thread.isResolved);
+  const draftKey = `reply:${thread.id}`;
+  const [replying, setReplying] = useState(() => hasDraft(draftKey));
+  const [resolving, setResolving] = useState(false);
+
+  const first = thread.comments[0];
+  const canToggleResolved = thread.isResolved ? thread.viewerCanUnresolve : thread.viewerCanResolve;
+
+  const toggleResolved = () => {
+    setResolving(true);
+    const next = !thread.isResolved;
+    actions
+      .setResolved(thread.id, next)
+      .then(() => {
+        if (next) setExpanded(false);
+      })
+      .catch(() => {})
+      .finally(() => setResolving(false));
+  };
+
+  if (!expanded) {
+    return (
+      <button
+        type="button"
+        onClick={() => setExpanded(true)}
+        className="flex h-8 w-full items-center gap-2 rounded-lg border border-line bg-raised px-3 text-left font-sans text-fg-2 hover:bg-hover"
+      >
+        <ChevronRight size={13} className="shrink-0 text-fg-3" />
+        <Check size={13} className="shrink-0 text-add" />
+        <span className="shrink-0 font-medium">Resolved</span>
+        {first && (
+          <span className="truncate text-fg-3">
+            {first.author?.login ?? "ghost"}: {excerpt(first)}
+          </span>
+        )}
+        {thread.comments.length > 1 && (
+          <span className="ml-auto shrink-0 text-fg-3">{thread.comments.length} comments</span>
+        )}
+      </button>
+    );
+  }
+
+  return (
+    <div className="overflow-hidden rounded-lg border border-line bg-raised font-sans shadow-[0_1px_2px_rgb(0_0_0/0.04)]">
+      {(location || thread.isOutdated || thread.isResolved) && (
+        <div className="flex h-7 items-center gap-2 border-b border-line-soft bg-panel px-3 text-[11px] text-fg-2">
+          {location && <span className="truncate font-mono">{location}</span>}
+          {thread.isOutdated && (
+            <span className="rounded bg-active px-1.5 font-medium">Outdated</span>
+          )}
+          {thread.isResolved && (
+            <button
+              type="button"
+              className="ml-auto flex items-center gap-1 hover:text-fg"
+              onClick={() => setExpanded(false)}
+            >
+              <Check size={12} className="text-add" /> Resolved · Hide
+            </button>
+          )}
+        </div>
+      )}
+      <div className="divide-y divide-line-soft">
+        {thread.comments.map((comment) => (
+          <CommentView
+            key={comment.id}
+            comment={comment}
+            onDelete={comment.viewerCanDelete ? () => actions.deleteComment(comment.id) : null}
+          />
+        ))}
+      </div>
+      <div className="border-t border-line-soft bg-panel px-3 py-2">
+        {replying ? (
+          <Composer
+            draftKey={draftKey}
+            placeholder="Reply…"
+            hasPendingReview={hasPendingReview}
+            onSubmit={async (body, publish) => {
+              await actions.reply(thread.id, body, publish);
+              setReplying(false);
+            }}
+            onCancel={() => setReplying(false)}
+          />
+        ) : (
+          <div className="flex items-center gap-2">
+            {thread.viewerCanReply && (
+              <button
+                type="button"
+                onClick={() => setReplying(true)}
+                className="h-7 flex-1 cursor-text rounded-md border border-line bg-bg px-2.5 text-left text-fg-3 hover:border-fg-3"
+              >
+                Reply…
+              </button>
+            )}
+            {canToggleResolved && (
+              <Button size="md" className="ml-auto" busy={resolving} onClick={toggleResolved}>
+                {thread.isResolved ? "Unresolve" : "Resolve"}
+              </Button>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+});

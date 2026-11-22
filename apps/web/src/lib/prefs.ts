@@ -1,0 +1,64 @@
+import { useSyncExternalStore } from "react";
+
+import type { ViewMode } from "@/lib/diff/layout";
+
+export interface Prefs {
+  viewMode: ViewMode;
+  /** Show only changes with context, folding the rest of each file. */
+  collapseUnchanged: boolean;
+  wrapLines: boolean;
+  sidebarOpen: boolean;
+  sidebarWidth: number;
+  treeWidth: number;
+}
+
+const DEFAULTS: Prefs = {
+  viewMode: "unified",
+  collapseUnchanged: false,
+  wrapLines: false,
+  sidebarOpen: true,
+  sidebarWidth: 280,
+  treeWidth: 270,
+};
+
+const STORAGE_KEY = "review-ninja:prefs";
+
+let current: Prefs = DEFAULTS;
+let loaded = false;
+const listeners = new Set<() => void>();
+
+function load(): Prefs {
+  if (!loaded && typeof window !== "undefined") {
+    loaded = true;
+    try {
+      const stored = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "{}") as Partial<Prefs>;
+      current = { ...DEFAULTS, ...stored };
+    } catch {
+      // Unreadable storage: fall back to defaults.
+    }
+  }
+  return current;
+}
+
+export function setPrefs(patch: Partial<Prefs>) {
+  current = { ...load(), ...patch };
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(current));
+  } catch {
+    // Storage may be full or disabled; the preference still applies for this session.
+  }
+  listeners.forEach((listener) => listener());
+}
+
+export function getPrefs(): Prefs {
+  return load();
+}
+
+function subscribe(listener: () => void) {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
+export function usePrefs(): Prefs {
+  return useSyncExternalStore(subscribe, load, () => DEFAULTS);
+}

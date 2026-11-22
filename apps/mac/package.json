@@ -1,0 +1,11 @@
+{
+  "name": "@review-ninja/mac",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "build": "./scripts/bundle.sh",
+    "start": "./scripts/bundle.sh && open \"dist/Review Ninja.app\"",
+    "dev": "./scripts/dev.sh",
+    "test": "./scripts/test.sh"
+  }
+}

@@ -1,0 +1,75 @@
+import type {
+  ApiError,
+  FileContent,
+  InboxSection,
+  InboxSectionId,
+  PullAction,
+  PullDetail,
+  PullRef,
+  Viewer,
+} from "@/lib/github/types";
+
+/** A failed call to this app's own API. `status` mirrors the HTTP status. */
+export class ApiFailure extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+    this.name = "ApiFailure";
+  }
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  let res: Response;
+  try {
+    res = await fetch(path, init);
+  } catch {
+    throw new ApiFailure("Could not reach the server", 0);
+  }
+  if (!res.ok) {
+    const body = (await res.json().catch(() => null)) as ApiError | null;
+    throw new ApiFailure(body?.error ?? `Request failed (${res.status})`, res.status);
+  }
+  return (await res.json()) as T;
+}
+
+function json(method: string, body: unknown): RequestInit {
+  return { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
+}
+
+function pullPath(ref: PullRef): string {
+  return `/api/pulls/${ref.owner}/${ref.repo}/${ref.number}`;
+}
+
+export interface Session {
+  viewer: Viewer;
+  /** `env` means the server supplied the token and signing out is not possible. */
+  source: "cookie" | "env";
+}
+
+export const api = {
+  session: () => request<Session>("/api/session"),
+  signIn: (token: string) => request<Session>("/api/session", json("POST", { token })),
+  signOut: () => request<{ signedOut: boolean }>("/api/session", { method: "DELETE" }),
+  inboxSection: (id: InboxSectionId) => request<InboxSection>(`/api/inbox/${id}`),
+  pull: (ref: PullRef) => request<PullDetail>(pullPath(ref)),
+  /** File text at `sha`, or before the pull request when `base` is given. */
+  file: (ref: PullRef, path: string, sha: string, base?: string) => {
+    const query = new URLSearchParams({ path, sha });
+    if (base) query.set("base", base);
+    return request<FileContent>(`${pullPath(ref)}/file?${query}`);
+  },
+  act: (ref: PullRef, action: PullAction) =>
+    request<{ ok: true }>(`${pullPath(ref)}/actions`, json("POST", action)),
+};
+
+export const keys = {
+  session: ["session"] as const,
+  /** Prefix shared by every inbox section, for invalidating them together. */
+  inbox: ["inbox"] as const,
+  inboxSection: (id: InboxSectionId) => ["inbox", id] as const,
+  pull: (ref: PullRef) => ["pull", ref.owner, ref.repo, ref.number] as const,
+  file: (ref: PullRef, path: string, sha: string, base?: string) =>
+    ["file", ref.owner, ref.repo, sha, base ?? "", path] as const,
+};

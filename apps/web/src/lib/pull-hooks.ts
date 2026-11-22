@@ -1,0 +1,268 @@
+import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { useMemo } from "react";
+
+import { ApiFailure, api, keys } from "@/lib/api";
+import { buildFileDiff, type DiffInput, type FileDiff } from "@/lib/diff/model";
+import type {
+  ChangedFile,
+  DiffSide,
+  FileContent,
+  PullAction,
+  PullDetail,
+  PullRef,
+  ReviewEvent,
+} from "@/lib/github/types";
+import { showToast } from "@/lib/toast";
+
+const PULL_STALE_MS = 30_000;
+
+export function pullQueryOptions(ref: PullRef) {
+  return {
+    queryKey: keys.pull(ref),
+    queryFn: () => api.pull(ref),
+    staleTime: PULL_STALE_MS,
+  };
+}
+
+export function usePull(ref: PullRef) {
+  return useQuery(pullQueryOptions(ref));
+}
+
+/** File content at a commit never changes, so it is fetched once and kept. */
+function fileQueryOptions(ref: PullRef, path: string, sha: string, base?: string) {
+  return {
+    queryKey: keys.file(ref, path, sha, base),
+    queryFn: () => api.file(ref, path, sha, base),
+    staleTime: Infinity,
+    gcTime: 30 * 60_000,
+  };
+}
+
+/** Warms the cache for a file the user is likely to open next. */
+export function prefetchFile(client: QueryClient, ref: PullRef, pull: PullDetail, file: ChangedFile) {
+  if (file.status === "removed") return;
+  void client.prefetchQuery(fileQueryOptions(ref, file.path, pull.headRefOid));
+}
+
+const DIFF_CACHE_SIZE = 60;
+const diffCache = new Map<string, { input: DiffInput; diff: FileDiff | null }>();
+
+/**
+ * Builds a diff, reusing the previous result for the same file and inputs.
+ * Returning the identical object matters beyond speed: syntax tokens are
+ * cached per diff object, so revisiting a file shows it fully coloured at once.
+ */
+function cachedDiff(key: string, input: DiffInput): FileDiff | null {
+  const hit = diffCache.get(key);
+  if (
+    hit &&
+    hit.input.patch === input.patch &&
+    hit.input.headText === input.headText &&
+    hit.input.baseText === input.baseText &&
+    hit.input.status === input.status
+  ) {
+    return hit.diff;
+  }
+  const diff = buildFileDiff(input);
+  diffCache.delete(key);
+  diffCache.set(key, { input, diff });
+  if (diffCache.size > DIFF_CACHE_SIZE) {
+    // Maps iterate in insertion order, so the first key is the oldest.
+    diffCache.delete(diffCache.keys().next().value!);
+  }
+  return diff;
+}
+
+export type FileDiffState =
+  | { status: "loading" }
+  | { status: "ready"; diff: FileDiff }
+  | { status: "unavailable"; reason: "binary" | "too-large" | "missing" }
+  | { status: "error"; message: string };
+
+/**
+ * Loads what is needed to show a changed file and builds its diff.
+ *
+ * The head file plus GitHub's patch is enough in the common case. The base
+ * file is fetched only when that fails: GitHub sent no patch, or the file was
+ * deleted without one.
+ */
+export function useFileDiff(ref: PullRef, pull: PullDetail, file: ChangedFile): FileDiffState {
+  const wantsHead = file.status !== "removed";
+  const head = useQuery({
+    ...fileQueryOptions(ref, file.path, pull.headRefOid),
+    enabled: wantsHead,
+  });
+  const headSettled = !wantsHead || head.isSuccess || head.isError;
+  const headText = head.data?.text ?? null;
+
+  const cacheKey = `${ref.owner}/${ref.repo}:${pull.baseRefOid}:${pull.headRefOid}:${file.path}`;
+
+  const fromHead = useMemo(
+    () =>
+      headSettled
+        ? cachedDiff(`${cacheKey}:head`, {
+            status: file.status,
+            patch: file.patch,
+            headText,
+            baseText: null,
+          })
+        : null,
+    [headSettled, cacheKey, file.status, file.patch, headText],
+  );
+
+  const headUnreadable = head.data?.reason === "binary" || head.data?.reason === "too-large";
+  const incomplete = fromHead === null || fromHead.source === "hunks" || fromHead.source === "content";
+  // A rename or mode change with no line changes has no diff to recover.
+  const hasLineChanges = file.additions + file.deletions > 0;
+  const wantsBase =
+    headSettled && incomplete && hasLineChanges && !headUnreadable && file.status !== "added";
+  const base = useQuery({
+    ...fileQueryOptions(ref, file.previousPath ?? file.path, pull.headRefOid, pull.baseRefOid),
+    enabled: wantsBase,
+  });
+  const baseText = base.data?.text ?? null;
+
+  const withBase = useMemo(
+    () =>
+      wantsBase && baseText !== null
+        ? cachedDiff(`${cacheKey}:base`, {
+            status: file.status,
+            patch: file.patch,
+            headText,
+            baseText,
+          })
+        : null,
+    [wantsBase, cacheKey, baseText, file.status, file.patch, headText],
+  );
+
+  if (!headSettled || (wantsBase && base.isPending)) return { status: "loading" };
+
+  const diff = withBase ?? fromHead;
+  if (diff && diff.rows.length > 0) return { status: "ready", diff };
+
+  const reason = unreadableReason(head.data) ?? unreadableReason(base.data);
+  if (reason) return { status: "unavailable", reason };
+  const error = head.error ?? base.error;
+  if (error) return { status: "error", message: error.message };
+  // An empty file, or a rename with no content change and nothing to load.
+  return { status: "ready", diff: diff ?? { rows: [], source: "patch", gaps: [], changes: [] } };
+}
+
+function unreadableReason(content: FileContent | undefined) {
+  return content?.reason ?? null;
+}
+
+export interface NewThread {
+  path: string;
+  body: string;
+  line?: number;
+  side?: DiffSide;
+  startLine?: number;
+  startSide?: DiffSide;
+  publish: boolean;
+}
+
+export interface PullActions {
+  addThread(thread: NewThread): Promise<void>;
+  reply(threadId: string, body: string, publish: boolean): Promise<void>;
+  deleteComment(commentId: string): Promise<void>;
+  setResolved(threadId: string, resolved: boolean): Promise<void>;
+  setViewed(path: string, viewed: boolean): Promise<void>;
+  submitReview(event: ReviewEvent, body: string): Promise<void>;
+  discardReview(): Promise<void>;
+}
+
+function describe(error: unknown): string {
+  return error instanceof ApiFailure ? error.message : "Something went wrong";
+}
+
+export function usePullActions(ref: PullRef): PullActions {
+  const client = useQueryClient();
+
+  return useMemo(() => {
+    const queryKey = keys.pull(ref);
+    const patch = (apply: (pull: PullDetail) => PullDetail) =>
+      client.setQueryData<PullDetail>(queryKey, (pull) => pull && apply(pull));
+
+    /** Runs an action whose result is only knowable from GitHub, then reloads. */
+    const thenReload = async (action: PullAction) => {
+      try {
+        await api.act(ref, action);
+      } catch (error) {
+        showToast(describe(error), "error");
+        throw error;
+      }
+      await client.invalidateQueries({ queryKey });
+    };
+
+    /**
+     * Applies a change locally first and reverses it if GitHub refuses. The
+     * reversal is its own patch rather than a restored snapshot, so it cannot
+     * undo other changes made in the meantime.
+     */
+    const optimistic = async (
+      action: PullAction,
+      apply: (pull: PullDetail) => PullDetail,
+      revert: (pull: PullDetail) => PullDetail,
+    ) => {
+      // A reload already in flight would overwrite the local change with older data.
+      await client.cancelQueries({ queryKey });
+      patch(apply);
+      try {
+        await api.act(ref, action);
+      } catch (error) {
+        patch(revert);
+        showToast(describe(error), "error");
+        throw error;
+      }
+    };
+
+    const withViewed = (path: string, viewed: boolean) => (pull: PullDetail) => ({
+      ...pull,
+      files: pull.files.map((file) =>
+        file.path === path ? { ...file, viewed: viewed ? ("VIEWED" as const) : ("UNVIEWED" as const) } : file,
+      ),
+    });
+    const withResolved = (threadId: string, resolved: boolean) => (pull: PullDetail) => ({
+      ...pull,
+      threads: pull.threads.map((thread) =>
+        thread.id === threadId
+          ? {
+              ...thread,
+              isResolved: resolved,
+              viewerCanResolve: !resolved,
+              viewerCanUnresolve: resolved,
+            }
+          : thread,
+      ),
+    });
+
+    return {
+      addThread: (thread) => thenReload({ type: "add-thread", ...thread }),
+      reply: (threadId, body, publish) => thenReload({ type: "reply", threadId, body, publish }),
+      deleteComment: (commentId) => thenReload({ type: "delete-comment", commentId }),
+      setResolved: (threadId, resolved) =>
+        optimistic(
+          { type: "resolve", threadId, resolved },
+          withResolved(threadId, resolved),
+          withResolved(threadId, !resolved),
+        ),
+      setViewed: (path, viewed) =>
+        optimistic({ type: "viewed", path, viewed }, withViewed(path, viewed), withViewed(path, !viewed)),
+      submitReview: async (event, body) => {
+        await thenReload({ type: "submit-review", event, body });
+        void client.invalidateQueries({ queryKey: keys.inbox });
+      },
+      discardReview: () => thenReload({ type: "discard-review" }),
+    };
+  }, [client, ref]);
+}
+
+/** Comments the viewer has written but not yet submitted. */
+export function pendingCommentCount(pull: PullDetail): number {
+  let count = 0;
+  for (const thread of pull.threads) {
+    for (const comment of thread.comments) if (comment.isPending) count++;
+  }
+  return count;
+}

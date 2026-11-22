@@ -1,0 +1,366 @@
+const ACTOR = /* GraphQL */ `
+  fragment ActorFields on Actor {
+    login
+    avatarUrl(size: 64)
+  }
+`;
+
+const PULL_SUMMARY = /* GraphQL */ `
+  fragment PullSummaryFields on PullRequest {
+    id
+    number
+    title
+    url
+    state
+    isDraft
+    createdAt
+    updatedAt
+    reviewDecision
+    author {
+      ...ActorFields
+    }
+    repository {
+      name
+      owner {
+        login
+      }
+    }
+    commits(last: 1) {
+      totalCount
+      nodes {
+        commit {
+          statusCheckRollup {
+            state
+          }
+        }
+      }
+    }
+  }
+`;
+
+export const VIEWER_QUERY = /* GraphQL */ `
+  query Viewer {
+    viewer {
+      login
+      name
+      avatarUrl(size: 64)
+    }
+  }
+`;
+
+/**
+ * One section of the inbox. Sections are separate requests because GitHub
+ * runs each search in turn: asked for together, they take as long as their sum.
+ */
+export const INBOX_SECTION_QUERY = /* GraphQL */ `
+  ${ACTOR}
+  ${PULL_SUMMARY}
+  query InboxSection($query: String!) {
+    search(query: $query, type: ISSUE, first: 50) {
+      issueCount
+      nodes {
+        ...PullSummaryFields
+      }
+    }
+  }
+`;
+
+const THREAD = /* GraphQL */ `
+  fragment ThreadFields on PullRequestReviewThread {
+    id
+    path
+    line
+    startLine
+    diffSide
+    startDiffSide
+    subjectType
+    isResolved
+    isOutdated
+    viewerCanReply
+    viewerCanResolve
+    viewerCanUnresolve
+    comments(first: 100) {
+      nodes {
+        id
+        bodyHTML
+        createdAt
+        state
+        url
+        viewerCanDelete
+        author {
+          ...ActorFields
+        }
+      }
+    }
+  }
+`;
+
+export const PULL_QUERY = /* GraphQL */ `
+  ${ACTOR}
+  ${PULL_SUMMARY}
+  ${THREAD}
+  query Pull($owner: String!, $repo: String!, $number: Int!) {
+    repository(owner: $owner, name: $repo) {
+      pullRequest(number: $number) {
+        ...PullSummaryFields
+        additions
+        deletions
+        changedFiles
+        bodyHTML
+        baseRefName
+        baseRefOid
+        headRefName
+        headRefOid
+        isCrossRepository
+        headRepositoryOwner {
+          login
+        }
+        viewerDidAuthor
+        pendingReviews: reviews(states: [PENDING], first: 5) {
+          nodes {
+            id
+            viewerDidAuthor
+          }
+        }
+        files(first: 100) {
+          pageInfo {
+            hasNextPage
+            endCursor
+          }
+          nodes {
+            path
+            viewerViewedState
+          }
+        }
+        reviewThreads(first: 100) {
+          pageInfo {
+            hasNextPage
+            endCursor
+          }
+          nodes {
+            ...ThreadFields
+          }
+        }
+        reviews(last: 50, states: [APPROVED, CHANGES_REQUESTED, COMMENTED, DISMISSED]) {
+          nodes {
+            id
+            state
+            bodyHTML
+            submittedAt
+            author {
+              ...ActorFields
+            }
+          }
+        }
+        latestReviews(first: 50) {
+          nodes {
+            state
+            author {
+              ...ActorFields
+            }
+          }
+        }
+        reviewRequests(first: 50) {
+          nodes {
+            requestedReviewer {
+              __typename
+              ... on Actor {
+                ...ActorFields
+              }
+              ... on Team {
+                name
+              }
+            }
+          }
+        }
+        comments(last: 50) {
+          nodes {
+            id
+            bodyHTML
+            createdAt
+            url
+            author {
+              ...ActorFields
+            }
+          }
+        }
+        checkCommit: commits(last: 1) {
+          nodes {
+            commit {
+              statusCheckRollup {
+                contexts(first: 100) {
+                  nodes {
+                    __typename
+                    ... on CheckRun {
+                      name
+                      status
+                      conclusion
+                      detailsUrl
+                    }
+                    ... on StatusContext {
+                      context
+                      state
+                      targetUrl
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+`;
+
+export const PULL_FILES_PAGE_QUERY = /* GraphQL */ `
+  query PullFilesPage($owner: String!, $repo: String!, $number: Int!, $cursor: String!) {
+    repository(owner: $owner, name: $repo) {
+      pullRequest(number: $number) {
+        files(first: 100, after: $cursor) {
+          pageInfo {
+            hasNextPage
+            endCursor
+          }
+          nodes {
+            path
+            viewerViewedState
+          }
+        }
+      }
+    }
+  }
+`;
+
+export const PULL_THREADS_PAGE_QUERY = /* GraphQL */ `
+  ${ACTOR}
+  ${THREAD}
+  query PullThreadsPage($owner: String!, $repo: String!, $number: Int!, $cursor: String!) {
+    repository(owner: $owner, name: $repo) {
+      pullRequest(number: $number) {
+        reviewThreads(first: 100, after: $cursor) {
+          pageInfo {
+            hasNextPage
+            endCursor
+          }
+          nodes {
+            ...ThreadFields
+          }
+        }
+      }
+    }
+  }
+`;
+
+/** The pull request's node id and the viewer's unsubmitted review, if any. */
+export const REVIEW_CONTEXT_QUERY = /* GraphQL */ `
+  query ReviewContext($owner: String!, $repo: String!, $number: Int!) {
+    repository(owner: $owner, name: $repo) {
+      pullRequest(number: $number) {
+        id
+        pendingReviews: reviews(states: [PENDING], first: 5) {
+          nodes {
+            id
+            viewerDidAuthor
+          }
+        }
+      }
+    }
+  }
+`;
+
+export const CREATE_REVIEW = /* GraphQL */ `
+  mutation CreateReview($input: AddPullRequestReviewInput!) {
+    addPullRequestReview(input: $input) {
+      pullRequestReview {
+        id
+      }
+    }
+  }
+`;
+
+export const ADD_THREAD = /* GraphQL */ `
+  mutation AddThread($input: AddPullRequestReviewThreadInput!) {
+    addPullRequestReviewThread(input: $input) {
+      thread {
+        id
+      }
+    }
+  }
+`;
+
+export const ADD_REPLY = /* GraphQL */ `
+  mutation AddReply($input: AddPullRequestReviewThreadReplyInput!) {
+    addPullRequestReviewThreadReply(input: $input) {
+      comment {
+        id
+      }
+    }
+  }
+`;
+
+export const SUBMIT_REVIEW = /* GraphQL */ `
+  mutation SubmitReview($input: SubmitPullRequestReviewInput!) {
+    submitPullRequestReview(input: $input) {
+      pullRequestReview {
+        id
+      }
+    }
+  }
+`;
+
+export const DELETE_REVIEW = /* GraphQL */ `
+  mutation DeleteReview($input: DeletePullRequestReviewInput!) {
+    deletePullRequestReview(input: $input) {
+      pullRequestReview {
+        id
+      }
+    }
+  }
+`;
+
+export const DELETE_COMMENT = /* GraphQL */ `
+  mutation DeleteComment($input: DeletePullRequestReviewCommentInput!) {
+    deletePullRequestReviewComment(input: $input) {
+      pullRequestReview {
+        id
+      }
+    }
+  }
+`;
+
+export const RESOLVE_THREAD = /* GraphQL */ `
+  mutation ResolveThread($input: ResolveReviewThreadInput!) {
+    resolveReviewThread(input: $input) {
+      thread {
+        id
+      }
+    }
+  }
+`;
+
+export const UNRESOLVE_THREAD = /* GraphQL */ `
+  mutation UnresolveThread($input: UnresolveReviewThreadInput!) {
+    unresolveReviewThread(input: $input) {
+      thread {
+        id
+      }
+    }
+  }
+`;
+
+export const MARK_VIEWED = /* GraphQL */ `
+  mutation MarkViewed($input: MarkFileAsViewedInput!) {
+    markFileAsViewed(input: $input) {
+      clientMutationId
+    }
+  }
+`;
+
+export const UNMARK_VIEWED = /* GraphQL */ `
+  mutation UnmarkViewed($input: UnmarkFileAsViewedInput!) {
+    unmarkFileAsViewed(input: $input) {
+      clientMutationId
+    }
+  }
+`;

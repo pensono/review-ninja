@@ -1,0 +1,469 @@
+import { encodePath, GitHubError, graphql, rest, restRaw } from "./client";
+import {
+  INBOX_SECTION_QUERY,
+  PULL_FILES_PAGE_QUERY,
+  PULL_QUERY,
+  PULL_THREADS_PAGE_QUERY,
+  VIEWER_QUERY,
+} from "./queries";
+import {
+  INBOX_SECTIONS,
+  type Actor,
+  type ChangedFile,
+  type CheckItem,
+  type CheckState,
+  type FileContent,
+  type FileStatus,
+  type InboxSection,
+  type InboxSectionId,
+  type PullDetail,
+  type PullRef,
+  type PullSummary,
+  type ReviewerState,
+  type ReviewState,
+  type ReviewThread,
+  type ViewedState,
+  type Viewer,
+} from "./types";
+
+/** GitHub's REST file listing stops at 3000 files. */
+const MAX_FILES = 3000;
+const PAGE_SIZE = 100;
+/** Files larger than this are not sent to the browser. */
+const MAX_TEXT_BYTES = 2 * 1024 * 1024;
+
+interface GqlActor {
+  login: string;
+  avatarUrl: string;
+}
+
+interface GqlPullSummary {
+  id: string;
+  number: number;
+  title: string;
+  url: string;
+  state: PullSummary["state"];
+  isDraft: boolean;
+  createdAt: string;
+  updatedAt: string;
+  reviewDecision: PullSummary["reviewDecision"];
+  author: GqlActor | null;
+  repository: { name: string; owner: { login: string } };
+  commits: {
+    totalCount: number;
+    nodes: { commit: { statusCheckRollup: { state: CheckState } | null } }[];
+  };
+}
+
+interface GqlThread {
+  id: string;
+  path: string;
+  line: number | null;
+  startLine: number | null;
+  diffSide: "LEFT" | "RIGHT";
+  startDiffSide: "LEFT" | "RIGHT" | null;
+  subjectType: "LINE" | "FILE";
+  isResolved: boolean;
+  isOutdated: boolean;
+  viewerCanReply: boolean;
+  viewerCanResolve: boolean;
+  viewerCanUnresolve: boolean;
+  comments: {
+    nodes: {
+      id: string;
+      bodyHTML: string;
+      createdAt: string;
+      state: "PENDING" | "SUBMITTED";
+      url: string;
+      viewerCanDelete: boolean;
+      author: GqlActor | null;
+    }[];
+  };
+}
+
+interface PageInfo {
+  hasNextPage: boolean;
+  endCursor: string | null;
+}
+
+interface GqlViewedFile {
+  path: string;
+  viewerViewedState: ViewedState;
+}
+
+type GqlCheckContext =
+  | {
+      __typename: "CheckRun";
+      name: string;
+      status: string;
+      conclusion: string | null;
+      detailsUrl: string | null;
+    }
+  | { __typename: "StatusContext"; context: string; state: CheckState; targetUrl: string | null };
+
+interface GqlPull extends GqlPullSummary {
+  additions: number;
+  deletions: number;
+  changedFiles: number;
+  bodyHTML: string;
+  baseRefName: string;
+  baseRefOid: string;
+  headRefName: string;
+  headRefOid: string;
+  isCrossRepository: boolean;
+  headRepositoryOwner: { login: string } | null;
+  viewerDidAuthor: boolean;
+  pendingReviews: { nodes: { id: string; viewerDidAuthor: boolean }[] };
+  files: { pageInfo: PageInfo; nodes: GqlViewedFile[] } | null;
+  reviewThreads: { pageInfo: PageInfo; nodes: GqlThread[] };
+  reviews: {
+    nodes: {
+      id: string;
+      state: ReviewState;
+      bodyHTML: string;
+      submittedAt: string | null;
+      author: GqlActor | null;
+    }[];
+  };
+  latestReviews: { nodes: { state: ReviewState; author: GqlActor | null }[] } | null;
+  reviewRequests: {
+    nodes: {
+      requestedReviewer:
+        | { __typename: "Team"; name: string }
+        | { __typename: "User" | "Bot" | "Mannequin"; login: string; avatarUrl: string }
+        | null;
+    }[];
+  } | null;
+  comments: {
+    nodes: {
+      id: string;
+      bodyHTML: string;
+      createdAt: string;
+      url: string;
+      author: GqlActor | null;
+    }[];
+  };
+  checkCommit: {
+    nodes: {
+      commit: { statusCheckRollup: { contexts: { nodes: GqlCheckContext[] } } | null };
+    }[];
+  };
+}
+
+interface RestFile {
+  filename: string;
+  previous_filename?: string;
+  status: FileStatus;
+  additions: number;
+  deletions: number;
+  patch?: string;
+}
+
+function actor(a: GqlActor | null): Actor | null {
+  return a ? { login: a.login, avatarUrl: a.avatarUrl } : null;
+}
+
+function summary(p: GqlPullSummary): PullSummary {
+  return {
+    id: p.id,
+    owner: p.repository.owner.login,
+    repo: p.repository.name,
+    number: p.number,
+    title: p.title,
+    url: p.url,
+    state: p.state,
+    isDraft: p.isDraft,
+    author: actor(p.author),
+    createdAt: p.createdAt,
+    updatedAt: p.updatedAt,
+    reviewDecision: p.reviewDecision,
+    checkState: p.commits.nodes[0]?.commit.statusCheckRollup?.state ?? null,
+  };
+}
+
+function thread(t: GqlThread): ReviewThread {
+  return {
+    id: t.id,
+    path: t.path,
+    line: t.line,
+    startLine: t.startLine,
+    side: t.diffSide,
+    startSide: t.startDiffSide,
+    subjectType: t.subjectType,
+    isResolved: t.isResolved,
+    isOutdated: t.isOutdated,
+    viewerCanReply: t.viewerCanReply,
+    viewerCanResolve: t.viewerCanResolve,
+    viewerCanUnresolve: t.viewerCanUnresolve,
+    comments: t.comments.nodes.map((c) => ({
+      id: c.id,
+      author: actor(c.author),
+      bodyHTML: c.bodyHTML,
+      createdAt: c.createdAt,
+      isPending: c.state === "PENDING",
+      viewerCanDelete: c.viewerCanDelete,
+      url: c.url,
+    })),
+  };
+}
+
+const PASSING = new Set(["SUCCESS", "NEUTRAL", "SKIPPED"]);
+
+export function checkItem(c: GqlCheckContext): CheckItem {
+  if (c.__typename === "StatusContext") {
+    return { name: c.context, state: c.state, url: c.targetUrl };
+  }
+  let state: CheckState;
+  if (c.status !== "COMPLETED" || c.conclusion === null) state = "PENDING";
+  else if (PASSING.has(c.conclusion)) state = "SUCCESS";
+  else if (c.conclusion === "STALE") state = null;
+  else state = "FAILURE";
+  return { name: c.name, state, url: c.detailsUrl };
+}
+
+function reviewers(p: GqlPull): ReviewerState[] {
+  const byLogin = new Map<string, ReviewerState>();
+  for (const r of p.latestReviews?.nodes ?? []) {
+    if (r.author) byLogin.set(r.author.login, { reviewer: r.author, state: r.state });
+  }
+  // A pending request wins over an earlier review: the author is waiting on a re-review.
+  for (const r of p.reviewRequests?.nodes ?? []) {
+    const who = r.requestedReviewer;
+    if (!who) continue;
+    if (who.__typename === "Team") {
+      byLogin.set(`team:${who.name}`, { reviewer: { login: who.name, avatarUrl: null }, state: null });
+    } else {
+      byLogin.set(who.login, {
+        reviewer: { login: who.login, avatarUrl: who.avatarUrl },
+        state: null,
+      });
+    }
+  }
+  return [...byLogin.values()];
+}
+
+export async function fetchViewer(token: string): Promise<Viewer> {
+  const data = await graphql<{ viewer: Viewer }>(token, VIEWER_QUERY);
+  return data.viewer;
+}
+
+const INBOX_SEARCHES: Record<InboxSectionId, string> = {
+  "review-requested": "is:pr is:open archived:false review-requested:@me sort:updated-desc",
+  authored: "is:pr is:open archived:false author:@me sort:updated-desc",
+  reviewed: "is:pr is:open archived:false reviewed-by:@me -author:@me sort:updated-desc",
+};
+
+export function isInboxSectionId(value: string): value is InboxSectionId {
+  return value in INBOX_SEARCHES;
+}
+
+export async function fetchInboxSection(token: string, id: InboxSectionId): Promise<InboxSection> {
+  const data = await graphql<{
+    search: { issueCount: number; nodes: (GqlPullSummary | Record<string, never>)[] };
+  }>(token, INBOX_SECTION_QUERY, { query: INBOX_SEARCHES[id] });
+  return {
+    id,
+    title: INBOX_SECTIONS.find((section) => section.id === id)!.title,
+    total: data.search.issueCount,
+    // Search can return non-pull-request nodes as empty objects; drop them.
+    pulls: data.search.nodes.filter((n): n is GqlPullSummary => "id" in n).map(summary),
+  };
+}
+
+async function fetchFilePage(token: string, ref: PullRef, page: number): Promise<RestFile[]> {
+  return rest<RestFile[]>(
+    token,
+    `/repos/${ref.owner}/${ref.repo}/pulls/${ref.number}/files?per_page=${PAGE_SIZE}&page=${page}`,
+  );
+}
+
+async function fetchRemainingViewedStates(
+  token: string,
+  ref: PullRef,
+  first: PageInfo,
+): Promise<GqlViewedFile[]> {
+  const out: GqlViewedFile[] = [];
+  let page = first;
+  while (page.hasNextPage && page.endCursor) {
+    const data = await graphql<{
+      repository: { pullRequest: { files: { pageInfo: PageInfo; nodes: GqlViewedFile[] } } };
+    }>(token, PULL_FILES_PAGE_QUERY, { ...ref, cursor: page.endCursor });
+    const files = data.repository.pullRequest.files;
+    out.push(...files.nodes);
+    page = files.pageInfo;
+  }
+  return out;
+}
+
+async function fetchRemainingThreads(
+  token: string,
+  ref: PullRef,
+  first: PageInfo,
+): Promise<GqlThread[]> {
+  const out: GqlThread[] = [];
+  let page = first;
+  while (page.hasNextPage && page.endCursor) {
+    const data = await graphql<{
+      repository: { pullRequest: { reviewThreads: { pageInfo: PageInfo; nodes: GqlThread[] } } };
+    }>(token, PULL_THREADS_PAGE_QUERY, { ...ref, cursor: page.endCursor });
+    const threads = data.repository.pullRequest.reviewThreads;
+    out.push(...threads.nodes);
+    page = threads.pageInfo;
+  }
+  return out;
+}
+
+export async function fetchPull(token: string, ref: PullRef): Promise<PullDetail> {
+  // The first page of files does not depend on the GraphQL result, so start both together.
+  const firstFilesPage = fetchFilePage(token, ref, 1);
+  // Avoid an unhandled rejection if the GraphQL query fails first.
+  firstFilesPage.catch(() => {});
+
+  const data = await graphql<{ repository: { pullRequest: GqlPull | null } | null }>(
+    token,
+    PULL_QUERY,
+    { ...ref },
+  );
+  const pull = data.repository?.pullRequest;
+  if (!pull) throw new GitHubError("Pull request not found", 404);
+
+  const listed = Math.min(pull.changedFiles, MAX_FILES);
+  const pageCount = Math.ceil(listed / PAGE_SIZE);
+  const laterPages = Array.from({ length: Math.max(0, pageCount - 1) }, (_, i) =>
+    fetchFilePage(token, ref, i + 2),
+  );
+  const emptyPage: PageInfo = { hasNextPage: false, endCursor: null };
+
+  const [restPages, moreViewed, moreThreads] = await Promise.all([
+    Promise.all([firstFilesPage, ...laterPages]),
+    fetchRemainingViewedStates(token, ref, pull.files?.pageInfo ?? emptyPage),
+    fetchRemainingThreads(token, ref, pull.reviewThreads.pageInfo),
+  ]);
+
+  const viewed = new Map<string, ViewedState>();
+  for (const f of [...(pull.files?.nodes ?? []), ...moreViewed]) {
+    viewed.set(f.path, f.viewerViewedState);
+  }
+
+  const files: ChangedFile[] = restPages.flat().map((f) => ({
+    path: f.filename,
+    previousPath: f.previous_filename ?? null,
+    status: f.status,
+    additions: f.additions,
+    deletions: f.deletions,
+    patch: f.patch ?? null,
+    viewed: viewed.get(f.filename) ?? "UNVIEWED",
+  }));
+
+  const contexts = pull.checkCommit.nodes[0]?.commit.statusCheckRollup?.contexts.nodes ?? [];
+
+  return {
+    ...summary(pull),
+    additions: pull.additions,
+    deletions: pull.deletions,
+    changedFiles: pull.changedFiles,
+    bodyHTML: pull.bodyHTML,
+    baseRefName: pull.baseRefName,
+    baseRefOid: pull.baseRefOid,
+    headRefName: pull.headRefName,
+    headRefOid: pull.headRefOid,
+    headLabel:
+      pull.isCrossRepository && pull.headRepositoryOwner
+        ? `${pull.headRepositoryOwner.login}:${pull.headRefName}`
+        : pull.headRefName,
+    commitCount: pull.commits.totalCount,
+    viewerDidAuthor: pull.viewerDidAuthor,
+    pendingReviewId: pull.pendingReviews.nodes.find((r) => r.viewerDidAuthor)?.id ?? null,
+    files,
+    filesTruncated: pull.changedFiles > files.length,
+    threads: [...pull.reviewThreads.nodes, ...moreThreads].map(thread),
+    reviews: pull.reviews.nodes.map((r) => ({
+      id: r.id,
+      author: actor(r.author),
+      state: r.state,
+      bodyHTML: r.bodyHTML,
+      submittedAt: r.submittedAt,
+    })),
+    reviewers: reviewers(pull),
+    comments: pull.comments.nodes.map((c) => ({
+      id: c.id,
+      author: actor(c.author),
+      bodyHTML: c.bodyHTML,
+      createdAt: c.createdAt,
+      url: c.url,
+    })),
+    checks: contexts.map(checkItem),
+  };
+}
+
+const mergeBases = new Map<string, string>();
+
+/**
+ * Finds the commit a pull request's diff is taken against: the merge base of
+ * the base branch and the head. The answer for a pair of SHAs never changes,
+ * so it is remembered for the life of the server process.
+ */
+export async function fetchMergeBase(
+  token: string,
+  repo: { owner: string; repo: string },
+  baseSha: string,
+  headSha: string,
+): Promise<string> {
+  const key = `${repo.owner}/${repo.repo}:${baseSha}...${headSha}`;
+  const known = mergeBases.get(key);
+  if (known) return known;
+  const data = await rest<{ merge_base_commit: { sha: string } }>(
+    token,
+    `/repos/${repo.owner}/${repo.repo}/compare/${baseSha}...${headSha}?per_page=1`,
+  );
+  mergeBases.set(key, data.merge_base_commit.sha);
+  return data.merge_base_commit.sha;
+}
+
+/**
+ * Loads a file's text at a commit. Content at a commit SHA never changes, so
+ * callers may cache the result indefinitely.
+ */
+export async function fetchFileContent(
+  token: string,
+  repo: { owner: string; repo: string },
+  path: string,
+  sha: string,
+): Promise<FileContent> {
+  let res: Response;
+  try {
+    res = await restRaw(
+      token,
+      `/repos/${repo.owner}/${repo.repo}/contents/${encodePath(path)}?ref=${sha}`,
+      { accept: "application/vnd.github.raw+json" },
+    );
+  } catch (error) {
+    if (error instanceof GitHubError && error.status === 404) {
+      return { text: null, reason: "missing" };
+    }
+    // GitHub answers 403 for blobs over its size limit.
+    if (error instanceof GitHubError && error.status === 403 && /too large/i.test(error.message)) {
+      return { text: null, reason: "too-large" };
+    }
+    throw error;
+  }
+
+  // Submodules and directories come back as JSON descriptions rather than file bytes.
+  if (res.headers.get("content-type")?.includes("application/json")) {
+    return { text: null, reason: "missing" };
+  }
+
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  if (bytes.byteLength > MAX_TEXT_BYTES) return { text: null, reason: "too-large" };
+  if (isBinary(bytes)) return { text: null, reason: "binary" };
+  return { text: new TextDecoder("utf-8").decode(bytes), reason: null };
+}
+
+/** Git's own heuristic: a NUL byte in the first 8000 bytes means binary. */
+export function isBinary(bytes: Uint8Array): boolean {
+  const limit = Math.min(bytes.byteLength, 8000);
+  for (let i = 0; i < limit; i++) {
+    if (bytes[i] === 0) return true;
+  }
+  return false;
+}

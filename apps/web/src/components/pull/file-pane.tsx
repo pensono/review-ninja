@@ -1,0 +1,197 @@
+"use client";
+
+import { ArrowDown, ArrowUp, Check, Copy, ExternalLink, MessageSquarePlus } from "lucide-react";
+import { useMemo, type Ref } from "react";
+
+import { Button, DiffStat, IconButton, Spinner } from "@/components/ui";
+import type { ViewMode } from "@/lib/diff/layout";
+import type { ChangedFile, PullDetail, PullRef, ReviewThread } from "@/lib/github/types";
+import { useFileDiff, type PullActions } from "@/lib/pull-hooks";
+import { showToast } from "@/lib/toast";
+import { basename, cn, dirname } from "@/lib/util";
+
+import { DiffView, type DiffViewHandle } from "./diff-view";
+import { StatusBadge } from "./file-tree";
+
+interface FilePaneProps {
+  pullRef: PullRef;
+  pull: PullDetail;
+  file: ChangedFile;
+  threads: readonly ReviewThread[];
+  actions: PullActions;
+  mode: ViewMode;
+  wrap: boolean;
+  collapseUnchanged: boolean;
+  diffRef: Ref<DiffViewHandle>;
+  initialPosition: "first-change" | "last-change" | { threadId: string } | null;
+  scrollMemory: Map<string, number>;
+  onToggleViewed: () => void;
+  onNavigateChange: (direction: 1 | -1) => void;
+  onCommentOnFile: () => void;
+}
+
+/** GitHub anchors each file in a pull request's diff by the SHA-256 of its path. */
+async function githubFileUrl(pull: PullDetail, path: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(path));
+  const hex = [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+  return `${pull.url}/files#diff-${hex}`;
+}
+
+const UNAVAILABLE = {
+  binary: "This is a binary file, so there is no text to show.",
+  "too-large": "This file is too large to show here.",
+  missing: "This file's content could not be loaded.",
+} as const;
+
+export function FilePane({
+  pullRef,
+  pull,
+  file,
+  threads,
+  actions,
+  mode,
+  wrap,
+  collapseUnchanged,
+  diffRef,
+  initialPosition,
+  scrollMemory,
+  onToggleViewed,
+  onNavigateChange,
+  onCommentOnFile,
+}: FilePaneProps) {
+  const state = useFileDiff(pullRef, pull, file);
+  const isViewed = file.viewed === "VIEWED";
+  const directory = dirname(file.path);
+
+  const notice = useMemo(() => {
+    if (state.status !== "ready") return null;
+    const { diff } = state;
+    if (diff.rows.length === 0) {
+      return file.status === "renamed" ? "Renamed without changes." : "This file is empty.";
+    }
+    if (diff.source === "hunks") {
+      return "The rest of this file could not be loaded, so only the changed sections are shown.";
+    }
+    if (diff.source === "content") {
+      return file.additions + file.deletions === 0
+        ? "No lines changed in this file."
+        : "This file changed too much to compare. It is shown without change markers.";
+    }
+    if (diff.source === "computed" && file.patch === null && file.status === "modified") {
+      return "GitHub sent no diff for this file, so it was compared here. Comments can be placed near changes only.";
+    }
+    return null;
+  }, [state, file]);
+
+  const changeCount = state.status === "ready" ? state.diff.changes.length : 0;
+
+  return (
+    <div className="flex h-full min-w-0 flex-col">
+      <div className="flex h-10 shrink-0 items-center gap-2 border-b border-line bg-bg pr-2 pl-3">
+        <StatusBadge status={file.status} />
+        <div className="group flex min-w-0 items-center gap-1 font-mono text-xs">
+          {/* The directory gives way first, so the file name always stays readable. */}
+          <span className="selectable flex min-w-0" title={file.path}>
+            {directory && <span className="truncate text-fg-3">{directory}/</span>}
+            <span className="shrink-0 font-semibold">{basename(file.path)}</span>
+          </span>
+          <IconButton
+            label="Copy path"
+            className="size-6 opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
+            onClick={() => {
+              void navigator.clipboard.writeText(file.path);
+              showToast("Path copied");
+            }}
+          >
+            <Copy size={12} />
+          </IconButton>
+        </div>
+        {file.previousPath && (
+          <span className="min-w-0 shrink truncate font-mono text-[11px] text-fg-3" title={file.previousPath}>
+            from {file.previousPath}
+          </span>
+        )}
+
+        <div className="ml-auto flex shrink-0 items-center gap-1">
+          <DiffStat additions={file.additions} deletions={file.deletions} className="mr-1" />
+          {changeCount > 0 && (
+            <>
+              <IconButton label="Previous change (P)" onClick={() => onNavigateChange(-1)}>
+                <ArrowUp size={14} />
+              </IconButton>
+              <IconButton label="Next change (N)" onClick={() => onNavigateChange(1)}>
+                <ArrowDown size={14} />
+              </IconButton>
+            </>
+          )}
+          <IconButton label="Comment on this file" onClick={onCommentOnFile} disabled={state.status !== "ready"}>
+            <MessageSquarePlus size={14} />
+          </IconButton>
+          <IconButton
+            label="Open on GitHub"
+            onClick={() => {
+              void githubFileUrl(pull, file.path).then((url) => window.open(url, "_blank", "noopener"));
+            }}
+          >
+            <ExternalLink size={14} />
+          </IconButton>
+          <Button
+            size="sm"
+            className={cn("ml-1", isViewed && "border-transparent bg-accent-soft text-accent")}
+            onClick={onToggleViewed}
+            title="Mark as viewed (V)"
+            aria-pressed={isViewed}
+          >
+            <span
+              className={cn(
+                "flex size-3 items-center justify-center rounded-[3px] border",
+                isViewed ? "border-accent bg-accent text-accent-fg" : "border-fg-3",
+              )}
+            >
+              {isViewed && <Check size={9} strokeWidth={3.5} />}
+            </span>
+            Viewed
+          </Button>
+        </div>
+      </div>
+
+      {notice && (
+        <div className="shrink-0 border-b border-line-soft bg-warn-bg px-3 py-1.5 text-xs text-warn">
+          {notice}
+        </div>
+      )}
+
+      {state.status === "loading" && (
+        <div className="flex flex-1 items-center justify-center">
+          <Spinner size={18} />
+        </div>
+      )}
+      {state.status === "unavailable" && (
+        <Placeholder>{UNAVAILABLE[state.reason]}</Placeholder>
+      )}
+      {state.status === "error" && <Placeholder>Could not load this file: {state.message}</Placeholder>}
+      {state.status === "ready" && state.diff.rows.length > 0 && (
+        <DiffView
+          ref={diffRef}
+          path={file.path}
+          diff={state.diff}
+          threads={threads}
+          pull={pull}
+          actions={actions}
+          mode={mode}
+          wrap={wrap}
+          collapseUnchanged={collapseUnchanged}
+          initialPosition={initialPosition}
+          scrollMemory={scrollMemory}
+        />
+      )}
+      {state.status === "ready" && state.diff.rows.length === 0 && <div className="flex-1" />}
+    </div>
+  );
+}
+
+function Placeholder({ children }: { children: React.ReactNode }) {
+  return (
+    <div className="flex flex-1 items-center justify-center p-8 text-center text-fg-2">{children}</div>
+  );
+}

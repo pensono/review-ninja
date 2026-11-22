@@ -1,0 +1,377 @@
+import ReviewCore
+import SwiftUI
+
+struct Avatar: View {
+    let actor: Actor?
+    var size: CGFloat = 20
+
+    var body: some View {
+        AsyncImage(url: actor?.avatarURL) { image in
+            image.resizable().interpolation(.high)
+        } placeholder: {
+            Circle().fill(.quaternary)
+        }
+        .frame(width: size, height: size)
+        .clipShape(Circle())
+    }
+}
+
+struct Badge: View {
+    let text: String
+    var color: Color = .secondary
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: 10.5, weight: .medium))
+            .foregroundStyle(color)
+            .padding(.horizontal, 5)
+            .padding(.vertical, 1)
+            .background(color.opacity(0.14), in: RoundedRectangle(cornerRadius: 4))
+    }
+}
+
+/// A box for writing a comment, with the choice of adding it to a review or posting it now.
+struct Composer: View {
+    let model: PullModel
+    /// Unsent text is kept under this key, so it survives the box scrolling out of view.
+    let draftKey: String
+    let placeholder: String
+    /// Names the action in flight, for showing progress.
+    let busyID: String
+    let onSubmit: (_ publish: Bool) -> Void
+    let onCancel: () -> Void
+
+    @FocusState private var focused: Bool
+
+    private var hasPendingReview: Bool { model.detail?.pendingReviewID != nil }
+    private var text: String { model.drafts[draftKey] ?? "" }
+    private var isEmpty: Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+    var body: some View {
+        let busy = model.isBusy(busyID)
+        VStack(alignment: .leading, spacing: 8) {
+            TextEditor(text: Binding(get: { text }, set: { model.drafts[draftKey] = $0 }))
+                .font(.system(size: 13))
+                .scrollContentBackground(.hidden)
+                .focused($focused)
+                .frame(height: 84)
+                .padding(.horizontal, 3)
+                .padding(.vertical, 6)
+                .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
+                .overlay(alignment: .topLeading) {
+                    if text.isEmpty {
+                        Text(placeholder)
+                            .foregroundStyle(.tertiary)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 6)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .overlay {
+                    RoundedRectangle(cornerRadius: 6)
+                        .strokeBorder(focused ? Color.accentColor : Color(nsColor: .separatorColor))
+                }
+                .disabled(busy)
+                .onExitCommand(perform: onCancel)
+
+            HStack(spacing: 8) {
+                Text(hasPendingReview ? "⌘↩ to add" : "⌘↩ to start a review")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+                Spacer()
+                if busy { ProgressView().controlSize(.small) }
+                Button("Cancel", action: onCancel)
+                if !hasPendingReview {
+                    Button("Comment Now") { onSubmit(true) }
+                        .keyboardShortcut(.return, modifiers: [.command, .shift])
+                        .help("Post this comment now (⇧⌘↩)")
+                        .disabled(isEmpty || busy)
+                }
+                Button(hasPendingReview ? "Add to Review" : "Start Review") { onSubmit(false) }
+                    .keyboardShortcut(.return, modifiers: .command)
+                    .buttonStyle(.borderedProminent)
+                    .disabled(isEmpty || busy)
+            }
+            .controlSize(.small)
+        }
+        .onAppear {
+            // Focus has to wait until the view is in a window.
+            DispatchQueue.main.async { focused = true }
+        }
+    }
+}
+
+private struct CommentView: View {
+    let comment: ReviewComment
+    let model: PullModel
+    @State private var hovering = false
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Avatar(actor: comment.author)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Text(comment.author?.login ?? "ghost").fontWeight(.semibold)
+                    Text(timeAgo(comment.createdAt))
+                        .foregroundStyle(.tertiary)
+                        .help(comment.createdAt.formatted(date: .abbreviated, time: .shortened))
+                    if comment.isPending { Badge(text: "Pending", color: .warning) }
+                    Spacer()
+                    if comment.viewerCanDelete {
+                        Button {
+                            Task { await model.delete(comment) }
+                        } label: {
+                            Image(systemName: "trash")
+                        }
+                        .buttonStyle(.borderless)
+                        .controlSize(.small)
+                        .help("Delete comment")
+                        .opacity(hovering ? 1 : 0)
+                        .disabled(model.isBusy("delete:\(comment.id)"))
+                    }
+                }
+                .frame(height: 20)
+                MarkdownView(source: comment.body)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .onHover { hovering = $0 }
+    }
+}
+
+/// A conversation on a line or file: its comments, a reply box, and resolving.
+struct ThreadCard: View {
+    let thread: ReviewThread
+    let model: PullModel
+    /// Shows where the thread belongs, for threads listed away from their code.
+    var location: String?
+
+    /// Resolved conversations start collapsed; anything the user opens stays open.
+    private var expanded: Bool { model.threadExpanded[thread.id] ?? !thread.isResolved }
+    private var draftKey: String { "reply:\(thread.id)" }
+
+    var body: some View {
+        Group {
+            if expanded { full } else { collapsed }
+        }
+        .font(.system(size: 13))
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+        .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(Color(nsColor: .separatorColor)) }
+    }
+
+    private var collapsed: some View {
+        Button {
+            model.threadExpanded[thread.id] = true
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold)).foregroundStyle(.tertiary)
+                Image(systemName: "checkmark").font(.system(size: 10, weight: .semibold)).foregroundStyle(Color.diffAdd)
+                Text("Resolved").fontWeight(.medium)
+                if let first = thread.comments.first {
+                    Text("\(first.author?.login ?? "ghost"): \(Markdown.excerpt(first.body))")
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 8)
+                if thread.comments.count > 1 {
+                    Text("\(thread.comments.count) comments").foregroundStyle(.tertiary)
+                }
+            }
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 12)
+            .frame(height: 30)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var full: some View {
+        VStack(spacing: 0) {
+            if location != nil || thread.isOutdated || thread.isResolved {
+                HStack(spacing: 6) {
+                    if let location { Text(location).font(.system(size: 11, design: .monospaced)).lineLimit(1) }
+                    if thread.isOutdated { Badge(text: "Outdated") }
+                    Spacer()
+                    if thread.isResolved {
+                        Button {
+                            model.threadExpanded[thread.id] = false
+                        } label: {
+                            Label("Resolved · Hide", systemImage: "checkmark")
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 12)
+                .frame(height: 28)
+                Divider()
+            }
+
+            ForEach(thread.comments) { comment in
+                CommentView(comment: comment, model: model)
+                Divider()
+            }
+
+            footer
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+        }
+    }
+
+    @ViewBuilder private var footer: some View {
+        if model.replyingTo.contains(thread.id) {
+            Composer(
+                model: model, draftKey: draftKey, placeholder: "Reply…", busyID: draftKey,
+                onSubmit: { publish in Task { await model.reply(to: thread, publish: publish) } },
+                onCancel: { model.replyingTo.remove(thread.id) })
+        } else {
+            HStack(spacing: 8) {
+                if thread.viewerCanReply {
+                    Button {
+                        model.replyingTo.insert(thread.id)
+                    } label: {
+                        Text("Reply…")
+                            .foregroundStyle(.tertiary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 8)
+                            .frame(height: 26)
+                            .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
+                            .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(Color(nsColor: .separatorColor)) }
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                } else {
+                    Spacer()
+                }
+                if thread.isResolved ? thread.viewerCanUnresolve : thread.viewerCanResolve {
+                    Button(thread.isResolved ? "Unresolve" : "Resolve") {
+                        model.setResolved(thread, !thread.isResolved)
+                    }
+                    .disabled(model.isBusy("resolve:\(thread.id)"))
+                }
+            }
+        }
+    }
+}
+
+/// The box for a new comment on a line, a range of lines, or the whole file.
+struct NewCommentCard: View {
+    let model: PullModel
+    let placement: ComposerPlacement
+    let diff: FileDiff
+
+    private var target: String {
+        guard case .line(let anchor) = placement else { return "Commenting on this file" }
+        let line = { (index: Int) -> Int? in
+            guard diff.rows.indices.contains(index) else { return nil }
+            return anchor.side == .left ? diff.rows[index].oldLine : diff.rows[index].newLine
+        }
+        guard let end = line(anchor.rowIndex) else { return "Commenting" }
+        if let start = line(anchor.startRowIndex), start != end { return "Commenting on lines \(start)–\(end)" }
+        return "Commenting on line \(end)"
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(target).font(.system(size: 11)).foregroundStyle(.secondary)
+            Composer(
+                model: model, draftKey: model.newCommentDraftKey, placeholder: "Leave a comment", busyID: "composer",
+                onSubmit: { publish in Task { await model.submitNewComment(publish: publish) } },
+                onCancel: { model.closeComposer() })
+        }
+        .padding(12)
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+        .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(Color(nsColor: .separatorColor)) }
+    }
+}
+
+/// What a non-code row of the diff shows.
+struct HostedRowContent: View {
+    let item: DisplayItem
+    let model: PullModel
+    let mode: ViewMode
+    let diff: FileDiff
+
+    var body: some View {
+        switch item {
+        case .fold(let id, let count):
+            band {
+                Button {
+                    model.expandFold(id)
+                } label: {
+                    Label("Show \(count) unchanged lines", systemImage: "arrow.up.and.down")
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+            }
+        case .gap(_, let count):
+            band {
+                Text(count.map { "\($0) lines not shown" } ?? "More of the file is not shown")
+                    .foregroundStyle(.tertiary)
+            }
+        case .thread(let thread, let detached):
+            aside(side: thread.side, detached: detached) {
+                ThreadCard(thread: thread, model: model, location: detached && thread.isFileLevel ? "Whole file" : nil)
+            }
+        case .composer(let placement):
+            let side: DiffSide = if case .line(let anchor) = placement { anchor.side } else { .right }
+            aside(side: side, detached: placement == .file) {
+                NewCommentCard(model: model, placement: placement, diff: diff)
+            }
+        case .line, .pair:
+            EmptyView()
+        }
+    }
+
+    private var edges: some View {
+        VStack(spacing: 0) {
+            Divider()
+            Spacer(minLength: 0)
+            Divider()
+        }
+    }
+
+    private func band(@ViewBuilder _ content: () -> some View) -> some View {
+        content()
+            .font(.system(size: 12))
+            .padding(.leading, Theme.gutterWidth(.unified))
+            .frame(maxWidth: .infinity, minHeight: Theme.bandHeight, maxHeight: Theme.bandHeight, alignment: .leading)
+            .background(Color.panel)
+            .overlay { edges }
+    }
+
+    /// Places a card beside the code column, on the correct half in split view.
+    @ViewBuilder
+    private func aside(side: DiffSide, detached: Bool, @ViewBuilder _ content: () -> some View) -> some View {
+        let card = content().frame(maxWidth: 760, alignment: .leading)
+        Group {
+            if mode == .split && !detached {
+                HStack(alignment: .top, spacing: 0) {
+                    Group {
+                        if side == .left { card } else { Color.clear.frame(height: 1) }
+                    }
+                    .padding(.leading, Theme.gutterWidth(.split))
+                    .padding(.trailing, 12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    Group {
+                        if side == .right { card } else { Color.clear.frame(height: 1) }
+                    }
+                    .padding(.leading, Theme.gutterWidth(.split))
+                    .padding(.trailing, 12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            } else {
+                card
+                    .padding(.leading, Theme.gutterWidth(.unified))
+                    .padding(.trailing, 16)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .padding(.vertical, 8)
+        .background(Color.panel)
+        .overlay { edges }
+    }
+}

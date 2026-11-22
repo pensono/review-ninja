@@ -1,0 +1,382 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: light dark;
+
+  --bg: #ffffff;
+  --panel: #f7f7f8;
+  --sidebar: #efeff1;
+  --raised: #ffffff;
+  --line: rgb(0 0 0 / 0.1);
+  --line-soft: rgb(0 0 0 / 0.06);
+  --fg: #1d1d1f;
+  --fg-2: #62626a;
+  --fg-3: #9a9aa2;
+  --hover: rgb(0 0 0 / 0.05);
+  --active: rgb(0 0 0 / 0.09);
+  --accent: #0a6cff;
+  --accent-soft: rgb(10 108 255 / 0.12);
+  --accent-fg: #ffffff;
+
+  --add: #1a7f37;
+  --add-bg: #e8f6ec;
+  --add-strong: #b3e5c0;
+  --del: #cf222e;
+  --del-bg: #fdeeed;
+  --del-strong: #f8c5c1;
+  --warn: #9a6700;
+  --warn-bg: #fff8c5;
+  --done: #8250df;
+  --select-bg: #fff3c4;
+
+  --shadow: 0 0 0 1px rgb(0 0 0 / 0.08), 0 12px 40px rgb(0 0 0 / 0.18);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #1c1c1f;
+    --panel: #212124;
+    --sidebar: #27272b;
+    --raised: #2c2c30;
+    --line: rgb(255 255 255 / 0.1);
+    --line-soft: rgb(255 255 255 / 0.06);
+    --fg: #f2f2f4;
+    --fg-2: #a4a4ad;
+    --fg-3: #6c6c75;
+    --hover: rgb(255 255 255 / 0.06);
+    --active: rgb(255 255 255 / 0.1);
+    --accent: #4c9aff;
+    --accent-soft: rgb(76 154 255 / 0.18);
+    --accent-fg: #ffffff;
+
+    --add: #56d364;
+    --add-bg: rgb(46 160 67 / 0.15);
+    --add-strong: rgb(46 160 67 / 0.42);
+    --del: #ff7b72;
+    --del-bg: rgb(248 81 73 / 0.14);
+    --del-strong: rgb(248 81 73 / 0.42);
+    --warn: #e3b341;
+    --warn-bg: rgb(187 128 9 / 0.18);
+    --done: #a371f7;
+    --select-bg: rgb(187 128 9 / 0.28);
+
+    --shadow: 0 0 0 1px rgb(255 255 255 / 0.1), 0 12px 40px rgb(0 0 0 / 0.6);
+  }
+}
+
+@theme inline {
+  --color-bg: var(--bg);
+  --color-panel: var(--panel);
+  --color-sidebar: var(--sidebar);
+  --color-raised: var(--raised);
+  --color-line: var(--line);
+  --color-line-soft: var(--line-soft);
+  --color-fg: var(--fg);
+  --color-fg-2: var(--fg-2);
+  --color-fg-3: var(--fg-3);
+  --color-hover: var(--hover);
+  --color-active: var(--active);
+  --color-accent: var(--accent);
+  --color-accent-soft: var(--accent-soft);
+  --color-accent-fg: var(--accent-fg);
+  --color-add: var(--add);
+  --color-add-bg: var(--add-bg);
+  --color-del: var(--del);
+  --color-del-bg: var(--del-bg);
+  --color-warn: var(--warn);
+  --color-warn-bg: var(--warn-bg);
+  --color-done: var(--done);
+
+  --font-sans:
+    -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
+  --shadow-popover: var(--shadow);
+}
+
+html,
+body {
+  height: 100%;
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
+body {
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 1.4;
+  -webkit-font-smoothing: antialiased;
+  /* Interface chrome is not selectable, as in a desktop app; content opts back in. */
+  user-select: none;
+  cursor: default;
+}
+
+button,
+a {
+  cursor: default;
+}
+
+::selection {
+  background: var(--accent-soft);
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+
+.selectable {
+  user-select: text;
+  cursor: auto;
+}
+
+/* Scrollbars: thin and unobtrusive where the platform does not overlay them. */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--active) transparent;
+}
+
+/* ---- Diff ------------------------------------------------------------- */
+
+.diff {
+  --row-h: 20px;
+  --ln-w: 48px;
+  --mark-w: 20px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: var(--row-h);
+  font-variant-ligatures: none;
+  tab-size: 4;
+}
+
+.diff-row {
+  display: flex;
+  min-height: var(--row-h);
+}
+.diff-row[data-active="true"] {
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.diff-cell {
+  --cell-bg: transparent;
+  display: flex;
+  flex: 1 1 0;
+  min-width: 0;
+  background: var(--cell-bg);
+}
+.diff-cell[data-kind="add"] {
+  --cell-bg: var(--add-bg);
+}
+.diff-cell[data-kind="del"] {
+  --cell-bg: var(--del-bg);
+}
+.diff-cell[data-selected="true"] {
+  --cell-bg: var(--select-bg);
+}
+.diff-cell[data-kind="empty"] {
+  background: repeating-linear-gradient(-45deg, transparent 0 5px, var(--line-soft) 5px 6px);
+}
+.diff-cell + .diff-cell {
+  border-left: 1px solid var(--line);
+}
+
+/*
+ * The gutter stays put while long lines scroll sideways. It therefore needs an
+ * opaque background: the row tint is layered over the page colour.
+ */
+.diff-gutter {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  display: flex;
+  flex: none;
+  background: linear-gradient(var(--cell-bg), var(--cell-bg)), var(--bg);
+  user-select: none;
+}
+
+.diff-ln {
+  width: var(--ln-w);
+  padding-right: 8px;
+  text-align: right;
+  color: var(--fg-3);
+  font-variant-numeric: tabular-nums;
+}
+.diff-ln[data-clickable="true"]:hover {
+  color: var(--fg);
+}
+
+.diff-mark {
+  position: relative;
+  width: var(--mark-w);
+  text-align: center;
+  color: var(--fg-3);
+}
+.diff-cell[data-kind="add"] .diff-mark {
+  color: var(--add);
+}
+.diff-cell[data-kind="del"] .diff-mark {
+  color: var(--del);
+}
+
+.diff-code {
+  flex: 1 1 0;
+  min-width: 0;
+  padding-right: 16px;
+  white-space: pre;
+  user-select: text;
+  cursor: text;
+}
+.diff[data-wrap="true"] .diff-code {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.diff-cell[data-kind="add"] .chg {
+  background: var(--add-strong);
+  border-radius: 2px;
+}
+.diff-cell[data-kind="del"] .chg {
+  background: var(--del-strong);
+  border-radius: 2px;
+}
+
+/* The comment button takes the place of the +/- marker while a line is hovered. */
+.diff-add-comment {
+  position: absolute;
+  inset: 1px;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  border-radius: 5px;
+  background: var(--accent);
+  color: var(--accent-fg);
+}
+.diff-cell:hover .diff-add-comment {
+  display: flex;
+}
+
+.no-eol {
+  margin-left: 8px;
+  color: var(--fg-3);
+  user-select: none;
+}
+
+/* ---- GitHub-rendered markdown ----------------------------------------- */
+
+.markdown {
+  user-select: text;
+  cursor: auto;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.markdown > :first-child {
+  margin-top: 0;
+}
+.markdown > :last-child {
+  margin-bottom: 0;
+}
+.markdown p,
+.markdown ul,
+.markdown ol,
+.markdown pre,
+.markdown blockquote,
+.markdown table,
+.markdown details {
+  margin: 0 0 10px;
+}
+.markdown h1,
+.markdown h2,
+.markdown h3,
+.markdown h4 {
+  margin: 16px 0 8px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+.markdown h1 {
+  font-size: 1.45em;
+}
+.markdown h2 {
+  font-size: 1.25em;
+}
+.markdown h3 {
+  font-size: 1.1em;
+}
+.markdown ul {
+  list-style: disc;
+  padding-left: 22px;
+}
+.markdown ol {
+  list-style: decimal;
+  padding-left: 22px;
+}
+.markdown li + li {
+  margin-top: 2px;
+}
+.markdown .task-list-item {
+  list-style: none;
+}
+.markdown .task-list-item input {
+  margin: 0 6px 0 -18px;
+}
+.markdown a {
+  color: var(--accent);
+  cursor: pointer;
+}
+.markdown a:hover {
+  text-decoration: underline;
+}
+.markdown code {
+  font-family: var(--font-mono);
+  font-size: 0.92em;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--hover);
+}
+.markdown pre {
+  padding: 10px 12px;
+  border-radius: 6px;
+  background: var(--hover);
+  overflow-x: auto;
+  line-height: 1.45;
+}
+.markdown pre code {
+  padding: 0;
+  background: none;
+}
+.markdown blockquote {
+  padding-left: 10px;
+  border-left: 3px solid var(--line);
+  color: var(--fg-2);
+}
+.markdown img {
+  max-width: 100%;
+  border-radius: 4px;
+}
+.markdown table {
+  border-collapse: collapse;
+  display: block;
+  overflow-x: auto;
+}
+.markdown th,
+.markdown td {
+  border: 1px solid var(--line);
+  padding: 4px 10px;
+}
+.markdown hr {
+  border: 0;
+  border-top: 1px solid var(--line);
+  margin: 14px 0;
+}
+.markdown summary {
+  cursor: pointer;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.spin {
+  animation: spin 0.8s linear infinite;
+}

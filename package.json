@@ -1,0 +1,27 @@
+{
+  "name": "review-ninja",
+  "version": "0.1.0",
+  "private": true,
+  "packageManager": "pnpm@11.28.6",
+  "scripts": {
+    "dev": "pnpm --filter @review-ninja/web dev",
+    "build": "pnpm --filter @review-ninja/web build",
+    "start": "pnpm --filter @review-ninja/web start",
+    "lint": "pnpm --filter @review-ninja/web lint",
+    "typecheck": "pnpm --filter @review-ninja/web typecheck",
+    "test": "pnpm --filter @review-ninja/web test",
+    "mac:dev": "pnpm --filter @review-ninja/mac dev",
+    "mac:build": "pnpm --filter @review-ninja/mac build",
+    "mac:run": "pnpm --filter @review-ninja/mac start",
+    "mac:test": "pnpm --filter @review-ninja/mac test",
+    "test:e2e": "e2e run"
+  },
+  "devDependencies": {
+    "@e2e-dev/core": "^0.24.0",
+    "@e2e-dev/desktop": "^0.0.0",
+    "@e2e-dev/web": "^0.16.1",
+    "ai": "^7.0.0",
+    "e2e": "^0.24.0",
+    "zod": "^4.1.8"
+  }
+}

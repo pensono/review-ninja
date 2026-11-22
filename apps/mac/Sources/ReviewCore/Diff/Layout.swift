@@ -1,0 +1,264 @@
+public enum ViewMode: String, Sendable, CaseIterable {
+    case unified
+    case split
+}
+
+/// A row together with its index in `FileDiff.rows`.
+public struct DiffCell: Equatable, Sendable {
+    public var row: DiffRow
+    public var index: Int
+}
+
+/// Where a new comment is being written: a line, or a range ending at it.
+public struct ComposerAnchor: Equatable, Sendable {
+    /// Row the composer sits under; the last line of the commented range.
+    public var rowIndex: Int
+    /// First row of a multi-line range. Equal to `rowIndex` for a single line.
+    public var startRowIndex: Int
+    public var side: DiffSide
+
+    public init(rowIndex: Int, startRowIndex: Int, side: DiffSide) {
+        self.rowIndex = rowIndex
+        self.startRowIndex = startRowIndex
+        self.side = side
+    }
+}
+
+public enum ComposerPlacement: Equatable, Sendable {
+    case line(ComposerAnchor)
+    /// A comment about the whole file.
+    case file
+}
+
+public enum DisplayItem: Equatable, Sendable {
+    case line(DiffCell)
+    case pair(left: DiffCell?, right: DiffCell?)
+    case fold(id: Int, count: Int)
+    case gap(beforeRow: Int, count: Int?)
+    /// `detached` threads are not attached to a visible line: outdated, or about the whole file.
+    case thread(ReviewThread, detached: Bool)
+    case composer(ComposerPlacement)
+
+    /// Stable identity, used to keep scroll position and row state across layouts.
+    public var key: String {
+        switch self {
+        case .line(let cell): "row:\(cell.index)"
+        case .pair(let left, let right): "row:\((left ?? right)?.index ?? -1)"
+        case .fold(let id, _): "fold:\(id)"
+        case .gap(let beforeRow, _): "gap:\(beforeRow)"
+        case .thread(let thread, _): "thread:\(thread.id)"
+        case .composer: "composer"
+        }
+    }
+}
+
+public struct DiffLayout: Equatable, Sendable {
+    public var items: [DisplayItem] = []
+    /// Index in `items` of the first line of each block of changes.
+    public var changeItems: [Int] = []
+    /// For each row, the index of the item showing it, or -1 while folded away.
+    public var rowToItem: [Int] = []
+    /// Threads that could not be placed on a line: outdated, or on the whole
+    /// file. They are listed first in `items`, ahead of the code.
+    public var unanchored: [ReviewThread] = []
+
+    public init() {}
+}
+
+/// Unchanged lines kept visible around each change when collapsing.
+private let contextLines = 3
+/// Folding fewer lines than this hides too little to be worth a click.
+private let minFold = 4
+
+struct RowIndex {
+    var byOldLine: [Int: Int] = [:]
+    var byNewLine: [Int: Int] = [:]
+
+    init(_ diff: FileDiff) {
+        for (i, row) in diff.rows.enumerated() {
+            if let line = row.oldLine { byOldLine[line] = i }
+            if let line = row.newLine { byNewLine[line] = i }
+        }
+    }
+
+    func row(of thread: ReviewThread) -> Int? {
+        guard let line = thread.line, !thread.isFileLevel else { return nil }
+        return thread.side == .left ? byOldLine[line] : byNewLine[line]
+    }
+}
+
+/// Finds the row a thread's line refers to. Returns nil if it is not in the diff.
+public func threadRow(_ diff: FileDiff, _ thread: ReviewThread) -> Int? {
+    RowIndex(diff).row(of: thread)
+}
+
+/// A unit is what occupies one visual line: one row, or a left/right pair in split view.
+private struct Unit {
+    var left: DiffCell?
+    var right: DiffCell?
+    var context: Bool
+
+    var first: DiffCell { (left ?? right)! }
+}
+
+private func units(_ rows: [DiffRow], _ mode: ViewMode) -> [Unit] {
+    var out: [Unit] = []
+    out.reserveCapacity(rows.count)
+    var i = 0
+    while i < rows.count {
+        let row = rows[i]
+        if row.kind == .context {
+            let cell = DiffCell(row: row, index: i)
+            out.append(Unit(left: cell, right: cell, context: true))
+            i += 1
+            continue
+        }
+        if mode == .unified {
+            let cell = DiffCell(row: row, index: i)
+            out.append(
+                Unit(left: row.kind == .del ? cell : nil, right: row.kind == .add ? cell : nil, context: false))
+            i += 1
+            continue
+        }
+        // Split view: line up the block's deletions against its additions.
+        var dels: [DiffCell] = []
+        var adds: [DiffCell] = []
+        while i < rows.count, rows[i].kind != .context {
+            let cell = DiffCell(row: rows[i], index: i)
+            if rows[i].kind == .del { dels.append(cell) } else { adds.append(cell) }
+            i += 1
+        }
+        for k in 0..<max(dels.count, adds.count) {
+            out.append(
+                Unit(left: k < dels.count ? dels[k] : nil, right: k < adds.count ? adds[k] : nil, context: false))
+        }
+    }
+    return out
+}
+
+/// Marks every row within `contextLines` rows of an interesting one.
+private func keepAround(_ interesting: [Bool]) -> [Bool] {
+    var keep = [Bool](repeating: false, count: interesting.count)
+    var last: Int?
+    for i in interesting.indices {
+        if interesting[i] { last = i }
+        if let last, i - last <= contextLines { keep[i] = true }
+    }
+    var next: Int?
+    for i in interesting.indices.reversed() {
+        if interesting[i] { next = i }
+        if let next, next - i <= contextLines { keep[i] = true }
+    }
+    return keep
+}
+
+public func buildLayout(
+    diff: FileDiff,
+    mode: ViewMode,
+    /// Hide long runs of unchanged lines behind expandable folds.
+    collapseUnchanged: Bool,
+    /// Folds the user has opened, identified by fold id.
+    expandedFolds: Set<Int> = [],
+    threads: [ReviewThread] = [],
+    composer: ComposerPlacement? = nil
+) -> DiffLayout {
+    let rows = diff.rows
+    let index = RowIndex(diff)
+    var anchor: ComposerAnchor?
+    if case .line(let value) = composer { anchor = value }
+
+    // Group anchored threads by the row they follow.
+    var threadsByRow: [Int: [ReviewThread]] = [:]
+    var layout = DiffLayout()
+    for thread in threads {
+        if let row = index.row(of: thread) {
+            threadsByRow[row, default: []].append(thread)
+        } else {
+            layout.unanchored.append(thread)
+        }
+    }
+
+    // Rows that must stay visible when collapsing: changes and anything with a
+    // conversation attached, plus a little context around each.
+    var keep: [Bool]?
+    if collapseUnchanged {
+        var interesting = rows.map { $0.kind != .context }
+        for row in threadsByRow.keys { interesting[row] = true }
+        if let anchor {
+            for i in anchor.startRowIndex...anchor.rowIndex where interesting.indices.contains(i) {
+                interesting[i] = true
+            }
+        }
+        keep = keepAround(interesting)
+    }
+
+    var gapsBefore: [Int: DiffGap] = [:]
+    for gap in diff.gaps { gapsBefore[gap.beforeRow] = gap }
+
+    var items: [DisplayItem] = layout.unanchored.map { .thread($0, detached: true) }
+    if composer == .file { items.append(.composer(.file)) }
+    var rowToItem = [Int](repeating: -1, count: rows.count)
+    let all = units(rows, mode)
+
+    func pushGap(_ beforeRow: Int) {
+        if let gap = gapsBefore[beforeRow] { items.append(.gap(beforeRow: beforeRow, count: gap.count)) }
+    }
+
+    func emit(_ unit: Unit) {
+        let itemIndex = items.count
+        if mode == .unified {
+            items.append(.line(unit.first))
+        } else {
+            items.append(.pair(left: unit.left, right: unit.right))
+        }
+
+        // In split view a context row is one cell shown on both sides.
+        let cells = unit.context ? [unit.left] : [unit.left, unit.right]
+        for case let cell? in cells { rowToItem[cell.index] = itemIndex }
+        for case let cell? in cells {
+            for thread in threadsByRow[cell.index] ?? [] {
+                items.append(.thread(thread, detached: false))
+            }
+            if let anchor, anchor.rowIndex == cell.index {
+                items.append(.composer(.line(anchor)))
+            }
+        }
+    }
+
+    var u = 0
+    while u < all.count {
+        let unit = all[u]
+        let first = unit.first.index
+        pushGap(first)
+
+        guard let keep, unit.context, !keep[first] else {
+            emit(unit)
+            u += 1
+            continue
+        }
+
+        // A run of unchanged rows that nothing requires to be visible.
+        var end = u + 1
+        while end < all.count, all[end].context, !keep[all[end].first.index],
+            // A gap marks unknown content, so a fold must not run across it.
+            gapsBefore[all[end].first.index] == nil
+        {
+            end += 1
+        }
+        if end - u >= minFold, !expandedFolds.contains(first) {
+            items.append(.fold(id: first, count: end - u))
+        } else {
+            for k in u..<end { emit(all[k]) }
+        }
+        u = end
+    }
+    pushGap(rows.count)
+
+    for row in diff.changes {
+        let item = rowToItem[row]
+        if item != -1, layout.changeItems.last != item { layout.changeItems.append(item) }
+    }
+    layout.items = items
+    layout.rowToItem = rowToItem
+    return layout
+}

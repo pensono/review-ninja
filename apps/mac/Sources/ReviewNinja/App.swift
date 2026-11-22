@@ -1,0 +1,191 @@
+import AppKit
+import ReviewCore
+import SwiftUI
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        // Run from the command line there is no bundle to say this is a regular app.
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        true
+    }
+}
+
+@main
+struct ReviewNinjaApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
+    @State private var app = AppModel()
+    @State private var quickOpen = QuickOpenModel()
+    @State private var keys = KeyCommands()
+
+    var body: some Scene {
+        Window("Review Ninja", id: "main") {
+            RootView(app: app, quickOpen: quickOpen)
+                .task {
+                    keys.install(app: app, quickOpen: quickOpen)
+                    await app.start()
+                }
+        }
+        .defaultSize(width: 1440, height: 900)
+        .commands { AppCommands(app: app, keys: keys) }
+    }
+}
+
+/// Single-key commands, as in a mail client: no modifier needed, and inactive while typing.
+enum KeyCommand: String, CaseIterable {
+    case nextFile = "j"
+    case previousFile = "k"
+    case nextChange = "n"
+    case previousChange = "p"
+    case overview = "g"
+    case filterFiles = "f"
+    case toggleViewed = "v"
+    case comment = "c"
+    case review = "r"
+    case toggleLayout = "s"
+    case toggleCollapse = "e"
+    case openOnGitHub = "o"
+    case openQuickly = "t"
+
+    var title: String {
+        switch self {
+        case .nextFile: "Next File"
+        case .previousFile: "Previous File"
+        case .nextChange: "Next Change"
+        case .previousChange: "Previous Change"
+        case .overview: "Overview"
+        case .filterFiles: "Filter Files"
+        case .toggleViewed: "Mark as Viewed and Continue"
+        case .comment: "Comment"
+        case .review: "Finish Review…"
+        case .toggleLayout: "Switch Between Unified and Split"
+        case .toggleCollapse: "Collapse Unchanged Lines"
+        case .openOnGitHub: "Open on GitHub"
+        case .openQuickly: "Open Quickly…"
+        }
+    }
+}
+
+@MainActor
+final class KeyCommands {
+    private var monitor: Any?
+    private weak var app: AppModel?
+    private weak var quickOpen: QuickOpenModel?
+
+    func install(app: AppModel, quickOpen: QuickOpenModel) {
+        self.app = app
+        self.quickOpen = quickOpen
+        guard monitor == nil else { return }
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self else { return event }
+            return MainActor.assumeIsolated { self.handle(event) } ? nil : event
+        }
+    }
+
+    func run(_ command: KeyCommand) {
+        guard let app else { return }
+        if command == .openQuickly {
+            app.showQuickOpen = true
+            return
+        }
+        guard let pull = app.pull else { return }
+        switch command {
+        case .nextFile: pull.selectAdjacentFile(1)
+        case .previousFile: pull.selectAdjacentFile(-1)
+        case .nextChange: pull.goToChange(1)
+        case .previousChange: pull.goToChange(-1)
+        case .overview: pull.select(.overview)
+        case .filterFiles: pull.focusFileFilter += 1
+        case .toggleViewed: pull.toggleViewed()
+        case .comment: pull.comment()
+        case .review: if pull.detail != nil { app.showReview = true }
+        case .toggleLayout: app.setViewMode(app.viewMode == .unified ? .split : .unified)
+        case .toggleCollapse: app.setCollapseUnchanged(!app.collapseUnchanged)
+        case .openOnGitHub: if let url = pull.detail?.summary.url { NSWorkspace.shared.open(url) }
+        case .openQuickly: break
+        }
+    }
+
+    /// Returns whether the key was used, in which case nothing else sees it.
+    private func handle(_ event: NSEvent) -> Bool {
+        // A key event names its window only while the app is active.
+        let window = event.window ?? NSApp.mainWindow ?? NSApp.windows.first { $0.canBecomeMain }
+        guard let app, let window, window.attachedSheet == nil, window.sheetParent == nil else { return false }
+        let down = 125
+        let up = 126
+        let escape = 53
+        let code = Int(event.keyCode)
+
+        if app.showQuickOpen {
+            // The search field keeps these keys for itself, so they are taken here.
+            switch code {
+            case down: quickOpen?.move(1, app)
+            case up: quickOpen?.move(-1, app)
+            case escape: quickOpen?.close(app)
+            default: return false
+            }
+            return true
+        }
+
+        guard event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty else { return false }
+        // Typing in a text field is typing, not a command.
+        if window.firstResponder is NSText { return false }
+        if code == escape { return app.pull?.cancel() ?? false }
+        guard let characters = event.charactersIgnoringModifiers, let command = KeyCommand(rawValue: characters) else {
+            return false
+        }
+        run(command)
+        return true
+    }
+}
+
+struct AppCommands: Commands {
+    let app: AppModel
+    let keys: KeyCommands
+
+    private func item(_ command: KeyCommand) -> some View {
+        Button(command.title) { keys.run(command) }
+            .keyboardShortcut(KeyEquivalent(Character(command.rawValue)), modifiers: [])
+    }
+
+    var body: some Commands {
+        CommandGroup(replacing: .newItem) {
+            Button("Open Quickly…") { app.showQuickOpen = true }
+                .keyboardShortcut("k")
+            Button("Refresh") { app.refresh() }
+                .keyboardShortcut("r")
+        }
+        CommandGroup(after: .toolbar) {
+            item(.toggleLayout)
+            item(.toggleCollapse)
+            Divider()
+        }
+        CommandMenu("Go") {
+            item(.nextFile)
+            item(.previousFile)
+            Divider()
+            item(.nextChange)
+            item(.previousChange)
+            Divider()
+            item(.overview)
+            item(.filterFiles)
+            item(.openQuickly)
+            Divider()
+            item(.openOnGitHub)
+        }
+        CommandMenu("Review") {
+            item(.toggleViewed)
+            item(.comment)
+            Button("Comment on File") { app.pull?.commentOnFile() }
+            Divider()
+            item(.review)
+        }
+        CommandGroup(after: .appInfo) {
+            Divider()
+            Button("Sign Out") { app.signOut() }
+        }
+    }
+}

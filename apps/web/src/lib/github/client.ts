@@ -1,0 +1,98 @@
+const API = "https://api.github.com";
+const API_VERSION = "2022-11-28";
+
+export class GitHubError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+    this.name = "GitHubError";
+  }
+}
+
+function headers(token: string, accept: string): HeadersInit {
+  return {
+    Authorization: `Bearer ${token}`,
+    Accept: accept,
+    "X-GitHub-Api-Version": API_VERSION,
+    "User-Agent": "review-ninja",
+  };
+}
+
+async function failure(res: Response): Promise<GitHubError> {
+  let message = res.statusText || `GitHub responded with ${res.status}`;
+  try {
+    const body = (await res.json()) as { message?: string; errors?: { message?: string }[] };
+    const detail = body.errors?.map((e) => e.message).filter(Boolean).join("; ");
+    if (body.message) message = detail ? `${body.message}: ${detail}` : body.message;
+  } catch {
+    // The body was not JSON; the status text is the best description available.
+  }
+  return new GitHubError(message, res.status);
+}
+
+/** Calls a REST endpoint and returns the raw response. Throws on non-2xx. */
+export async function restRaw(
+  token: string,
+  path: string,
+  init: { method?: string; body?: unknown; accept?: string } = {},
+): Promise<Response> {
+  const res = await fetch(`${API}${path}`, {
+    method: init.method ?? "GET",
+    headers: {
+      ...headers(token, init.accept ?? "application/vnd.github+json"),
+      ...(init.body === undefined ? {} : { "Content-Type": "application/json" }),
+    },
+    body: init.body === undefined ? undefined : JSON.stringify(init.body),
+    cache: "no-store",
+  });
+  if (!res.ok) throw await failure(res);
+  return res;
+}
+
+export async function rest<T>(
+  token: string,
+  path: string,
+  init: { method?: string; body?: unknown } = {},
+): Promise<T> {
+  const res = await restRaw(token, path, init);
+  return (res.status === 204 ? undefined : await res.json()) as T;
+}
+
+interface GraphQLResponse<T> {
+  data?: T;
+  errors?: { message: string; type?: string }[];
+}
+
+/**
+ * Runs a GraphQL operation. GitHub reports GraphQL failures with HTTP 200, so
+ * any `errors` entry is treated as a failure rather than returning partial data.
+ */
+export async function graphql<T>(
+  token: string,
+  query: string,
+  variables: Record<string, unknown> = {},
+): Promise<T> {
+  const res = await fetch(`${API}/graphql`, {
+    method: "POST",
+    headers: { ...headers(token, "application/json"), "Content-Type": "application/json" },
+    body: JSON.stringify({ query, variables }),
+    cache: "no-store",
+  });
+  if (!res.ok) throw await failure(res);
+  const body = (await res.json()) as GraphQLResponse<T>;
+  if (body.errors?.length) {
+    const first = body.errors[0];
+    const status =
+      first.type === "NOT_FOUND" ? 404 : first.type === "FORBIDDEN" ? 403 : 422;
+    throw new GitHubError(body.errors.map((e) => e.message).join("; "), status);
+  }
+  if (!body.data) throw new GitHubError("GitHub returned an empty response", 502);
+  return body.data;
+}
+
+/** Encodes a repository path for use in a URL, keeping `/` separators. */
+export function encodePath(path: string): string {
+  return path.split("/").map(encodeURIComponent).join("/");
+}

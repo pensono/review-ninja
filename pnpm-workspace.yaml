@@ -1,0 +1,9 @@
+packages:
+  - apps/*
+
+allowBuilds:
+  sharp: false
+  unrs-resolver: false
+
+minimumReleaseAgeExclude:
+  - '@e2e-dev/desktop@0.0.0'

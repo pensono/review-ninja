@@ -1,0 +1,259 @@
+enum Queries {
+    private static let actor = """
+        fragment ActorFields on Actor {
+          login
+          avatarUrl(size: 64)
+        }
+        """
+
+    private static let pullSummary = """
+        fragment PullSummaryFields on PullRequest {
+          id
+          number
+          title
+          url
+          state
+          isDraft
+          createdAt
+          updatedAt
+          reviewDecision
+          author { ...ActorFields }
+          repository { name owner { login } }
+          commits(last: 1) {
+            totalCount
+            nodes { commit { statusCheckRollup { state } } }
+          }
+        }
+        """
+
+    private static let thread = """
+        fragment ThreadFields on PullRequestReviewThread {
+          id
+          path
+          line
+          startLine
+          diffSide
+          startDiffSide
+          subjectType
+          isResolved
+          isOutdated
+          viewerCanReply
+          viewerCanResolve
+          viewerCanUnresolve
+          comments(first: 100) {
+            nodes {
+              id
+              body
+              createdAt
+              state
+              url
+              viewerCanDelete
+              author { ...ActorFields }
+            }
+          }
+        }
+        """
+
+    static let viewer = """
+        query Viewer {
+          viewer { login name avatarUrl(size: 64) }
+        }
+        """
+
+    /// One section of the inbox. Sections are separate requests because GitHub
+    /// runs each search in turn: asked for together, they take as long as their sum.
+    static let inboxSection = """
+        \(actor)
+        \(pullSummary)
+        query InboxSection($query: String!) {
+          search(query: $query, type: ISSUE, first: 50) {
+            issueCount
+            nodes { ...PullSummaryFields }
+          }
+        }
+        """
+
+    static let pull = """
+        \(actor)
+        \(pullSummary)
+        \(thread)
+        query Pull($owner: String!, $repo: String!, $number: Int!) {
+          repository(owner: $owner, name: $repo) {
+            pullRequest(number: $number) {
+              ...PullSummaryFields
+              additions
+              deletions
+              changedFiles
+              body
+              baseRefName
+              baseRefOid
+              headRefName
+              headRefOid
+              isCrossRepository
+              headRepositoryOwner { login }
+              viewerDidAuthor
+              pendingReviews: reviews(states: [PENDING], first: 5) {
+                nodes { id viewerDidAuthor }
+              }
+              files(first: 100) {
+                pageInfo { hasNextPage endCursor }
+                nodes { path viewerViewedState }
+              }
+              reviewThreads(first: 100) {
+                pageInfo { hasNextPage endCursor }
+                nodes { ...ThreadFields }
+              }
+              reviews(last: 50, states: [APPROVED, CHANGES_REQUESTED, COMMENTED, DISMISSED]) {
+                nodes {
+                  id
+                  state
+                  body
+                  submittedAt
+                  author { ...ActorFields }
+                }
+              }
+              latestReviews(first: 50) {
+                nodes {
+                  state
+                  author { ...ActorFields }
+                }
+              }
+              reviewRequests(first: 50) {
+                nodes {
+                  requestedReviewer {
+                    __typename
+                    ... on Actor { ...ActorFields }
+                    ... on Team { name }
+                  }
+                }
+              }
+              comments(last: 50) {
+                nodes {
+                  id
+                  body
+                  createdAt
+                  author { ...ActorFields }
+                }
+              }
+              checkCommit: commits(last: 1) {
+                nodes {
+                  commit {
+                    statusCheckRollup {
+                      contexts(first: 100) {
+                        nodes {
+                          __typename
+                          ... on CheckRun { name status conclusion detailsUrl }
+                          ... on StatusContext { context state targetUrl }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+        """
+
+    static let pullFilesPage = """
+        query PullFilesPage($owner: String!, $repo: String!, $number: Int!, $cursor: String!) {
+          repository(owner: $owner, name: $repo) {
+            pullRequest(number: $number) {
+              files(first: 100, after: $cursor) {
+                pageInfo { hasNextPage endCursor }
+                nodes { path viewerViewedState }
+              }
+            }
+          }
+        }
+        """
+
+    static let pullThreadsPage = """
+        \(actor)
+        \(thread)
+        query PullThreadsPage($owner: String!, $repo: String!, $number: Int!, $cursor: String!) {
+          repository(owner: $owner, name: $repo) {
+            pullRequest(number: $number) {
+              reviewThreads(first: 100, after: $cursor) {
+                pageInfo { hasNextPage endCursor }
+                nodes { ...ThreadFields }
+              }
+            }
+          }
+        }
+        """
+
+    /// The pull request's node id and the viewer's unsubmitted review, if any.
+    static let reviewContext = """
+        query ReviewContext($owner: String!, $repo: String!, $number: Int!) {
+          repository(owner: $owner, name: $repo) {
+            pullRequest(number: $number) {
+              id
+              pendingReviews: reviews(states: [PENDING], first: 5) {
+                nodes { id viewerDidAuthor }
+              }
+            }
+          }
+        }
+        """
+
+    static let createReview = """
+        mutation CreateReview($input: AddPullRequestReviewInput!) {
+          addPullRequestReview(input: $input) { pullRequestReview { id } }
+        }
+        """
+
+    static let addThread = """
+        mutation AddThread($input: AddPullRequestReviewThreadInput!) {
+          addPullRequestReviewThread(input: $input) { thread { id } }
+        }
+        """
+
+    static let addReply = """
+        mutation AddReply($input: AddPullRequestReviewThreadReplyInput!) {
+          addPullRequestReviewThreadReply(input: $input) { comment { id } }
+        }
+        """
+
+    static let submitReview = """
+        mutation SubmitReview($input: SubmitPullRequestReviewInput!) {
+          submitPullRequestReview(input: $input) { pullRequestReview { id } }
+        }
+        """
+
+    static let deleteReview = """
+        mutation DeleteReview($input: DeletePullRequestReviewInput!) {
+          deletePullRequestReview(input: $input) { pullRequestReview { id } }
+        }
+        """
+
+    static let deleteComment = """
+        mutation DeleteComment($input: DeletePullRequestReviewCommentInput!) {
+          deletePullRequestReviewComment(input: $input) { pullRequestReview { id } }
+        }
+        """
+
+    static let resolveThread = """
+        mutation ResolveThread($input: ResolveReviewThreadInput!) {
+          resolveReviewThread(input: $input) { thread { id } }
+        }
+        """
+
+    static let unresolveThread = """
+        mutation UnresolveThread($input: UnresolveReviewThreadInput!) {
+          unresolveReviewThread(input: $input) { thread { id } }
+        }
+        """
+
+    static let markViewed = """
+        mutation MarkViewed($input: MarkFileAsViewedInput!) {
+          markFileAsViewed(input: $input) { clientMutationId }
+        }
+        """
+
+    static let unmarkViewed = """
+        mutation UnmarkViewed($input: UnmarkFileAsViewedInput!) {
+          unmarkFileAsViewed(input: $input) { clientMutationId }
+        }
+        """
+}

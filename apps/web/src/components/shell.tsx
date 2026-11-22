@@ -1,0 +1,127 @@
+"use client";
+
+import { X } from "lucide-react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
+
+import { CommandPalette } from "@/components/command-palette";
+import { Resizer } from "@/components/resizer";
+import { ShortcutsHelp } from "@/components/shortcuts-help";
+import { Sidebar } from "@/components/sidebar";
+import type { Session } from "@/lib/api";
+import { dispatchShortcut, key, mod, symbol, useCommands, type Command } from "@/lib/commands";
+import { registerPaletteOpener, type PaletteMode } from "@/lib/palette";
+import { setPrefs, usePrefs } from "@/lib/prefs";
+import { dismissToast, useToasts } from "@/lib/toast";
+import { cn } from "@/lib/util";
+
+function Toaster() {
+  const toasts = useToasts();
+  return (
+    <div className="pointer-events-none fixed right-4 bottom-4 z-[60] flex flex-col items-end gap-2">
+      {toasts.map((toast) => (
+        <div
+          key={toast.id}
+          role={toast.kind === "error" ? "alert" : "status"}
+          className={cn(
+            "pointer-events-auto flex max-w-sm items-start gap-2 rounded-lg bg-raised py-2 pr-2 pl-3 shadow-popover",
+            toast.kind === "error" && "text-del",
+          )}
+        >
+          <span className="selectable min-w-0 flex-1 text-fg">{toast.message}</span>
+          <button
+            type="button"
+            aria-label="Dismiss"
+            className="mt-px rounded p-0.5 text-fg-3 hover:bg-hover hover:text-fg"
+            onClick={() => dismissToast(toast.id)}
+          >
+            <X size={13} />
+          </button>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** The application frame: pull request list on the left, the current route on the right. */
+export function Shell({ session, children }: { session: Session; children: ReactNode }) {
+  const prefs = usePrefs();
+  const [palette, setPalette] = useState<PaletteMode | null>(null);
+  const [help, setHelp] = useState(false);
+
+  useEffect(() => {
+    registerPaletteOpener(setPalette);
+    return () => registerPaletteOpener(null);
+  }, []);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => dispatchShortcut(event);
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  const commands = useMemo<Command[]>(
+    () => [
+      {
+        id: "palette",
+        title: "Command palette",
+        group: "General",
+        shortcut: mod("k"),
+        hidden: true,
+        run: () => setPalette("all"),
+      },
+      {
+        id: "palette.files",
+        title: "Go to file…",
+        group: "Navigate",
+        shortcut: key("t"),
+        run: () => setPalette("files"),
+      },
+      {
+        id: "palette.files.mod",
+        title: "Go to file…",
+        group: "Navigate",
+        shortcut: mod("p"),
+        hidden: true,
+        run: () => setPalette("files"),
+      },
+      {
+        id: "sidebar",
+        title: prefs.sidebarOpen ? "Hide pull request list" : "Show pull request list",
+        group: "View",
+        shortcut: symbol("["),
+        run: () => setPrefs({ sidebarOpen: !prefs.sidebarOpen }),
+      },
+      {
+        id: "help",
+        title: "Keyboard shortcuts",
+        group: "General",
+        shortcut: symbol("?"),
+        run: () => setHelp(true),
+      },
+    ],
+    [prefs.sidebarOpen],
+  );
+  useCommands(commands);
+
+  return (
+    <div className="flex h-full">
+      {prefs.sidebarOpen && (
+        <>
+          <div style={{ width: prefs.sidebarWidth }} className="shrink-0">
+            <Sidebar session={session} />
+          </div>
+          <Resizer
+            width={prefs.sidebarWidth}
+            min={200}
+            max={480}
+            onResize={(sidebarWidth) => setPrefs({ sidebarWidth })}
+          />
+        </>
+      )}
+      <main className="min-w-0 flex-1">{children}</main>
+      {palette && <CommandPalette mode={palette} onClose={() => setPalette(null)} />}
+      {help && <ShortcutsHelp onClose={() => setHelp(false)} />}
+      <Toaster />
+    </div>
+  );
+}

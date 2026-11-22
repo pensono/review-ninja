@@ -1,0 +1,320 @@
+import AppKit
+import ReviewCore
+
+/// One visual line of the diff: a single line in unified view, or the old and
+/// new line side by side in split view. Drawn directly, because a file can
+/// have tens of thousands of these.
+final class CodeRowView: NSView {
+    private enum Numbers { case both, old, new }
+    private enum Zone { case number, mark, code }
+
+    private struct Hit {
+        var cell: DiffCell
+        var side: DiffSide
+        var zone: Zone
+    }
+
+    private weak var coordinator: DiffCoordinator?
+    private var item: DisplayItem?
+    private var itemIndex = 0
+    /// Where the pointer is, for showing the add-comment button.
+    private var hover: NSPoint?
+    private var tracking: NSTrackingArea?
+
+    override var isFlipped: Bool { true }
+    override var isOpaque: Bool { true }
+
+    func configure(item: DisplayItem, index: Int, coordinator: DiffCoordinator) {
+        self.item = item
+        self.itemIndex = index
+        self.coordinator = coordinator
+        hover = nil
+        lineElements = nil
+        needsDisplay = true
+    }
+
+    // MARK: Accessibility
+
+    /// The lines are drawn, not built from views, so assistive apps are told
+    /// about each one here: what kind of line it is, its number, and its text.
+    private var lineElements: [NSAccessibilityElement]?
+
+    override func isAccessibilityElement() -> Bool { false }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        // The elements carry frames, which a new width makes stale.
+        lineElements = nil
+    }
+
+    override func accessibilityChildren() -> [Any]? {
+        if let lineElements { return lineElements }
+        var elements: [NSAccessibilityElement] = []
+        switch item {
+        case .line(let cell):
+            elements.append(lineElement(cell, number: cell.row.newLine ?? cell.row.oldLine, frame: bounds))
+        case .pair(let left, let right):
+            let halves = halves
+            if let left { elements.append(lineElement(left, number: left.row.oldLine, frame: halves.left)) }
+            if let right { elements.append(lineElement(right, number: right.row.newLine, frame: halves.right)) }
+        default:
+            break
+        }
+        lineElements = elements
+        return elements
+    }
+
+    private func lineElement(_ cell: DiffCell, number: Int?, frame: NSRect) -> NSAccessibilityElement {
+        let row = cell.row
+        var label =
+            switch row.kind {
+            case .add: "Added line"
+            case .del: "Removed line"
+            case .context: "Line"
+            }
+        if let number { label += " \(number)" }
+        if row.noEol { label += ", no newline at end of file" }
+
+        let element = NSAccessibilityElement()
+        element.setAccessibilityRole(.staticText)
+        element.setAccessibilityLabel(label)
+        element.setAccessibilityValue(row.text)
+        element.setAccessibilityParent(self)
+        element.setAccessibilityFrameInParentSpace(frame)
+        return element
+    }
+
+    // MARK: Geometry
+
+    /// The two halves of a split row. Unified rows use only the first.
+    private var halves: (left: NSRect, right: NSRect) {
+        let half = (bounds.width / 2).rounded(.down)
+        return (
+            NSRect(x: 0, y: 0, width: half, height: bounds.height),
+            NSRect(x: half, y: 0, width: bounds.width - half, height: bounds.height)
+        )
+    }
+
+    /// The cell under a point, if it is one that can be selected and commented on.
+    private func hit(at point: NSPoint) -> Hit? {
+        guard let item else { return nil }
+        let cell: DiffCell
+        let side: DiffSide
+        let origin: CGFloat
+        let numbers: CGFloat
+
+        switch item {
+        case .line(let line):
+            cell = line
+            side = line.row.kind == .del ? .left : .right
+            origin = 0
+            numbers = Theme.numberWidth * 2
+        case .pair(let left, let right):
+            let halves = halves
+            if point.x < halves.right.minX {
+                // An unchanged line appears on both sides but is one line of the
+                // new file, so only its right half takes comments.
+                guard let left, left.index != right?.index else { return nil }
+                cell = left
+                side = .left
+                origin = 0
+            } else {
+                guard let right else { return nil }
+                cell = right
+                side = .right
+                origin = halves.right.minX
+            }
+            numbers = Theme.numberWidth
+        default:
+            return nil
+        }
+        guard cell.row.commentable else { return nil }
+
+        let x = point.x - origin
+        let zone: Zone = x < numbers ? .number : x < numbers + Theme.markWidth ? .mark : .code
+        return Hit(cell: cell, side: side, zone: zone)
+    }
+
+    // MARK: Drawing
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let coordinator, let item else { return }
+        let hovered = hover.flatMap(hit)
+
+        switch item {
+        case .line(let cell):
+            let side: DiffSide = cell.row.kind == .del ? .left : .right
+            draw(cell, in: bounds, numbers: .both, side: side, interactive: true, hovered: hovered, coordinator)
+        case .pair(let left, let right):
+            let halves = halves
+            if let left {
+                let isContext = left.index == right?.index
+                draw(left, in: halves.left, numbers: .old, side: .left, interactive: !isContext, hovered: hovered, coordinator)
+            } else {
+                drawEmpty(halves.left)
+            }
+            if let right {
+                draw(right, in: halves.right, numbers: .new, side: .right, interactive: true, hovered: hovered, coordinator)
+            } else {
+                drawEmpty(halves.right)
+            }
+            Theme.separator.setFill()
+            NSRect(x: halves.right.minX, y: 0, width: 1, height: bounds.height).fill()
+        default:
+            break
+        }
+
+        if coordinator.activeItem == itemIndex {
+            NSColor.controlAccentColor.setFill()
+            NSRect(x: 0, y: 0, width: 3, height: bounds.height).fill()
+        }
+    }
+
+    private func drawEmpty(_ rect: NSRect) {
+        Theme.emptyBackground.setFill()
+        rect.fill()
+    }
+
+    private func draw(
+        _ cell: DiffCell, in rect: NSRect, numbers: Numbers, side: DiffSide, interactive: Bool, hovered: Hit?,
+        _ coordinator: DiffCoordinator
+    ) {
+        let row = cell.row
+        let selected = interactive && coordinator.isSelected(cell.index, side: side)
+
+        let background: NSColor
+        let gutter: NSColor
+        if selected {
+            (background, gutter) = (Theme.selectedBackground, Theme.selectedGutter)
+        } else {
+            switch row.kind {
+            case .add: (background, gutter) = (Theme.addBackground, Theme.addGutter)
+            case .del: (background, gutter) = (Theme.delBackground, Theme.delGutter)
+            case .context: (background, gutter) = (Theme.background, Theme.background)
+            }
+        }
+        background.setFill()
+        rect.fill()
+
+        let numbersWidth = numbers == .both ? Theme.numberWidth * 2 : Theme.numberWidth
+        gutter.setFill()
+        NSRect(x: rect.minX, y: 0, width: numbersWidth, height: rect.height).fill()
+
+        var x = rect.minX
+        if numbers != .new {
+            drawNumber(row.oldLine, x: x, height: rect.height)
+            x += Theme.numberWidth
+        }
+        if numbers != .old {
+            drawNumber(row.newLine, x: x, height: rect.height)
+            x += Theme.numberWidth
+        }
+
+        let markRect = NSRect(x: x, y: 0, width: Theme.markWidth, height: rect.height)
+        let isHovered = hovered.map { $0.cell.index == cell.index && $0.side == side } ?? false
+        if isHovered && interactive && row.commentable {
+            drawAddButton(in: markRect)
+        } else if row.kind != .context {
+            let mark = NSAttributedString(
+                string: row.kind == .add ? "+" : "−",
+                attributes: [.font: Theme.codeFont, .foregroundColor: row.kind == .add ? Theme.addText : Theme.delText])
+            let size = mark.size()
+            mark.draw(at: NSPoint(x: markRect.midX - size.width / 2, y: (rect.height - size.height) / 2))
+        }
+        x += Theme.markWidth
+
+        let codeRect = NSRect(x: x, y: 0, width: rect.maxX - x, height: rect.height)
+        NSGraphicsContext.saveGraphicsState()
+        codeRect.clip()
+        let text = coordinator.text(for: cell.index)
+        let origin = NSPoint(
+            x: x + Theme.codePadding - coordinator.hOffset, y: (rect.height - Self.textHeight) / 2)
+        text.draw(at: origin)
+        if row.noEol {
+            let note = NSAttributedString(
+                string: "No newline at end of file",
+                attributes: [.font: NSFont.systemFont(ofSize: 10.5), .foregroundColor: NSColor.tertiaryLabelColor])
+            note.draw(at: NSPoint(x: origin.x + text.size().width + 12, y: (rect.height - note.size().height) / 2))
+        }
+        NSGraphicsContext.restoreGraphicsState()
+    }
+
+    private static let textHeight: CGFloat = {
+        let font = Theme.codeFont
+        return (font.ascender - font.descender + font.leading).rounded(.up)
+    }()
+
+    private static let numberAttributes: [NSAttributedString.Key: Any] = [
+        .font: Theme.numberFont, .foregroundColor: Theme.lineNumber,
+    ]
+
+    private func drawNumber(_ number: Int?, x: CGFloat, height: CGFloat) {
+        guard let number else { return }
+        let text = NSAttributedString(string: String(number), attributes: Self.numberAttributes)
+        let size = text.size()
+        text.draw(at: NSPoint(x: x + Theme.numberWidth - 8 - size.width, y: (height - size.height) / 2))
+    }
+
+    private func drawAddButton(in rect: NSRect) {
+        let button = NSRect(x: rect.midX - 8, y: rect.midY - 8, width: 16, height: 16)
+        NSColor.controlAccentColor.setFill()
+        NSBezierPath(roundedRect: button, xRadius: 4, yRadius: 4).fill()
+        let plus = NSBezierPath()
+        plus.move(to: NSPoint(x: button.midX - 4, y: button.midY))
+        plus.line(to: NSPoint(x: button.midX + 4, y: button.midY))
+        plus.move(to: NSPoint(x: button.midX, y: button.midY - 4))
+        plus.line(to: NSPoint(x: button.midX, y: button.midY + 4))
+        plus.lineWidth = 1.5
+        plus.lineCapStyle = .round
+        NSColor.white.setStroke()
+        plus.stroke()
+    }
+
+    // MARK: Mouse
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(
+            rect: .zero, options: [.mouseEnteredAndExited, .mouseMoved, .activeInKeyWindow, .inVisibleRect],
+            owner: self)
+        addTrackingArea(area)
+        tracking = area
+    }
+
+    private func setHover(_ point: NSPoint?) {
+        // Only the cell under the pointer matters, so redraw only when that changes.
+        let before = hover.flatMap(hit)
+        let after = point.flatMap(hit)
+        hover = point
+        if before?.cell.index != after?.cell.index || before?.side != after?.side { needsDisplay = true }
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        setHover(convert(event.locationInWindow, from: nil))
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        setHover(convert(event.locationInWindow, from: nil))
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        setHover(nil)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        guard let coordinator, let hit = hit(at: point), hit.zone != .code else {
+            super.mouseDown(with: event)
+            return
+        }
+        switch hit.zone {
+        case .number:
+            coordinator.select(hit.cell.index, side: hit.side, extend: event.modifierFlags.contains(.shift))
+        case .mark:
+            coordinator.comment(hit.cell.index, side: hit.side)
+        case .code:
+            break
+        }
+    }
+}

@@ -1,0 +1,487 @@
+import Foundation
+
+/// GitHub's REST file listing stops at 3000 files.
+private let maxFiles = 3000
+private let pageSize = 100
+/// Files larger than this are not loaded into the diff view.
+private let maxTextBytes = 2 * 1024 * 1024
+
+// MARK: - Wire types
+
+private struct WireActor: Decodable, Sendable {
+    var login: String
+    var avatarUrl: URL?
+
+    var actor: Actor { Actor(login: login, avatarURL: avatarUrl) }
+}
+
+private struct Nodes<T: Decodable & Sendable>: Decodable, Sendable {
+    var nodes: [T]
+}
+
+private struct PageInfo: Decodable, Sendable {
+    var hasNextPage: Bool
+    var endCursor: String?
+}
+
+private struct Page<T: Decodable & Sendable>: Decodable, Sendable {
+    var pageInfo: PageInfo
+    var nodes: [T]
+}
+
+private struct WireRollupState: Decodable, Sendable {
+    struct Commit: Decodable, Sendable {
+        struct Rollup: Decodable, Sendable { var state: String }
+        var statusCheckRollup: Rollup?
+    }
+    var commit: Commit
+}
+
+private struct WireSummary: Decodable, Sendable {
+    struct Repository: Decodable, Sendable {
+        struct Owner: Decodable, Sendable { var login: String }
+        var name: String
+        var owner: Owner
+    }
+    struct Commits: Decodable, Sendable {
+        var totalCount: Int
+        var nodes: [WireRollupState]
+    }
+
+    var id: String
+    var number: Int
+    var title: String
+    var url: URL?
+    var state: String
+    var isDraft: Bool
+    var createdAt: Date
+    var updatedAt: Date
+    var reviewDecision: String?
+    var author: WireActor?
+    var repository: Repository
+    var commits: Commits
+
+    var summary: PullSummary {
+        PullSummary(
+            id: id,
+            ref: PullRef(owner: repository.owner.login, repo: repository.name, number: number),
+            title: title,
+            url: url,
+            state: PullState(rawValue: state) ?? .open,
+            isDraft: isDraft,
+            author: author?.actor,
+            createdAt: createdAt,
+            updatedAt: updatedAt,
+            reviewDecision: reviewDecision.flatMap(ReviewDecision.init),
+            checkState: commits.nodes.first?.commit.statusCheckRollup.flatMap { CheckState(rawValue: $0.state) }
+        )
+    }
+}
+
+/// Search can return nodes that are not pull requests, as empty objects.
+private struct MaybeSummary: Decodable, Sendable {
+    var value: WireSummary?
+
+    init(from decoder: Decoder) throws {
+        value = try? WireSummary(from: decoder)
+    }
+}
+
+private struct WireThread: Decodable, Sendable {
+    struct Comment: Decodable, Sendable {
+        var id: String
+        var body: String
+        var createdAt: Date
+        var state: String
+        var url: URL?
+        var viewerCanDelete: Bool
+        var author: WireActor?
+    }
+
+    var id: String
+    var path: String
+    var line: Int?
+    var startLine: Int?
+    var diffSide: String
+    var startDiffSide: String?
+    var subjectType: String
+    var isResolved: Bool
+    var isOutdated: Bool
+    var viewerCanReply: Bool
+    var viewerCanResolve: Bool
+    var viewerCanUnresolve: Bool
+    var comments: Nodes<Comment>
+
+    var thread: ReviewThread {
+        ReviewThread(
+            id: id,
+            path: path,
+            line: line,
+            startLine: startLine,
+            side: DiffSide(rawValue: diffSide) ?? .right,
+            startSide: startDiffSide.flatMap(DiffSide.init),
+            isFileLevel: subjectType == "FILE",
+            isResolved: isResolved,
+            isOutdated: isOutdated,
+            viewerCanReply: viewerCanReply,
+            viewerCanResolve: viewerCanResolve,
+            viewerCanUnresolve: viewerCanUnresolve,
+            comments: comments.nodes.map {
+                ReviewComment(
+                    id: $0.id, author: $0.author?.actor, body: $0.body, createdAt: $0.createdAt,
+                    isPending: $0.state == "PENDING", viewerCanDelete: $0.viewerCanDelete, url: $0.url)
+            }
+        )
+    }
+}
+
+private struct WireViewedFile: Decodable, Sendable {
+    var path: String
+    var viewerViewedState: String
+}
+
+private struct WirePendingReview: Decodable, Sendable {
+    var id: String
+    var viewerDidAuthor: Bool
+}
+
+struct WireCheckContext: Decodable, Sendable {
+    var __typename: String
+    var name: String?
+    var status: String?
+    var conclusion: String?
+    var detailsUrl: String?
+    var context: String?
+    var state: String?
+    var targetUrl: String?
+
+    var item: CheckItem {
+        if __typename == "StatusContext" {
+            return CheckItem(
+                name: context ?? "status", state: state.flatMap(CheckState.init),
+                url: targetUrl.flatMap(URL.init))
+        }
+        let checkState: CheckState?
+        if status != "COMPLETED" || conclusion == nil {
+            checkState = .pending
+        } else if ["SUCCESS", "NEUTRAL", "SKIPPED"].contains(conclusion) {
+            checkState = .success
+        } else if conclusion == "STALE" {
+            checkState = nil
+        } else {
+            checkState = .failure
+        }
+        return CheckItem(name: name ?? "check", state: checkState, url: detailsUrl.flatMap(URL.init))
+    }
+}
+
+private struct WirePull: Decodable, Sendable {
+    struct Owner: Decodable, Sendable { var login: String }
+    struct Review: Decodable, Sendable {
+        var id: String
+        var state: String
+        var body: String
+        var submittedAt: Date?
+        var author: WireActor?
+    }
+    struct LatestReview: Decodable, Sendable {
+        var state: String
+        var author: WireActor?
+    }
+    struct ReviewRequest: Decodable, Sendable {
+        struct Reviewer: Decodable, Sendable {
+            var __typename: String
+            var login: String?
+            var avatarUrl: URL?
+            var name: String?
+        }
+        var requestedReviewer: Reviewer?
+    }
+    struct Comment: Decodable, Sendable {
+        var id: String
+        var body: String
+        var createdAt: Date
+        var author: WireActor?
+    }
+    struct CheckCommit: Decodable, Sendable {
+        struct Commit: Decodable, Sendable {
+            struct Rollup: Decodable, Sendable { var contexts: Nodes<WireCheckContext> }
+            var statusCheckRollup: Rollup?
+        }
+        var commit: Commit
+    }
+
+    var additions: Int
+    var deletions: Int
+    var changedFiles: Int
+    var body: String
+    var baseRefName: String
+    var baseRefOid: String
+    var headRefName: String
+    var headRefOid: String
+    var isCrossRepository: Bool
+    var headRepositoryOwner: Owner?
+    var viewerDidAuthor: Bool
+    var pendingReviews: Nodes<WirePendingReview>
+    var files: Page<WireViewedFile>?
+    var reviewThreads: Page<WireThread>
+    var reviews: Nodes<Review>
+    var latestReviews: Nodes<LatestReview>?
+    var reviewRequests: Nodes<ReviewRequest>?
+    var comments: Nodes<Comment>
+    var checkCommit: Nodes<CheckCommit>
+}
+
+private struct RestFile: Decodable, Sendable {
+    var filename: String
+    var previous_filename: String?
+    var status: String
+    var additions: Int
+    var deletions: Int
+    var patch: String?
+}
+
+private struct RepositoryEnvelope<T: Decodable & Sendable>: Decodable, Sendable {
+    struct Repository: Decodable, Sendable { var pullRequest: T? }
+    var repository: Repository?
+}
+
+/// Remembers merge bases: the answer for a pair of commits never changes.
+private actor MergeBaseCache {
+    static let shared = MergeBaseCache()
+    private var known: [String: String] = [:]
+
+    func get(_ key: String) -> String? { known[key] }
+    func set(_ key: String, _ value: String) { known[key] = value }
+}
+
+// MARK: - Requests
+
+extension GitHubClient {
+    private func variables(_ ref: PullRef, cursor: String? = nil) -> [String: JSON] {
+        var out: [String: JSON] = ["owner": .string(ref.owner), "repo": .string(ref.repo), "number": .int(ref.number)]
+        if let cursor { out["cursor"] = .string(cursor) }
+        return out
+    }
+
+    public func viewer() async throws -> Viewer {
+        struct Response: Decodable, Sendable {
+            struct Wire: Decodable, Sendable {
+                var login: String
+                var name: String?
+                var avatarUrl: URL?
+            }
+            var viewer: Wire
+        }
+        let wire = try await graphql(Queries.viewer, as: Response.self).viewer
+        return Viewer(login: wire.login, name: wire.name, avatarURL: wire.avatarUrl)
+    }
+
+    public func inboxSection(_ id: InboxSectionID) async throws -> InboxSection {
+        struct Response: Decodable, Sendable {
+            struct Search: Decodable, Sendable {
+                var issueCount: Int
+                var nodes: [MaybeSummary]
+            }
+            var search: Search
+        }
+        let search = try await graphql(
+            Queries.inboxSection, variables: ["query": .string(id.search)], as: Response.self
+        ).search
+        return InboxSection(id: id, total: search.issueCount, pulls: search.nodes.compactMap { $0.value?.summary })
+    }
+
+    private func filePage(_ ref: PullRef, _ page: Int) async throws -> [RestFile] {
+        try await rest("/repos/\(ref.owner)/\(ref.repo)/pulls/\(ref.number)/files?per_page=\(pageSize)&page=\(page)")
+    }
+
+    private func remainingViewedStates(_ ref: PullRef, after first: PageInfo?) async throws -> [WireViewedFile] {
+        struct Files: Decodable, Sendable { var files: Page<WireViewedFile> }
+        var out: [WireViewedFile] = []
+        var page = first
+        while let current = page, current.hasNextPage, let cursor = current.endCursor {
+            let data = try await graphql(
+                Queries.pullFilesPage, variables: variables(ref, cursor: cursor),
+                as: RepositoryEnvelope<Files>.self)
+            guard let files = data.repository?.pullRequest?.files else { break }
+            out += files.nodes
+            page = files.pageInfo
+        }
+        return out
+    }
+
+    private func remainingThreads(_ ref: PullRef, after first: PageInfo) async throws -> [WireThread] {
+        struct Threads: Decodable, Sendable { var reviewThreads: Page<WireThread> }
+        var out: [WireThread] = []
+        var page = first
+        while page.hasNextPage, let cursor = page.endCursor {
+            let data = try await graphql(
+                Queries.pullThreadsPage, variables: variables(ref, cursor: cursor),
+                as: RepositoryEnvelope<Threads>.self)
+            guard let threads = data.repository?.pullRequest?.reviewThreads else { break }
+            out += threads.nodes
+            page = threads.pageInfo
+        }
+        return out
+    }
+
+    public func pull(_ ref: PullRef) async throws -> PullDetail {
+        struct Combined: Decodable, Sendable {
+            var summary: WireSummary
+            var detail: WirePull
+
+            init(from decoder: Decoder) throws {
+                summary = try WireSummary(from: decoder)
+                detail = try WirePull(from: decoder)
+            }
+        }
+
+        // The first page of files does not depend on the GraphQL result, so start both together.
+        async let firstFiles = filePage(ref, 1)
+        let data: RepositoryEnvelope<Combined>
+        do {
+            data = try await graphql(Queries.pull, variables: variables(ref))
+        } catch {
+            _ = try? await firstFiles
+            throw error
+        }
+        guard let combined = data.repository?.pullRequest else {
+            _ = try? await firstFiles
+            throw GitHubError("Pull request not found", status: 404)
+        }
+        let pull = combined.detail
+
+        let listed = min(pull.changedFiles, maxFiles)
+        let pageCount = (listed + pageSize - 1) / pageSize
+        async let moreViewed = remainingViewedStates(ref, after: pull.files?.pageInfo)
+        async let moreThreads = remainingThreads(ref, after: pull.reviewThreads.pageInfo)
+        let laterFiles = try await withThrowingTaskGroup(of: (Int, [RestFile]).self) { group in
+            for page in stride(from: 2, through: pageCount, by: 1) {
+                group.addTask { (page, try await filePage(ref, page)) }
+            }
+            var pages: [(Int, [RestFile])] = []
+            for try await page in group { pages.append(page) }
+            return pages.sorted { $0.0 < $1.0 }.flatMap(\.1)
+        }
+
+        var viewed: [String: Bool] = [:]
+        for file in (pull.files?.nodes ?? []) + (try await moreViewed) {
+            viewed[file.path] = file.viewerViewedState == "VIEWED"
+        }
+
+        let files = (try await firstFiles + laterFiles).map { file in
+            ChangedFile(
+                path: file.filename, previousPath: file.previous_filename, status: file.status,
+                additions: file.additions, deletions: file.deletions, patch: file.patch,
+                viewed: viewed[file.filename] ?? false)
+        }
+
+        var activity: [ActivityEntry] = pull.comments.nodes.map {
+            ActivityEntry(id: $0.id, author: $0.author?.actor, date: $0.createdAt, reviewState: nil, body: $0.body)
+        }
+        for review in pull.reviews.nodes {
+            guard let date = review.submittedAt, let state = ReviewState(rawValue: review.state) else { continue }
+            // A bare "commented" review only says that inline comments exist, which the threads already show.
+            if review.body.isEmpty && state == .commented { continue }
+            activity.append(
+                ActivityEntry(id: review.id, author: review.author?.actor, date: date, reviewState: state, body: review.body))
+        }
+        activity.sort { $0.date < $1.date }
+
+        // A pending request wins over an earlier review: the author is waiting on a re-review.
+        var reviewers: [String: ReviewerState] = [:]
+        var reviewerOrder: [String] = []
+        func setReviewer(_ key: String, _ state: ReviewerState) {
+            if reviewers[key] == nil { reviewerOrder.append(key) }
+            reviewers[key] = state
+        }
+        for review in pull.latestReviews?.nodes ?? [] {
+            guard let author = review.author else { continue }
+            setReviewer(author.login, ReviewerState(reviewer: author.actor, state: ReviewState(rawValue: review.state)))
+        }
+        for request in pull.reviewRequests?.nodes ?? [] {
+            guard let who = request.requestedReviewer else { continue }
+            if who.__typename == "Team", let name = who.name {
+                setReviewer("team:\(name)", ReviewerState(reviewer: Actor(login: name), state: nil))
+            } else if let login = who.login {
+                setReviewer(login, ReviewerState(reviewer: Actor(login: login, avatarURL: who.avatarUrl), state: nil))
+            }
+        }
+
+        let headLabel =
+            if pull.isCrossRepository, let owner = pull.headRepositoryOwner {
+                "\(owner.login):\(pull.headRefName)"
+            } else {
+                pull.headRefName
+            }
+
+        return PullDetail(
+            summary: combined.summary.summary,
+            additions: pull.additions,
+            deletions: pull.deletions,
+            changedFiles: pull.changedFiles,
+            body: pull.body,
+            baseRefName: pull.baseRefName,
+            baseOid: pull.baseRefOid,
+            headLabel: headLabel,
+            headOid: pull.headRefOid,
+            commitCount: combined.summary.commits.totalCount,
+            viewerDidAuthor: pull.viewerDidAuthor,
+            pendingReviewID: pull.pendingReviews.nodes.first(where: \.viewerDidAuthor)?.id,
+            files: files,
+            filesTruncated: pull.changedFiles > files.count,
+            threads: (pull.reviewThreads.nodes + (try await moreThreads)).map(\.thread),
+            activity: activity,
+            reviewers: reviewerOrder.compactMap { reviewers[$0] },
+            checks: pull.checkCommit.nodes.first?.commit.statusCheckRollup?.contexts.nodes.map(\.item) ?? []
+        )
+    }
+
+    /// Finds the commit a pull request's diff is taken against: the merge base of
+    /// the base branch and the head.
+    public func mergeBase(_ ref: PullRef, base: String, head: String) async throws -> String {
+        struct Response: Decodable, Sendable {
+            struct Commit: Decodable, Sendable { var sha: String }
+            var merge_base_commit: Commit
+        }
+        let key = "\(ref.owner)/\(ref.repo):\(base)...\(head)"
+        if let known = await MergeBaseCache.shared.get(key) { return known }
+        let sha = try await rest(
+            "/repos/\(ref.owner)/\(ref.repo)/compare/\(base)...\(head)?per_page=1", as: Response.self
+        ).merge_base_commit.sha
+        await MergeBaseCache.shared.set(key, sha)
+        return sha
+    }
+
+    /// Loads a file's text at a commit. Content at a commit SHA never changes, so
+    /// callers may cache the result indefinitely.
+    public func fileContent(_ ref: PullRef, path: String, sha: String) async throws -> FileContent {
+        let data: Data
+        let response: HTTPURLResponse
+        do {
+            (data, response) = try await restRaw(
+                "/repos/\(ref.owner)/\(ref.repo)/contents/\(Self.encodePath(path))?ref=\(sha)",
+                accept: "application/vnd.github.raw+json")
+        } catch let error as GitHubError where error.status == 404 {
+            return FileContent(text: nil, reason: .missing)
+        } catch let error as GitHubError
+            where error.status == 403 && error.message.localizedCaseInsensitiveContains("too large")
+        {
+            // GitHub answers 403 for blobs over its size limit.
+            return FileContent(text: nil, reason: .tooLarge)
+        }
+
+        // Submodules and directories come back as JSON descriptions rather than file bytes.
+        if response.value(forHTTPHeaderField: "Content-Type")?.contains("application/json") == true {
+            return FileContent(text: nil, reason: .missing)
+        }
+        if data.count > maxTextBytes { return FileContent(text: nil, reason: .tooLarge) }
+        if isBinary(data) { return FileContent(text: nil, reason: .binary) }
+        return FileContent(text: String(decoding: data, as: UTF8.self), reason: nil)
+    }
+}
+
+/// Git's own heuristic: a NUL byte in the first 8000 bytes means binary.
+public func isBinary(_ data: Data) -> Bool {
+    data.prefix(8000).contains(0)
+}

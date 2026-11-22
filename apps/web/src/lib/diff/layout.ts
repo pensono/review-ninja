@@ -1,0 +1,270 @@
+import type { DiffSide, ReviewThread } from "@/lib/github/types";
+
+import type { DiffRow, FileDiff } from "./model";
+
+export type ViewMode = "unified" | "split";
+
+/** A row together with its index in `FileDiff.rows`. */
+export interface Cell {
+  row: DiffRow;
+  index: number;
+}
+
+/** Where a new comment is being written: a line, or a range ending at it. */
+export interface ComposerAnchor {
+  /** Row the composer sits under; the last line of the commented range. */
+  rowIndex: number;
+  /** First row of a multi-line range. Equal to `rowIndex` for a single line. */
+  startRowIndex: number;
+  side: DiffSide;
+}
+
+export type DisplayItem =
+  | { type: "line"; key: string; cell: Cell }
+  | { type: "pair"; key: string; left: Cell | null; right: Cell | null }
+  | { type: "fold"; key: string; foldId: number; count: number }
+  | { type: "gap"; key: string; count: number | null }
+  | {
+      type: "thread";
+      key: string;
+      thread: ReviewThread;
+      side: DiffSide;
+      /** Not attached to a visible line: outdated, or about the whole file. */
+      detached: boolean;
+    }
+  /** `anchor` is null when the new comment is about the whole file. */
+  | { type: "composer"; key: string; anchor: ComposerAnchor | null };
+
+export interface LayoutInput {
+  diff: FileDiff;
+  mode: ViewMode;
+  /** Hide long runs of unchanged lines behind expandable folds. */
+  collapseUnchanged: boolean;
+  /** Folds the user has opened, identified by `foldId`. */
+  expandedFolds: ReadonlySet<number>;
+  threads: readonly ReviewThread[];
+  /** Where a comment is being written; `"file"` for a comment on the whole file. */
+  composer: ComposerAnchor | "file" | null;
+}
+
+export interface Layout {
+  items: DisplayItem[];
+  /** Index in `items` of the first line of each block of changes. */
+  changeItems: number[];
+  /** For each row, the index of the item showing it, or -1 while folded away. */
+  rowToItem: Int32Array;
+  /**
+   * Threads that could not be placed on a line: outdated, or on the whole
+   * file. They are listed first in `items`, ahead of the code.
+   */
+  unanchored: ReviewThread[];
+}
+
+/** Unchanged lines kept visible around each change when collapsing. */
+const CONTEXT = 3;
+/** Folding fewer lines than this hides too little to be worth a click. */
+const MIN_FOLD = 4;
+
+/** Finds the row a thread's line refers to. Returns -1 if it is not in the diff. */
+export function threadRow(diff: FileDiff, thread: ReviewThread, index?: RowIndex): number {
+  if (thread.line === null || thread.subjectType === "FILE") return -1;
+  const lookup = index ?? indexRows(diff);
+  const map = thread.side === "LEFT" ? lookup.byOldLine : lookup.byNewLine;
+  return map.get(thread.line) ?? -1;
+}
+
+interface RowIndex {
+  byOldLine: Map<number, number>;
+  byNewLine: Map<number, number>;
+}
+
+function indexRows(diff: FileDiff): RowIndex {
+  const byOldLine = new Map<number, number>();
+  const byNewLine = new Map<number, number>();
+  diff.rows.forEach((row, i) => {
+    if (row.oldLine !== null) byOldLine.set(row.oldLine, i);
+    if (row.newLine !== null) byNewLine.set(row.newLine, i);
+  });
+  return { byOldLine, byNewLine };
+}
+
+/** A unit is what occupies one visual line: one row, or a left/right pair in split view. */
+interface Unit {
+  left: Cell | null;
+  right: Cell | null;
+  context: boolean;
+}
+
+function units(rows: DiffRow[], mode: ViewMode): Unit[] {
+  const out: Unit[] = [];
+  let i = 0;
+  while (i < rows.length) {
+    const row = rows[i];
+    if (row.kind === "context") {
+      const cell = { row, index: i };
+      out.push({ left: cell, right: cell, context: true });
+      i++;
+      continue;
+    }
+    if (mode === "unified") {
+      const cell = { row, index: i };
+      out.push({
+        left: row.kind === "del" ? cell : null,
+        right: row.kind === "add" ? cell : null,
+        context: false,
+      });
+      i++;
+      continue;
+    }
+    // Split view: line up the block's deletions against its additions.
+    const dels: Cell[] = [];
+    const adds: Cell[] = [];
+    while (i < rows.length && rows[i].kind !== "context") {
+      (rows[i].kind === "del" ? dels : adds).push({ row: rows[i], index: i });
+      i++;
+    }
+    const height = Math.max(dels.length, adds.length);
+    for (let k = 0; k < height; k++) {
+      out.push({ left: dels[k] ?? null, right: adds[k] ?? null, context: false });
+    }
+  }
+  return out;
+}
+
+/** Marks every row within `CONTEXT` rows of an interesting one. */
+function keepAround(interesting: Uint8Array): Uint8Array {
+  const keep = new Uint8Array(interesting.length);
+  let last = -Infinity;
+  for (let i = 0; i < interesting.length; i++) {
+    if (interesting[i]) last = i;
+    if (i - last <= CONTEXT) keep[i] = 1;
+  }
+  let next = Infinity;
+  for (let i = interesting.length - 1; i >= 0; i--) {
+    if (interesting[i]) next = i;
+    if (next - i <= CONTEXT) keep[i] = 1;
+  }
+  return keep;
+}
+
+export function buildLayout(input: LayoutInput): Layout {
+  const { diff, mode } = input;
+  const composer = input.composer === "file" ? null : input.composer;
+  const { rows } = diff;
+  const index = indexRows(diff);
+
+  // Group anchored threads by the row they follow.
+  const threadsByRow = new Map<number, ReviewThread[]>();
+  const unanchored: ReviewThread[] = [];
+  for (const thread of input.threads) {
+    const row = threadRow(diff, thread, index);
+    if (row === -1) {
+      unanchored.push(thread);
+      continue;
+    }
+    const list = threadsByRow.get(row);
+    if (list) list.push(thread);
+    else threadsByRow.set(row, [thread]);
+  }
+
+  // Rows that must stay visible when collapsing: changes and anything with a
+  // conversation attached, plus a little context around each.
+  let keep: Uint8Array | null = null;
+  if (input.collapseUnchanged) {
+    const interesting = new Uint8Array(rows.length);
+    rows.forEach((row, i) => {
+      if (row.kind !== "context") interesting[i] = 1;
+    });
+    for (const row of threadsByRow.keys()) interesting[row] = 1;
+    if (composer) {
+      for (let i = composer.startRowIndex; i <= composer.rowIndex; i++) interesting[i] = 1;
+    }
+    keep = keepAround(interesting);
+  }
+
+  const gapsBefore = new Map(diff.gaps.map((gap) => [gap.beforeRow, gap.count]));
+  const items: DisplayItem[] = [];
+  for (const thread of unanchored) {
+    items.push({ type: "thread", key: `thread:${thread.id}`, thread, side: thread.side, detached: true });
+  }
+  if (input.composer === "file") items.push({ type: "composer", key: "composer", anchor: null });
+  const rowToItem = new Int32Array(rows.length).fill(-1);
+  const all = units(rows, mode);
+
+  const pushGap = (beforeRow: number) => {
+    if (gapsBefore.has(beforeRow)) {
+      items.push({ type: "gap", key: `gap:${beforeRow}`, count: gapsBefore.get(beforeRow) ?? null });
+    }
+  };
+
+  const emit = (unit: Unit) => {
+    const first = (unit.left ?? unit.right)!;
+    const itemIndex = items.length;
+    if (mode === "unified") {
+      items.push({ type: "line", key: `row:${first.index}`, cell: first });
+    } else {
+      items.push({ type: "pair", key: `row:${first.index}`, left: unit.left, right: unit.right });
+    }
+
+    // In split view a context row is one cell shown on both sides.
+    const cells = unit.left === unit.right ? [unit.left!] : [unit.left, unit.right];
+    for (const cell of cells) {
+      if (cell) rowToItem[cell.index] = itemIndex;
+    }
+    for (const cell of cells) {
+      if (!cell) continue;
+      for (const thread of threadsByRow.get(cell.index) ?? []) {
+        items.push({
+          type: "thread",
+          key: `thread:${thread.id}`,
+          thread,
+          side: thread.side,
+          detached: false,
+        });
+      }
+      if (composer && composer.rowIndex === cell.index) {
+        items.push({ type: "composer", key: "composer", anchor: composer });
+      }
+    }
+  };
+
+  let u = 0;
+  while (u < all.length) {
+    const unit = all[u];
+    const first = (unit.left ?? unit.right)!;
+    pushGap(first.index);
+
+    if (!keep || !unit.context || keep[first.index]) {
+      emit(unit);
+      u++;
+      continue;
+    }
+
+    // A run of unchanged rows that nothing requires to be visible.
+    let end = u + 1;
+    while (
+      end < all.length &&
+      all[end].context &&
+      !keep[all[end].left!.index] &&
+      // A gap marks unknown content, so a fold must not run across it.
+      !gapsBefore.has(all[end].left!.index)
+    ) {
+      end++;
+    }
+    if (end - u >= MIN_FOLD && !input.expandedFolds.has(first.index)) {
+      items.push({ type: "fold", key: `fold:${first.index}`, foldId: first.index, count: end - u });
+    } else {
+      for (let k = u; k < end; k++) emit(all[k]);
+    }
+    u = end;
+  }
+  pushGap(rows.length);
+
+  const changeItems: number[] = [];
+  for (const row of diff.changes) {
+    const item = rowToItem[row];
+    if (item !== -1 && changeItems[changeItems.length - 1] !== item) changeItems.push(item);
+  }
+
+  return { items, changeItems, rowToItem, unanchored };
+}
