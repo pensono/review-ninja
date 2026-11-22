@@ -991,6 +991,8 @@ final class PullModel {
         return false
     }
 
+    var commentsStartReview: Bool { app.commentsStartReview }
+
     var newCommentDraftKey: String {
         if case .file(let path) = selection { "new:\(path)" } else { "new" }
     }

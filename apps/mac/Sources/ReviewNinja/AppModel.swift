@@ -38,6 +38,8 @@ final class AppModel {
     private(set) var collapseUnchanged: Bool
     /// Long lines continue on the next line rather than scrolling sideways.
     private(set) var wrapLines: Bool
+    /// Whether a new comment starts a review rather than being posted at once, while no review is under way.
+    private(set) var commentsStartReview: Bool
     /// Lines shown around each repository search result.
     private(set) var searchContext: Int
     /// The share of split view's width taken by the old file, on the left.
@@ -56,6 +58,7 @@ final class AppModel {
         viewMode = ViewMode(rawValue: defaults.string(forKey: "viewMode") ?? "") ?? .unified
         collapseUnchanged = defaults.bool(forKey: "collapseUnchanged")
         wrapLines = defaults.bool(forKey: "wrapLines")
+        commentsStartReview = defaults.bool(forKey: "commentsStartReview")
         searchContext = defaults.object(forKey: "searchContext") == nil ? 1 : defaults.integer(forKey: "searchContext")
         splitRatio = defaults.object(forKey: "splitRatio") == nil ? 0.5 : Self.clampSplit(defaults.double(forKey: "splitRatio"))
         priorityRules =
@@ -90,6 +93,11 @@ final class AppModel {
     func setWrapLines(_ wrap: Bool) {
         wrapLines = wrap
         defaults.set(wrap, forKey: "wrapLines")
+    }
+
+    func setCommentsStartReview(_ startReview: Bool) {
+        commentsStartReview = startReview
+        defaults.set(startReview, forKey: "commentsStartReview")
     }
 
     func setSplitRatio(_ ratio: CGFloat) {

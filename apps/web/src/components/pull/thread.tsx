@@ -6,6 +6,7 @@ import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "rea
 
 import { Avatar, Button, IconButton, Kbd } from "@/components/ui";
 import type { ReviewComment, ReviewThread } from "@/lib/github/types";
+import { usePrefs } from "@/lib/prefs";
 import type { PullActions } from "@/lib/pull-hooks";
 import { cn, timeAgo } from "@/lib/util";
 
@@ -89,6 +90,8 @@ export function Composer({
   const [body, setBody] = useState(() => drafts.get(draftKey) ?? "");
   const [busy, setBusy] = useState<"review" | "publish" | null>(null);
   const textarea = useRef<HTMLTextAreaElement>(null);
+  // Comments can only join a review that is under way; otherwise the preference picks what ⌘↵ does.
+  const startsReview = usePrefs().commentsStartReview;
 
   useEffect(() => {
     if (autoFocus) textarea.current?.focus({ preventScroll: true });
@@ -132,8 +135,8 @@ export function Composer({
         onKeyDown={(event) => {
           if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
             event.preventDefault();
-            // Shift publishes immediately, which only makes sense outside a pending review.
-            void submit(event.shiftKey && !hasPendingReview);
+            // Shift takes the other choice, which only exists outside a pending review.
+            void submit(!hasPendingReview && event.shiftKey === startsReview);
           } else if (event.key === "Escape") {
             event.preventDefault();
             event.stopPropagation();
@@ -146,31 +149,47 @@ export function Composer({
         <span className="mr-auto flex items-center gap-1 text-[11px] text-fg-3">
           <Kbd>⌘</Kbd>
           <Kbd>↵</Kbd>
-          <span className="ml-0.5">{hasPendingReview ? "to add" : "to start a review"}</span>
+          <span className="ml-0.5">
+            {hasPendingReview ? "to add" : startsReview ? "to start a review" : "to comment"}
+          </span>
         </span>
         <Button variant="ghost" size="sm" onClick={onCancel} disabled={busy !== null}>
           Cancel
         </Button>
-        {!hasPendingReview && (
+        {hasPendingReview ? (
           <Button
+            variant="primary"
             size="sm"
             disabled={empty || busy !== null}
-            busy={busy === "publish"}
-            onClick={() => void submit(true)}
-            title="Post this comment now (⇧⌘↵)"
+            busy={busy === "review"}
+            onClick={() => void submit(false)}
           >
-            Comment now
+            Add to review
           </Button>
+        ) : (
+          [!startsReview, startsReview].map((review) => {
+            const primary = review === startsReview;
+            return (
+              <Button
+                key={String(review)}
+                variant={primary ? "primary" : undefined}
+                size="sm"
+                disabled={empty || busy !== null}
+                busy={busy === (review ? "review" : "publish")}
+                onClick={() => void submit(!review)}
+                title={
+                  primary
+                    ? undefined
+                    : review
+                      ? "Start a review with this comment (⇧⌘↵)"
+                      : "Post this comment now (⇧⌘↵)"
+                }
+              >
+                {review ? "Start review" : "Comment"}
+              </Button>
+            );
+          })
         )}
-        <Button
-          variant="primary"
-          size="sm"
-          disabled={empty || busy !== null}
-          busy={busy === "review"}
-          onClick={() => void submit(false)}
-        >
-          {hasPendingReview ? "Add to review" : "Start review"}
-        </Button>
       </div>
     </div>
   );

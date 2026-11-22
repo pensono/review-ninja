@@ -8,6 +8,8 @@ export interface Prefs {
   /** Show only changes with context, folding the rest of each file. */
   collapseUnchanged: boolean;
   wrapLines: boolean;
+  /** Whether a new comment starts a review rather than being posted at once, while no review is under way. */
+  commentsStartReview: boolean;
   sidebarOpen: boolean;
   sidebarWidth: number;
   treeWidth: number;
@@ -25,6 +27,7 @@ const DEFAULTS: Prefs = {
   viewMode: "unified",
   collapseUnchanged: false,
   wrapLines: false,
+  commentsStartReview: false,
   sidebarOpen: true,
   sidebarWidth: 280,
   treeWidth: 270,

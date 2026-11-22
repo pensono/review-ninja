@@ -44,6 +44,7 @@ struct Composer: View {
     @FocusState private var focused: Bool
 
     private var hasPendingReview: Bool { model.detail?.pendingReviewID != nil }
+    private var startsReview: Bool { model.commentsStartReview }
     private var text: String { model.drafts[draftKey] ?? "" }
     private var isEmpty: Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
@@ -75,22 +76,28 @@ struct Composer: View {
                 .onExitCommand(perform: onCancel)
 
             HStack(spacing: 8) {
-                Text(hasPendingReview ? "⌘↩ to add" : "⌘↩ to start a review")
+                Text(hasPendingReview ? "⌘↩ to add" : startsReview ? "⌘↩ to start a review" : "⌘↩ to comment")
                     .font(.caption)
                     .foregroundStyle(.tertiary)
                 Spacer()
                 if busy { ProgressView().controlSize(.small) }
                 Button("Cancel", action: onCancel)
-                if !hasPendingReview {
-                    Button("Comment Now") { onSubmit(true) }
+                // Comments can only join a review that is under way; otherwise the setting picks what ⌘↩ does.
+                if hasPendingReview {
+                    Button("Add to Review") { onSubmit(false) }
+                        .keyboardShortcut(.return, modifiers: .command)
+                        .buttonStyle(.borderedProminent)
+                        .disabled(isEmpty || busy)
+                } else {
+                    Button(startsReview ? "Comment" : "Start Review") { onSubmit(startsReview) }
                         .keyboardShortcut(.return, modifiers: [.command, .shift])
-                        .help("Post this comment now (⇧⌘↩)")
+                        .help(startsReview ? "Post this comment now (⇧⌘↩)" : "Start a review with this comment (⇧⌘↩)")
+                        .disabled(isEmpty || busy)
+                    Button(startsReview ? "Start Review" : "Comment") { onSubmit(!startsReview) }
+                        .keyboardShortcut(.return, modifiers: .command)
+                        .buttonStyle(.borderedProminent)
                         .disabled(isEmpty || busy)
                 }
-                Button(hasPendingReview ? "Add to Review" : "Start Review") { onSubmit(false) }
-                    .keyboardShortcut(.return, modifiers: .command)
-                    .buttonStyle(.borderedProminent)
-                    .disabled(isEmpty || busy)
             }
             .controlSize(.small)
         }
