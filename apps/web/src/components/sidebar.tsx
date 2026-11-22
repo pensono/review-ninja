@@ -16,10 +16,10 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 
 import { showSettings } from "@/components/settings-dialog";
-import { Avatar, IconButton, PullStateIcon, Spinner } from "@/components/ui";
+import { Avatar, ContextMenu, IconButton, PullStateIcon, Spinner, type MenuItem } from "@/components/ui";
 import { api, keys, type Session } from "@/lib/api";
 import type { CheckState, PullSummary, ReviewDecision } from "@/lib/github/types";
 import { forgetInbox, useInbox } from "@/lib/inbox";
@@ -137,10 +137,12 @@ interface SectionData {
   needsSetup?: boolean;
   /** Left out while it has nothing to list, unless it is the only section showing. */
   hideEmpty?: boolean;
+  /** Offered on a right click of the heading, after the items every section has. */
+  actions?: MenuItem[];
 }
 
 function Section({
-  section: { title, pulls: all, total, error = null, needsSetup = false, hideEmpty = false },
+  section: { title, pulls: all, total, error = null, needsSetup = false, hideEmpty = false, actions = [] },
   alone,
   onAloneChange,
   filter,
@@ -157,6 +159,8 @@ function Section({
 }) {
   const [open, setOpen] = useState(true);
   const [expanded, setExpanded] = useState(false);
+  const [menuAt, setMenuAt] = useState<{ x: number; y: number } | null>(null);
+  const closeMenu = useCallback(() => setMenuAt(null), []);
   const pulls = useMemo(
     () => (all && filter ? all.filter((pull) => matches(pull, filter)) : (all ?? NO_PULLS)),
     [all, filter],
@@ -169,9 +173,22 @@ function Section({
   const limited = !alone && !filter && pulls.length > SECTION_ROWS;
   const shown = limited && !expanded ? pulls.slice(0, SECTION_ROWS) : pulls;
 
+  const menu: MenuItem[] = [
+    { label: open ? "Collapse" : "Expand", onSelect: () => setOpen(!open) },
+    { label: alone ? "Show all sections" : "Show only this section", onSelect: () => onAloneChange(!alone) },
+    ...(actions.length > 0 ? (["separator", ...actions] as MenuItem[]) : []),
+  ];
+
   return (
     <div className="mb-3">
-      <div className="group flex h-6 items-center">
+      <div
+        className="group flex h-6 items-center"
+        onContextMenu={(event) => {
+          event.preventDefault();
+          setMenuAt({ x: event.clientX, y: event.clientY });
+        }}
+      >
+        {menuAt && <ContextMenu at={menuAt} items={menu} label={`${title} options`} onClose={closeMenu} />}
         <button
           type="button"
           onClick={() => setOpen((value) => !value)}
@@ -254,6 +271,12 @@ export function Sidebar({ session }: { session: Session }) {
       total: section.data?.total,
       error: section.error,
       needsSetup: section.needsSetup,
+      actions: [
+        ...(section.needsSetup ? [] : [{ label: "Refresh", onSelect: () => inbox.refreshSection(section.id) }]),
+        ...(section.id === "high-priority"
+          ? [{ label: "High Priority settings…", onSelect: showSettings }]
+          : []),
+      ],
     })),
   ];
   const alone = sections.find((section) => section.id === sidebarSection);

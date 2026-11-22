@@ -161,6 +161,7 @@ struct Sidebar: View {
     @Bindable var app: AppModel
     @State private var expanded: Set<String> = []
     @State private var hoveredHeader: String?
+    @Environment(\.openSettings) private var openSettings
 
     private var filter: String { app.inboxFilter.trimmingCharacters(in: .whitespaces) }
 
@@ -179,6 +180,22 @@ struct Sidebar: View {
                     id: id.rawValue, title: id.title, pulls: app.inbox[id]?.pulls, total: app.inbox[id]?.total,
                     error: app.inboxErrors[id], needsSetup: id == .highPriority && app.priorityRules.isEmpty)
             }
+    }
+
+    @ViewBuilder
+    private func headerMenu(_ section: SidebarSection, alone: Bool) -> some View {
+        Button(alone ? "Show All Sections" : "Show Only This Section") {
+            app.setSidebarSection(alone ? nil : section.id)
+        }
+        if let id = InboxSectionID(rawValue: section.id) {
+            Divider()
+            if !section.needsSetup {
+                Button("Refresh") { app.refreshInbox([id]) }
+            }
+            if id == .highPriority {
+                Button("High Priority Settings…") { openSettings() }
+            }
+        }
     }
 
     private func row(_ pull: PullSummary) -> some View {
@@ -244,6 +261,7 @@ struct Sidebar: View {
                         // In line with the end of the rows rather than the edge of the list.
                         .padding(.trailing, 10)
                         .contentShape(Rectangle())
+                        .contextMenu { headerMenu(section, alone: alone) }
                         .onHover { inside in
                             if inside {
                                 hoveredHeader = section.id

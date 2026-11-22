@@ -62,6 +62,7 @@ export interface InboxState {
   }[];
   isFetching: boolean;
   refresh: () => void;
+  refreshSection: (id: InboxSectionId) => void;
 }
 
 /**
@@ -69,7 +70,7 @@ export interface InboxState {
  * identity is stable, which lets `useQueries` return the same object until a
  * section actually changes.
  */
-function combine(results: UseQueryResult<InboxSection>[]): Omit<InboxState, "refresh"> {
+function combine(results: UseQueryResult<InboxSection>[]): Omit<InboxState, "refresh" | "refreshSection"> {
   return {
     sections: INBOX_SECTIONS.map(({ id, title }, index) => ({
       id,
@@ -111,6 +112,10 @@ export function useInbox(): InboxState {
   const refresh = useCallback(() => {
     void client.invalidateQueries({ queryKey: keys.inbox });
   }, [client]);
+  const refreshSection = useCallback(
+    (id: InboxSectionId) => void client.invalidateQueries({ queryKey: ["inbox", id] }),
+    [client],
+  );
 
   return useMemo(
     () => ({
@@ -119,7 +124,8 @@ export function useInbox(): InboxState {
         section.id === "high-priority" ? { ...section, needsSetup: !hasPriority } : section,
       ),
       refresh,
+      refreshSection,
     }),
-    [inbox, hasPriority, refresh],
+    [inbox, hasPriority, refresh, refreshSection],
   );
 }

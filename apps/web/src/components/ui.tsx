@@ -12,7 +12,8 @@ import {
   MessageSquare,
   X,
 } from "lucide-react";
-import { useEffect, useRef, type ButtonHTMLAttributes, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 
 import type { CheckState, PullState, ReviewDecision, ReviewState } from "@/lib/github/types";
 import { cn } from "@/lib/util";
@@ -255,5 +256,107 @@ export function Dialog({
         {children}
       </div>
     </div>
+  );
+}
+
+export type MenuItem = { label: string; onSelect: () => void } | "separator";
+
+/**
+ * A menu opened at the pointer, as on a right click. Closes on Escape, a click
+ * outside, scrolling, or leaving the window; arrow keys move between items.
+ */
+export function ContextMenu({
+  at,
+  items,
+  label,
+  onClose,
+}: {
+  at: { x: number; y: number };
+  items: MenuItem[];
+  label: string;
+  onClose: () => void;
+}) {
+  const menu = useRef<HTMLDivElement>(null);
+  const [position, setPosition] = useState(at);
+
+  // Kept on screen: flipped up or left when it would run past the edge.
+  useLayoutEffect(() => {
+    const box = menu.current?.getBoundingClientRect();
+    if (!box) return;
+    setPosition({
+      x: at.x + box.width > window.innerWidth - 4 ? Math.max(4, at.x - box.width) : at.x,
+      y: at.y + box.height > window.innerHeight - 4 ? Math.max(4, at.y - box.height) : at.y,
+    });
+    menu.current?.focus();
+  }, [at]);
+
+  useEffect(() => {
+    const previous = document.activeElement as HTMLElement | null;
+    const onPointer = (event: PointerEvent) => {
+      if (!menu.current?.contains(event.target as Node)) onClose();
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener("pointerdown", onPointer, true);
+    window.addEventListener("keydown", onKey, true);
+    window.addEventListener("scroll", onClose, true);
+    window.addEventListener("blur", onClose);
+    window.addEventListener("resize", onClose);
+    return () => {
+      window.removeEventListener("pointerdown", onPointer, true);
+      window.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("scroll", onClose, true);
+      window.removeEventListener("blur", onClose);
+      window.removeEventListener("resize", onClose);
+      previous?.focus?.();
+    };
+  }, [onClose]);
+
+  const step = (by: number) => {
+    const all = [...(menu.current?.querySelectorAll<HTMLElement>("[role=menuitem]") ?? [])];
+    const index = all.indexOf(document.activeElement as HTMLElement);
+    all[(index + by + all.length) % all.length]?.focus();
+  };
+
+  return createPortal(
+    <div
+      ref={menu}
+      role="menu"
+      aria-label={label}
+      tabIndex={-1}
+      onContextMenu={(event) => event.preventDefault()}
+      onKeyDown={(event) => {
+        if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+          event.preventDefault();
+          step(event.key === "ArrowDown" ? 1 : -1);
+        }
+      }}
+      className="fixed z-50 min-w-[180px] rounded-lg bg-raised p-1 text-[13px] shadow-popover outline-none"
+      style={{ left: position.x, top: position.y }}
+    >
+      {items.map((item, index) =>
+        item === "separator" ? (
+          <div key={`separator-${index}`} role="separator" className="mx-2 my-1 h-px bg-line-soft" />
+        ) : (
+          <button
+            key={item.label}
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              onClose();
+              item.onSelect();
+            }}
+            className="flex h-7 w-full items-center rounded-md px-2.5 text-left outline-none hover:bg-accent hover:text-accent-fg focus:bg-accent focus:text-accent-fg"
+          >
+            {item.label}
+          </button>
+        ),
+      )}
+    </div>,
+    document.body,
   );
 }
