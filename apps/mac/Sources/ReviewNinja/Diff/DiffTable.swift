@@ -10,6 +10,7 @@ struct DiffTable: NSViewRepresentable {
     let layout: DiffLayout
     let layoutVersion: Int
     let mode: ViewMode
+    let wrap: Bool
     let selection: LineSelection?
     let highlight: DiffHighlight?
     let scrollRequest: ScrollRequest?
@@ -81,6 +82,10 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
     private var heights: [String: CGFloat] = [:]
     private var texts: [Int: NSAttributedString] = [:]
     private var lines: [Int: CTLine] = [:]
+    /// Columns of each plain row, which fits when wrapped if it is no wider than
+    /// the space for code. Nil for rows with other text, which must be measured.
+    private let plainColumns: [Int?]
+    private var wrapped: [WrapKey: [VisualLine]] = [:]
 
     private(set) var textSelection: TextSelection?
     /// What a double or triple click selected, which dragging then extends by words or lines.
@@ -121,8 +126,12 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
     init(_ parent: DiffTable) {
         self.parent = parent
         splitRatio = parent.splitRatio
+        let columns = parent.diff.rows.map { visualLength($0.text) }
         // Very long lines are usually generated; scrolling to their end is not worth the width.
-        maxColumns = min(2000, parent.diff.rows.reduce(0) { max($0, visualLength($1.text)) })
+        maxColumns = min(2000, columns.max() ?? 0)
+        plainColumns = zip(parent.diff.rows, columns).map { row, columns in
+            row.text.utf8.allSatisfy { $0 < 0x80 } ? columns : nil
+        }
         super.init()
 
         tableView.addTableColumn(column)
@@ -204,6 +213,7 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
 
     func update(_ new: DiffTable) {
         let modeChanged = new.mode != parent.mode
+        let wrapChanged = new.wrap != parent.wrap
         parent = new
         model.diffNavigator = self
 
@@ -212,6 +222,7 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
             appliedHighlight = highlightID
             texts.removeAll()
             lines.removeAll()
+            wrapped.removeAll()
             redrawVisibleRows()
         }
         if appliedLayoutVersion != new.layoutVersion {
@@ -223,6 +234,10 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
             textSelection = nil
             setHOffset(hOffset)
             container.needsLayout = true
+        }
+        if wrapChanged || (modeChanged && new.wrap) {
+            setHOffset(hOffset)
+            rewrap()
         }
         if !draggingSplit, new.splitRatio != splitRatio { setSplit(new.splitRatio) }
         if appliedSelection != new.selection {
@@ -444,6 +459,7 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
             updateColumnWidth()
             setHOffset(hOffset)
             updateScrollBar()
+            if parent.wrap { rewrap() }
             redrawVisibleRows()
             // Conversations wrap differently at a new width. Those on screen report
             // their own height; the rest are measured again once resizing settles.
@@ -476,6 +492,16 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
         if let anchor { restore(anchor) }
     }
 
+    /// Lines of code wrap to a new number of lines when their space changes.
+    private func rewrap() {
+        wrapped.removeAll()
+        guard !items.isEmpty else { return }
+        let anchor = positioned ? captureAnchor() : nil
+        noteHeights(IndexSet(integersIn: 0..<items.count))
+        if let anchor { restore(anchor) }
+        redrawVisibleRows()
+    }
+
     private func noteHeights(_ rows: IndexSet) {
         NSAnimationContext.beginGrouping()
         NSAnimationContext.current.duration = 0
@@ -503,6 +529,7 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
         splitRatio = ratio
         container.needsLayout = true
         setHOffset(hOffset)
+        if parent.wrap && mode == .split { rewrap() }
         redrawVisibleRows()
         // Comment cards follow the split, and wrap to new heights.
         let visible = tableView.rows(in: tableView.visibleRect)
@@ -531,6 +558,7 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
 
     /// How much wider the longest line is than the space for code.
     private var overflow: CGFloat {
+        guard !parent.wrap else { return 0 }
         let codeWidth = cellWidth - Theme.gutterWidth(mode) - Theme.codePadding * 2
         return max(0, (CGFloat(maxColumns) * Theme.charWidth).rounded(.up) - codeWidth)
     }
@@ -629,6 +657,65 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
         parent.diff.rows[row].text.utf16.count
     }
 
+    // MARK: Wrapping
+
+    /// Part of a row's code, drawn on a line of its own.
+    struct VisualLine {
+        var range: Range<Int>
+        var line: CTLine
+    }
+
+    private struct WrapKey: Hashable {
+        var row: Int
+        var width: Int
+    }
+
+    /// Where a row's code wraps: across unified view, or within one half of split view.
+    private func wrapWidth(_ half: DiffSide?) -> CGFloat {
+        let width = column.width
+        let cell =
+            switch half {
+            case nil: width
+            case .left: splitX(width)
+            case .right: width - splitX(width)
+            }
+        let gutter = Theme.gutterWidth(half == nil ? .unified : .split)
+        return max(Theme.charWidth * 8, cell - gutter - Theme.codePadding * 2)
+    }
+
+    private func fits(_ row: Int, _ width: CGFloat) -> Bool {
+        guard let columns = plainColumns[row] else { return false }
+        return CGFloat(columns) * Theme.charWidth <= width
+    }
+
+    /// A row's code as drawn: one line, or several when long lines wrap.
+    func visualLines(_ row: Int, in half: DiffSide?) -> [VisualLine] {
+        let width = wrapWidth(half)
+        guard parent.wrap, !fits(row, width) else {
+            return [VisualLine(range: 0..<length(row), line: line(for: row))]
+        }
+        let key = WrapKey(row: row, width: Int(width))
+        if let cached = wrapped[key] { return cached }
+        let typesetter = CTTypesetterCreateWithAttributedString(text(for: row))
+        let length = length(row)
+        var result: [VisualLine] = []
+        var start = 0
+        repeat {
+            let end = min(length, start + max(1, CTTypesetterSuggestLineBreak(typesetter, start, Double(width))))
+            let line = CTTypesetterCreateLine(typesetter, CFRange(location: start, length: end - start))
+            result.append(VisualLine(range: start..<end, line: line))
+            start = end
+        } while start < length
+        if wrapped.count > 4000 { wrapped.removeAll(keepingCapacity: true) }
+        wrapped[key] = result
+        return result
+    }
+
+    private func lineCount(_ cell: DiffCell?, in half: DiffSide?) -> Int {
+        guard parent.wrap, let cell, !fits(cell.index, wrapWidth(half)) else { return 1 }
+        return visualLines(cell.index, in: half).count
+    }
+
     // MARK: Text selection
 
     /// Unified view is one column of text; split view has two, selected separately.
@@ -680,10 +767,13 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
         if let cell = cell(at: index, side) {
             let origin = mode == .split && side == .right ? half : 0
             let x = point.x - origin - Theme.gutterWidth(mode) - Theme.codePadding + hOffset
-            var offset = 0
+            let lines = visualLines(cell.index, in: mode == .split ? side : nil)
+            let number = Int((point.y - tableView.rect(ofRow: index).minY) / Theme.lineHeight)
+            let line = lines[min(max(0, number), lines.count - 1)]
+            var offset = line.range.lowerBound
             if x > 0 {
-                let found = CTLineGetStringIndexForPosition(line(for: cell.index), CGPoint(x: x, y: 0))
-                offset = found == kCFNotFound ? 0 : min(max(0, found), length(cell.index))
+                let found = CTLineGetStringIndexForPosition(line.line, CGPoint(x: x, y: 0))
+                if found != kCFNotFound { offset = min(max(line.range.lowerBound, found), line.range.upperBound) }
             }
             return (TextPoint(row: cell.index, offset: offset), side)
         }
@@ -842,7 +932,9 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
     func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
         let item = items[row]
         switch item {
-        case .line, .pair: return Theme.lineHeight
+        case .line(let cell): return Theme.lineHeight * CGFloat(lineCount(cell, in: nil))
+        case .pair(let left, let right):
+            return Theme.lineHeight * CGFloat(max(lineCount(left, in: .left), lineCount(right, in: .right)))
         case .fold, .gap: return Theme.bandHeight
         case .thread, .composer: return heights[item.key] ?? measure(item)
         }

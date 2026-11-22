@@ -264,20 +264,13 @@ private struct PullView: View {
             .help("Collapse unchanged lines (E)")
         }
         ToolbarItem {
-            ControlGroup {
-                Button {
-                    model.goToChange(-1)
-                } label: {
-                    Label("Previous Change", systemImage: "chevron.up")
-                }
-                .help("Previous change (P)")
-                Button {
-                    model.goToChange(1)
-                } label: {
-                    Label("Next Change", systemImage: "chevron.down")
-                }
-                .help("Next change (N)")
+            Toggle(isOn: Binding(get: { app.wrapLines }, set: { app.setWrapLines($0) })) {
+                Label("Wrap Lines", systemImage: "arrow.turn.down.left")
             }
+            .help("Wrap long lines (W)")
+        }
+        if #available(macOS 26, *) {
+            ToolbarSpacer(.fixed)
         }
         ToolbarItem {
             let pinned = model.detail.map { app.saved.isPinned($0.summary.id) } ?? false
@@ -290,18 +283,6 @@ private struct PullView: View {
             }
             .disabled(model.detail == nil)
             .help(pinned ? "Unpin (⇧P)" : "Pin (⇧P)")
-        }
-        ToolbarItem {
-            Button {
-                app.refresh()
-            } label: {
-                if model.isLoading {
-                    ProgressView().controlSize(.small)
-                } else {
-                    Label("Refresh", systemImage: "arrow.clockwise")
-                }
-            }
-            .help("Refresh (⌘R)")
         }
         ToolbarItem(placement: .primaryAction) {
             let pending = model.detail?.pendingCommentCount ?? 0

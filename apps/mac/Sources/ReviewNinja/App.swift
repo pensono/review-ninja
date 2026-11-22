@@ -54,6 +54,7 @@ enum KeyCommand: String, CaseIterable {
     case review = "r"
     case toggleLayout = "s"
     case toggleCollapse = "e"
+    case toggleWrap = "w"
     case openOnGitHub = "o"
     case openQuickly = "t"
     case toggleStatus = "i"
@@ -74,6 +75,7 @@ enum KeyCommand: String, CaseIterable {
         case .review: "Submit Review…"
         case .toggleLayout: "Switch Between Unified and Split"
         case .toggleCollapse: "Collapse Unchanged Lines"
+        case .toggleWrap: "Wrap Long Lines"
         case .openOnGitHub: "Open on GitHub"
         case .openQuickly: "Open Quickly…"
         case .toggleStatus: "Show or Hide Checks"
@@ -121,6 +123,7 @@ final class KeyCommands {
         case .review: if pull.detail != nil { app.showReview.toggle() }
         case .toggleLayout: app.setViewMode(app.viewMode == .unified ? .split : .unified)
         case .toggleCollapse: app.setCollapseUnchanged(!app.collapseUnchanged)
+        case .toggleWrap: app.setWrapLines(!app.wrapLines)
         case .openOnGitHub: if let url = pull.detail?.summary.url { NSWorkspace.shared.open(url) }
         case .toggleStatus: pull.toggleStatus()
         case .togglePreview: pull.showTab(pull.tab == .preview ? .changes : .preview)
@@ -226,6 +229,7 @@ struct AppCommands: Commands {
         CommandGroup(after: .toolbar) {
             item(.toggleLayout)
             item(.toggleCollapse)
+            item(.toggleWrap)
             Button("Show or Hide Search") { app.pull?.toggleSearch() }
                 .keyboardShortcut("j")
             item(.toggleStatus)

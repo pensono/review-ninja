@@ -41,7 +41,7 @@ final class CodeRowView: NSView {
     /// half marks those on its own side.
     private var threadMarks: [(rect: NSRect, threads: [ReviewThread])] {
         guard let coordinator, let item else { return [] }
-        let markRect = { (rect: NSRect) in NSRect(x: rect.minX + 2, y: 0, width: 12, height: rect.height) }
+        let markRect = { (rect: NSRect) in NSRect(x: rect.minX + 2, y: 0, width: 12, height: Theme.lineHeight) }
         var marks: [(rect: NSRect, threads: [ReviewThread])] = []
         switch item {
         case .line(let cell):
@@ -242,17 +242,23 @@ final class CodeRowView: NSView {
         switch item {
         case .line(let cell):
             let side: DiffSide = cell.row.kind == .del ? .left : .right
-            draw(cell, in: bounds, numbers: .both, side: side, interactive: true, hovered: hovered, coordinator)
+            draw(
+                cell, in: bounds, half: nil, numbers: .both, side: side, interactive: true, hovered: hovered,
+                coordinator)
         case .pair(let left, let right):
             let halves = halves
             if let left {
                 let isContext = left.index == right?.index
-                draw(left, in: halves.left, numbers: .old, side: .left, interactive: !isContext, hovered: hovered, coordinator)
+                draw(
+                    left, in: halves.left, half: .left, numbers: .old, side: .left, interactive: !isContext,
+                    hovered: hovered, coordinator)
             } else {
                 drawEmpty(halves.left)
             }
             if let right {
-                draw(right, in: halves.right, numbers: .new, side: .right, interactive: true, hovered: hovered, coordinator)
+                draw(
+                    right, in: halves.right, half: .right, numbers: .new, side: .right, interactive: true,
+                    hovered: hovered, coordinator)
             } else {
                 drawEmpty(halves.right)
             }
@@ -274,9 +280,10 @@ final class CodeRowView: NSView {
         rect.fill()
     }
 
+    /// Draws one cell. Its number and mark go beside the first line, when the code wraps onto more.
     private func draw(
-        _ cell: DiffCell, in rect: NSRect, numbers: Numbers, side: DiffSide, interactive: Bool, hovered: Hit?,
-        _ coordinator: DiffCoordinator
+        _ cell: DiffCell, in rect: NSRect, half: DiffSide?, numbers: Numbers, side: DiffSide, interactive: Bool,
+        hovered: Hit?, _ coordinator: DiffCoordinator
     ) {
         let row = cell.row
         let selected = interactive && coordinator.isSelected(cell.index, side: side)
@@ -301,15 +308,15 @@ final class CodeRowView: NSView {
 
         var x = rect.minX
         if numbers != .new {
-            drawNumber(row.oldLine, x: x, height: rect.height)
+            drawNumber(row.oldLine, x: x)
             x += Theme.numberWidth
         }
         if numbers != .old {
-            drawNumber(row.newLine, x: x, height: rect.height)
+            drawNumber(row.newLine, x: x)
             x += Theme.numberWidth
         }
 
-        let markRect = NSRect(x: x, y: 0, width: Theme.markWidth, height: rect.height)
+        let markRect = NSRect(x: x, y: 0, width: Theme.markWidth, height: Theme.lineHeight)
         let isHovered = hovered.map { $0.cell.index == cell.index && $0.side == side } ?? false
         if isHovered && interactive && row.commentable {
             drawAddButton(in: markRect)
@@ -318,7 +325,7 @@ final class CodeRowView: NSView {
                 string: row.kind == .add ? "+" : "−",
                 attributes: [.font: Theme.codeFont, .foregroundColor: row.kind == .add ? Theme.addText : Theme.delText])
             let size = mark.size()
-            mark.draw(at: NSPoint(x: markRect.midX - size.width / 2, y: (rect.height - size.height) / 2))
+            mark.draw(at: NSPoint(x: markRect.midX - size.width / 2, y: (Theme.lineHeight - size.height) / 2))
         }
         x += Theme.markWidth
 
@@ -326,47 +333,76 @@ final class CodeRowView: NSView {
         NSGraphicsContext.saveGraphicsState()
         codeRect.clip()
         let text = coordinator.text(for: cell.index)
-        let origin = NSPoint(
-            x: x + Theme.codePadding - coordinator.hOffset, y: (rect.height - Self.textHeight) / 2)
-        drawMarks(cell.index, side: side, x: origin.x, height: rect.height, coordinator)
-        text.draw(at: origin)
-        if row.noEol {
+        let lines = coordinator.visualLines(cell.index, in: half)
+        let originX = x + Theme.codePadding - coordinator.hOffset
+        let textY = (Theme.lineHeight - Self.textHeight) / 2
+        drawMarks(cell.index, lines: lines, side: side, x: originX, coordinator)
+        if lines.count == 1 {
+            text.draw(at: NSPoint(x: originX, y: textY))
+        } else {
+            for (number, line) in lines.enumerated() {
+                let range = NSRange(location: line.range.lowerBound, length: line.range.count)
+                let part = text.attributedSubstring(from: range)
+                part.draw(at: NSPoint(x: originX, y: CGFloat(number) * Theme.lineHeight + textY))
+            }
+        }
+        if row.noEol, let last = lines.last {
             let note = NSAttributedString(
                 string: "No newline at end of file",
                 attributes: [.font: NSFont.systemFont(ofSize: 10.5), .foregroundColor: NSColor.tertiaryLabelColor])
-            note.draw(at: NSPoint(x: origin.x + text.size().width + 12, y: (rect.height - note.size().height) / 2))
+            let end = originX + CGFloat(CTLineGetTypographicBounds(last.line, nil, nil, nil))
+            let top = CGFloat(lines.count - 1) * Theme.lineHeight
+            note.draw(at: NSPoint(x: end + 12, y: top + (Theme.lineHeight - note.size().height) / 2))
         }
         NSGraphicsContext.restoreGraphicsState()
     }
 
     /// The selected text and find matches, behind the code.
-    private func drawMarks(_ row: Int, side: DiffSide, x originX: CGFloat, height: CGFloat, _ coordinator: DiffCoordinator) {
-        let x = { (offset: Int) in originX + coordinator.xOffset(offset, row: row) }
-        if let selected = coordinator.selectedRange(row: row, side: side) {
-            let start = x(selected.range.lowerBound)
-            // A selection running on to the next line includes this line's end, shown as a sliver.
-            let end = x(selected.range.upperBound) + (selected.continues ? Theme.charWidth / 2 : 0)
-            let color =
-                coordinator.isFocused
-                ? NSColor.selectedTextBackgroundColor : NSColor.unemphasizedSelectedTextBackgroundColor
-            color.setFill()
-            NSRect(x: start, y: 0, width: end - start, height: height).fill()
-        }
-        guard let find = coordinator.findHighlights, let ranges = find.byRow[row] else { return }
-        for range in ranges {
-            let start = x(range.lowerBound)
-            let box = NSRect(x: start, y: 1, width: max(2, x(range.upperBound) - start), height: height - 2)
-            let path = NSBezierPath(roundedRect: box, xRadius: 2, yRadius: 2)
-            if let current = find.current, current.line == row, current.range == range {
-                Theme.findCurrent.setFill()
-                path.fill()
-                Theme.findCurrentBorder.setStroke()
-                let ring = NSBezierPath(roundedRect: box.insetBy(dx: 0.5, dy: 0.5), xRadius: 2, yRadius: 2)
-                ring.lineWidth = 1
-                ring.stroke()
-            } else {
-                Theme.findMatch.setFill()
-                path.fill()
+    private func drawMarks(
+        _ row: Int, lines: [DiffCoordinator.VisualLine], side: DiffSide, x originX: CGFloat,
+        _ coordinator: DiffCoordinator
+    ) {
+        let selected = coordinator.selectedRange(row: row, side: side)
+        let find = coordinator.findHighlights
+        let matches = find?.byRow[row] ?? []
+        guard selected != nil || !matches.isEmpty else { return }
+        for (number, line) in lines.enumerated() {
+            let top = CGFloat(number) * Theme.lineHeight
+            let x = { (offset: Int) in originX + CTLineGetOffsetForStringIndex(line.line, offset, nil) }
+            let isLast = number == lines.count - 1
+            if let selected {
+                let lower = max(selected.range.lowerBound, line.range.lowerBound)
+                let upper = min(selected.range.upperBound, line.range.upperBound)
+                // A selection running on to the next line includes this line's end, shown as a sliver.
+                let continues = isLast && selected.continues
+                if lower < upper || (continues && lower <= upper) {
+                    let start = x(lower)
+                    let end = x(upper) + (continues ? Theme.charWidth / 2 : 0)
+                    let color =
+                        coordinator.isFocused
+                        ? NSColor.selectedTextBackgroundColor : NSColor.unemphasizedSelectedTextBackgroundColor
+                    color.setFill()
+                    NSRect(x: start, y: top, width: end - start, height: Theme.lineHeight).fill()
+                }
+            }
+            for range in matches {
+                let lower = max(range.lowerBound, line.range.lowerBound)
+                let upper = min(range.upperBound, line.range.upperBound)
+                guard lower < upper else { continue }
+                let start = x(lower)
+                let box = NSRect(x: start, y: top + 1, width: max(2, x(upper) - start), height: Theme.lineHeight - 2)
+                let path = NSBezierPath(roundedRect: box, xRadius: 2, yRadius: 2)
+                if let find, let current = find.current, current.line == row, current.range == range {
+                    Theme.findCurrent.setFill()
+                    path.fill()
+                    Theme.findCurrentBorder.setStroke()
+                    let ring = NSBezierPath(roundedRect: box.insetBy(dx: 0.5, dy: 0.5), xRadius: 2, yRadius: 2)
+                    ring.lineWidth = 1
+                    ring.stroke()
+                } else {
+                    Theme.findMatch.setFill()
+                    path.fill()
+                }
             }
         }
     }
@@ -380,11 +416,11 @@ final class CodeRowView: NSView {
         .font: Theme.numberFont, .foregroundColor: Theme.lineNumber,
     ]
 
-    private func drawNumber(_ number: Int?, x: CGFloat, height: CGFloat) {
+    private func drawNumber(_ number: Int?, x: CGFloat) {
         guard let number else { return }
         let text = NSAttributedString(string: String(number), attributes: Self.numberAttributes)
         let size = text.size()
-        text.draw(at: NSPoint(x: x + Theme.numberWidth - 8 - size.width, y: (height - size.height) / 2))
+        text.draw(at: NSPoint(x: x + Theme.numberWidth - 8 - size.width, y: (Theme.lineHeight - size.height) / 2))
     }
 
     private func drawAddButton(in rect: NSRect) {
