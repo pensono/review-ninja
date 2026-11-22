@@ -8,6 +8,10 @@ enum PullSelection: Hashable {
     case file(String)
 }
 
+enum PullTab: Hashable {
+    case overview, changes
+}
+
 enum FileDiffState {
     case loading
     case ready(FileDiff, id: Int)
@@ -124,6 +128,9 @@ final class PullModel {
     var collapsedDirectories: Set<String> = []
     var fileFilter = ""
     var focusFileFilter = 0
+    /// The last focus request the filter field acted on. The field comes and goes with the
+    /// changes, so it can miss a request made while it was gone.
+    @ObservationIgnored var handledFileFilterFocus = 0
 
     private(set) var selection: PullSelection = .overview
     /// Files the viewer has marked as viewed. Kept apart from `detail` so it can change ahead of GitHub.
@@ -143,6 +150,8 @@ final class PullModel {
     /// Actions in flight, by an id naming what is being acted on.
     private(set) var busy: Set<String> = []
 
+    /// The file the changes return to after a visit to the overview.
+    @ObservationIgnored private var lastFile: String?
     @ObservationIgnored var initialPosition: InitialPosition = .automatic
     @ObservationIgnored var scrollMemory: [String: CGFloat] = [:]
     @ObservationIgnored weak var diffNavigator: DiffNavigating?
@@ -249,12 +258,25 @@ final class PullModel {
         find = nil
         selectedText = nil
         initialPosition = position
+        if case .file(let path) = new { lastFile = path }
         if case .file(let path) = new, let file = displayedFile(at: path) {
             loadDiff(file)
             // The neighbor is the likeliest next stop; have it ready.
             if let index = orderedFiles.firstIndex(where: { $0.path == path }), index + 1 < orderedFiles.count {
                 loadDiff(orderedFiles[index + 1])
             }
+        }
+    }
+
+    var tab: PullTab { selection == .overview ? .overview : .changes }
+
+    /// Shows the overview, or the changes at the file last open there.
+    func showTab(_ new: PullTab) {
+        switch new {
+        case .overview: select(.overview)
+        case .changes:
+            guard tab == .overview, let path = lastFile ?? orderedFiles.first?.path else { return }
+            select(.file(path))
         }
     }
 
@@ -265,17 +287,18 @@ final class PullModel {
         let index: Int
         switch selection {
         case .overview:
+            // Forward goes back to the changes; backward goes nowhere.
             guard direction > 0 else { return false }
+            if position == .automatic {
+                showTab(.changes)
+                return true
+            }
             index = 0
         case .file(let path):
             guard let current = orderedFiles.firstIndex(where: { $0.path == path }) else { return false }
             index = current + direction
         }
-        if index < 0 {
-            select(.overview)
-            return true
-        }
-        guard index < orderedFiles.count else { return false }
+        guard index >= 0, index < orderedFiles.count else { return false }
         select(.file(orderedFiles[index].path), position: position)
         return true
     }

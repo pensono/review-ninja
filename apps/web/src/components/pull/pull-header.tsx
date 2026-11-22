@@ -16,15 +16,18 @@ import { setPrefs, type Prefs } from "@/lib/prefs";
 import { pendingCommentCount } from "@/lib/pull-hooks";
 import { cn } from "@/lib/util";
 
+export type PullTab = "overview" | "changes";
+
 interface PullHeaderProps {
   pull: PullDetail;
   prefs: Prefs;
   refreshing: boolean;
-  onShowOverview: () => void;
+  tab: PullTab;
+  onShowTab: (tab: PullTab) => void;
   onReview: () => void;
 }
 
-export function PullHeader({ pull, prefs, refreshing, onShowOverview, onReview }: PullHeaderProps) {
+export function PullHeader({ pull, prefs, refreshing, tab, onShowTab, onReview }: PullHeaderProps) {
   const pending = pendingCommentCount(pull);
   const passing = pull.checks.filter((check) => check.state === "SUCCESS").length;
   const decision = reviewDecisionLabel(pull.reviewDecision);
@@ -59,8 +62,35 @@ export function PullHeader({ pull, prefs, refreshing, onShowOverview, onReview }
       </div>
 
       <div className="flex shrink-0 items-center gap-1">
+        <div className="flex rounded-md bg-active p-0.5" role="group" aria-label="Show">
+          {(
+            [
+              { id: "overview", label: "Overview", count: null },
+              { id: "changes", label: "Changes", count: pull.changedFiles },
+            ] as const
+          ).map(({ id, label, count }) => (
+            <button
+              key={id}
+              type="button"
+              aria-pressed={tab === id}
+              title={`${label} (G)`}
+              disabled={id === "changes" && pull.files.length === 0}
+              onClick={() => onShowTab(id)}
+              className={cn(
+                "flex h-6 items-center gap-1.5 rounded px-2.5 text-xs font-medium disabled:opacity-50",
+                tab === id ? "bg-raised text-fg shadow-[0_1px_2px_rgb(0_0_0/0.12)]" : "text-fg-2 enabled:hover:text-fg",
+              )}
+            >
+              {label}
+              {count !== null && <span className="text-fg-3 tabular-nums">{count}</span>}
+            </button>
+          ))}
+        </div>
+
+        <div className="mx-1.5 h-4 w-px bg-line" />
+
         {pull.checks.length > 0 && (
-          <Button variant="ghost" size="sm" onClick={onShowOverview} title="Checks">
+          <Button variant="ghost" size="sm" onClick={() => onShowTab("overview")} title="Checks">
             <CheckIcon state={pull.checkState} />
             <span className="tabular-nums">
               {passing}/{pull.checks.length}
@@ -68,7 +98,7 @@ export function PullHeader({ pull, prefs, refreshing, onShowOverview, onReview }
           </Button>
         )}
         {decision && (
-          <Button variant="ghost" size="sm" onClick={onShowOverview} title="Review status">
+          <Button variant="ghost" size="sm" onClick={() => onShowTab("overview")} title="Review status">
             <ReviewStateIcon state={pull.reviewDecision} />
             {decision}
           </Button>

@@ -183,13 +183,13 @@ private struct PullView: View {
         Group {
             if let detail = model.detail {
                 BottomPane(isOpen: model.searchOpen) {
-                    SidePane {
-                        FileTreeView(model: model)
-                    } main: {
-                        switch model.selection {
-                        case .overview:
-                            OverviewView(model: model, detail: detail)
-                        case .file(let path):
+                    switch model.selection {
+                    case .overview:
+                        OverviewView(model: model, detail: detail)
+                    case .file(let path):
+                        SidePane {
+                            FileTreeView(model: model)
+                        } main: {
                             if let file = model.displayedFile(at: path) {
                                 FilePane(app: app, model: model, file: file)
                             }
@@ -217,6 +217,15 @@ private struct PullView: View {
     }
 
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
+        ToolbarItem(placement: .principal) {
+            Picker("Show", selection: Binding(get: { model.tab }, set: { model.showTab($0) })) {
+                Text("Overview").tag(PullTab.overview)
+                Text("Changes").tag(PullTab.changes)
+            }
+            .pickerStyle(.segmented)
+            .disabled(model.orderedFiles.isEmpty)
+            .help("Overview or changes (G)")
+        }
         ToolbarItem {
             Picker("Layout", selection: Binding(get: { app.viewMode }, set: { app.setViewMode($0) })) {
                 // The segments show only their symbols, so each is named for assistive apps.

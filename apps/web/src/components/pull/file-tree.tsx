@@ -1,13 +1,11 @@
 "use client";
 
-import { Check, ChevronDown, ChevronRight, FileText, Folder, MessageSquare, Search } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, Folder, MessageSquare, Search } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type Ref } from "react";
 
 import type { ChangedFile, FileStatus, PullDetail } from "@/lib/github/types";
 import { flattenTree, type TreeNode } from "@/lib/tree";
 import { basename, cn, dirname, fuzzyScore } from "@/lib/util";
-
-export const OVERVIEW = "::overview";
 
 const STATUS: Record<FileStatus, { letter: string; label: string; className: string }> = {
   added: { letter: "A", label: "Added", className: "text-add" },
@@ -175,22 +173,6 @@ export function FileTree({
       </div>
 
       <div ref={list} role="tree" className="min-h-0 flex-1 overflow-y-auto p-1.5">
-        {!matches && (
-          <div
-            role="treeitem"
-            aria-selected={selected === OVERVIEW}
-            data-selected={selected === OVERVIEW}
-            onClick={() => onSelect(OVERVIEW)}
-            className={cn(
-              "mb-1 flex h-[26px] items-center gap-1.5 rounded-md px-2",
-              selected === OVERVIEW ? "bg-accent-soft" : "hover:bg-hover",
-            )}
-          >
-            <FileText size={13} className="shrink-0 text-fg-2" />
-            <span className="truncate">Overview</span>
-          </div>
-        )}
-
         {matches
           ? matches.map((file) => fileRow(file, 0, basename(file.path), dirname(file.path)))
           : rows.map(({ node, depth }) =>

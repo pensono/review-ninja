@@ -149,7 +149,6 @@ struct FileTreeView: View {
                     }
                     if matches.isEmpty { Text("No matching files").foregroundStyle(.tertiary) }
                 } else {
-                    Label("Overview", systemImage: "doc.text").tag(PullSelection.overview)
                     TreeRows(nodes: model.tree, model: model)
                     if model.detail?.filesTruncated == true {
                         Text("GitHub lists only the first \(model.detail?.files.count ?? 0) files.")
@@ -162,6 +161,10 @@ struct FileTreeView: View {
             .scrollContentBackground(.hidden)
         }
         .background(Color.panel)
-        .onChange(of: model.focusFileFilter) { filterFocused = true }
+        .task(id: model.focusFileFilter) {
+            guard model.focusFileFilter != model.handledFileFilterFocus else { return }
+            model.handledFileFilterFocus = model.focusFileFilter
+            filterFocused = true
+        }
     }
 }

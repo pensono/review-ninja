@@ -19,9 +19,9 @@ import { selectedText } from "@/lib/util";
 
 import type { DiffViewHandle, InitialPosition, RevealTarget } from "./diff-view";
 import { FilePane, UnchangedFilePane } from "./file-pane";
-import { FileTree, OVERVIEW } from "./file-tree";
+import { FileTree } from "./file-tree";
 import { Overview } from "./overview";
-import { PullHeader } from "./pull-header";
+import { PullHeader, type PullTab } from "./pull-header";
 import { ReviewDialog } from "./review-dialog";
 import { SearchPanel, type SearchHit } from "./search-panel";
 
@@ -75,6 +75,9 @@ export function PullView({ pullRef }: { pullRef: PullRef }) {
 
 /** What the viewer pane should scroll to when it opens a file. */
 type Position = InitialPosition;
+
+/** Stands in for a path while the overview is showing. */
+const OVERVIEW = "::overview";
 
 interface Target {
   /** A changed file, any other file of the repository, or the overview. */
@@ -134,13 +137,29 @@ function PullWorkspace({
     return counts;
   }, [threadsByPath]);
 
+  /** The file Changes returns to after a visit to the overview. */
+  const lastFile = useRef(target.path === OVERVIEW ? null : target.path);
+
   const open = useCallback((path: string, position: Position = null) => {
     setTarget({ path, position });
+    if (path !== OVERVIEW) lastFile.current = path;
     const url = new URL(window.location.href);
     if (path === OVERVIEW) url.searchParams.delete("file");
     else url.searchParams.set("file", path);
     window.history.replaceState(null, "", url);
   }, []);
+
+  const tab: PullTab = target.path === OVERVIEW ? "overview" : "changes";
+  const showTab = useCallback(
+    (next: PullTab) => {
+      if (next === "overview") open(OVERVIEW);
+      else if (tab === "overview") {
+        const path = lastFile.current ?? ordered[0]?.path;
+        if (path) open(path);
+      }
+    },
+    [open, tab, ordered],
+  );
 
   // Load the files the reviewer is most likely to open next.
   useEffect(() => {
@@ -151,13 +170,21 @@ function PullWorkspace({
 
   const stepFile = useCallback(
     (direction: 1 | -1, position: Position = null): boolean => {
-      // From the overview, forward goes to the first file and backward goes nowhere.
+      // From the overview, forward goes back to the changes and backward goes nowhere.
+      if (tab === "overview") {
+        if (direction === -1 || ordered.length === 0) return false;
+        if (position === null) {
+          showTab("changes");
+          return true;
+        }
+      }
+      // A file outside the pull request has no place in the order; forward starts at the first.
       const next = selectedIndex === -1 ? (direction === 1 ? 0 : -1) : selectedIndex + direction;
       if (next < 0 || next >= ordered.length) return false;
       open(ordered[next].path, position);
       return true;
     },
-    [selectedIndex, ordered, open],
+    [selectedIndex, ordered, open, tab, showTab],
   );
 
   const stepChange = useCallback(
@@ -198,7 +225,7 @@ function PullWorkspace({
     [target.path, open],
   );
 
-  const showingFile = target.path !== OVERVIEW;
+  const showingFile = tab === "changes";
 
   const commands = useMemo<Command[]>(
     () => [
@@ -248,13 +275,23 @@ function PullWorkspace({
       { id: "file.previous", title: "Previous file", group: "Navigate", shortcut: key("k"), run: () => stepFile(-1) },
       { id: "change.next", title: "Next change", group: "Navigate", shortcut: key("n"), run: () => stepChange(1) },
       { id: "change.previous", title: "Previous change", group: "Navigate", shortcut: key("p"), run: () => stepChange(-1) },
-      { id: "overview", title: "Go to overview", group: "Navigate", shortcut: key("g"), run: () => open(OVERVIEW) },
+      {
+        id: "tab",
+        title: tab === "overview" ? "Show changes" : "Show overview",
+        group: "Navigate",
+        shortcut: key("g"),
+        run: () => showTab(tab === "overview" ? "changes" : "overview"),
+      },
       {
         id: "file.filter",
         title: "Filter files",
         group: "Navigate",
         shortcut: key("f"),
-        run: () => filter.current?.focus(),
+        run: () => {
+          showTab("changes");
+          // The tree, and its filter, only exist once the changes are showing.
+          requestAnimationFrame(() => filter.current?.focus());
+        },
       },
       {
         id: "file.viewed",
@@ -314,7 +351,7 @@ function PullWorkspace({
         run: () => diffView.current?.clearSelection(),
       },
     ],
-    [stepFile, stepChange, open, toggleViewed, selectedFile, prefs, pull.url, openSearch, searchOpen, showingFile],
+    [stepFile, stepChange, tab, showTab, toggleViewed, selectedFile, prefs, pull.url, openSearch, searchOpen, showingFile],
   );
   useCommands(commands);
 
@@ -327,28 +364,33 @@ function PullWorkspace({
         pull={pull}
         prefs={prefs}
         refreshing={refreshing}
-        onShowOverview={() => open(OVERVIEW)}
+        tab={tab}
+        onShowTab={showTab}
         onReview={() => setReviewing(true)}
       />
       <div className="flex min-h-0 flex-1">
-        <div style={{ width: prefs.treeWidth }} className="shrink-0">
-          <FileTree
-            pull={pull}
-            tree={tree}
-            selected={target.path}
-            openThreads={openThreads}
-            filterRef={filter}
-            onSelect={(path) => open(path)}
-            onToggleViewed={toggleViewed}
-            onHover={(file) => prefetchFile(client, pullRef, pull, file)}
-          />
-        </div>
-        <Resizer
-          width={prefs.treeWidth}
-          min={180}
-          max={520}
-          onResize={(treeWidth) => setPrefs({ treeWidth })}
-        />
+        {tab === "changes" && (
+          <>
+            <div style={{ width: prefs.treeWidth }} className="shrink-0">
+              <FileTree
+                pull={pull}
+                tree={tree}
+                selected={target.path}
+                openThreads={openThreads}
+                filterRef={filter}
+                onSelect={(path) => open(path)}
+                onToggleViewed={toggleViewed}
+                onHover={(file) => prefetchFile(client, pullRef, pull, file)}
+              />
+            </div>
+            <Resizer
+              width={prefs.treeWidth}
+              min={180}
+              max={520}
+              onResize={(treeWidth) => setPrefs({ treeWidth })}
+            />
+          </>
+        )}
         <div className="min-w-0 flex-1">
           {selectedFile ? (
             <FilePane

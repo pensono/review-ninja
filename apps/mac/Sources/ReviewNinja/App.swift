@@ -44,7 +44,7 @@ enum KeyCommand: String, CaseIterable {
     case previousFile = "k"
     case nextChange = "n"
     case previousChange = "p"
-    case overview = "g"
+    case toggleTab = "g"
     case filterFiles = "f"
     case toggleViewed = "v"
     case comment = "c"
@@ -60,7 +60,7 @@ enum KeyCommand: String, CaseIterable {
         case .previousFile: "Previous File"
         case .nextChange: "Next Change"
         case .previousChange: "Previous Change"
-        case .overview: "Overview"
+        case .toggleTab: "Switch Between Overview and Changes"
         case .filterFiles: "Filter Files"
         case .toggleViewed: "Mark as Viewed and Continue"
         case .comment: "Comment"
@@ -101,8 +101,10 @@ final class KeyCommands {
         case .previousFile: pull.selectAdjacentFile(-1)
         case .nextChange: pull.goToChange(1)
         case .previousChange: pull.goToChange(-1)
-        case .overview: pull.select(.overview)
-        case .filterFiles: pull.focusFileFilter += 1
+        case .toggleTab: pull.showTab(pull.tab == .overview ? .changes : .overview)
+        case .filterFiles:
+            pull.showTab(.changes)
+            pull.focusFileFilter += 1
         case .toggleViewed: pull.toggleViewed()
         case .comment: pull.comment()
         case .review: if pull.detail != nil { app.showReview = true }
@@ -205,7 +207,7 @@ struct AppCommands: Commands {
             item(.nextChange)
             item(.previousChange)
             Divider()
-            item(.overview)
+            item(.toggleTab)
             item(.filterFiles)
             item(.openQuickly)
             Divider()
