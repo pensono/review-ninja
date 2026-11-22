@@ -1,8 +1,11 @@
+import { DEFAULT_PRIORITY, mergeSearches, priorityQueries, type PriorityRules } from "@/lib/priority";
+
 import { CODEX_LOGIN, isSummarizedBot, summarizeBots } from "./bots";
 import { previewPages } from "./previews";
 import { encodePath, GitHubError, graphql, rest, restRaw } from "./client";
 import {
   INBOX_SECTION_QUERY,
+  PULL_SUMMARIES_QUERY,
   PULL_FILES_PAGE_QUERY,
   PULL_QUERY,
   PULL_THREADS_PAGE_QUERY,
@@ -257,27 +260,52 @@ export async function fetchViewer(token: string): Promise<Viewer> {
   return data.viewer;
 }
 
-const INBOX_SEARCHES: Record<InboxSectionId, string> = {
+const INBOX_SEARCHES: Record<Exclude<InboxSectionId, "high-priority">, string> = {
   "review-requested": "is:pr is:open archived:false review-requested:@me sort:updated-desc",
   authored: "is:pr is:open archived:false author:@me sort:updated-desc",
   reviewed: "is:pr is:open archived:false reviewed-by:@me -author:@me sort:updated-desc",
 };
 
 export function isInboxSectionId(value: string): value is InboxSectionId {
-  return value in INBOX_SEARCHES;
+  return value === "high-priority" || value in INBOX_SEARCHES;
 }
 
-export async function fetchInboxSection(token: string, id: InboxSectionId): Promise<InboxSection> {
+const SEARCH_LIMIT = 50;
+
+async function searchPulls(token: string, query: string): Promise<{ total: number; pulls: PullSummary[] }> {
   const data = await graphql<{
     search: { issueCount: number; nodes: (GqlPullSummary | Record<string, never>)[] };
-  }>(token, INBOX_SECTION_QUERY, { query: INBOX_SEARCHES[id] });
+  }>(token, INBOX_SECTION_QUERY, { query });
   return {
-    id,
-    title: INBOX_SECTIONS.find((section) => section.id === id)!.title,
     total: data.search.issueCount,
     // Search can return non-pull-request nodes as empty objects; drop them.
     pulls: data.search.nodes.filter((n): n is GqlPullSummary => "id" in n).map(summary),
   };
+}
+
+/** Up to 100 pull requests by node id, leaving out any GitHub cannot find. */
+export async function fetchSummaries(token: string, ids: string[]): Promise<PullSummary[]> {
+  if (ids.length === 0) return [];
+  const data = await graphql<{ nodes: (GqlPullSummary | Record<string, never> | null)[] }>(
+    token,
+    PULL_SUMMARIES_QUERY,
+    { ids: ids.slice(0, 100) },
+    { allowMissing: true },
+  );
+  return data.nodes.filter((n): n is GqlPullSummary => !!n && "id" in n).map(summary);
+}
+
+export async function fetchInboxSection(
+  token: string,
+  id: InboxSectionId,
+  rules: PriorityRules = DEFAULT_PRIORITY,
+): Promise<InboxSection> {
+  const title = INBOX_SECTIONS.find((section) => section.id === id)!.title;
+  if (id === "high-priority") {
+    const results = await Promise.all(priorityQueries(rules).map((query) => searchPulls(token, query)));
+    return { id, title, ...mergeSearches(results, SEARCH_LIMIT) };
+  }
+  return { id, title, ...(await searchPulls(token, INBOX_SEARCHES[id])) };
 }
 
 async function fetchFilePage(token: string, ref: PullRef, page: number): Promise<RestFile[]> {

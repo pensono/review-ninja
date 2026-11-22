@@ -221,6 +221,7 @@ final class PullModel {
         }
         patches = Dictionary(new.files.map { ($0.path, $0.patch) }, uniquingKeysWith: { $1 })
         detail = new
+        app.visit(new.summary)
         tree = buildTree(new.files)
         orderedFiles = filesInTreeOrder(tree)
         // A viewed toggle still on its way to GitHub is newer than what GitHub just reported.

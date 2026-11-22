@@ -3,6 +3,8 @@ import { useCallback, useMemo } from "react";
 
 import { api, keys } from "@/lib/api";
 import { INBOX_SECTIONS, type InboxSection, type InboxSectionId } from "@/lib/github/types";
+import { usePrefs } from "@/lib/prefs";
+import { hasPriorityRules, priorityParams } from "@/lib/priority";
 
 const REFRESH_MS = 2 * 60_000;
 const STORAGE_PREFIX = "review-ninja:inbox:";
@@ -11,18 +13,25 @@ const STORAGE_PREFIX = "review-ninja:inbox:";
  * The last inbox seen is kept in local storage so the list appears at once on
  * the next visit, then updates when GitHub answers.
  */
-function remembered(id: InboxSectionId): InboxSection | undefined {
+/** The last list of a section, kept only while its rules are the same. */
+interface Remembered {
+  params: string;
+  section: InboxSection;
+}
+
+function remembered(id: InboxSectionId, params: string): InboxSection | undefined {
   try {
     const stored = localStorage.getItem(STORAGE_PREFIX + id);
-    return stored ? (JSON.parse(stored) as InboxSection) : undefined;
+    const parsed = stored ? (JSON.parse(stored) as Partial<Remembered>) : undefined;
+    return parsed?.params === params ? parsed.section : undefined;
   } catch {
     return undefined;
   }
 }
 
-function remember(section: InboxSection) {
+function remember(section: InboxSection, params: string) {
   try {
-    localStorage.setItem(STORAGE_PREFIX + section.id, JSON.stringify(section));
+    localStorage.setItem(STORAGE_PREFIX + section.id, JSON.stringify({ params, section } satisfies Remembered));
   } catch {
     // Storage full or disabled: the list simply loads fresh next time.
   }
@@ -30,18 +39,27 @@ function remember(section: InboxSection) {
 
 /** Removes remembered pull request titles, for when the user signs out. */
 export function forgetInbox() {
-  for (const { id } of INBOX_SECTIONS) {
-    try {
-      localStorage.removeItem(STORAGE_PREFIX + id);
-    } catch {
-      // Nothing to clean up if storage is unavailable.
+  try {
+    for (const key of Object.keys(localStorage)) {
+      if (key.startsWith(STORAGE_PREFIX)) localStorage.removeItem(key);
     }
+  } catch {
+    // Nothing to clean up if storage is unavailable.
   }
 }
 
 export interface InboxState {
-  /** One entry per section, in display order. `data` is undefined until first loaded. */
-  sections: { id: InboxSectionId; title: string; data: InboxSection | undefined; error: Error | null }[];
+  /**
+   * One entry per section, in display order. `data` is undefined until first loaded,
+   * and High Priority `needsSetup` until it has rules.
+   */
+  sections: {
+    id: InboxSectionId;
+    title: string;
+    data: InboxSection | undefined;
+    error: Error | null;
+    needsSetup: boolean;
+  }[];
   isFetching: boolean;
   refresh: () => void;
 }
@@ -58,6 +76,7 @@ function combine(results: UseQueryResult<InboxSection>[]): Omit<InboxState, "ref
       title,
       data: results[index].data,
       error: results[index].error,
+      needsSetup: false,
     })),
     isFetching: results.some((result) => result.isFetching),
   };
@@ -65,26 +84,42 @@ function combine(results: UseQueryResult<InboxSection>[]): Omit<InboxState, "ref
 
 export function useInbox(): InboxState {
   const client = useQueryClient();
+  const { priority } = usePrefs();
+  const hasPriority = hasPriorityRules(priority);
+  const priorityKey = priorityParams(priority).toString();
   const inbox = useQueries({
     combine,
-    queries: INBOX_SECTIONS.map(({ id }) => ({
-      queryKey: keys.inboxSection(id),
-      queryFn: async () => {
-        const section = await api.inboxSection(id);
-        remember(section);
-        return section;
-      },
-      staleTime: 60_000,
-      refetchInterval: REFRESH_MS,
-      initialData: () => remembered(id),
-      // Remembered data is of unknown age: show it, but fetch straight away.
-      initialDataUpdatedAt: 0,
-    })),
+    queries: INBOX_SECTIONS.map(({ id }) => {
+      const params = id === "high-priority" ? priorityKey : "";
+      return {
+        queryKey: keys.inboxSection(id, params),
+        queryFn: async () => {
+          const section = await api.inboxSection(id, params);
+          remember(section, params);
+          return section;
+        },
+        enabled: id !== "high-priority" || hasPriority,
+        staleTime: 60_000,
+        refetchInterval: REFRESH_MS,
+        initialData: () => remembered(id, params),
+        // Remembered data is of unknown age: show it, but fetch straight away.
+        initialDataUpdatedAt: 0,
+      };
+    }),
   });
 
   const refresh = useCallback(() => {
     void client.invalidateQueries({ queryKey: keys.inbox });
   }, [client]);
 
-  return useMemo(() => ({ ...inbox, refresh }), [inbox, refresh]);
+  return useMemo(
+    () => ({
+      ...inbox,
+      sections: inbox.sections.map((section) =>
+        section.id === "high-priority" ? { ...section, needsSetup: !hasPriority } : section,
+      ),
+      refresh,
+    }),
+    [inbox, hasPriority, refresh],
+  );
 }

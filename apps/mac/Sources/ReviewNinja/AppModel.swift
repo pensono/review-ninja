@@ -26,6 +26,8 @@ final class AppModel {
     private(set) var inboxErrors: [InboxSectionID: String] = [:]
     private(set) var inboxLoading = false
     var inboxFilter = ""
+    /// Pinned and recently opened pull requests, listed above the inbox.
+    private(set) var saved: SavedPulls
 
     /// The open pull request. Nil shows the empty state.
     private(set) var pull: PullModel?
@@ -36,6 +38,8 @@ final class AppModel {
     private(set) var searchContext: Int
     /// The share of split view's width taken by the old file, on the left.
     private(set) var splitRatio: CGFloat
+    /// What the High Priority section lists.
+    private(set) var priorityRules: PriorityRules
 
     var showQuickOpen = false
     var showReview = false
@@ -49,6 +53,12 @@ final class AppModel {
         collapseUnchanged = defaults.bool(forKey: "collapseUnchanged")
         searchContext = defaults.object(forKey: "searchContext") == nil ? 1 : defaults.integer(forKey: "searchContext")
         splitRatio = defaults.object(forKey: "splitRatio") == nil ? 0.5 : Self.clampSplit(defaults.double(forKey: "splitRatio"))
+        priorityRules =
+            defaults.data(forKey: "priorityRules").flatMap { try? JSONDecoder().decode(PriorityRules.self, from: $0) }
+            ?? PriorityRules()
+        saved =
+            defaults.data(forKey: "savedPulls").flatMap { try? JSONDecoder().decode(SavedPulls.self, from: $0) }
+            ?? SavedPulls()
     }
 
     static func clampSplit(_ ratio: CGFloat) -> CGFloat {
@@ -79,6 +89,15 @@ final class AppModel {
     func setSearchContext(_ lines: Int) {
         searchContext = max(0, min(maxSearchContext, lines))
         defaults.set(searchContext, forKey: "searchContext")
+    }
+
+    func setPriorityRules(_ rules: PriorityRules) {
+        guard rules != priorityRules else { return }
+        priorityRules = rules
+        defaults.set(try? JSONEncoder().encode(rules), forKey: "priorityRules")
+        inbox[.highPriority] = nil
+        inboxErrors[.highPriority] = nil
+        refreshInbox([.highPriority])
     }
 
     // MARK: Session
@@ -126,6 +145,7 @@ final class AppModel {
             signInError = nil
             session = .signedIn(viewer, source)
             refreshInbox()
+            refreshSaved()
             restoreLastPull()
         } catch {
             signInError =
@@ -139,6 +159,7 @@ final class AppModel {
         Credentials.deleteFromKeychain()
         defaults.removeObject(forKey: "tokenSource")
         defaults.removeObject(forKey: "lastPull")
+        setSaved(SavedPulls())
         client = nil
         pull = nil
         inbox = [:]
@@ -148,16 +169,22 @@ final class AppModel {
 
     // MARK: Inbox
 
-    func refreshInbox() {
+    func refreshInbox(_ sections: [InboxSectionID] = InboxSectionID.allCases) {
         guard let client else { return }
+        let rules = priorityRules
+        let sections = sections.filter { $0 != .highPriority || !rules.isEmpty }
+        guard !sections.isEmpty else { return }
         inboxLoading = true
         Task {
-            // The three searches run side by side; each fills in as it arrives.
+            // The searches run side by side; each section fills in as it arrives.
             await withTaskGroup(of: Void.self) { group in
-                for id in InboxSectionID.allCases {
+                for id in sections {
                     group.addTask { @MainActor in
                         do {
-                            self.inbox[id] = try await client.inboxSection(id)
+                            let section = try await client.inboxSection(id, rules: rules)
+                            // Rules changed while this was loading; a newer request is on its way.
+                            guard id != .highPriority || rules == self.priorityRules else { return }
+                            self.inbox[id] = section
                             self.inboxErrors[id] = nil
                         } catch {
                             self.inboxErrors[id] = error.localizedDescription
@@ -170,11 +197,41 @@ final class AppModel {
         }
     }
 
+    // MARK: Pinned and recent
+
+    func visit(_ pull: PullSummary) {
+        setSaved(saved.visiting(pull))
+    }
+
+    func togglePin(_ pull: PullSummary) {
+        setSaved(saved.togglingPin(pull))
+    }
+
+    private func setSaved(_ new: SavedPulls) {
+        guard new != saved else { return }
+        saved = new
+        defaults.set(try? JSONEncoder().encode(new), forKey: "savedPulls")
+    }
+
+    /// Brings pinned and recent pull requests up to date; any GitHub cannot find stay as they were.
+    private func refreshSaved() {
+        guard let client, !saved.ids.isEmpty else { return }
+        let ids = saved.ids
+        Task {
+            do {
+                let fresh = try await client.summaries(ids)
+                setSaved(saved.refreshed(with: fresh))
+            } catch {
+                handleAuthFailure(error)
+            }
+        }
+    }
+
     func summary(for ref: PullRef) -> PullSummary? {
         for section in InboxSectionID.allCases {
             if let match = inbox[section]?.pulls.first(where: { $0.ref == ref }) { return match }
         }
-        return nil
+        return (saved.pinned + saved.recent).first { $0.ref == ref }
     }
 
     // MARK: Pull request
@@ -197,6 +254,7 @@ final class AppModel {
 
     func refresh() {
         refreshInbox()
+        refreshSaved()
         pull?.reload()
     }
 

@@ -21,6 +21,7 @@ public enum JSON: Encodable, Sendable, ExpressibleByStringLiteral, ExpressibleBy
     case int(Int)
     case bool(Bool)
     case object([String: JSON])
+    case array([JSON])
 
     public init(stringLiteral value: String) { self = .string(value) }
     public init(integerLiteral value: Int) { self = .int(value) }
@@ -36,6 +37,7 @@ public enum JSON: Encodable, Sendable, ExpressibleByStringLiteral, ExpressibleBy
         case .int(let value): try container.encode(value)
         case .bool(let value): try container.encode(value)
         case .object(let value): try container.encode(value)
+        case .array(let value): try container.encode(value)
         }
     }
 }
@@ -120,9 +122,10 @@ public struct GitHubClient: Sendable {
         return try Self.decoder.decode(T.self, from: data)
     }
 
-    func graphql<T: Decodable>(_ query: String, variables: [String: JSON] = [:], as type: T.Type = T.self)
-        async throws -> T
-    {
+    /// `allowMissing` returns what GitHub found when the only errors are nodes it could not find.
+    func graphql<T: Decodable>(
+        _ query: String, variables: [String: JSON] = [:], as type: T.Type = T.self, allowMissing: Bool = false
+    ) async throws -> T {
         var request = request(api.appendingPathComponent("graphql"), accept: "application/json")
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -139,8 +142,9 @@ public struct GitHubClient: Sendable {
             }
             throw error
         }
-        // Any error is treated as failure: partial data would silently show an incomplete pull request.
-        if let failure = envelope.errors?.first { throw Self.error(failure.message, type: failure.type) }
+        // Any other error is treated as failure: partial data would silently show an incomplete pull request.
+        let missingOnly = allowMissing && envelope.data != nil && envelope.errors?.allSatisfy { $0.type == "NOT_FOUND" } == true
+        if !missingOnly, let failure = envelope.errors?.first { throw Self.error(failure.message, type: failure.type) }
         guard let result = envelope.data else { throw GitHubError("GitHub returned no data", status: 502) }
         return result
     }

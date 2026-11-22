@@ -6,6 +6,7 @@ import type {
   PullAction,
   PullDetail,
   PullRef,
+  PullSummary,
   Viewer,
 } from "@/lib/github/types";
 import type { SearchQuery, SearchResults } from "@/lib/search";
@@ -53,7 +54,12 @@ export const api = {
   session: () => request<Session>("/api/session"),
   signIn: (token: string) => request<Session>("/api/session", json("POST", { token })),
   signOut: () => request<{ signedOut: boolean }>("/api/session", { method: "DELETE" }),
-  inboxSection: (id: InboxSectionId) => request<InboxSection>(`/api/inbox/${id}`),
+  /** `params` carries the High Priority rules. */
+  inboxSection: (id: InboxSectionId, params: string) =>
+    request<InboxSection>(`/api/inbox/${id}${params ? `?${params}` : ""}`),
+  /** Pull requests by node id, leaving out any GitHub cannot find. */
+  summaries: (ids: string[]) =>
+    request<PullSummary[]>(`/api/pulls?${new URLSearchParams(ids.map((id) => ["id", id]))}`),
   pull: (ref: PullRef) => request<PullDetail>(pullPath(ref)),
   /** File text at `sha`, or before the pull request when `base` is given. */
   file: (ref: PullRef, path: string, sha: string, base?: string) => {
@@ -77,7 +83,8 @@ export const keys = {
   session: ["session"] as const,
   /** Prefix shared by every inbox section, for invalidating them together. */
   inbox: ["inbox"] as const,
-  inboxSection: (id: InboxSectionId) => ["inbox", id] as const,
+  inboxSection: (id: InboxSectionId, params: string) => ["inbox", id, params] as const,
+  savedPulls: (ids: string[]) => ["inbox", "saved", ids] as const,
   pull: (ref: PullRef) => ["pull", ref.owner, ref.repo, ref.number] as const,
   file: (ref: PullRef, path: string, sha: string, base?: string) =>
     ["file", ref.owner, ref.repo, sha, base ?? "", path] as const,

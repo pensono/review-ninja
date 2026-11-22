@@ -35,7 +35,7 @@ export interface PullSummary extends PullRef {
   checkState: CheckState;
 }
 
-export type InboxSectionId = "review-requested" | "authored" | "reviewed";
+export type InboxSectionId = "high-priority" | "review-requested" | "authored" | "reviewed";
 
 export interface InboxSection {
   id: InboxSectionId;
@@ -47,6 +47,7 @@ export interface InboxSection {
 
 /** The inbox sections in display order. */
 export const INBOX_SECTIONS: readonly { id: InboxSectionId; title: string }[] = [
+  { id: "high-priority", title: "High Priority" },
   { id: "review-requested", title: "Needs your review" },
   { id: "authored", title: "Your pull requests" },
   { id: "reviewed", title: "Reviewed by you" },

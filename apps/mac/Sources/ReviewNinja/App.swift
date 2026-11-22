@@ -40,6 +40,7 @@ struct ReviewNinjaApp: App {
 }
 
 /// Single-key commands, as in a mail client: no modifier needed, and inactive while typing.
+/// An upper-case key is pressed with Shift.
 enum KeyCommand: String, CaseIterable {
     case nextFile = "j"
     case previousFile = "k"
@@ -56,6 +57,7 @@ enum KeyCommand: String, CaseIterable {
     case openQuickly = "t"
     case toggleStatus = "i"
     case togglePreview = "b"
+    case togglePin = "P"
 
     var title: String {
         switch self {
@@ -74,6 +76,7 @@ enum KeyCommand: String, CaseIterable {
         case .openQuickly: "Open Quickly…"
         case .toggleStatus: "Show or Hide Checks"
         case .togglePreview: "Switch Between Preview and Changes"
+        case .togglePin: "Pin or Unpin"
         }
     }
 }
@@ -118,6 +121,7 @@ final class KeyCommands {
         case .openOnGitHub: if let url = pull.detail?.summary.url { NSWorkspace.shared.open(url) }
         case .toggleStatus: pull.toggleStatus()
         case .togglePreview: pull.showTab(pull.tab == .preview ? .changes : .preview)
+        case .togglePin: if let summary = pull.detail?.summary { app.togglePin(summary) }
         case .openQuickly: break
         }
     }
@@ -160,7 +164,7 @@ final class KeyCommands {
             return false
         }
 
-        guard modifiers.isEmpty else { return false }
+        guard modifiers.isEmpty || modifiers == [.shift] else { return false }
         // Typing in a text field, or in a web page, is typing, not a command.
         if window.firstResponder is NSText { return false }
         if let responder = window.firstResponder as? NSView,
@@ -174,7 +178,10 @@ final class KeyCommands {
             app.showReview = false
             return true
         }
-        guard let characters = event.charactersIgnoringModifiers, let command = KeyCommand(rawValue: characters) else {
+        guard let characters = event.charactersIgnoringModifiers, let command = KeyCommand(rawValue: characters),
+            // Caps Lock alone also types upper case.
+            modifiers.contains(.shift) == (characters != characters.lowercased())
+        else {
             return false
         }
         run(command)
@@ -230,6 +237,7 @@ struct AppCommands: Commands {
             item(.filterFiles)
             item(.openQuickly)
             Divider()
+            item(.togglePin)
             item(.openOnGitHub)
         }
         CommandMenu("Review") {

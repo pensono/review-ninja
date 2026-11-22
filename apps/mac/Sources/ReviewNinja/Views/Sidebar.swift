@@ -82,26 +82,46 @@ private struct PullRow: View {
     }
 }
 
-/// The inbox: pull requests waiting on the viewer, written by them, or reviewed by them.
+/// Pinned and recently opened pull requests, then the inbox: those the viewer's rules call
+/// high priority, waiting on the viewer, written by them, or reviewed by them.
 struct Sidebar: View {
     @Bindable var app: AppModel
 
-    private func pulls(_ id: InboxSectionID) -> [PullSummary] {
-        let all = app.inbox[id]?.pulls ?? []
+    private func filtered(_ all: [PullSummary]) -> [PullSummary] {
         let filter = app.inboxFilter.trimmingCharacters(in: .whitespaces)
         guard !filter.isEmpty else { return all }
         return all.filter { fuzzyScore(filter, "\($0.ref.description) \($0.title) \($0.author?.login ?? "")") != nil }
     }
 
+    private func row(_ pull: PullSummary) -> some View {
+        PullRow(pull: pull)
+            .tag(pull.ref)
+            .contextMenu {
+                Button(app.saved.isPinned(pull.id) ? "Unpin" : "Pin") { app.togglePin(pull) }
+            }
+    }
+
     var body: some View {
         List(selection: Binding(get: { app.pull?.ref }, set: { app.open($0) })) {
-            ForEach(InboxSectionID.allCases) { id in
-                let pulls = pulls(id)
-                Section {
-                    ForEach(pulls) { pull in
-                        PullRow(pull: pull).tag(pull.ref)
+            ForEach([("Pinned", app.saved.pinned), ("Recents", app.saved.shownRecents)], id: \.0) { title, all in
+                let pulls = filtered(all)
+                // Left out while there is nothing to list.
+                if !pulls.isEmpty {
+                    Section(title) {
+                        ForEach(pulls) { row($0) }
                     }
-                    if let error = app.inboxErrors[id] {
+                }
+            }
+            ForEach(InboxSectionID.allCases) { id in
+                let pulls = filtered(app.inbox[id]?.pulls ?? [])
+                let needsSetup = id == .highPriority && app.priorityRules.isEmpty
+                Section {
+                    ForEach(pulls) { row($0) }
+                    if needsSetup {
+                        SettingsLink { Text("Choose what counts in Settings") }
+                            .buttonStyle(.link)
+                            .font(.caption)
+                    } else if let error = app.inboxErrors[id] {
                         Text(error).font(.caption).foregroundStyle(.secondary)
                     } else if pulls.isEmpty {
                         Text(app.inbox[id] == nil ? "Loading…" : "Nothing here")
@@ -111,7 +131,9 @@ struct Sidebar: View {
                 } header: {
                     HStack {
                         Text(id.title)
-                        if let total = app.inbox[id]?.total { Text(String(total)).foregroundStyle(.tertiary) }
+                        if !needsSetup, let total = app.inbox[id]?.total {
+                            Text(String(total)).foregroundStyle(.tertiary)
+                        }
                     }
                 }
             }

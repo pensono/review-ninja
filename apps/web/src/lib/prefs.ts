@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from "react";
 
 import type { ViewMode } from "@/lib/diff/layout";
+import { DEFAULT_PRIORITY, type PriorityRules } from "@/lib/priority";
 
 export interface Prefs {
   viewMode: ViewMode;
@@ -15,6 +16,7 @@ export interface Prefs {
   searchPanelHeight: number;
   /** The share of split view's width taken by the old file, on the left. */
   splitRatio: number;
+  priority: PriorityRules;
 }
 
 const DEFAULTS: Prefs = {
@@ -27,6 +29,7 @@ const DEFAULTS: Prefs = {
   searchContext: 1,
   searchPanelHeight: 280,
   splitRatio: 0.5,
+  priority: DEFAULT_PRIORITY,
 };
 
 const STORAGE_KEY = "review-ninja:prefs";

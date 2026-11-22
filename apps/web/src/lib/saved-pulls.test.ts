@@ -1,0 +1,64 @@
+import { describe, expect, it } from "vitest";
+
+import type { PullDetail, PullSummary } from "./github/types";
+import { RECENT_SHOWN, shownRecents, summaryOf, withFresh, withPinToggled, withVisit, type SavedPulls } from "./saved-pulls";
+
+const pull = (id: string, title = id): PullSummary => ({
+  id,
+  owner: "o",
+  repo: "r",
+  number: 1,
+  title,
+  url: "",
+  state: "OPEN",
+  isDraft: false,
+  author: null,
+  createdAt: "2026-01-01",
+  updatedAt: "2026-01-01",
+  reviewDecision: null,
+  checkState: null,
+});
+
+const ids = (pulls: PullSummary[]) => pulls.map((p) => p.id);
+const empty: SavedPulls = { pinned: [], recent: [] };
+
+describe("withVisit", () => {
+  it("puts the pull request first in recents, once", () => {
+    const saved = withVisit(withVisit(withVisit(empty, pull("a")), pull("b")), pull("a"));
+    expect(ids(saved.recent)).toEqual(["a", "b"]);
+  });
+
+  it("keeps only the summary of a detail, refreshing a pinned copy too", () => {
+    const detail = { ...pull("a", "new"), bodyHTML: "<p>long</p>", files: [] } as unknown as PullDetail;
+    const saved = withVisit({ pinned: [pull("a", "old")], recent: [] }, detail);
+    expect(saved.recent[0]).toEqual(summaryOf(pull("a", "new")));
+    expect(saved.recent[0]).not.toHaveProperty("bodyHTML");
+    expect(saved.pinned[0].title).toBe("new");
+  });
+});
+
+describe("withPinToggled", () => {
+  it("adds to the end, and removes when pinned already", () => {
+    const pinned = withPinToggled(withPinToggled(empty, pull("a")), pull("b"));
+    expect(ids(pinned.pinned)).toEqual(["a", "b"]);
+    expect(ids(withPinToggled(pinned, pull("a")).pinned)).toEqual(["b"]);
+  });
+});
+
+describe("withFresh", () => {
+  it("replaces summaries GitHub returned and keeps the rest", () => {
+    const saved = withFresh({ pinned: [pull("a", "old")], recent: [pull("b", "old"), pull("a", "old")] }, [
+      pull("a", "new"),
+    ]);
+    expect(saved.pinned.map((p) => p.title)).toEqual(["new"]);
+    expect(saved.recent.map((p) => p.title)).toEqual(["old", "new"]);
+  });
+});
+
+describe("shownRecents", () => {
+  it("leaves out pinned pull requests and shows a few", () => {
+    const recent = ["a", "b", "c", "d", "e", "f", "g"].map((id) => pull(id));
+    expect(ids(shownRecents({ pinned: [pull("b")], recent }))).toEqual(["a", "c", "d", "e", "f"]);
+    expect(shownRecents({ pinned: [], recent })).toHaveLength(RECENT_SHOWN);
+  });
+});

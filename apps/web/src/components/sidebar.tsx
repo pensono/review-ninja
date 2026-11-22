@@ -1,7 +1,17 @@
 "use client";
 
 import { useQueryClient } from "@tanstack/react-query";
-import { ChevronDown, ChevronRight, LogOut, PanelLeftClose, RefreshCw, Search, Settings } from "lucide-react";
+import {
+  ChevronDown,
+  ChevronRight,
+  LogOut,
+  PanelLeftClose,
+  Pin,
+  PinOff,
+  RefreshCw,
+  Search,
+  Settings,
+} from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useMemo, useState } from "react";
@@ -10,9 +20,10 @@ import { showSettings } from "@/components/settings-dialog";
 import { Avatar, CheckIcon, IconButton, PullStateIcon, ReviewStateIcon, Spinner } from "@/components/ui";
 import { api, keys, type Session } from "@/lib/api";
 import type { PullSummary } from "@/lib/github/types";
-import { forgetInbox, useInbox, type InboxState } from "@/lib/inbox";
+import { forgetInbox, useInbox } from "@/lib/inbox";
 import { setPrefs } from "@/lib/prefs";
 import { pullQueryOptions } from "@/lib/pull-hooks";
+import { forgetSavedPulls, shownRecents, togglePin, useSavedPulls } from "@/lib/saved-pulls";
 import { cn, pullHref, timeAgo } from "@/lib/util";
 
 function matches(pull: PullSummary, query: string): boolean {
@@ -23,62 +34,94 @@ function matches(pull: PullSummary, query: string): boolean {
     .every((word) => haystack.toLowerCase().includes(word));
 }
 
-function PullRow({ pull, active }: { pull: PullSummary; active: boolean }) {
+function PullRow({ pull, active, pinned }: { pull: PullSummary; active: boolean; pinned: boolean }) {
   const client = useQueryClient();
   return (
-    <Link
-      href={pullHref(pull)}
-      // Route data is fetched by the client; warm that cache rather than the router's.
-      prefetch={false}
-      onMouseEnter={() => void client.prefetchQuery(pullQueryOptions(pull))}
-      aria-current={active ? "page" : undefined}
-      className={cn(
-        "flex flex-col gap-px rounded-md px-2 py-1.5",
-        active ? "bg-accent text-accent-fg" : "hover:bg-hover",
-      )}
-    >
-      <span className="flex items-center gap-1.5">
-        {!active && <PullStateIcon state={pull.state} isDraft={pull.isDraft} size={12} />}
-        <span className="truncate font-medium">{pull.title}</span>
-      </span>
-      <span className={cn("flex items-center gap-1.5 text-[11px]", active ? "text-accent-fg/80" : "text-fg-2")}>
-        <span className="truncate">
-          {pull.repo} #{pull.number}
+    <div className="group relative">
+      <Link
+        href={pullHref(pull)}
+        // Route data is fetched by the client; warm that cache rather than the router's.
+        prefetch={false}
+        onMouseEnter={() => void client.prefetchQuery(pullQueryOptions(pull))}
+        aria-current={active ? "page" : undefined}
+        className={cn(
+          "flex flex-col gap-px rounded-md px-2 py-1.5",
+          active ? "bg-accent text-accent-fg" : "hover:bg-hover",
+        )}
+      >
+        <span className="flex items-center gap-1.5">
+          {!active && <PullStateIcon state={pull.state} isDraft={pull.isDraft} size={12} />}
+          <span className="truncate font-medium">{pull.title}</span>
         </span>
-        <span className={active ? "text-accent-fg/60" : "text-fg-3"}>·</span>
-        <span className="truncate">{pull.author?.login ?? "ghost"}</span>
-        <span className="ml-auto flex shrink-0 items-center gap-1.5">
-          {!active && pull.reviewDecision && pull.reviewDecision !== "REVIEW_REQUIRED" && (
-            <ReviewStateIcon state={pull.reviewDecision} size={11} />
-          )}
-          {!active && <CheckIcon state={pull.checkState} size={11} />}
-          <span className="tabular-nums">{timeAgo(pull.updatedAt)}</span>
+        <span className={cn("flex items-center gap-1.5 text-[11px]", active ? "text-accent-fg/80" : "text-fg-2")}>
+          <span className="truncate">
+            {pull.repo} #{pull.number}
+          </span>
+          <span className={active ? "text-accent-fg/60" : "text-fg-3"}>·</span>
+          <span className="truncate">{pull.author?.login ?? "ghost"}</span>
+          <span className="ml-auto flex shrink-0 items-center gap-1.5">
+            {!active && pull.reviewDecision && pull.reviewDecision !== "REVIEW_REQUIRED" && (
+              <ReviewStateIcon state={pull.reviewDecision} size={11} />
+            )}
+            {!active && <CheckIcon state={pull.checkState} size={11} />}
+            <span className="tabular-nums">{timeAgo(pull.updatedAt)}</span>
+          </span>
         </span>
-      </span>
-    </Link>
+      </Link>
+      <button
+        type="button"
+        aria-label={pinned ? "Unpin" : "Pin"}
+        title={pinned ? "Unpin" : "Pin"}
+        onClick={() => togglePin(pull)}
+        className={cn(
+          "absolute top-1 right-1 hidden size-5 items-center justify-center rounded group-hover:flex focus-visible:flex",
+          // Opaque, as it covers the end of the title.
+          active
+            ? "bg-accent text-accent-fg/80 hover:text-accent-fg"
+            : "bg-sidebar bg-[image:linear-gradient(var(--hover),var(--hover))] text-fg-3 hover:text-fg",
+        )}
+      >
+        {pinned ? <PinOff size={12} /> : <Pin size={12} />}
+      </button>
+    </div>
   );
 }
 
 const NO_PULLS: PullSummary[] = [];
 
 function Section({
-  section,
+  title,
+  pulls: all,
+  total,
+  error = null,
+  needsSetup = false,
+  hideEmpty = false,
   filter,
   activeHref,
+  pinned,
 }: {
-  section: InboxState["sections"][number];
+  title: string;
+  /** Undefined until first loaded. */
+  pulls: PullSummary[] | undefined;
+  /** Shown beside the title; how many match, when more than `pulls` holds. */
+  total?: number;
+  error?: Error | null;
+  /** High Priority before it has rules. */
+  needsSetup?: boolean;
+  /** Left out while it has nothing to list. */
+  hideEmpty?: boolean;
   filter: string;
   activeHref: string;
+  pinned: ReadonlySet<string>;
 }) {
   const [open, setOpen] = useState(true);
-  const all = section.data?.pulls ?? NO_PULLS;
-  const total = section.data?.total;
   const pulls = useMemo(
-    () => (filter ? all.filter((pull) => matches(pull, filter)) : all),
+    () => (all && filter ? all.filter((pull) => matches(pull, filter)) : (all ?? NO_PULLS)),
     [all, filter],
   );
   // While filtering, sections with no matches only add noise.
-  if (filter && pulls.length === 0) return null;
+  if (filter && (pulls.length === 0 || needsSetup)) return null;
+  if (hideEmpty && all?.length === 0) return null;
 
   return (
     <div className="mb-3">
@@ -89,24 +132,33 @@ function Section({
         className="flex h-6 w-full items-center gap-1 rounded px-1 text-[11px] font-semibold text-fg-2 hover:text-fg"
       >
         {open ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
-        <span>{section.title}</span>
-        <span className="font-normal text-fg-3 tabular-nums">{filter ? pulls.length : total}</span>
+        <span>{title}</span>
+        {!needsSetup && (
+          <span className="font-normal text-fg-3 tabular-nums">{filter ? pulls.length : total}</span>
+        )}
       </button>
-      {open && (
+      {open && needsSetup && (
+        <button
+          type="button"
+          onClick={showSettings}
+          className="px-2 py-1 text-left text-fg-3 hover:text-fg-2"
+        >
+          Choose what counts in <span className="text-accent">Settings</span>
+        </button>
+      )}
+      {open && !needsSetup && (
         <div className="mt-0.5 flex flex-col gap-px">
           {pulls.map((pull) => (
-            <PullRow key={pull.id} pull={pull} active={pullHref(pull) === activeHref} />
+            <PullRow key={pull.id} pull={pull} active={pullHref(pull) === activeHref} pinned={pinned.has(pull.id)} />
           ))}
-          {!section.data && !section.error && (
+          {!all && !error && (
             <div className="px-2 py-1.5">
               <Spinner size={12} />
             </div>
           )}
-          {!section.data && section.error && (
-            <div className="px-2 py-1 text-fg-2">Could not load: {section.error.message}</div>
-          )}
-          {section.data && pulls.length === 0 && <div className="px-2 py-1 text-fg-3">Nothing here</div>}
-          {!filter && total !== undefined && total > all.length && (
+          {!all && error && <div className="px-2 py-1 text-fg-2">Could not load: {error.message}</div>}
+          {all && pulls.length === 0 && <div className="px-2 py-1 text-fg-3">Nothing here</div>}
+          {!filter && all && total !== undefined && total > all.length && (
             <div className="px-2 py-1 text-[11px] text-fg-3">Showing the {all.length} most recently updated</div>
           )}
         </div>
@@ -117,6 +169,9 @@ function Section({
 
 export function Sidebar({ session }: { session: Session }) {
   const inbox = useInbox();
+  const saved = useSavedPulls();
+  const pinned = useMemo(() => new Set(saved.pinned.map((pull) => pull.id)), [saved.pinned]);
+  const recents = useMemo(() => shownRecents(saved), [saved]);
   const client = useQueryClient();
   const pathname = usePathname();
   const [filter, setFilter] = useState("");
@@ -127,6 +182,7 @@ export function Sidebar({ session }: { session: Session }) {
   const signOut = async () => {
     await api.signOut();
     forgetInbox();
+    forgetSavedPulls();
     client.clear();
     await client.invalidateQueries({ queryKey: keys.session });
   };
@@ -162,8 +218,34 @@ export function Sidebar({ session }: { session: Session }) {
       </div>
 
       <nav className="min-h-0 flex-1 overflow-y-auto px-2 pb-2" aria-label="Pull requests">
+        <Section
+          title="Pinned"
+          pulls={saved.pinned}
+          hideEmpty
+          filter={filter.trim()}
+          activeHref={activeHref}
+          pinned={pinned}
+        />
+        <Section
+          title="Recents"
+          pulls={recents}
+          hideEmpty
+          filter={filter.trim()}
+          activeHref={activeHref}
+          pinned={pinned}
+        />
         {inbox.sections.map((section) => (
-          <Section key={section.id} section={section} filter={filter.trim()} activeHref={activeHref} />
+          <Section
+            key={section.id}
+            title={section.title}
+            pulls={section.data?.pulls}
+            total={section.data?.total}
+            error={section.error}
+            needsSetup={section.needsSetup}
+            filter={filter.trim()}
+            activeHref={activeHref}
+            pinned={pinned}
+          />
         ))}
       </nav>
 

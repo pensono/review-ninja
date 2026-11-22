@@ -67,12 +67,14 @@ interface GraphQLResponse<T> {
 
 /**
  * Runs a GraphQL operation. GitHub reports GraphQL failures with HTTP 200, so
- * any `errors` entry is treated as a failure rather than returning partial data.
+ * any `errors` entry is treated as a failure rather than returning partial data,
+ * unless `allowMissing` is set and every error is a node GitHub could not find.
  */
 export async function graphql<T>(
   token: string,
   query: string,
   variables: Record<string, unknown> = {},
+  { allowMissing = false }: { allowMissing?: boolean } = {},
 ): Promise<T> {
   const res = await fetch(`${API}/graphql`, {
     method: "POST",
@@ -82,7 +84,8 @@ export async function graphql<T>(
   });
   if (!res.ok) throw await failure(res);
   const body = (await res.json()) as GraphQLResponse<T>;
-  if (body.errors?.length) {
+  const missingOnly = allowMissing && body.data && body.errors?.every((e) => e.type === "NOT_FOUND");
+  if (body.errors?.length && !missingOnly) {
     const first = body.errors[0];
     const status =
       first.type === "NOT_FOUND" ? 404 : first.type === "FORBIDDEN" ? 403 : 422;

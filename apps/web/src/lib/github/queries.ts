@@ -65,6 +65,17 @@ export const INBOX_SECTION_QUERY = /* GraphQL */ `
   }
 `;
 
+/** Pull requests by node id; ids GitHub cannot find come back as null. */
+export const PULL_SUMMARIES_QUERY = /* GraphQL */ `
+  ${ACTOR}
+  ${PULL_SUMMARY}
+  query PullSummaries($ids: [ID!]!) {
+    nodes(ids: $ids) {
+      ...PullSummaryFields
+    }
+  }
+`;
+
 const THREAD = /* GraphQL */ `
   fragment ThreadFields on PullRequestReviewThread {
     id

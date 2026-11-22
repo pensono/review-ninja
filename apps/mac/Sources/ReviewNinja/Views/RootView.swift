@@ -265,6 +265,18 @@ private struct PullView: View {
             }
         }
         ToolbarItem {
+            let pinned = model.detail.map { app.saved.isPinned($0.summary.id) } ?? false
+            Toggle(
+                isOn: Binding(
+                    get: { pinned },
+                    set: { _ in if let summary = model.detail?.summary { app.togglePin(summary) } })
+            ) {
+                Label(pinned ? "Unpin" : "Pin", systemImage: pinned ? "pin.fill" : "pin")
+            }
+            .disabled(model.detail == nil)
+            .help(pinned ? "Unpin (⇧P)" : "Pin (⇧P)")
+        }
+        ToolbarItem {
             Button {
                 app.refresh()
             } label: {

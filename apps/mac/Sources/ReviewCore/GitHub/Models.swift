@@ -1,6 +1,6 @@
 import Foundation
 
-public struct Actor: Hashable, Sendable {
+public struct Actor: Hashable, Codable, Sendable {
     public var login: String
     public var avatarURL: URL?
 
@@ -16,7 +16,7 @@ public struct Viewer: Hashable, Sendable {
     public var avatarURL: URL?
 }
 
-public struct PullRef: Hashable, Sendable, CustomStringConvertible {
+public struct PullRef: Hashable, Codable, Sendable, CustomStringConvertible {
     public var owner: String
     public var repo: String
     public var number: Int
@@ -53,13 +53,13 @@ public struct PullRef: Hashable, Sendable, CustomStringConvertible {
     }
 }
 
-public enum PullState: String, Sendable {
+public enum PullState: String, Codable, Sendable {
     case open = "OPEN"
     case closed = "CLOSED"
     case merged = "MERGED"
 }
 
-public enum CheckState: String, Sendable {
+public enum CheckState: String, Codable, Sendable {
     case success = "SUCCESS"
     case failure = "FAILURE"
     case error = "ERROR"
@@ -69,7 +69,7 @@ public enum CheckState: String, Sendable {
     public var isFailing: Bool { self == .failure || self == .error }
 }
 
-public enum ReviewDecision: String, Sendable {
+public enum ReviewDecision: String, Codable, Sendable {
     case approved = "APPROVED"
     case changesRequested = "CHANGES_REQUESTED"
     case reviewRequired = "REVIEW_REQUIRED"
@@ -94,7 +94,7 @@ public enum DiffSide: String, Sendable {
     case right = "RIGHT"
 }
 
-public struct PullSummary: Identifiable, Hashable, Sendable {
+public struct PullSummary: Identifiable, Hashable, Codable, Sendable {
     public var id: String
     public var ref: PullRef
     public var title: String
@@ -109,6 +109,7 @@ public struct PullSummary: Identifiable, Hashable, Sendable {
 }
 
 public enum InboxSectionID: String, CaseIterable, Sendable, Identifiable {
+    case highPriority
     case reviewRequested
     case authored
     case reviewed
@@ -117,14 +118,17 @@ public enum InboxSectionID: String, CaseIterable, Sendable, Identifiable {
 
     public var title: String {
         switch self {
+        case .highPriority: "High Priority"
         case .reviewRequested: "Needs your review"
         case .authored: "Created by you"
         case .reviewed: "Reviewed by you"
         }
     }
 
-    var search: String {
+    /// Nil for High Priority, whose searches come from the viewer's rules.
+    var search: String? {
         switch self {
+        case .highPriority: nil
         case .reviewRequested: "is:pr is:open archived:false review-requested:@me sort:updated-desc"
         case .authored: "is:pr is:open archived:false author:@me sort:updated-desc"
         case .reviewed: "is:pr is:open archived:false reviewed-by:@me -author:@me sort:updated-desc"

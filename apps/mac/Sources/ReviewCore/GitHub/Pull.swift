@@ -285,7 +285,32 @@ extension GitHubClient {
         return Viewer(login: wire.login, name: wire.name, avatarURL: wire.avatarUrl)
     }
 
-    public func inboxSection(_ id: InboxSectionID) async throws -> InboxSection {
+    public func inboxSection(_ id: InboxSectionID, rules: PriorityRules = PriorityRules()) async throws -> InboxSection {
+        guard let query = id.search else {
+            let results = try await withThrowingTaskGroup(of: (total: Int, pulls: [PullSummary]).self) { group in
+                for query in rules.queries { group.addTask { try await self.searchPulls(query) } }
+                return try await group.reduce(into: []) { $0.append($1) }
+            }
+            let merged = mergeSearches(results, limit: 50)
+            return InboxSection(id: id, total: merged.total, pulls: merged.pulls)
+        }
+        let result = try await searchPulls(query)
+        return InboxSection(id: id, total: result.total, pulls: result.pulls)
+    }
+
+    /// Up to 100 pull requests by node id, leaving out any GitHub cannot find.
+    public func summaries(_ ids: [String]) async throws -> [PullSummary] {
+        guard !ids.isEmpty else { return [] }
+        struct Response: Decodable, Sendable {
+            var nodes: [MaybeSummary]
+        }
+        let response = try await graphql(
+            Queries.pullSummaries, variables: ["ids": .array(ids.prefix(100).map { .string($0) })],
+            as: Response.self, allowMissing: true)
+        return response.nodes.compactMap { $0.value?.summary }
+    }
+
+    private func searchPulls(_ query: String) async throws -> (total: Int, pulls: [PullSummary]) {
         struct Response: Decodable, Sendable {
             struct Search: Decodable, Sendable {
                 var issueCount: Int
@@ -293,10 +318,9 @@ extension GitHubClient {
             }
             var search: Search
         }
-        let search = try await graphql(
-            Queries.inboxSection, variables: ["query": .string(id.search)], as: Response.self
-        ).search
-        return InboxSection(id: id, total: search.issueCount, pulls: search.nodes.compactMap { $0.value?.summary })
+        let search = try await graphql(Queries.inboxSection, variables: ["query": .string(query)], as: Response.self)
+            .search
+        return (search.issueCount, search.nodes.compactMap { $0.value?.summary })
     }
 
     private func filePage(_ ref: PullRef, _ page: Int) async throws -> [RestFile] {

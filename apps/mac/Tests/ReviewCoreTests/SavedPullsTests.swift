@@ -1,0 +1,45 @@
+import Foundation
+import Testing
+
+@testable import ReviewCore
+
+private func pull(_ id: String, _ title: String? = nil) -> PullSummary {
+    PullSummary(
+        id: id, ref: PullRef(owner: "o", repo: "r", number: 1), title: title ?? id, url: nil, state: .open,
+        isDraft: false, author: nil, createdAt: .distantPast, updatedAt: .distantPast, reviewDecision: nil,
+        checkState: nil)
+}
+
+@Suite struct SavedPullsTests {
+    @Test func putsAVisitFirstInRecentsOnceRefreshingAPinnedCopy() {
+        let saved = SavedPulls(pinned: [pull("a", "old")])
+            .visiting(pull("a")).visiting(pull("b")).visiting(pull("a", "new"))
+        #expect(saved.recent.map(\.id) == ["a", "b"])
+        #expect(saved.pinned.map(\.title) == ["new"])
+    }
+
+    @Test func pinsToTheEndAndUnpinsWhenPinnedAlready() {
+        let saved = SavedPulls().togglingPin(pull("a")).togglingPin(pull("b"))
+        #expect(saved.pinned.map(\.id) == ["a", "b"])
+        #expect(saved.togglingPin(pull("a")).pinned.map(\.id) == ["b"])
+    }
+
+    @Test func replacesSummariesGitHubReturnedAndKeepsTheRest() {
+        let saved = SavedPulls(pinned: [pull("a", "old")], recent: [pull("b", "old"), pull("a", "old")])
+            .refreshed(with: [pull("a", "new")])
+        #expect(saved.pinned.map(\.title) == ["new"])
+        #expect(saved.recent.map(\.title) == ["old", "new"])
+    }
+
+    @Test func showsAFewRecentsLeavingOutPinnedOnes() {
+        let recent = ["a", "b", "c", "d", "e", "f", "g"].map { pull($0) }
+        #expect(SavedPulls(pinned: [pull("b")], recent: recent).shownRecents.map(\.id) == ["a", "c", "d", "e", "f"])
+        #expect(SavedPulls(recent: recent).shownRecents.count == SavedPulls.recentShown)
+    }
+
+    @Test func survivesASaveAndLoad() throws {
+        let saved = SavedPulls(pinned: [pull("a")], recent: [pull("b")])
+        let data = try JSONEncoder().encode(saved)
+        #expect(try JSONDecoder().decode(SavedPulls.self, from: data) == saved)
+    }
+}

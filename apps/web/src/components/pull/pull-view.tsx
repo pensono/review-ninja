@@ -12,6 +12,7 @@ import type { ChangedFile, PullDetail, PullRef, ReviewThread } from "@/lib/githu
 import { useProvidePaletteFiles } from "@/lib/palette";
 import { setPrefs, usePrefs } from "@/lib/prefs";
 import { prefetchFile, usePull, usePullActions } from "@/lib/pull-hooks";
+import { togglePin, usePinned, visitPull } from "@/lib/saved-pulls";
 import type { SearchQuery } from "@/lib/search";
 import { showToast } from "@/lib/toast";
 import { buildTree, filesInTreeOrder } from "@/lib/tree";
@@ -37,6 +38,10 @@ export function PullView({ pullRef }: { pullRef: PullRef }) {
       document.title = "Review Ninja";
     };
   }, [query.data, pullRef]);
+
+  useEffect(() => {
+    if (query.data) visitPull(query.data);
+  }, [query.data]);
 
   if (query.data) {
     return (
@@ -105,6 +110,7 @@ function PullWorkspace({
   const prefs = usePrefs();
   const client = useQueryClient();
   const actions = usePullActions(pullRef);
+  const pinned = usePinned(pull.id);
 
   const [target, setTarget] = useState<Target>(() => initialTarget(pull));
   const [reviewing, setReviewing] = useState(false);
@@ -384,6 +390,13 @@ function PullWorkspace({
         run: () => setPrefs({ wrapLines: !prefs.wrapLines }),
       },
       {
+        id: "pin",
+        title: pinned ? "Unpin pull request" : "Pin pull request",
+        group: "Navigate",
+        shortcut: { key: "p", shift: true },
+        run: () => togglePin(pull),
+      },
+      {
         id: "github",
         title: "Open pull request on GitHub",
         group: "Navigate",
@@ -399,7 +412,7 @@ function PullWorkspace({
         run: () => diffView.current?.clearSelection(),
       },
     ],
-    [stepFile, stepChange, tab, showTab, toggleViewed, selectedFile, prefs, pull.url, openSearch, searchOpen, showingFile, statusOpen, pull.checks.length, hasPreview, pull.viewerHasReviewed],
+    [stepFile, stepChange, tab, showTab, toggleViewed, selectedFile, prefs, pull, pinned, openSearch, searchOpen, showingFile, statusOpen, hasPreview],
   );
   useCommands(commands);
 
@@ -412,6 +425,7 @@ function PullWorkspace({
         pull={pull}
         prefs={prefs}
         refreshing={refreshing}
+        pinned={pinned}
         tab={tab}
         onShowTab={showTab}
         statusOpen={statusOpen}

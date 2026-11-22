@@ -73,6 +73,15 @@ enum Queries {
         }
         """
 
+    /// Pull requests by node id; ids GitHub cannot find come back as null.
+    static let pullSummaries = """
+        \(actor)
+        \(pullSummary)
+        query PullSummaries($ids: [ID!]!) {
+          nodes(ids: $ids) { ...PullSummaryFields }
+        }
+        """
+
     static let pull = """
         \(actor)
         \(pullSummary)

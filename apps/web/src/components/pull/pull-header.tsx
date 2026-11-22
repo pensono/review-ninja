@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowRight, Columns2, FoldVertical, PanelLeft, Rows2, TestTubes, Users, WrapText } from "lucide-react";
+import { ArrowRight, Columns2, FoldVertical, PanelLeft, Pin, Rows2, TestTubes, Users, WrapText } from "lucide-react";
 import { useEffect, useRef } from "react";
 
 import { BOT_LOGOS } from "@/components/logos";
@@ -8,6 +8,7 @@ import { Avatar, Button, IconButton, PullStateIcon, reviewDecisionLabel } from "
 import type { PullDetail } from "@/lib/github/types";
 import { setPrefs, type Prefs } from "@/lib/prefs";
 import { pendingCommentCount } from "@/lib/pull-hooks";
+import { togglePin } from "@/lib/saved-pulls";
 import { featuredReviewers, type FeaturedReviewers } from "@/lib/review";
 import { cn } from "@/lib/util";
 
@@ -19,6 +20,7 @@ interface PullHeaderProps {
   pull: PullDetail;
   prefs: Prefs;
   refreshing: boolean;
+  pinned: boolean;
   tab: PullTab;
   onShowTab: (tab: PullTab) => void;
   /** The status item whose popover is showing: `"checks"` or a bot's name. */
@@ -232,6 +234,7 @@ export function PullHeader({
   pull,
   prefs,
   refreshing,
+  pinned,
   tab,
   onShowTab,
   statusOpen,
@@ -257,6 +260,19 @@ export function PullHeader({
           <PullStateIcon state={pull.state} isDraft={pull.isDraft} />
           <h1 className="selectable truncate text-sm font-semibold">{pull.title}</h1>
           <span className="shrink-0 text-sm text-fg-3">#{pull.number}</span>
+          <button
+            type="button"
+            aria-label={pinned ? "Unpin (⇧P)" : "Pin (⇧P)"}
+            title={pinned ? "Unpin (⇧P)" : "Pin (⇧P)"}
+            aria-pressed={pinned}
+            onClick={() => togglePin(pull)}
+            className={cn(
+              "inline-flex size-5 shrink-0 items-center justify-center rounded hover:bg-hover",
+              pinned ? "text-accent" : "text-fg-3 hover:text-fg",
+            )}
+          >
+            <Pin size={12} fill={pinned ? "currentColor" : "none"} />
+          </button>
           {refreshing && <span className="size-1.5 shrink-0 rounded-full bg-accent" title="Refreshing" />}
         </div>
         <div className="mt-px flex items-center gap-1.5 text-[11px] text-fg-2">
