@@ -1,11 +1,12 @@
 "use client";
 
 import { useQueryClient } from "@tanstack/react-query";
-import { ChevronDown, ChevronRight, LogOut, PanelLeftClose, RefreshCw, Search } from "lucide-react";
+import { ChevronDown, ChevronRight, LogOut, PanelLeftClose, RefreshCw, Search, Settings } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useMemo, useState } from "react";
 
+import { showSettings } from "@/components/settings-dialog";
 import { Avatar, CheckIcon, IconButton, PullStateIcon, ReviewStateIcon, Spinner } from "@/components/ui";
 import { api, keys, type Session } from "@/lib/api";
 import type { PullSummary } from "@/lib/github/types";
@@ -169,8 +170,11 @@ export function Sidebar({ session }: { session: Session }) {
       <div className="flex h-10 shrink-0 items-center gap-2 border-t border-line-soft px-3">
         <Avatar src={session.viewer.avatarUrl} name={session.viewer.login} size={18} />
         <span className="truncate text-fg-2">{session.viewer.login}</span>
+        <IconButton label="Settings" className="ml-auto size-6" onClick={showSettings}>
+          <Settings size={13} />
+        </IconButton>
         {session.source === "cookie" && (
-          <IconButton label="Sign out" className="ml-auto size-6" onClick={() => void signOut()}>
+          <IconButton label="Sign out" className="size-6" onClick={() => void signOut()}>
             <LogOut size={13} />
           </IconButton>
         )}

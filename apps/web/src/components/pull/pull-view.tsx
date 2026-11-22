@@ -3,23 +3,27 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import { EMPTY_QUERY } from "@/components/query-input";
 import { Resizer } from "@/components/resizer";
 import { Button, Spinner } from "@/components/ui";
 import { ApiFailure } from "@/lib/api";
-import { key, useCommands, type Command } from "@/lib/commands";
+import { key, mod, useCommands, type Command } from "@/lib/commands";
 import type { ChangedFile, PullDetail, PullRef, ReviewThread } from "@/lib/github/types";
 import { useProvidePaletteFiles } from "@/lib/palette";
 import { setPrefs, usePrefs } from "@/lib/prefs";
 import { prefetchFile, usePull, usePullActions } from "@/lib/pull-hooks";
+import type { SearchQuery } from "@/lib/search";
 import { showToast } from "@/lib/toast";
 import { buildTree, filesInTreeOrder } from "@/lib/tree";
+import { selectedText } from "@/lib/util";
 
-import type { DiffViewHandle } from "./diff-view";
-import { FilePane } from "./file-pane";
+import type { DiffViewHandle, InitialPosition, RevealTarget } from "./diff-view";
+import { FilePane, UnchangedFilePane } from "./file-pane";
 import { FileTree, OVERVIEW } from "./file-tree";
 import { Overview } from "./overview";
 import { PullHeader } from "./pull-header";
 import { ReviewDialog } from "./review-dialog";
+import { SearchPanel, type SearchHit } from "./search-panel";
 
 export function PullView({ pullRef }: { pullRef: PullRef }) {
   const query = usePull(pullRef);
@@ -70,17 +74,17 @@ export function PullView({ pullRef }: { pullRef: PullRef }) {
 }
 
 /** What the viewer pane should scroll to when it opens a file. */
-type Position = "first-change" | "last-change" | { threadId: string } | null;
+type Position = InitialPosition;
 
 interface Target {
+  /** A changed file, any other file of the repository, or the overview. */
   path: string;
   position: Position;
 }
 
-function initialTarget(pull: PullDetail): Target {
+function initialTarget(): Target {
   const requested = new URLSearchParams(window.location.search).get("file");
-  const exists = requested !== null && pull.files.some((file) => file.path === requested);
-  return { path: exists ? requested : OVERVIEW, position: null };
+  return { path: requested || OVERVIEW, position: null };
 }
 
 function PullWorkspace({
@@ -96,14 +100,18 @@ function PullWorkspace({
   const client = useQueryClient();
   const actions = usePullActions(pullRef);
 
-  const [target, setTarget] = useState<Target>(() => initialTarget(pull));
+  const [target, setTarget] = useState<Target>(initialTarget);
   const [reviewing, setReviewing] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState<SearchQuery>(EMPTY_QUERY);
+  const [searchFocus, setSearchFocus] = useState(0);
   const diffView = useRef<DiffViewHandle>(null);
   const filter = useRef<HTMLInputElement>(null);
   const [scrollMemory] = useState(() => new Map<string, number>());
 
   const tree = useMemo(() => buildTree(pull.files), [pull.files]);
   const ordered = useMemo(() => filesInTreeOrder(tree), [tree]);
+  const changedByPath = useMemo(() => new Map(pull.files.map((file) => [file.path, file])), [pull.files]);
   const selectedIndex = ordered.findIndex((file) => file.path === target.path);
   const selectedFile: ChangedFile | undefined = ordered[selectedIndex];
 
@@ -174,8 +182,68 @@ function PullWorkspace({
     [actions, target.path, ordered, selectedIndex, open],
   );
 
+  const openSearch = useCallback(() => {
+    const seed = selectedText();
+    if (seed !== null) setSearchQuery((query) => ({ ...query, text: seed }));
+    setSearchOpen(true);
+    setSearchFocus((count) => count + 1);
+  }, []);
+
+  const openHit = useCallback(
+    (hit: SearchHit) => {
+      const position: RevealTarget = { line: hit.line, find: hit.find };
+      if (hit.path === target.path && diffView.current) diffView.current.reveal(position);
+      else open(hit.path, position);
+    },
+    [target.path, open],
+  );
+
+  const showingFile = target.path !== OVERVIEW;
+
   const commands = useMemo<Command[]>(
     () => [
+      {
+        id: "search.repo",
+        title: "Search in repository",
+        group: "Navigate",
+        shortcut: mod("f", true),
+        run: openSearch,
+      },
+      {
+        id: "search.panel",
+        title: searchOpen ? "Hide search" : "Show search",
+        group: "View",
+        shortcut: mod("j"),
+        run: () => (searchOpen ? setSearchOpen(false) : openSearch()),
+      },
+      // On the overview the browser's own find works, so it is left alone there.
+      ...(showingFile
+        ? [
+            {
+              id: "find",
+              title: "Find in file",
+              group: "Navigate",
+              shortcut: mod("f"),
+              run: () => diffView.current?.openFind(selectedText()),
+            },
+            {
+              id: "find.next",
+              title: "Next match",
+              group: "Navigate",
+              shortcut: mod("g"),
+              hidden: true,
+              run: () => diffView.current?.findNext(1),
+            },
+            {
+              id: "find.previous",
+              title: "Previous match",
+              group: "Navigate",
+              shortcut: mod("g", true),
+              hidden: true,
+              run: () => diffView.current?.findNext(-1),
+            },
+          ]
+        : []),
       { id: "file.next", title: "Next file", group: "Navigate", shortcut: key("j"), run: () => stepFile(1) },
       { id: "file.previous", title: "Previous file", group: "Navigate", shortcut: key("k"), run: () => stepFile(-1) },
       { id: "change.next", title: "Next change", group: "Navigate", shortcut: key("n"), run: () => stepChange(1) },
@@ -246,7 +314,7 @@ function PullWorkspace({
         run: () => diffView.current?.clearSelection(),
       },
     ],
-    [stepFile, stepChange, open, toggleViewed, selectedFile, prefs, pull.url],
+    [stepFile, stepChange, open, toggleViewed, selectedFile, prefs, pull.url, openSearch, searchOpen, showingFile],
   );
   useCommands(commands);
 
@@ -301,6 +369,18 @@ function PullWorkspace({
               onNavigateChange={stepChange}
               onCommentOnFile={() => diffView.current?.commentOnFile()}
             />
+          ) : showingFile ? (
+            <UnchangedFilePane
+              key={target.path}
+              pullRef={pullRef}
+              pull={pull}
+              path={target.path}
+              actions={actions}
+              wrap={prefs.wrapLines}
+              diffRef={diffView}
+              initialPosition={target.position}
+              scrollMemory={scrollMemory}
+            />
           ) : (
             <Overview
               pull={pull}
@@ -315,6 +395,30 @@ function PullWorkspace({
           )}
         </div>
       </div>
+      {searchOpen && (
+        <>
+          <Resizer
+            pane="below"
+            width={prefs.searchPanelHeight}
+            min={120}
+            max={Math.max(200, window.innerHeight - 220)}
+            onResize={(searchPanelHeight) => setPrefs({ searchPanelHeight })}
+          />
+          <div style={{ height: prefs.searchPanelHeight }} className="shrink-0">
+            <SearchPanel
+              pullRef={pullRef}
+              pull={pull}
+              query={searchQuery}
+              onQueryChange={setSearchQuery}
+              focusRequest={searchFocus}
+              context={prefs.searchContext}
+              changed={changedByPath}
+              onOpen={openHit}
+              onClose={() => setSearchOpen(false)}
+            />
+          </div>
+        </>
+      )}
       {reviewing && <ReviewDialog pull={pull} actions={actions} onClose={() => setReviewing(false)} />}
     </div>
   );

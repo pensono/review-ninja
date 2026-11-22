@@ -14,59 +14,80 @@ export function rowSide(row: DiffRow): DiffSide {
   return row.kind === "del" ? "LEFT" : "RIGHT";
 }
 
+/** Sorted, non-overlapping ranges drawn with one class. */
+interface Layer {
+  ranges: readonly Range[];
+  className: string;
+}
+
 /**
- * Renders a line as spans, combining syntax colours with the ranges that
- * changed within the line. Either input may be absent.
+ * Renders a line as spans, combining syntax colours with layers of ranges:
+ * what changed within the line, and find matches. Any input may be absent.
  */
 function renderCode(
   text: string,
   tokens: LineTokens | undefined,
   classes: string[],
-  changed: Range[] | undefined,
+  layers: Layer[],
 ): ReactNode {
-  if (!tokens && !changed) return text;
+  const used = layers.filter((layer) => layer.ranges.length > 0);
+  if (!tokens && used.length === 0) return text;
 
-  const spans: ReactNode[] = [];
-  let changedIndex = 0;
-
-  /** Emits `[start, end)` in one style, split wherever a changed range begins or ends. */
-  const emit = (start: number, end: number, className: string | undefined) => {
-    let at = start;
-    while (at < end) {
-      while (changed && changedIndex < changed.length && changed[changedIndex][1] <= at) {
-        changedIndex++;
-      }
-      const range = changed?.[changedIndex];
-      let stop = end;
-      let isChanged = false;
-      if (range && range[0] < end) {
-        if (range[0] > at) {
-          stop = range[0];
-        } else {
-          stop = Math.min(end, range[1]);
-          isChanged = true;
-        }
-      }
-      const cls = isChanged ? (className ? `${className} chg` : "chg") : className;
-      spans.push(
-        <span key={at} className={cls}>
-          {text.slice(at, stop)}
-        </span>,
-      );
-      at = stop;
-    }
-  };
-
+  // Token runs as [start, class], and every position where some style changes.
+  const runs: [number, string | undefined][] = [];
+  const cuts = [0, text.length];
   let position = 0;
   if (tokens) {
     for (let i = 0; i < tokens.length && position < text.length; i += 2) {
-      const end = Math.min(text.length, position + tokens[i]);
-      emit(position, end, classes[tokens[i + 1]]);
-      position = end;
+      runs.push([position, classes[tokens[i + 1]]]);
+      cuts.push(position);
+      position = Math.min(text.length, position + tokens[i]);
     }
   }
-  if (position < text.length) emit(position, text.length, undefined);
+  const tokenEnd = position;
+  for (const layer of used) {
+    for (const [start, end] of layer.ranges) cuts.push(start, end);
+  }
+  const points = [...new Set(cuts)].filter((p) => p >= 0 && p <= text.length).sort((a, b) => a - b);
+
+  const spans: ReactNode[] = [];
+  let run = 0;
+  const cursors = used.map(() => 0);
+  for (let k = 0; k + 1 < points.length; k++) {
+    const start = points[k];
+    const end = points[k + 1];
+    while (run + 1 < runs.length && runs[run + 1][0] <= start) run++;
+    const names: string[] = [];
+    const token = start < tokenEnd ? runs[run]?.[1] : undefined;
+    if (token) names.push(token);
+    used.forEach((layer, j) => {
+      while (cursors[j] < layer.ranges.length && layer.ranges[cursors[j]][1] <= start) cursors[j]++;
+      const range = layer.ranges[cursors[j]];
+      if (range && range[0] <= start) names.push(layer.className);
+    });
+    spans.push(
+      <span key={start} className={names.length > 0 ? names.join(" ") : undefined}>
+        {text.slice(start, end)}
+      </span>,
+    );
+  }
   return spans;
+}
+
+/** Find matches within one line, and the one that is current if it is on this line. */
+export interface FoundInLine {
+  ranges: readonly Range[];
+  current: Range | null;
+}
+
+function layersFor(changed: Range[] | undefined, found: FoundInLine | undefined): Layer[] {
+  const layers: Layer[] = [];
+  if (changed) layers.push({ ranges: changed, className: "chg" });
+  if (found) {
+    layers.push({ ranges: found.ranges, className: "find-hit" });
+    if (found.current) layers.push({ ranges: [found.current], className: "find-current" });
+  }
+  return layers;
 }
 
 export type SelectHandler = (rowIndex: number, side: DiffSide, extend: boolean) => void;
@@ -80,6 +101,7 @@ interface CodeCellProps {
   interactive: boolean;
   tokens: LineTokens | undefined;
   classes: string[];
+  found: FoundInLine | undefined;
   selected: boolean;
   onSelect: SelectHandler;
   onComment: CommentHandler;
@@ -101,6 +123,7 @@ function CodeCell({
   interactive,
   tokens,
   classes,
+  found,
   selected,
   onSelect,
   onComment,
@@ -147,7 +170,7 @@ function CodeCell({
         </span>
       </div>
       <span className="diff-code">
-        {renderCode(row.text, tokens, classes, row.changed)}
+        {renderCode(row.text, tokens, classes, layersFor(row.changed, found))}
         {row.noEol && <span className="no-eol font-sans text-[11px]">no newline at end of file</span>}
       </span>
     </div>
@@ -158,6 +181,7 @@ interface LineRowProps {
   cell: Cell;
   tokens: LineTokens | undefined;
   classes: string[];
+  found: FoundInLine | undefined;
   selected: boolean;
   active: boolean;
   onSelect: SelectHandler;
@@ -180,6 +204,8 @@ interface PairRowProps {
   rightTokens: LineTokens | undefined;
   leftClasses: string[];
   rightClasses: string[];
+  leftFound: FoundInLine | undefined;
+  rightFound: FoundInLine | undefined;
   leftSelected: boolean;
   rightSelected: boolean;
   active: boolean;
@@ -195,6 +221,8 @@ export const PairRow = memo(function PairRow({
   rightTokens,
   leftClasses,
   rightClasses,
+  leftFound,
+  rightFound,
   leftSelected,
   rightSelected,
   active,
@@ -213,6 +241,7 @@ export const PairRow = memo(function PairRow({
           interactive={!isContext}
           tokens={leftTokens}
           classes={leftClasses}
+          found={leftFound}
           selected={leftSelected}
           onSelect={onSelect}
           onComment={onComment}
@@ -227,6 +256,7 @@ export const PairRow = memo(function PairRow({
           interactive
           tokens={rightTokens}
           classes={rightClasses}
+          found={rightFound}
           selected={rightSelected}
           onSelect={onSelect}
           onComment={onComment}

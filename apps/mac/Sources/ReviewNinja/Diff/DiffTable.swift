@@ -13,6 +13,8 @@ struct DiffTable: NSViewRepresentable {
     let selection: LineSelection?
     let highlight: DiffHighlight?
     let scrollRequest: ScrollRequest?
+    let find: FindState?
+    let revealRequest: RevealRequest?
 
     func makeCoordinator() -> DiffCoordinator {
         DiffCoordinator(self)
@@ -29,6 +31,25 @@ struct DiffTable: NSViewRepresentable {
     static func dismantleNSView(_ view: NSView, coordinator: DiffCoordinator) {
         coordinator.teardown()
     }
+}
+
+/// A place in the diff's text: a row and a UTF-16 offset into it.
+struct TextPoint: Comparable {
+    var row: Int
+    var offset: Int
+
+    static func < (a: TextPoint, b: TextPoint) -> Bool {
+        (a.row, a.offset) < (b.row, b.offset)
+    }
+}
+
+struct TextSelection: Equatable {
+    var side: DiffSide
+    var anchor: TextPoint
+    var head: TextPoint
+
+    var start: TextPoint { min(anchor, head) }
+    var end: TextPoint { max(anchor, head) }
 }
 
 /// Columns a line occupies, counting a tab as up to the tab size.
@@ -55,6 +76,15 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
     private let maxColumns: Int
     private var heights: [String: CGFloat] = [:]
     private var texts: [Int: NSAttributedString] = [:]
+    private var lines: [Int: CTLine] = [:]
+
+    private(set) var textSelection: TextSelection?
+    /// What a double or triple click selected, which dragging then extends by words or lines.
+    private var selectionUnit: (start: TextPoint, end: TextPoint, clicks: Int)?
+    private(set) var findHighlights: FindHighlights?
+    private var appliedFind: FindState?
+    private var appliedReveal: Int?
+    private var pendingReveal: RevealRequest?
 
     private var appliedLayoutVersion: Int?
     private var appliedHighlight: ObjectIdentifier?
@@ -116,6 +146,11 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
         scrollBar.onScroll = { [weak self] offset in self?.setHOffset(offset) }
 
         container.elementsOnScreen = { [weak self] in self?.elementsOnScreen() ?? [] }
+        container.copySelection = { [weak self] in self?.copySelection() ?? false }
+        container.hasSelection = { [weak self] in self?.selectedString() != nil }
+        container.selectAllText = { [weak self] in self?.selectAllText() }
+        // The window records the new first responder only after asking it.
+        container.focusChanged = { [weak self] in DispatchQueue.main.async { self?.redrawVisibleRows() } }
         container.scrollView = scrollView
         container.scrollBar = scrollBar
         container.addSubview(scrollView)
@@ -129,6 +164,8 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
         NotificationCenter.default.addObserver(
             self, selector: #selector(clipFrameChanged), name: NSView.frameDidChangeNotification, object: clip)
         parent.model.diffNavigator = self
+        // A request made for whatever was showing before is not for this table.
+        appliedReveal = parent.revealRequest?.id
     }
 
     func teardown() {
@@ -153,18 +190,33 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
         if highlightID != appliedHighlight {
             appliedHighlight = highlightID
             texts.removeAll()
+            lines.removeAll()
             redrawVisibleRows()
         }
         if appliedLayoutVersion != new.layoutVersion {
             appliedLayoutVersion = new.layoutVersion
             applyLayout()
         }
-        if modeChanged { setHOffset(hOffset) }
+        if modeChanged {
+            // Each side of a split view is selected separately, so a selection does not carry over.
+            textSelection = nil
+            setHOffset(hOffset)
+        }
         if appliedSelection != new.selection {
             appliedSelection = new.selection
             redrawVisibleRows()
         }
+        if appliedFind != new.find {
+            appliedFind = new.find
+            findHighlights = model.findHighlights()
+            redrawVisibleRows()
+        }
         positionIfNeeded()
+        if let request = new.revealRequest, request.id != appliedReveal {
+            appliedReveal = request.id
+            pendingReveal = request
+        }
+        flushReveal()
         if let request = new.scrollRequest, request.id != appliedScrollRequest {
             appliedScrollRequest = request.id
             changeCursor = nil
@@ -256,6 +308,62 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
         case .thread(let id):
             let index = items.firstIndex { if case .thread(let thread, _) = $0 { thread.id == id } else { false } }
             if let index { scroll(toItem: index, centered: true) }
+        case .line(let number):
+            guard let row = parent.diff.rows.firstIndex(where: { $0.newLine == number }) else { return }
+            let current = findHighlights?.current
+            pendingReveal = RevealRequest(
+                id: 0, row: row, start: current?.line == row ? current?.range.lowerBound : nil)
+            flushReveal()
+        }
+    }
+
+    func topVisibleRow() -> Int? {
+        captureAnchor()?.row
+    }
+
+    /// Room kept at the top for the find bar, which floats over the code.
+    private static let findBarClearance: CGFloat = 44
+
+    /// Brings the requested row into view, opening the fold it is in first.
+    private func flushReveal() {
+        guard let request = pendingReveal, positioned else { return }
+        let rowToItem = parent.layout.rowToItem
+        guard rowToItem.indices.contains(request.row) else {
+            pendingReveal = nil
+            return
+        }
+        let item = rowToItem[request.row]
+        if item == -1 {
+            let fold = items.lazy.compactMap { item -> Int? in
+                guard case .fold(let id, let count) = item, id <= request.row, request.row < id + count else { return nil }
+                return id
+            }.first
+            if let fold {
+                // The table is laid out again with the fold open, and the reveal finishes then.
+                // This can run during a SwiftUI update, which must not change state.
+                DispatchQueue.main.async { [weak self] in self?.model.expandFold(fold) }
+            } else {
+                pendingReveal = nil
+            }
+            return
+        }
+        pendingReveal = nil
+        let rect = tableView.rect(ofRow: item)
+        let top = clip.bounds.minY + (appliedFind == nil ? 0 : Self.findBarClearance)
+        let bottom = clip.bounds.maxY - HorizontalScrollBar.height
+        if rect.minY < top || rect.maxY > bottom {
+            scroll(toY: rect.midY - clip.bounds.height / 2)
+            changeCursor = nil
+        }
+        if let start = request.start { revealColumn(start, row: request.row) }
+    }
+
+    private func revealColumn(_ offset: Int, row: Int) {
+        let cell = mode == .split ? viewportWidth / 2 : viewportWidth
+        let codeWidth = cell - Theme.gutterWidth(mode) - Theme.codePadding * 2
+        let x = xOffset(offset, row: row)
+        if x < hOffset || x > hOffset + codeWidth - 4 * Theme.charWidth {
+            setHOffset(x - codeWidth / 3)
         }
     }
 
@@ -319,6 +427,7 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: work)
         }
         positionIfNeeded()
+        flushReveal()
     }
 
     private func updateColumnWidth() {
@@ -425,6 +534,187 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
         return text
     }
 
+    private func line(for rowIndex: Int) -> CTLine {
+        if let cached = lines[rowIndex] { return cached }
+        let line = CTLineCreateWithAttributedString(text(for: rowIndex))
+        if lines.count > 4000 { lines.removeAll(keepingCapacity: true) }
+        lines[rowIndex] = line
+        return line
+    }
+
+    /// How far into a row's code a UTF-16 offset is drawn.
+    func xOffset(_ offset: Int, row: Int) -> CGFloat {
+        CTLineGetOffsetForStringIndex(line(for: row), offset, nil)
+    }
+
+    private func length(_ row: Int) -> Int {
+        parent.diff.rows[row].text.utf16.count
+    }
+
+    // MARK: Text selection
+
+    /// Unified view is one column of text; split view has two, selected separately.
+    private func textSide(_ side: DiffSide) -> DiffSide {
+        mode == .split ? side : .right
+    }
+
+    private func isOnTextSide(_ row: Int, _ side: DiffSide) -> Bool {
+        guard mode == .split else { return true }
+        let kind = parent.diff.rows[row].kind
+        return side == .left ? kind != .add : kind != .del
+    }
+
+    /// The part of a row that is selected, and whether the selection continues past its end.
+    func selectedRange(row: Int, side: DiffSide) -> (range: Range<Int>, continues: Bool)? {
+        guard let selection = textSelection, selection.side == textSide(side),
+            row >= selection.start.row, row <= selection.end.row, isOnTextSide(row, selection.side)
+        else { return nil }
+        let length = length(row)
+        let lower = row == selection.start.row ? min(selection.start.offset, length) : 0
+        let upper = row == selection.end.row ? min(selection.end.offset, length) : length
+        let continues = row < selection.end.row
+        guard lower < upper || continues else { return nil }
+        return (lower..<max(lower, upper), continues)
+    }
+
+    var isFocused: Bool {
+        guard let window = container.window else { return false }
+        return window.isKeyWindow && window.firstResponder === container
+    }
+
+    private func cell(at item: Int, _ side: DiffSide) -> DiffCell? {
+        switch items[item] {
+        case .line(let cell): cell
+        case .pair(let left, let right): side == .left ? left : right
+        default: nil
+        }
+    }
+
+    /// The place in the text under a point of the table. Off the end of the
+    /// text, or between lines, it snaps to the nearest line on the same side.
+    private func textPoint(at point: NSPoint, side fixed: DiffSide?) -> (point: TextPoint, side: DiffSide)? {
+        guard !items.isEmpty else { return nil }
+        let half = (column.width / 2).rounded(.down)
+        let side = fixed ?? (mode == .split && point.x < half ? .left : .right)
+        var index = tableView.row(at: NSPoint(x: 1, y: point.y))
+        if index < 0 { index = point.y < 0 ? 0 : items.count - 1 }
+
+        if let cell = cell(at: index, side) {
+            let origin = mode == .split && side == .right ? half : 0
+            let x = point.x - origin - Theme.gutterWidth(mode) - Theme.codePadding + hOffset
+            var offset = 0
+            if x > 0 {
+                let found = CTLineGetStringIndexForPosition(line(for: cell.index), CGPoint(x: x, y: 0))
+                offset = found == kCFNotFound ? 0 : min(max(0, found), length(cell.index))
+            }
+            return (TextPoint(row: cell.index, offset: offset), side)
+        }
+        for item in stride(from: index - 1, through: 0, by: -1) {
+            if let cell = cell(at: item, side) { return (TextPoint(row: cell.index, offset: length(cell.index)), side) }
+        }
+        for item in (index + 1)..<items.count {
+            if let cell = cell(at: item, side) { return (TextPoint(row: cell.index, offset: 0), side) }
+        }
+        return nil
+    }
+
+    /// The word or line around a point, for double and triple clicks.
+    private func unit(around point: TextPoint, clicks: Int) -> (start: TextPoint, end: TextPoint) {
+        if clicks >= 3 {
+            return (TextPoint(row: point.row, offset: 0), TextPoint(row: point.row, offset: length(point.row)))
+        }
+        let text = text(for: point.row)
+        guard text.length > 0 else { return (point, point) }
+        let word = text.doubleClick(at: min(point.offset, text.length - 1))
+        return (TextPoint(row: point.row, offset: word.location), TextPoint(row: point.row, offset: NSMaxRange(word)))
+    }
+
+    func beginTextSelection(_ event: NSEvent) {
+        let location = tableView.convert(event.locationInWindow, from: nil)
+        container.window?.makeFirstResponder(container)
+        guard let (point, side) = textPoint(at: location, side: nil) else { return }
+        if event.modifierFlags.contains(.shift), var selection = textSelection, selection.side == side {
+            selection.head = point
+            textSelection = selection
+            selectionUnit = nil
+        } else if event.clickCount > 1 {
+            let unit = unit(around: point, clicks: event.clickCount)
+            selectionUnit = (unit.start, unit.end, event.clickCount)
+            textSelection = TextSelection(side: side, anchor: unit.start, head: unit.end)
+        } else {
+            selectionUnit = nil
+            textSelection = TextSelection(side: side, anchor: point, head: point)
+        }
+        textSelectionChanged()
+    }
+
+    func dragTextSelection(_ event: NSEvent) {
+        guard var selection = textSelection else { return }
+        tableView.autoscroll(with: event)
+        let location = tableView.convert(event.locationInWindow, from: nil)
+        guard let (point, _) = textPoint(at: location, side: selection.side) else { return }
+        if let unit = selectionUnit {
+            let around = self.unit(around: point, clicks: unit.clicks)
+            if point < unit.start {
+                selection.anchor = unit.end
+                selection.head = around.start
+            } else {
+                selection.anchor = unit.start
+                selection.head = max(around.end, unit.end)
+            }
+        } else {
+            selection.head = point
+        }
+        guard selection != textSelection else { return }
+        textSelection = selection
+        textSelectionChanged()
+    }
+
+    private func selectAllText() {
+        let side: DiffSide = .right
+        guard let last = parent.diff.rows.indices.last(where: { isOnTextSide($0, side) }),
+            let first = parent.diff.rows.indices.first(where: { isOnTextSide($0, side) })
+        else { return }
+        selectionUnit = nil
+        textSelection = TextSelection(
+            side: side, anchor: TextPoint(row: first, offset: 0), head: TextPoint(row: last, offset: length(last)))
+        textSelectionChanged()
+    }
+
+    private func textSelectionChanged() {
+        redrawVisibleRows()
+        // Find and search start from a selection within one line, as in a text editor.
+        if let selection = textSelection, selection.start.row == selection.end.row,
+            let text = selectedString(), !text.trimmingCharacters(in: .whitespaces).isEmpty
+        {
+            model.selectedText = text
+        } else {
+            model.selectedText = nil
+        }
+    }
+
+    func selectedString() -> String? {
+        guard let selection = textSelection, selection.start < selection.end else { return nil }
+        var parts: [String] = []
+        for row in selection.start.row...selection.end.row where isOnTextSide(row, selection.side) {
+            guard let range = selectedRange(row: row, side: selection.side) else {
+                parts.append("")
+                continue
+            }
+            let text = parent.diff.rows[row].text as NSString
+            parts.append(text.substring(with: NSRange(location: range.range.lowerBound, length: range.range.count)))
+        }
+        let joined = parts.joined(separator: "\n")
+        return joined.isEmpty ? nil : joined
+    }
+
+    private func copySelection() -> Bool {
+        guard let text = selectedString() else { return false }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        return true
+    }
+
     private func isHosted(_ item: DisplayItem) -> Bool {
         switch item {
         case .line, .pair: false
@@ -525,12 +815,45 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
 /// To assistive apps it is a list of the lines and threads on screen. The
 /// table underneath is left out: AppKit describes every row of the file, off
 /// screen included, and reading one screen of it takes seconds.
-final class DiffContainerView: NSView {
+final class DiffContainerView: NSView, NSMenuItemValidation {
     weak var scrollView: NSScrollView?
     weak var scrollBar: NSView?
     var elementsOnScreen: (() -> [Any])?
+    var copySelection: (() -> Bool)?
+    var hasSelection: (() -> Bool)?
+    var selectAllText: (() -> Void)?
+    var focusChanged: (() -> Void)?
 
     override var isFlipped: Bool { true }
+
+    // Takes focus when text is selected, so that the Edit menu acts on the selection.
+    override var acceptsFirstResponder: Bool { true }
+
+    override func becomeFirstResponder() -> Bool {
+        focusChanged?()
+        return true
+    }
+
+    override func resignFirstResponder() -> Bool {
+        focusChanged?()
+        return true
+    }
+
+    @objc func copy(_ sender: Any?) {
+        if copySelection?() != true { NSSound.beep() }
+    }
+
+    override func selectAll(_ sender: Any?) {
+        selectAllText?()
+    }
+
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        switch menuItem.action {
+        case #selector(copy(_:)): hasSelection?() ?? false
+        case #selector(selectAll(_:)): true
+        default: true
+        }
+    }
 
     override func isAccessibilityElement() -> Bool { true }
     override func accessibilityRole() -> NSAccessibility.Role? { .list }

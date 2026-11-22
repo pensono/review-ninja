@@ -76,6 +76,12 @@ export function dirname(path: string): string {
   return slash === -1 ? "" : path.slice(0, slash);
 }
 
+/** The selected text, when it is something to search for: on one line and not blank. */
+export function selectedText(): string | null {
+  const text = window.getSelection()?.toString() ?? "";
+  return text.trim() !== "" && !text.includes("\n") ? text : null;
+}
+
 /** True when a keyboard event originates from a text field, where shortcuts must not fire. */
 export function isTyping(event: KeyboardEvent): boolean {
   const el = event.target as HTMLElement | null;

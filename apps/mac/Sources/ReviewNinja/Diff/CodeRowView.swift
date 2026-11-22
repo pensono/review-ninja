@@ -31,6 +31,7 @@ final class CodeRowView: NSView {
         hover = nil
         lineElements = nil
         needsDisplay = true
+        window?.invalidateCursorRects(for: self)
     }
 
     // MARK: Accessibility
@@ -135,6 +136,25 @@ final class CodeRowView: NSView {
         return Hit(cell: cell, side: side, zone: zone)
     }
 
+    /// Where the code is: right of the line numbers and marks, on each side that has a line.
+    private var codeRects: [NSRect] {
+        switch item {
+        case .line:
+            let gutter = Theme.gutterWidth(.unified)
+            return [NSRect(x: gutter, y: 0, width: max(0, bounds.width - gutter), height: bounds.height)]
+        case .pair(let left, let right):
+            let gutter = Theme.gutterWidth(.split)
+            let halves = halves
+            var rects: [NSRect] = []
+            for (cell, half) in [(left, halves.left), (right, halves.right)] where cell != nil {
+                rects.append(NSRect(x: half.minX + gutter, y: 0, width: max(0, half.width - gutter), height: half.height))
+            }
+            return rects
+        default:
+            return []
+        }
+    }
+
     // MARK: Drawing
 
     override func draw(_ dirtyRect: NSRect) {
@@ -229,6 +249,7 @@ final class CodeRowView: NSView {
         let text = coordinator.text(for: cell.index)
         let origin = NSPoint(
             x: x + Theme.codePadding - coordinator.hOffset, y: (rect.height - Self.textHeight) / 2)
+        drawMarks(cell.index, side: side, x: origin.x, height: rect.height, coordinator)
         text.draw(at: origin)
         if row.noEol {
             let note = NSAttributedString(
@@ -237,6 +258,38 @@ final class CodeRowView: NSView {
             note.draw(at: NSPoint(x: origin.x + text.size().width + 12, y: (rect.height - note.size().height) / 2))
         }
         NSGraphicsContext.restoreGraphicsState()
+    }
+
+    /// The selected text and find matches, behind the code.
+    private func drawMarks(_ row: Int, side: DiffSide, x originX: CGFloat, height: CGFloat, _ coordinator: DiffCoordinator) {
+        let x = { (offset: Int) in originX + coordinator.xOffset(offset, row: row) }
+        if let selected = coordinator.selectedRange(row: row, side: side) {
+            let start = x(selected.range.lowerBound)
+            // A selection running on to the next line includes this line's end, shown as a sliver.
+            let end = x(selected.range.upperBound) + (selected.continues ? Theme.charWidth / 2 : 0)
+            let color =
+                coordinator.isFocused
+                ? NSColor.selectedTextBackgroundColor : NSColor.unemphasizedSelectedTextBackgroundColor
+            color.setFill()
+            NSRect(x: start, y: 0, width: end - start, height: height).fill()
+        }
+        guard let find = coordinator.findHighlights, let ranges = find.byRow[row] else { return }
+        for range in ranges {
+            let start = x(range.lowerBound)
+            let box = NSRect(x: start, y: 1, width: max(2, x(range.upperBound) - start), height: height - 2)
+            let path = NSBezierPath(roundedRect: box, xRadius: 2, yRadius: 2)
+            if let current = find.current, current.line == row, current.range == range {
+                Theme.findCurrent.setFill()
+                path.fill()
+                Theme.findCurrentBorder.setStroke()
+                let ring = NSBezierPath(roundedRect: box.insetBy(dx: 0.5, dy: 0.5), xRadius: 2, yRadius: 2)
+                ring.lineWidth = 1
+                ring.stroke()
+            } else {
+                Theme.findMatch.setFill()
+                path.fill()
+            }
+        }
     }
 
     private static let textHeight: CGFloat = {
@@ -302,19 +355,52 @@ final class CodeRowView: NSView {
         setHover(nil)
     }
 
+    override func resetCursorRects() {
+        for rect in codeRects { addCursorRect(rect, cursor: .iBeam) }
+    }
+
+    /// Whether the mouse went down on code and is selecting text.
+    private var selectingText = false
+
     override func mouseDown(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
-        guard let coordinator, let hit = hit(at: point), hit.zone != .code else {
+        guard let coordinator else {
             super.mouseDown(with: event)
             return
         }
-        switch hit.zone {
-        case .number:
-            coordinator.select(hit.cell.index, side: hit.side, extend: event.modifierFlags.contains(.shift))
-        case .mark:
-            coordinator.comment(hit.cell.index, side: hit.side)
-        case .code:
-            break
+        if let hit = hit(at: point), hit.zone != .code {
+            switch hit.zone {
+            case .number:
+                coordinator.select(hit.cell.index, side: hit.side, extend: event.modifierFlags.contains(.shift))
+            case .mark:
+                coordinator.comment(hit.cell.index, side: hit.side)
+            case .code:
+                break
+            }
+            return
+        }
+        guard codeRects.contains(where: { $0.contains(point) }) else {
+            super.mouseDown(with: event)
+            return
+        }
+        selectingText = true
+        coordinator.beginTextSelection(event)
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        // Drag events keep coming here even after the row scrolls away or is reused.
+        if selectingText {
+            coordinator?.dragTextSelection(event)
+        } else {
+            super.mouseDragged(with: event)
+        }
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        if selectingText {
+            selectingText = false
+        } else {
+            super.mouseUp(with: event)
         }
     }
 }

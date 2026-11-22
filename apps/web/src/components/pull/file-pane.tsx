@@ -1,16 +1,16 @@
 "use client";
 
-import { ArrowDown, ArrowUp, Check, Copy, ExternalLink, MessageSquarePlus } from "lucide-react";
+import { ArrowDown, ArrowUp, Check, Copy, ExternalLink, FileText, MessageSquarePlus } from "lucide-react";
 import { useMemo, type Ref } from "react";
 
 import { Button, DiffStat, IconButton, Spinner } from "@/components/ui";
 import type { ViewMode } from "@/lib/diff/layout";
 import type { ChangedFile, PullDetail, PullRef, ReviewThread } from "@/lib/github/types";
-import { useFileDiff, type PullActions } from "@/lib/pull-hooks";
+import { useFileDiff, useUnchangedFile, type PullActions } from "@/lib/pull-hooks";
 import { showToast } from "@/lib/toast";
 import { basename, cn, dirname } from "@/lib/util";
 
-import { DiffView, type DiffViewHandle } from "./diff-view";
+import { DiffView, type DiffViewHandle, type InitialPosition } from "./diff-view";
 import { StatusBadge } from "./file-tree";
 
 interface FilePaneProps {
@@ -23,7 +23,7 @@ interface FilePaneProps {
   wrap: boolean;
   collapseUnchanged: boolean;
   diffRef: Ref<DiffViewHandle>;
-  initialPosition: "first-change" | "last-change" | { threadId: string } | null;
+  initialPosition: InitialPosition;
   scrollMemory: Map<string, number>;
   onToggleViewed: () => void;
   onNavigateChange: (direction: 1 | -1) => void;
@@ -189,6 +189,86 @@ export function FilePane({
     </div>
   );
 }
+
+/** A file the pull request does not change, opened from search results. Read-only. */
+export function UnchangedFilePane({
+  pullRef,
+  pull,
+  path,
+  actions,
+  wrap,
+  diffRef,
+  initialPosition,
+  scrollMemory,
+}: {
+  pullRef: PullRef;
+  pull: PullDetail;
+  path: string;
+  actions: PullActions;
+  wrap: boolean;
+  diffRef: Ref<DiffViewHandle>;
+  initialPosition: InitialPosition;
+  scrollMemory: Map<string, number>;
+}) {
+  const state = useUnchangedFile(pullRef, pull, path);
+  const directory = dirname(path);
+  const blobUrl = `https://github.com/${pullRef.owner}/${pullRef.repo}/blob/${pull.headRefOid}/${path
+    .split("/")
+    .map(encodeURIComponent)
+    .join("/")}`;
+
+  return (
+    <div className="flex h-full min-w-0 flex-col">
+      <div className="flex h-10 shrink-0 items-center gap-2 border-b border-line bg-bg pr-2 pl-3">
+        <FileText size={13} className="shrink-0 text-fg-3" />
+        <span className="selectable flex min-w-0 font-mono text-xs" title={path}>
+          {directory && <span className="truncate text-fg-3">{directory}/</span>}
+          <span className="shrink-0 font-semibold">{basename(path)}</span>
+        </span>
+        <span className="shrink-0 text-[11px] text-fg-3">Not changed in this pull request</span>
+        <div className="ml-auto flex shrink-0 items-center gap-1">
+          <IconButton
+            label="Copy path"
+            onClick={() => {
+              void navigator.clipboard.writeText(path);
+              showToast("Path copied");
+            }}
+          >
+            <Copy size={14} />
+          </IconButton>
+          <IconButton label="Open on GitHub" onClick={() => window.open(blobUrl, "_blank", "noopener")}>
+            <ExternalLink size={14} />
+          </IconButton>
+        </div>
+      </div>
+      {state.status === "loading" && (
+        <div className="flex flex-1 items-center justify-center">
+          <Spinner size={18} />
+        </div>
+      )}
+      {state.status === "unavailable" && <Placeholder>{UNAVAILABLE[state.reason]}</Placeholder>}
+      {state.status === "error" && <Placeholder>Could not load this file: {state.message}</Placeholder>}
+      {state.status === "ready" && state.diff.rows.length === 0 && <Placeholder>This file is empty.</Placeholder>}
+      {state.status === "ready" && state.diff.rows.length > 0 && (
+        <DiffView
+          ref={diffRef}
+          path={path}
+          diff={state.diff}
+          threads={NO_THREADS}
+          pull={pull}
+          actions={actions}
+          mode="unified"
+          wrap={wrap}
+          collapseUnchanged={false}
+          initialPosition={initialPosition}
+          scrollMemory={scrollMemory}
+        />
+      )}
+    </div>
+  );
+}
+
+const NO_THREADS: readonly ReviewThread[] = [];
 
 function Placeholder({ children }: { children: React.ReactNode }) {
   return (

@@ -152,6 +152,30 @@ function unreadableReason(content: FileContent | undefined) {
   return content?.reason ?? null;
 }
 
+/** Loads a file that the pull request does not change, as it is at the head commit. */
+export function useUnchangedFile(ref: PullRef, pull: PullDetail, path: string): FileDiffState {
+  const head = useQuery(fileQueryOptions(ref, path, pull.headRefOid));
+  const text = head.data?.text ?? null;
+  const diff = useMemo(
+    () =>
+      text === null
+        ? null
+        : cachedDiff(`${ref.owner}/${ref.repo}:${pull.headRefOid}:${path}:unchanged`, {
+            status: "unchanged",
+            patch: null,
+            headText: text,
+            baseText: null,
+          }),
+    [ref.owner, ref.repo, pull.headRefOid, path, text],
+  );
+
+  if (head.isPending) return { status: "loading" };
+  if (head.error) return { status: "error", message: head.error.message };
+  const reason = unreadableReason(head.data);
+  if (reason) return { status: "unavailable", reason };
+  return { status: "ready", diff: diff ?? { rows: [], source: "content", gaps: [], changes: [] } };
+}
+
 export interface NewThread {
   path: string;
   body: string;

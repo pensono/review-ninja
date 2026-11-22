@@ -32,6 +32,8 @@ final class AppModel {
 
     private(set) var viewMode: ViewMode
     private(set) var collapseUnchanged: Bool
+    /// Lines shown around each repository search result.
+    private(set) var searchContext: Int
 
     var showQuickOpen = false
     var showReview = false
@@ -43,6 +45,7 @@ final class AppModel {
     init() {
         viewMode = ViewMode(rawValue: defaults.string(forKey: "viewMode") ?? "") ?? .unified
         collapseUnchanged = defaults.bool(forKey: "collapseUnchanged")
+        searchContext = defaults.object(forKey: "searchContext") == nil ? 1 : defaults.integer(forKey: "searchContext")
     }
 
     var viewer: Viewer? {
@@ -59,6 +62,11 @@ final class AppModel {
     func setCollapseUnchanged(_ collapse: Bool) {
         collapseUnchanged = collapse
         defaults.set(collapse, forKey: "collapseUnchanged")
+    }
+
+    func setSearchContext(_ lines: Int) {
+        searchContext = max(0, min(maxSearchContext, lines))
+        defaults.set(searchContext, forKey: "searchContext")
     }
 
     // MARK: Session

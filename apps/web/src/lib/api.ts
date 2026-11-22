@@ -8,6 +8,7 @@ import type {
   PullRef,
   Viewer,
 } from "@/lib/github/types";
+import type { SearchQuery, SearchResults } from "@/lib/search";
 
 /** A failed call to this app's own API. `status` mirrors the HTTP status. */
 export class ApiFailure extends Error {
@@ -62,6 +63,14 @@ export const api = {
   },
   act: (ref: PullRef, action: PullAction) =>
     request<{ ok: true }>(`${pullPath(ref)}/actions`, json("POST", action)),
+  /** Searches the whole repository at `sha`. */
+  search: (ref: PullRef, sha: string, query: SearchQuery, context: number) => {
+    const params = new URLSearchParams({ sha, q: query.text, context: String(context) });
+    if (query.matchCase) params.set("case", "1");
+    if (query.wholeWord) params.set("word", "1");
+    if (query.regex) params.set("regex", "1");
+    return request<SearchResults>(`${pullPath(ref)}/search?${params}`);
+  },
 };
 
 export const keys = {
@@ -72,4 +81,6 @@ export const keys = {
   pull: (ref: PullRef) => ["pull", ref.owner, ref.repo, ref.number] as const,
   file: (ref: PullRef, path: string, sha: string, base?: string) =>
     ["file", ref.owner, ref.repo, sha, base ?? "", path] as const,
+  search: (ref: PullRef, sha: string, query: SearchQuery, context: number) =>
+    ["search", ref.owner, ref.repo, sha, query, context] as const,
 };

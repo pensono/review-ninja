@@ -28,6 +28,9 @@
   --warn-bg: #fff8c5;
   --done: #8250df;
   --select-bg: #fff3c4;
+  --find-bg: rgb(234 92 0 / 0.2);
+  --find-current-bg: rgb(255 196 0 / 0.55);
+  --find-current-ring: rgb(214 140 0);
 
   --shadow: 0 0 0 1px rgb(0 0 0 / 0.08), 0 12px 40px rgb(0 0 0 / 0.18);
 }
@@ -59,6 +62,9 @@
     --warn-bg: rgb(187 128 9 / 0.18);
     --done: #a371f7;
     --select-bg: rgb(187 128 9 / 0.28);
+    --find-bg: rgb(234 92 0 / 0.33);
+    --find-current-bg: rgb(81 92 106);
+    --find-current-ring: rgb(255 170 0 / 0.8);
 
     --shadow: 0 0 0 1px rgb(255 255 255 / 0.1), 0 12px 40px rgb(0 0 0 / 0.6);
   }
@@ -239,6 +245,19 @@ a {
 .diff-cell[data-kind="del"] .chg {
   background: var(--del-strong);
   border-radius: 2px;
+}
+
+/* Find matches sit above the change emphasis, so they stay visible inside it. */
+.diff-cell[data-kind] .find-hit,
+.find-hit {
+  background: var(--find-bg);
+  border-radius: 2px;
+}
+.diff-cell[data-kind] .find-current,
+.find-current {
+  background: var(--find-current-bg);
+  border-radius: 2px;
+  box-shadow: 0 0 0 1px var(--find-current-ring);
 }
 
 /* The comment button takes the place of the +/- marker while a line is hovered. */

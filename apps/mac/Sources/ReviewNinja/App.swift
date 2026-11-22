@@ -31,6 +31,10 @@ struct ReviewNinjaApp: App {
         }
         .defaultSize(width: 1440, height: 900)
         .commands { AppCommands(app: app, keys: keys) }
+
+        Settings {
+            SettingsView(app: app)
+        }
     }
 }
 
@@ -130,7 +134,24 @@ final class KeyCommands {
             return true
         }
 
-        guard event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty else { return false }
+        let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        if let pull = app.pull, modifiers == [.control] || modifiers == [.control, .shift],
+            event.charactersIgnoringModifiers?.lowercased() == "f"
+        {
+            // The ⌘ shortcuts are in the menus; these are their Control equivalents.
+            if modifiers.contains(.shift) {
+                pull.openSearch()
+                return true
+            }
+            // In a text field ⌃F moves the cursor forward.
+            if !(window.firstResponder is NSText) {
+                pull.openFind()
+                return true
+            }
+            return false
+        }
+
+        guard modifiers.isEmpty else { return false }
         // Typing in a text field is typing, not a command.
         if window.firstResponder is NSText { return false }
         if code == escape { return app.pull?.cancel() ?? false }
@@ -158,9 +179,23 @@ struct AppCommands: Commands {
             Button("Refresh") { app.refresh() }
                 .keyboardShortcut("r")
         }
+        CommandGroup(after: .textEditing) {
+            Divider()
+            Button("Find…") { app.pull?.openFind() }
+                .keyboardShortcut("f")
+            Button("Find Next") { app.pull?.stepFind(1) }
+                .keyboardShortcut("g")
+            Button("Find Previous") { app.pull?.stepFind(-1) }
+                .keyboardShortcut("g", modifiers: [.command, .shift])
+            Divider()
+            Button("Find in Repository…") { app.pull?.openSearch() }
+                .keyboardShortcut("f", modifiers: [.command, .shift])
+        }
         CommandGroup(after: .toolbar) {
             item(.toggleLayout)
             item(.toggleCollapse)
+            Button("Show or Hide Search") { app.pull?.toggleSearch() }
+                .keyboardShortcut("j")
             Divider()
         }
         CommandMenu("Go") {

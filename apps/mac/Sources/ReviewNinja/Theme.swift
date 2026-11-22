@@ -13,8 +13,12 @@ extension NSColor {
 
     /// A color that follows the light or dark appearance it is drawn in.
     static func dynamic(light: UInt32, dark: UInt32) -> NSColor {
+        dynamic(light: NSColor(hex: light), dark: NSColor(hex: dark))
+    }
+
+    static func dynamic(light: NSColor, dark: NSColor) -> NSColor {
         NSColor(name: nil) { appearance in
-            appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? NSColor(hex: dark) : NSColor(hex: light)
+            appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light
         }
     }
 }
@@ -59,6 +63,11 @@ enum Theme {
     static let emptyBackground = NSColor.dynamic(light: 0xF3F3F4, dark: 0x202022)
     static let selectedBackground = NSColor.dynamic(light: 0xFFF5C2, dark: 0x40371A)
     static let selectedGutter = NSColor.dynamic(light: 0xFFE98A, dark: 0x5E4F1C)
+    static let findMatch = NSColor.dynamic(
+        light: NSColor(hex: 0xEA5C00, alpha: 0.2), dark: NSColor(hex: 0xEA5C00, alpha: 0.33))
+    static let findCurrent = NSColor.dynamic(light: NSColor(hex: 0xFFC400, alpha: 0.55), dark: NSColor(hex: 0x515C6A))
+    static let findCurrentBorder = NSColor.dynamic(
+        light: NSColor(hex: 0xD68C00), dark: NSColor(hex: 0xFFAA00, alpha: 0.8))
     static let lineNumber = NSColor.tertiaryLabelColor
     static let warning = NSColor.dynamic(light: 0x9A6700, dark: 0xD29922)
     static let merged = NSColor.dynamic(light: 0x8250DF, dark: 0xA371F7)

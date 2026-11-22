@@ -107,7 +107,11 @@ struct FilePane: View {
     private var header: some View {
         let directory = (file.path as NSString).deletingLastPathComponent
         return HStack(spacing: 8) {
-            StatusBadge(status: file.status)
+            if isUnchanged {
+                Image(systemName: "doc").font(.system(size: 10.5)).foregroundStyle(.secondary).frame(width: 12)
+            } else {
+                StatusBadge(status: file.status)
+            }
             HStack(spacing: 0) {
                 if !directory.isEmpty { Text(directory + "/").foregroundStyle(.secondary) }
                 Text((file.path as NSString).lastPathComponent).fontWeight(.semibold)
@@ -124,17 +128,26 @@ struct FilePane: View {
                     .truncationMode(.head)
             }
             Spacer(minLength: 8)
-            DiffStat(additions: file.additions, deletions: file.deletions)
-            Toggle(isOn: Binding(get: { model.isViewed(file.path) }, set: { model.setViewed(file.path, $0) })) {
-                Text("Viewed")
+            if isUnchanged {
+                Text("Not changed in this pull request").font(.system(size: 11)).foregroundStyle(.secondary)
+            } else {
+                DiffStat(additions: file.additions, deletions: file.deletions)
+                Toggle(isOn: Binding(get: { model.isViewed(file.path) }, set: { model.setViewed(file.path, $0) })) {
+                    Text("Viewed")
+                }
+                .toggleStyle(.checkbox)
+                .controlSize(.small)
+                .help("Mark this file as viewed (V)")
             }
-            .toggleStyle(.checkbox)
-            .controlSize(.small)
-            .help("Mark this file as viewed (V)")
         }
         .padding(.horizontal, 12)
         .frame(height: 34)
         .background(Color.panel)
+    }
+
+    /// A file opened from search that the pull request leaves as it is.
+    private var isUnchanged: Bool {
+        file.status == "unchanged"
     }
 
     @ViewBuilder private var content: some View {
@@ -164,7 +177,7 @@ struct FilePane: View {
         let (layout, version) = model.layout(for: file.path, diff: diff, diffID: id)
         let dark = colorScheme == .dark
         return VStack(spacing: 0) {
-            if let note = sourceNote(diff.source) {
+            if !isUnchanged, let note = sourceNote(diff.source) {
                 Text(note)
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
@@ -178,11 +191,16 @@ struct FilePane: View {
                 DiffTable(
                     model: model, path: file.path, diff: diff, layout: layout, layoutVersion: version,
                     mode: app.viewMode, selection: model.lineSelection, highlight: model.highlights[file.path],
-                    scrollRequest: model.scrollRequest
+                    scrollRequest: model.scrollRequest, find: model.find, revealRequest: model.revealRequest
                 )
                 // A different file or a rebuilt diff gets a fresh table, with nothing left over.
                 .id(id)
                 OverviewRuler(items: layout.items) { model.requestScroll(.item($0)) }
+            }
+            .overlay(alignment: .topTrailing) {
+                if model.find != nil {
+                    FindBar(model: model).padding(.top, 6).padding(.trailing, 26)
+                }
             }
         }
         .task(id: "\(id):\(dark)") {

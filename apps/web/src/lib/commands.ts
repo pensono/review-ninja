@@ -56,6 +56,11 @@ export function shortcutKeys(shortcut: Shortcut): string[] {
   return keys;
 }
 
+/** A shortcut as one string for running text: `⌘⇧F`, or `Ctrl+⇧+F` off macOS. */
+export function shortcutLabel(shortcut: Shortcut): string {
+  return shortcutKeys(shortcut).join(isMac ? "" : "+");
+}
+
 function matches(event: KeyboardEvent, shortcut: Shortcut): boolean {
   if (event.altKey) return false;
   if (Boolean(shortcut.mod) !== (event.metaKey || event.ctrlKey)) return false;

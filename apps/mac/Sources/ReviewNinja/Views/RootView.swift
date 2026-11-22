@@ -126,6 +126,52 @@ private struct SidePane<Side: View, Main: View>: View {
     }
 }
 
+/// A pane along the bottom, of a height the user chooses, below a main pane that takes the rest.
+private struct BottomPane<Main: View, Bottom: View>: View {
+    let isOpen: Bool
+    @ViewBuilder let main: Main
+    @ViewBuilder let bottom: Bottom
+
+    @AppStorage("searchPanelHeight") private var height = 280.0
+    @State private var heightAtDragStart: Double?
+    @State private var hovering = false
+
+    private let mainMinimum = 200.0
+    private let minimum = 120.0
+
+    var body: some View {
+        GeometryReader { geometry in
+            let limit = max(minimum, geometry.size.height - mainMinimum)
+            VStack(spacing: 0) {
+                main.frame(maxWidth: .infinity, maxHeight: .infinity)
+                if isOpen {
+                    Divider()
+                        .overlay {
+                            Color.clear
+                                .frame(height: 9)
+                                .contentShape(Rectangle())
+                                .onHover { inside in
+                                    guard inside != hovering else { return }
+                                    hovering = inside
+                                    if inside { NSCursor.resizeUpDown.push() } else { NSCursor.pop() }
+                                }
+                                .gesture(
+                                    DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                                        .onChanged { drag in
+                                            let start = heightAtDragStart ?? min(max(minimum, height), limit)
+                                            heightAtDragStart = start
+                                            height = min(max(minimum, start - drag.translation.height), limit)
+                                        }
+                                        .onEnded { _ in heightAtDragStart = nil })
+                        }
+                        .zIndex(1)
+                    bottom.frame(height: min(max(minimum, height), limit))
+                }
+            }
+        }
+    }
+}
+
 /// The open pull request: its files on the left, the selected one on the right.
 private struct PullView: View {
     let app: AppModel
@@ -134,17 +180,21 @@ private struct PullView: View {
     var body: some View {
         Group {
             if let detail = model.detail {
-                SidePane {
-                    FileTreeView(model: model)
-                } main: {
-                    switch model.selection {
-                    case .overview:
-                        OverviewView(model: model, detail: detail)
-                    case .file(let path):
-                        if let file = model.file(at: path) {
-                            FilePane(app: app, model: model, file: file)
+                BottomPane(isOpen: model.searchOpen) {
+                    SidePane {
+                        FileTreeView(model: model)
+                    } main: {
+                        switch model.selection {
+                        case .overview:
+                            OverviewView(model: model, detail: detail)
+                        case .file(let path):
+                            if let file = model.displayedFile(at: path) {
+                                FilePane(app: app, model: model, file: file)
+                            }
                         }
                     }
+                } bottom: {
+                    SearchPanel(app: app, model: model)
                 }
             } else if let error = model.loadError {
                 VStack(spacing: 10) {

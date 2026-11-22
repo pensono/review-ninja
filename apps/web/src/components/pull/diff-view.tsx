@@ -15,6 +15,8 @@ import {
   type Ref,
 } from "react";
 
+import { EMPTY_QUERY } from "@/components/query-input";
+import type { Range } from "@/lib/diff/intraline";
 import {
   buildLayout,
   type ComposerAnchor,
@@ -25,8 +27,10 @@ import type { DiffRow, FileDiff } from "@/lib/diff/model";
 import type { DiffSide, PullDetail, ReviewThread } from "@/lib/github/types";
 import { useDiffHighlight } from "@/lib/highlight/client";
 import type { PullActions } from "@/lib/pull-hooks";
+import { compileQuery, findInLines, type SearchQuery } from "@/lib/search";
 
-import { LineRow, PairRow, rowSide } from "./diff-rows";
+import { LineRow, PairRow, rowSide, type FoundInLine } from "./diff-rows";
+import { FindBar } from "./find-bar";
 import { Composer, ThreadCard } from "./thread";
 
 const ROW_HEIGHT = 20;
@@ -36,6 +40,41 @@ const SCROLL_PADDING = 60;
 const LINE_NUMBER_WIDTH = 48;
 const MARK_WIDTH = 20;
 const CODE_PADDING = 16;
+/** Height kept clear for the find bar when deciding whether a match is in view. */
+const FIND_BAR_CLEARANCE = 44;
+const MAX_FIND_MATCHES = 10_000;
+
+/** A line of the head file to show, optionally making a find match on it current. */
+export interface RevealTarget {
+  /** One-based line number in the head file. */
+  line: number;
+  find?: { query: SearchQuery; start: number };
+}
+
+export type InitialPosition = "first-change" | "last-change" | { threadId: string } | RevealTarget | null;
+
+interface FindAt {
+  row: number;
+  start: number;
+}
+
+interface FindState {
+  query: SearchQuery;
+  /** Where the current match is: the first match at or after this position. */
+  at: FindAt;
+}
+
+/** The last query used in any file, to start the next find with. */
+let lastFindQuery: SearchQuery = EMPTY_QUERY;
+
+function rowForLine(rows: DiffRow[], line: number): number {
+  return Math.max(0, rows.findIndex((row) => row.newLine === line));
+}
+
+function initialFind(rows: DiffRow[], position: InitialPosition): FindState | null {
+  if (!position || typeof position !== "object" || !("line" in position) || !position.find) return null;
+  return { query: position.find.query, at: { row: rowForLine(rows, position.line), start: position.find.start } };
+}
 
 export interface DiffViewHandle {
   /**
@@ -48,6 +87,12 @@ export interface DiffViewHandle {
   commentOnFile(): void;
   /** Clears the line selection. Returns false if there was none. */
   clearSelection(): boolean;
+  /** Opens find in this file, searching for `text` when given. */
+  openFind(text: string | null): void;
+  /** Moves to the next or previous find match. Returns false when find is closed. */
+  findNext(direction: 1 | -1): boolean;
+  /** Scrolls to a line, making a find match on it current when given. */
+  reveal(target: RevealTarget): void;
 }
 
 interface Selection {
@@ -66,8 +111,8 @@ interface DiffViewProps {
   mode: ViewMode;
   wrap: boolean;
   collapseUnchanged: boolean;
-  /** Where to start: at a particular change, or at a conversation. */
-  initialPosition: "first-change" | "last-change" | { threadId: string } | null;
+  /** Where to start: at a particular change, a conversation, or a line. */
+  initialPosition: InitialPosition;
   /** Remembers the scroll offset between visits to the same file. */
   scrollMemory: Map<string, number>;
 }
@@ -126,6 +171,8 @@ export function DiffView({
   const [selection, setSelection] = useState<Selection | null>(null);
   const [composer, setComposer] = useState<ComposerAnchor | "file" | null>(null);
   const [activeItem, setActiveItem] = useState<number | null>(null);
+  const [find, setFind] = useState<FindState | null>(() => initialFind(diff.rows, initialPosition));
+  const [findFocus, setFindFocus] = useState(0);
 
   const highlight = useDiffHighlight(path, diff);
   // Split view always wraps: each half is too narrow to scroll sideways usefully.
@@ -253,18 +300,81 @@ export function DiffView({
     [layout.changeItems, virtualizer, jumpTo],
   );
 
+  // ---- Revealing a row ----------------------------------------------------
+
+  /** A row waiting to be scrolled into view, perhaps once its fold has opened. */
+  const pendingReveal = useRef<{ row: number; start: number | null } | null>(null);
+
+  /**
+   * Scrolls a row into view if it is not already, and sideways to `start`.
+   * Returns false when the row was folded away: the fold is opened instead.
+   */
+  const showRow = useCallback(
+    (row: number, start: number | null): boolean => {
+      const element = scroller.current;
+      if (!element) return false;
+      const item = layout.rowToItem[row];
+      if (item === -1) {
+        const fold = items.find(
+          (candidate) =>
+            candidate.type === "fold" && row >= candidate.foldId && row < candidate.foldId + candidate.count,
+        );
+        if (fold?.type !== "fold") return true;
+        setExpandedFolds((folds) => new Set(folds).add(fold.foldId));
+        return false;
+      }
+      const measured = virtualizer.measurementsCache[item];
+      const top = measured?.start ?? item * ROW_HEIGHT;
+      const bottom = top + (measured?.size ?? ROW_HEIGHT);
+      if (top < element.scrollTop + FIND_BAR_CLEARANCE || bottom > element.scrollTop + element.clientHeight) {
+        virtualizer.scrollToIndex(item, { align: "center" });
+      }
+      if (start !== null && !wrapping) {
+        const gutter = LINE_NUMBER_WIDTH * 2 + MARK_WIDTH;
+        const x = gutter + visualLength(diff.rows[row].text.slice(0, start)) * charWidth;
+        if (x < element.scrollLeft + gutter || x > element.scrollLeft + element.clientWidth - 48) {
+          element.scrollLeft = Math.max(0, x - gutter - 80);
+        }
+      }
+      return true;
+    },
+    [layout.rowToItem, items, virtualizer, wrapping, diff.rows, charWidth],
+  );
+
+  const flushReveal = useCallback(() => {
+    const pending = pendingReveal.current;
+    if (!pending || viewport.height === 0) return;
+    if (showRow(pending.row, pending.start)) pendingReveal.current = null;
+  }, [showRow, viewport.height]);
+
+  // Runs again once a fold opened by `showRow` is laid out.
+  useEffect(() => flushReveal(), [flushReveal]);
+
+  const revealRow = useCallback(
+    (row: number, start: number | null) => {
+      pendingReveal.current = { row, start };
+      flushReveal();
+    },
+    [flushReveal],
+  );
+
   // Position the view once per file: where the user left it, else at a
-  // requested conversation or change, else at the first change if it is out of sight.
+  // requested conversation, line or change, else at the first change if it is out of sight.
   const positioned = useRef(false);
   useEffect(() => {
     if (positioned.current || viewport.height === 0) return;
     positioned.current = true;
 
     if (initialPosition && typeof initialPosition === "object") {
-      const index = items.findIndex(
-        (item) => item.type === "thread" && item.thread.id === initialPosition.threadId,
-      );
-      if (index !== -1) virtualizer.scrollToIndex(index, { align: "center" });
+      if ("threadId" in initialPosition) {
+        const index = items.findIndex(
+          (item) => item.type === "thread" && item.thread.id === initialPosition.threadId,
+        );
+        if (index !== -1) virtualizer.scrollToIndex(index, { align: "center" });
+      } else if (!initialPosition.find) {
+        // With a find match, revealing the current match takes care of it.
+        revealRow(rowForLine(diff.rows, initialPosition.line), null);
+      }
       return;
     }
     const changes = layout.changeItems;
@@ -278,10 +388,90 @@ export function DiffView({
       virtualizer.scrollToOffset(first - Math.round(viewport.height / 3));
       cursor.current = 0;
     }
-  }, [viewport.height, initialPosition, items, layout.changeItems, virtualizer, jumpTo, scrollMemory, path]);
+  }, [viewport.height, initialPosition, items, layout.changeItems, virtualizer, jumpTo, scrollMemory, path, revealRow, diff.rows]);
 
   const forgetCursor = useCallback(() => {
     cursor.current = null;
+  }, []);
+
+  // ---- Find in file -------------------------------------------------------
+
+  const findQuery = find?.query ?? null;
+  const compiled = useMemo(() => {
+    if (!findQuery) return { re: null, error: null };
+    try {
+      return { re: compileQuery(findQuery), error: null };
+    } catch (error) {
+      return { re: null, error: error instanceof Error ? error.message : String(error) };
+    }
+  }, [findQuery]);
+
+  const rowTexts = useMemo(() => diff.rows.map((row) => row.text), [diff.rows]);
+  const matches = useMemo(
+    () => (compiled.re ? findInLines(rowTexts, compiled.re).slice(0, MAX_FIND_MATCHES) : []),
+    [compiled.re, rowTexts],
+  );
+
+  const findAt = find?.at ?? null;
+  const currentMatch = useMemo(() => {
+    if (!findAt || matches.length === 0) return -1;
+    const index = matches.findIndex(
+      (match) => match.line > findAt.row || (match.line === findAt.row && match.start >= findAt.start),
+    );
+    return index === -1 ? 0 : index;
+  }, [findAt, matches]);
+
+  const foundByRow = useMemo(() => {
+    const ranges = new Map<number, Range[]>();
+    for (const match of matches) {
+      const list = ranges.get(match.line);
+      if (list) list.push([match.start, match.end]);
+      else ranges.set(match.line, [[match.start, match.end]]);
+    }
+    const found = new Map<number, FoundInLine>();
+    for (const [row, list] of ranges) found.set(row, { ranges: list, current: null });
+    if (currentMatch !== -1) {
+      const match = matches[currentMatch];
+      found.set(match.line, { ranges: ranges.get(match.line)!, current: [match.start, match.end] });
+    }
+    return found;
+  }, [matches, currentMatch]);
+
+  // Scroll to the current match whenever it moves, by stepping or by typing.
+  const revealedMatch = useRef<{ at: FindAt; line: number; start: number } | null>(null);
+  useEffect(() => {
+    if (!findAt || currentMatch === -1) return;
+    const match = matches[currentMatch];
+    const last = revealedMatch.current;
+    if (last && last.at === findAt && last.line === match.line && last.start === match.start) return;
+    revealedMatch.current = { at: findAt, line: match.line, start: match.start };
+    revealRow(match.line, match.start);
+  }, [findAt, currentMatch, matches, revealRow]);
+
+  const stepFind = useCallback(
+    (direction: 1 | -1) => {
+      if (!find || matches.length === 0) return;
+      const next = matches[(currentMatch + direction + matches.length) % matches.length];
+      setFind({ query: find.query, at: { row: next.line, start: next.start } });
+    },
+    [find, matches, currentMatch],
+  );
+
+  /** The first line at the top of the view, where a new find starts looking. */
+  const topVisible = useCallback((): FindAt => {
+    const top = scroller.current?.scrollTop ?? 0;
+    for (const virtual of virtualizer.getVirtualItems()) {
+      if (virtual.end <= top) continue;
+      const item = items[virtual.index];
+      const cell = item.type === "line" ? item.cell : item.type === "pair" ? (item.right ?? item.left) : null;
+      if (cell) return { row: cell.index, start: 0 };
+    }
+    return { row: 0, start: 0 };
+  }, [virtualizer, items]);
+
+  const closeFind = useCallback(() => {
+    setFind(null);
+    scroller.current?.focus();
   }, []);
 
   // ---- Selection and commenting ------------------------------------------
@@ -341,8 +531,29 @@ export function DiffView({
         setSelection(null);
         return true;
       },
+      openFind(text) {
+        const base = find?.query ?? lastFindQuery;
+        const query = text === null ? base : { ...base, text };
+        lastFindQuery = query;
+        setFind({ query, at: find?.at ?? topVisible() });
+        setFindFocus((count) => count + 1);
+      },
+      findNext(direction) {
+        if (!find) return false;
+        stepFind(direction);
+        return true;
+      },
+      reveal(target) {
+        const row = rowForLine(diff.rows, target.line);
+        if (target.find) {
+          lastFindQuery = target.find.query;
+          setFind({ query: target.find.query, at: { row, start: target.find.start } });
+        } else {
+          revealRow(row, null);
+        }
+      },
     }),
-    [goToChange, virtualizer],
+    [goToChange, virtualizer, find, topVisible, stepFind, diff.rows, revealRow],
   );
 
   const closeComposer = useCallback(() => {
@@ -423,6 +634,7 @@ export function DiffView({
             cell={item.cell}
             tokens={highlight?.tokens(item.cell.index)}
             classes={highlight?.classes(item.cell.index) ?? NO_CLASSES}
+            found={foundByRow.get(item.cell.index)}
             selected={isSelected(item.cell.index, rowSide(item.cell.row))}
             active={activeItem === index}
             onSelect={select}
@@ -438,6 +650,8 @@ export function DiffView({
             rightTokens={item.right ? highlight?.tokens(item.right.index) : undefined}
             leftClasses={(item.left && highlight?.classes(item.left.index)) || NO_CLASSES}
             rightClasses={(item.right && highlight?.classes(item.right.index)) || NO_CLASSES}
+            leftFound={item.left ? foundByRow.get(item.left.index) : undefined}
+            rightFound={item.right ? foundByRow.get(item.right.index) : undefined}
             leftSelected={item.left !== null && item.left !== item.right && isSelected(item.left.index, "LEFT")}
             rightSelected={item.right !== null && isSelected(item.right.index, "RIGHT")}
             active={activeItem === index}
@@ -545,6 +759,21 @@ export function DiffView({
           virtualizer.scrollToIndex(index, { align: "center" });
         }}
       />
+      {find && (
+        <FindBar
+          query={find.query}
+          onChange={(query) => {
+            lastFindQuery = query;
+            setFind({ query, at: find.at });
+          }}
+          current={currentMatch}
+          total={matches.length}
+          error={compiled.error}
+          focusRequest={findFocus}
+          onStep={stepFind}
+          onClose={closeFind}
+        />
+      )}
     </div>
   );
 }

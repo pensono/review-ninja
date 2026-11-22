@@ -4,6 +4,7 @@ import ReviewCore
 
 enum PullSelection: Hashable {
     case overview
+    /// A changed file, or any other file of the repository opened from search.
     case file(String)
 }
 
@@ -29,6 +30,49 @@ enum InitialPosition: Equatable {
     case firstChange
     case lastChange
     case thread(String)
+    /// A line of the head file, by its one-based number.
+    case line(Int)
+}
+
+/// Find within the open file.
+struct FindState: Equatable {
+    var query: SearchQuery
+    /// The current match is the first at or after this row and UTF-16 offset.
+    var row: Int
+    var start: Int
+}
+
+/// A request for the diff to bring a row into view, and sideways to `start`.
+struct RevealRequest: Equatable {
+    var id: Int
+    var row: Int
+    var start: Int?
+}
+
+/// Find matches of the open file, by row, for drawing.
+struct FindHighlights {
+    var matches: [FindMatch] = []
+    var byRow: [Int: [Range<Int>]] = [:]
+    var current: FindMatch?
+    var error: String?
+}
+
+/// Lets a cancelled search stop work running off the main actor.
+final class CancelFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cancelled = false
+
+    func cancel() {
+        lock.lock()
+        cancelled = true
+        lock.unlock()
+    }
+
+    var isCancelled: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return cancelled
+    }
 }
 
 enum ScrollTarget: Equatable {
@@ -48,6 +92,8 @@ protocol DiffNavigating: AnyObject {
     /// there is none in that direction, so the caller can move to another file.
     func goToChange(_ direction: Int) -> Bool
     func show(_ position: InitialPosition)
+    /// The first row of code at the top of the view.
+    func topVisibleRow() -> Int?
 }
 
 private struct LayoutKey: Equatable {
@@ -143,8 +189,13 @@ final class PullModel {
 
     private func apply(_ new: PullDetail) {
         let headChanged = detail?.headOid != new.headOid
-        // A diff is only valid for the patch it was built from.
-        for file in new.files where headChanged || patches[file.path] != .some(file.patch) {
+        // A diff is only valid for the commit and patch it was built from.
+        if headChanged {
+            diffStates = [:]
+            highlights = [:]
+            highlightKeys = [:]
+        }
+        for file in new.files where patches[file.path] != .some(file.patch) {
             diffStates[file.path] = nil
             highlights[file.path] = nil
             highlightKeys[file.path] = nil
@@ -160,17 +211,19 @@ final class PullModel {
         }
         viewedPaths = viewed
 
-        if case .file(let path) = selection {
-            if let file = file(at: path) {
-                loadDiff(file)
-            } else {
-                selection = .overview
-            }
+        if case .file(let path) = selection, let file = displayedFile(at: path) {
+            loadDiff(file)
         }
     }
 
     func file(at path: String) -> ChangedFile? {
         detail?.files.first { $0.path == path }
+    }
+
+    /// The changed file at a path, or a stand-in for a file the pull request did not change.
+    func displayedFile(at path: String) -> ChangedFile? {
+        guard detail != nil else { return nil }
+        return file(at: path) ?? ChangedFile(path: path, status: "unchanged")
     }
 
     var selectedFile: ChangedFile? {
@@ -193,8 +246,10 @@ final class PullModel {
         composer = nil
         lineSelection = nil
         scrollRequest = nil
+        find = nil
+        selectedText = nil
         initialPosition = position
-        if case .file(let path) = new, let file = file(at: path) {
+        if case .file(let path) = new, let file = displayedFile(at: path) {
             loadDiff(file)
             // The neighbor is the likeliest next stop; have it ready.
             if let index = orderedFiles.firstIndex(where: { $0.path == path }), index + 1 < orderedFiles.count {
@@ -261,8 +316,9 @@ final class PullModel {
         Task {
             let state = await Self.buildDiff(file, ref: ref, client: client, head: head, base: base, id: makeID())
             // A reload may have replaced the file while this was running.
-            guard self.detail?.headOid == head, patches[file.path] == .some(file.patch) else { return }
+            guard self.detail?.headOid == head, patches[file.path] ?? nil == file.patch else { return }
             diffStates[file.path] = state
+            if case .ready(let diff, _) = state { diffDidLoad(path: file.path, diff: diff) }
         }
     }
 
@@ -355,6 +411,200 @@ final class PullModel {
         scrollRequest = ScrollRequest(id: makeID(), target: target)
     }
 
+    // MARK: Find in file
+
+    private(set) var find: FindState?
+    private(set) var findFocus = 0
+    private(set) var revealRequest: RevealRequest?
+    /// The text selected in the diff, if it is on one line. Find and search start from it.
+    @ObservationIgnored var selectedText: String?
+    @ObservationIgnored private var lastFindQuery = SearchQuery()
+    @ObservationIgnored private var findCache: (diffID: Int, query: SearchQuery, value: FindHighlights)?
+
+    private static let maxFindMatches = 10_000
+
+    /// Matches of the find query in the open file, and which one is current.
+    func findHighlights() -> FindHighlights? {
+        guard let find, case .file(let path) = selection, case .ready(let diff, let id) = diffState(for: path) else {
+            return nil
+        }
+        var value: FindHighlights
+        if let cached = findCache, cached.diffID == id, cached.query == find.query {
+            value = cached.value
+        } else {
+            value = FindHighlights()
+            do {
+                if let regex = try compileQuery(find.query) {
+                    value.matches = findMatches(in: diff.rows.map(\.text), regex, limit: Self.maxFindMatches)
+                    for match in value.matches { value.byRow[match.line, default: []].append(match.range) }
+                }
+            } catch {
+                value.error = error.localizedDescription
+            }
+            findCache = (id, find.query, value)
+        }
+        value.current =
+            value.matches.first { $0.line > find.row || ($0.line == find.row && $0.range.lowerBound >= find.start) }
+            ?? value.matches.first
+        return value
+    }
+
+    func openFind() {
+        guard case .file = selection else {
+            NSSound.beep()
+            return
+        }
+        let seed = selectedText
+        var query = find?.query ?? lastFindQuery
+        if let seed { query.text = seed }
+        if find == nil {
+            find = FindState(query: query, row: diffNavigator?.topVisibleRow() ?? 0, start: 0)
+        } else {
+            find?.query = query
+        }
+        lastFindQuery = query
+        findFocus += 1
+        findFocusPending = true
+        revealCurrentMatch()
+    }
+
+    @ObservationIgnored private var findFocusPending = false
+
+    /// Whether the find field should take focus. Opening a search result shows
+    /// the find bar without moving focus out of the results.
+    func takeFindFocus() -> Bool {
+        defer { findFocusPending = false }
+        return findFocusPending
+    }
+
+    func setFindQuery(_ query: SearchQuery) {
+        guard find != nil, find?.query != query else { return }
+        find?.query = query
+        lastFindQuery = query
+        revealCurrentMatch()
+    }
+
+    /// Moves to the next or previous match, wrapping around the file.
+    func stepFind(_ direction: Int) {
+        if find == nil {
+            guard case .file = selection else { return }
+            find = FindState(query: lastFindQuery, row: diffNavigator?.topVisibleRow() ?? 0, start: 0)
+        }
+        guard let highlights = findHighlights(), let current = highlights.current,
+            let index = highlights.matches.firstIndex(of: current)
+        else {
+            NSSound.beep()
+            return
+        }
+        let count = highlights.matches.count
+        let next = highlights.matches[((index + direction) % count + count) % count]
+        find?.row = next.line
+        find?.start = next.range.lowerBound
+        revealCurrentMatch()
+    }
+
+    func closeFind() {
+        find = nil
+    }
+
+    private func revealCurrentMatch() {
+        guard let current = findHighlights()?.current else { return }
+        revealRequest = RevealRequest(id: makeID(), row: current.line, start: current.range.lowerBound)
+    }
+
+    // MARK: Search in repository
+
+    private(set) var searchOpen = false
+    var searchQuery = SearchQuery()
+    private(set) var searchFocus = 0
+    private(set) var searchResults: SearchResults?
+    /// The query `searchResults` answers, which can lag behind `searchQuery` while typing.
+    private(set) var searchedQuery = SearchQuery()
+    private(set) var searchError: String?
+    private(set) var isSearching = false
+
+    func openSearch() {
+        if let seed = selectedText { searchQuery.text = seed }
+        searchOpen = true
+        searchFocus += 1
+    }
+
+    func closeSearch() {
+        searchOpen = false
+    }
+
+    func toggleSearch() {
+        if searchOpen { closeSearch() } else { openSearch() }
+    }
+
+    /// Searches the head commit's files. Waits briefly first, so that typing
+    /// cancels it rather than starting a search per keystroke.
+    func search(_ query: SearchQuery, context: Int) async {
+        guard let detail, !query.text.isEmpty else {
+            searchResults = nil
+            searchError = nil
+            isSearching = false
+            return
+        }
+        try? await Task.sleep(for: .milliseconds(250))
+        guard !Task.isCancelled else { return }
+        isSearching = true
+        defer { if !Task.isCancelled { isSearching = false } }
+        let ref = ref
+        let client = client
+        let head = detail.headOid
+        do {
+            let files = try await RepositoryFilesCache.shared.files(ref, sha: head) {
+                try await client.repositoryFiles(ref, sha: head)
+            }
+            guard !Task.isCancelled else { return }
+            let flag = CancelFlag()
+            let work = Task.detached(priority: .userInitiated) {
+                try searchFiles(files, query: query, context: context, isCancelled: { flag.isCancelled })
+            }
+            let results = try await withTaskCancellationHandler {
+                try await work.value
+            } onCancel: {
+                flag.cancel()
+            }
+            guard !Task.isCancelled, self.detail?.headOid == head else { return }
+            searchResults = results
+            searchedQuery = query
+            searchError = nil
+        } catch {
+            guard !Task.isCancelled else { return }
+            app.handleAuthFailure(error)
+            searchResults = nil
+            searchError = error.localizedDescription
+        }
+    }
+
+    /// Opens a search result, with find set to the match so that stepping continues from it.
+    func openSearchResult(path: String, line: Int, start: Int?) {
+        let query = searchedQuery
+        select(.file(path), position: .line(line))
+        guard let start else { return }
+        lastFindQuery = query
+        if case .ready(let diff, _) = diffState(for: path), let row = diff.rows.firstIndex(where: { $0.newLine == line }) {
+            find = FindState(query: query, row: row, start: start)
+            revealCurrentMatch()
+        } else {
+            pendingFind = (path, line, FindState(query: query, row: 0, start: start))
+        }
+    }
+
+    /// Find for a search result whose file was still loading when it was opened.
+    @ObservationIgnored private var pendingFind: (path: String, line: Int, state: FindState)?
+
+    private func diffDidLoad(path: String, diff: FileDiff) {
+        guard let pending = pendingFind else { return }
+        pendingFind = nil
+        guard pending.path == path, selection == .file(path) else { return }
+        var state = pending.state
+        state.row = diff.rows.firstIndex { $0.newLine == pending.line } ?? 0
+        find = state
+    }
+
     // MARK: Line selection and comments
 
     /// Whether a row takes part in a selection on the given side.
@@ -411,7 +661,7 @@ final class PullModel {
     }
 
     func commentOnFile() {
-        guard case .file = selection else { return }
+        guard selectedFile != nil else { return }
         composer = .file
         requestScroll(.top)
     }
@@ -425,6 +675,10 @@ final class PullModel {
     func cancel() -> Bool {
         if composer != nil || lineSelection != nil {
             closeComposer()
+            return true
+        }
+        if find != nil {
+            closeFind()
             return true
         }
         return false

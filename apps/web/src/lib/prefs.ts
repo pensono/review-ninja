@@ -10,6 +10,9 @@ export interface Prefs {
   sidebarOpen: boolean;
   sidebarWidth: number;
   treeWidth: number;
+  /** Lines shown above and below each match in repository search results. */
+  searchContext: number;
+  searchPanelHeight: number;
 }
 
 const DEFAULTS: Prefs = {
@@ -19,6 +22,8 @@ const DEFAULTS: Prefs = {
   sidebarOpen: true,
   sidebarWidth: 280,
   treeWidth: 270,
+  searchContext: 1,
+  searchPanelHeight: 280,
 };
 
 const STORAGE_KEY = "review-ninja:prefs";
