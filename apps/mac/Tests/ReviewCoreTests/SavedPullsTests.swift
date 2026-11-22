@@ -37,6 +37,13 @@ private func pull(_ id: String, _ title: String? = nil) -> PullSummary {
         #expect(SavedPulls(recent: recent).shownRecents.count == SavedPulls.recentShown)
     }
 
+    @Test func leavesPinnedOnesOutOfInboxSections() {
+        let section = InboxSection(id: .reviewRequested, total: 10, pulls: ["a", "b", "c"].map { pull($0) })
+        let shown = SavedPulls(pinned: [pull("b"), pull("z")]).withoutPinned(section)
+        #expect(shown.pulls.map(\.id) == ["a", "c"])
+        #expect(shown.total == 9)
+    }
+
     @Test func survivesASaveAndLoad() throws {
         let saved = SavedPulls(pinned: [pull("a")], recent: [pull("b")])
         let data = try JSONEncoder().encode(saved)

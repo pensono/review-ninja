@@ -66,6 +66,16 @@ export function withFresh(saved: SavedPulls, fresh: readonly PullSummary[]): Sav
   };
 }
 
+/** An inbox section's pull requests without the pinned ones, which are already listed above it. */
+export function withoutPinned(
+  saved: SavedPulls,
+  section: { pulls: PullSummary[]; total: number },
+): { pulls: PullSummary[]; total: number } {
+  const pinned = new Set(saved.pinned.map((p) => p.id));
+  const pulls = section.pulls.filter((p) => !pinned.has(p.id));
+  return { pulls, total: Math.max(0, section.total - (section.pulls.length - pulls.length)) };
+}
+
 /** Recents to show: pinned ones are already listed above them. */
 export function shownRecents(saved: SavedPulls): PullSummary[] {
   const pinned = new Set(saved.pinned.map((p) => p.id));

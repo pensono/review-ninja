@@ -176,8 +176,9 @@ struct Sidebar: View {
             SidebarSection(id: "recents", title: "Recents", pulls: app.saved.shownRecents, hideEmpty: true),
         ]
             + InboxSectionID.allCases.map { id in
-                SidebarSection(
-                    id: id.rawValue, title: id.title, pulls: app.inbox[id]?.pulls, total: app.inbox[id]?.total,
+                let section = app.inbox[id].map(app.saved.withoutPinned)
+                return SidebarSection(
+                    id: id.rawValue, title: id.title, pulls: section?.pulls, total: section?.total,
                     error: app.inboxErrors[id], needsSetup: id == .highPriority && app.priorityRules.isEmpty)
             }
     }

@@ -1,7 +1,16 @@
 import { describe, expect, it } from "vitest";
 
 import type { PullDetail, PullSummary } from "./github/types";
-import { RECENT_SHOWN, shownRecents, summaryOf, withFresh, withPinToggled, withVisit, type SavedPulls } from "./saved-pulls";
+import {
+  RECENT_SHOWN,
+  shownRecents,
+  summaryOf,
+  withFresh,
+  withoutPinned,
+  withPinToggled,
+  withVisit,
+  type SavedPulls,
+} from "./saved-pulls";
 
 const pull = (id: string, title = id): PullSummary => ({
   id,
@@ -60,5 +69,14 @@ describe("shownRecents", () => {
     const recent = ["a", "b", "c", "d", "e", "f", "g"].map((id) => pull(id));
     expect(ids(shownRecents({ pinned: [pull("b")], recent }))).toEqual(["a", "c", "d", "e", "f"]);
     expect(shownRecents({ pinned: [], recent })).toHaveLength(RECENT_SHOWN);
+  });
+});
+
+describe("withoutPinned", () => {
+  it("leaves pinned pull requests out of an inbox section and its count", () => {
+    const section = { pulls: ["a", "b", "c"].map((id) => pull(id)), total: 10 };
+    const shown = withoutPinned({ pinned: [pull("b"), pull("z")], recent: [] }, section);
+    expect(ids(shown.pulls)).toEqual(["a", "c"]);
+    expect(shown.total).toBe(9);
   });
 });

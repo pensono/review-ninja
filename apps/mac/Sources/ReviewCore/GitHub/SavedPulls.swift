@@ -26,6 +26,14 @@ public struct SavedPulls: Codable, Equatable, Sendable {
         Array(recent.filter { !isPinned($0.id) }.prefix(Self.recentShown))
     }
 
+    /// An inbox section without the pinned pull requests, which are already listed above it.
+    public func withoutPinned(_ section: InboxSection) -> InboxSection {
+        var shown = section
+        shown.pulls = section.pulls.filter { !isPinned($0.id) }
+        shown.total = max(0, section.total - (section.pulls.count - shown.pulls.count))
+        return shown
+    }
+
     /// Every remembered pull request's id, once each.
     public var ids: [String] {
         Array(Set((pinned + recent).map(\.id))).sorted()

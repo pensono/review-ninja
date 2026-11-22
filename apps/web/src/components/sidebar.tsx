@@ -26,7 +26,7 @@ import { forgetInbox, useInbox } from "@/lib/inbox";
 import { setPrefs, usePrefs } from "@/lib/prefs";
 import { pullQueryOptions } from "@/lib/pull-hooks";
 import { forgetPlaces } from "@/lib/pull-places";
-import { forgetSavedPulls, shownRecents, togglePin, useSavedPulls } from "@/lib/saved-pulls";
+import { forgetSavedPulls, shownRecents, togglePin, useSavedPulls, withoutPinned } from "@/lib/saved-pulls";
 import { cn, pullHref, timeAgo } from "@/lib/util";
 
 function matches(pull: PullSummary, query: string): boolean {
@@ -265,20 +265,23 @@ export function Sidebar({ session }: { session: Session }) {
   const sections: SectionData[] = [
     { id: "pinned", title: "Pinned", pulls: saved.pinned, hideEmpty: true },
     { id: "recents", title: "Recents", pulls: recents, hideEmpty: true },
-    ...inbox.sections.map((section) => ({
-      id: section.id,
-      title: section.title,
-      pulls: section.data?.pulls,
-      total: section.data?.total,
-      error: section.error,
-      needsSetup: section.needsSetup,
-      actions: [
-        ...(section.needsSetup ? [] : [{ label: "Refresh", onSelect: () => inbox.refreshSection(section.id) }]),
-        ...(section.id === "high-priority"
-          ? [{ label: "High Priority settings…", onSelect: showSettings }]
-          : []),
-      ],
-    })),
+    ...inbox.sections.map((section) => {
+      const data = section.data && withoutPinned(saved, section.data);
+      return {
+        id: section.id,
+        title: section.title,
+        pulls: data?.pulls,
+        total: data?.total,
+        error: section.error,
+        needsSetup: section.needsSetup,
+        actions: [
+          ...(section.needsSetup ? [] : [{ label: "Refresh", onSelect: () => inbox.refreshSection(section.id) }]),
+          ...(section.id === "high-priority"
+            ? [{ label: "High Priority settings…", onSelect: showSettings }]
+            : []),
+        ],
+      };
+    }),
   ];
   const alone = sections.find((section) => section.id === sidebarSection);
   const shownSections = alone ? [alone] : sections;
