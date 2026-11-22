@@ -18,17 +18,6 @@ private struct SectionBox<Content: View>: View {
     }
 }
 
-private struct Card<Content: View>: View {
-    @ViewBuilder var content: Content
-
-    var body: some View {
-        content
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
-            .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(Color(nsColor: .separatorColor)) }
-    }
-}
-
 /// The pull request's description, status and discussion: what to read before the code.
 struct OverviewView: View {
     let model: PullModel
@@ -41,14 +30,6 @@ struct OverviewView: View {
         case .closed: "Closed"
         case .open: detail.summary.isDraft ? "Draft" : "Open"
         }
-    }
-
-    /// Failing and running checks first: they are the ones that need attention.
-    private var checks: [CheckItem] {
-        let rank = { (state: CheckState?) in state?.isFailing == true ? 0 : state == .success ? 2 : 1 }
-        return detail.checks.enumerated().sorted { a, b in
-            (rank(a.element.state), a.offset) < (rank(b.element.state), b.offset)
-        }.map(\.element)
     }
 
     var body: some View {
@@ -134,40 +115,14 @@ struct OverviewView: View {
                 }
 
                 if !detail.checks.isEmpty {
-                    let passing = detail.checks.filter { $0.state == .success }.count
                     SectionBox(title: "Checks", count: detail.checks.count) {
-                        Card {
-                            VStack(alignment: .leading, spacing: 0) {
-                                HStack(spacing: 6) {
-                                    CheckStateIcon(state: summary.checkState).font(.system(size: 10, weight: .bold))
-                                    Text("\(passing) of \(detail.checks.count) passing").foregroundStyle(.secondary)
-                                }
-                                .padding(.horizontal, 12)
-                                .frame(height: 30)
-                                Divider()
-                                ScrollView {
-                                    VStack(alignment: .leading, spacing: 0) {
-                                        ForEach(Array(checks.enumerated()), id: \.offset) { _, check in
-                                            checkRow(check)
-                                        }
-                                    }
-                                }
-                                .frame(maxHeight: 200)
-                            }
-                        }
+                        ChecksList(detail: detail)
                     }
                 }
 
                 if !detail.bots.isEmpty {
                     SectionBox(title: "Automated") {
-                        Card {
-                            VStack(alignment: .leading, spacing: 0) {
-                                ForEach(Array(detail.bots.enumerated()), id: \.element.id) { index, bot in
-                                    if index > 0 { Divider() }
-                                    botRow(bot)
-                                }
-                            }
-                        }
+                        BotList(bots: detail.bots)
                     }
                 }
 
@@ -273,59 +228,6 @@ struct OverviewView: View {
         }
     }
 
-    @ViewBuilder
-    private func checkRow(_ check: CheckItem) -> some View {
-        let row = HStack(spacing: 8) {
-            CheckStateIcon(state: check.state).font(.system(size: 10, weight: .bold)).frame(width: 12)
-            Text(check.name).lineLimit(1)
-            Spacer()
-        }
-        .padding(.horizontal, 12)
-        .frame(height: 26)
-        .contentShape(Rectangle())
-        if let url = check.url {
-            Link(destination: url) { row }.buttonStyle(.plain)
-        } else {
-            row
-        }
-    }
-
-    private func botRow(_ bot: BotSummary) -> some View {
-        let status = HStack(spacing: 6) {
-            Avatar(actor: Actor(login: bot.name, avatarURL: bot.avatarURL), size: 16)
-            Text(bot.name).fontWeight(.medium)
-            BotStatusIcon(status: bot.status).font(.system(size: 10, weight: .bold))
-            Text(bot.text).foregroundStyle(.secondary).textSelection(.enabled)
-        }
-        .fixedSize()
-        let links = HStack(spacing: 12) {
-            ForEach(bot.links, id: \.url) { link in
-                Link(link.label, destination: link.url)
-            }
-            Text(timeAgoPhrase(bot.date)).foregroundStyle(.tertiary)
-            if let url = bot.url {
-                Link(destination: url) { Image(systemName: "arrow.up.right.square") }
-                    .foregroundStyle(.tertiary)
-                    .help("Open the full comment on GitHub")
-            }
-        }
-        .fixedSize()
-        // Links move under the status when the row is too narrow for both.
-        return ViewThatFits(in: .horizontal) {
-            HStack(spacing: 12) {
-                status
-                Spacer(minLength: 0)
-                links
-            }
-            VStack(alignment: .trailing, spacing: 4) {
-                status.frame(maxWidth: .infinity, alignment: .leading)
-                links
-            }
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 7)
-    }
-
     private func conversationRow(_ thread: ReviewThread) -> some View {
         Button {
             model.select(.file(thread.path), position: .thread(thread.id))
@@ -362,23 +264,11 @@ struct OverviewView: View {
     }
 }
 
-private struct BotStatusIcon: View {
-    let status: BotStatus
-
-    var body: some View {
-        switch status {
-        case .success: Image(systemName: "checkmark").foregroundStyle(Color.diffAdd)
-        case .failure: Image(systemName: "xmark").foregroundStyle(Color.diffDel)
-        case .warning: Image(systemName: "exclamationmark.triangle").foregroundStyle(Color.warning)
-        case .pending: Image(systemName: "circle.dotted").foregroundStyle(Color.warning)
-        case .neutral: Image(systemName: "minus").foregroundStyle(.tertiary)
-        }
-    }
-}
-
 /// Lays children out left to right, wrapping onto new lines as needed.
 struct FlowRow: Layout {
     var spacing: CGFloat = 8
+    /// The gap between lines; `spacing` when nil.
+    var lineSpacing: CGFloat?
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         arrange(width: proposal.width ?? .infinity, subviews: subviews).size
@@ -401,7 +291,7 @@ struct FlowRow: Layout {
             let size = subview.sizeThatFits(.unspecified)
             if x > 0, x + size.width > width {
                 x = 0
-                y += lineHeight + spacing
+                y += lineHeight + (lineSpacing ?? spacing)
                 lineHeight = 0
             }
             positions.append(CGPoint(x: x, y: y))

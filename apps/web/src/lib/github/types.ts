@@ -135,6 +135,13 @@ export interface CheckItem {
 export type BotStatus = "success" | "failure" | "warning" | "pending" | "neutral";
 
 /** The gist of an automated service's comments: a deploy, a preview database, a code review. */
+export interface BotLink {
+  label: string;
+  url: string;
+  /** When what the link points to last changed, if the service says. */
+  at?: string;
+}
+
 export interface BotSummary {
   /** The comment or review the summary was read from. */
   id: string;
@@ -143,7 +150,7 @@ export interface BotSummary {
   status: BotStatus;
   /** One line, e.g. "regbase-research ready · 3 skipped". */
   text: string;
-  links: { label: string; url: string }[];
+  links: BotLink[];
   /** The full comment on GitHub. */
   url: string | null;
   at: string;

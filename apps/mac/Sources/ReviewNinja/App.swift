@@ -53,6 +53,7 @@ enum KeyCommand: String, CaseIterable {
     case toggleCollapse = "e"
     case openOnGitHub = "o"
     case openQuickly = "t"
+    case toggleStatus = "i"
 
     var title: String {
         switch self {
@@ -69,6 +70,7 @@ enum KeyCommand: String, CaseIterable {
         case .toggleCollapse: "Collapse Unchanged Lines"
         case .openOnGitHub: "Open on GitHub"
         case .openQuickly: "Open Quickly…"
+        case .toggleStatus: "Show or Hide Checks"
         }
     }
 }
@@ -111,6 +113,7 @@ final class KeyCommands {
         case .toggleLayout: app.setViewMode(app.viewMode == .unified ? .split : .unified)
         case .toggleCollapse: app.setCollapseUnchanged(!app.collapseUnchanged)
         case .openOnGitHub: if let url = pull.detail?.summary.url { NSWorkspace.shared.open(url) }
+        case .toggleStatus: pull.toggleStatus()
         case .openQuickly: break
         }
     }
@@ -198,6 +201,7 @@ struct AppCommands: Commands {
             item(.toggleCollapse)
             Button("Show or Hide Search") { app.pull?.toggleSearch() }
                 .keyboardShortcut("j")
+            item(.toggleStatus)
             Divider()
         }
         CommandMenu("Go") {

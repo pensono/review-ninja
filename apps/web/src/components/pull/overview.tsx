@@ -1,18 +1,13 @@
 "use client";
 
-import { ArrowRight, Check, CircleDot, ExternalLink, Minus, TriangleAlert, X } from "lucide-react";
+import { ArrowRight, Check, ExternalLink } from "lucide-react";
 import { useMemo, useState } from "react";
 
-import {
-  Avatar,
-  CheckIcon,
-  DiffStat,
-  PullStateIcon,
-  ReviewStateIcon,
-} from "@/components/ui";
-import type { BotStatus, PullDetail, ReviewState, ReviewThread } from "@/lib/github/types";
+import { Avatar, DiffStat, PullStateIcon, ReviewStateIcon } from "@/components/ui";
+import type { PullDetail, ReviewState, ReviewThread } from "@/lib/github/types";
 import { timeAgoPhrase } from "@/lib/util";
 
+import { BotList, ChecksList } from "./status";
 import { excerpt, Markdown } from "./thread";
 
 const REVIEW_VERB: Record<ReviewState, string> = {
@@ -30,15 +25,6 @@ const REVIEWER_LABEL: Record<ReviewState, string> = {
   DISMISSED: "Dismissed",
   PENDING: "Pending",
 };
-
-function BotStatusIcon({ status }: { status: BotStatus }) {
-  const props = { size: 13, "aria-label": status };
-  if (status === "success") return <Check {...props} className="shrink-0 text-add" />;
-  if (status === "failure") return <X {...props} className="shrink-0 text-del" />;
-  if (status === "warning") return <TriangleAlert {...props} className="shrink-0 text-warn" />;
-  if (status === "pending") return <CircleDot {...props} className="shrink-0 text-warn" />;
-  return <Minus {...props} className="shrink-0 text-fg-3" />;
-}
 
 function stateLabel(pull: PullDetail): string {
   if (pull.state === "MERGED") return "Merged";
@@ -78,14 +64,6 @@ export function Overview({ pull, onOpenThread }: OverviewProps) {
   const openThreads = pull.threads.filter((thread) => !thread.isResolved);
   const resolvedCount = pull.threads.length - openThreads.length;
   const listedThreads = showResolved ? pull.threads : openThreads;
-
-  // Failing and running checks first: they are the ones that need attention.
-  const checks = useMemo(() => {
-    const rank = (state: string | null) =>
-      state === "FAILURE" || state === "ERROR" ? 0 : state === "SUCCESS" ? 2 : 1;
-    return [...pull.checks].sort((a, b) => rank(a.state) - rank(b.state));
-  }, [pull.checks]);
-  const passing = pull.checks.filter((check) => check.state === "SUCCESS").length;
 
   const activity = useMemo(() => {
     const entries = [
@@ -178,70 +156,15 @@ export function Overview({ pull, onOpenThread }: OverviewProps) {
           </Section>
         )}
 
-        {checks.length > 0 && (
-          <Section title="Checks" count={checks.length}>
-            <div className="overflow-hidden rounded-lg border border-line">
-              <div className="flex h-8 items-center gap-2 border-b border-line-soft bg-panel px-3 text-fg-2">
-                <CheckIcon state={pull.checkState} />
-                {passing} of {checks.length} passing
-              </div>
-              <div className="max-h-56 divide-y divide-line-soft overflow-y-auto">
-                {checks.map((check, index) => (
-                  <a
-                    key={`${check.name}:${index}`}
-                    href={check.url ?? undefined}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="flex h-7 items-center gap-2 px-3 hover:bg-hover"
-                  >
-                    <CheckIcon state={check.state} />
-                    <span className="truncate">{check.name}</span>
-                  </a>
-                ))}
-              </div>
-            </div>
+        {pull.checks.length > 0 && (
+          <Section title="Checks" count={pull.checks.length}>
+            <ChecksList pull={pull} className="max-h-56" />
           </Section>
         )}
 
         {pull.bots.length > 0 && (
           <Section title="Automated">
-            <div className="divide-y divide-line-soft overflow-hidden rounded-lg border border-line">
-              {pull.bots.map((bot) => (
-                <div key={bot.id} className="flex min-h-8 flex-wrap items-center gap-x-2 gap-y-0.5 px-3 py-1.5">
-                  <Avatar src={bot.avatarUrl} name={bot.name} size={16} />
-                  <span className="shrink-0 font-medium">{bot.name}</span>
-                  <BotStatusIcon status={bot.status} />
-                  <span className="selectable text-fg-2">{bot.text}</span>
-                  <span className="ml-auto flex shrink-0 flex-wrap items-center justify-end gap-x-3">
-                    {bot.links.map((link) => (
-                      <a
-                        key={link.url}
-                        href={link.url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="text-accent hover:underline"
-                      >
-                        {link.label}
-                      </a>
-                    ))}
-                    <span className="text-fg-3" title={new Date(bot.at).toLocaleString()}>
-                      {timeAgoPhrase(bot.at)}
-                    </span>
-                    {bot.url && (
-                      <a
-                        href={bot.url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        title="Open the full comment on GitHub"
-                        className="text-fg-3 hover:text-fg"
-                      >
-                        <ExternalLink size={12} />
-                      </a>
-                    )}
-                  </span>
-                </div>
-              ))}
-            </div>
+            <BotList bots={pull.bots} />
           </Section>
         )}
 

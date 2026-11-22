@@ -108,6 +108,7 @@ function PullWorkspace({
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState<SearchQuery>(EMPTY_QUERY);
   const [searchFocus, setSearchFocus] = useState(0);
+  const [statusOpen, setStatusOpen] = useState<string | null>(null);
   const diffView = useRef<DiffViewHandle>(null);
   const filter = useRef<HTMLInputElement>(null);
   const [scrollMemory] = useState(() => new Map<string, number>());
@@ -283,6 +284,13 @@ function PullWorkspace({
         run: () => showTab(tab === "overview" ? "changes" : "overview"),
       },
       {
+        id: "status",
+        title: statusOpen ? "Hide checks" : "Show checks",
+        group: "View",
+        shortcut: key("i"),
+        run: () => setStatusOpen((open) => (open ? null : pull.checks.length > 0 ? "checks" : (pull.bots[0]?.name ?? null))),
+      },
+      {
         id: "file.filter",
         title: "Filter files",
         group: "Navigate",
@@ -351,7 +359,7 @@ function PullWorkspace({
         run: () => diffView.current?.clearSelection(),
       },
     ],
-    [stepFile, stepChange, tab, showTab, toggleViewed, selectedFile, prefs, pull.url, openSearch, searchOpen, showingFile],
+    [stepFile, stepChange, tab, showTab, toggleViewed, selectedFile, prefs, pull.url, openSearch, searchOpen, showingFile, statusOpen, pull.checks.length, pull.bots],
   );
   useCommands(commands);
 
@@ -366,6 +374,8 @@ function PullWorkspace({
         refreshing={refreshing}
         tab={tab}
         onShowTab={showTab}
+        statusOpen={statusOpen}
+        onStatusOpenChange={setStatusOpen}
         onReview={() => setReviewing(true)}
       />
       <div className="flex min-h-0 flex-1">

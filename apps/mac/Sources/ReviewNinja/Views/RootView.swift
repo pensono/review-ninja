@@ -227,6 +227,11 @@ private struct PullView: View {
             .help("Overview or changes (G)")
         }
         ToolbarItem {
+            if let detail = model.detail, !detail.checks.isEmpty || !detail.bots.isEmpty {
+                StatusItems(model: model, detail: detail)
+            }
+        }
+        ToolbarItem {
             Picker("Layout", selection: Binding(get: { app.viewMode }, set: { app.setViewMode($0) })) {
                 // The segments show only their symbols, so each is named for assistive apps.
                 Image(systemName: "rectangle").accessibilityLabel("Unified").tag(ViewMode.unified)

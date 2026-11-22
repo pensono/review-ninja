@@ -61,6 +61,23 @@ describe("Vercel", () => {
     ).toBe("api building · 2 ready");
   });
 
+  it("dates each deployment from the table's Updated column", () => {
+    const row = (name: string, at: string) =>
+      `| <a href="https://vercel.com/o/${name}"><img src="x" /></a> [${name}](https://vercel.com/o/${name}) | [Ready](https://vercel.com/o/${name}/1) | | <relative-time datetime="${at}">then</relative-time> |`;
+    const body = [
+      vercel([
+        { name: "web", nextCommitStatus: "DEPLOYED", previewUrl: "web.vercel.app" },
+        { name: "docs", nextCommitStatus: "DEPLOYED", previewUrl: "docs.vercel.app" },
+      ]),
+      row("web", "2026-11-19T10:00:00.000Z"),
+      row("docs", "2026-11-18T09:00:00.000Z"),
+    ].join("\n");
+    expect(one([post("vercel", body)]).links).toEqual([
+      { label: "web", url: "https://web.vercel.app", at: "2026-11-19T10:00:00.000Z" },
+      { label: "docs", url: "https://docs.vercel.app", at: "2026-11-18T09:00:00.000Z" },
+    ]);
+  });
+
   it("treats other states as a build in progress", () => {
     expect(one([post("vercel", vercel([{ name: "web", nextCommitStatus: "BUILDING" }]))]).status).toBe("pending");
   });

@@ -131,6 +131,14 @@ final class PullModel {
     /// The last focus request the filter field acted on. The field comes and goes with the
     /// changes, so it can miss a request made while it was gone.
     @ObservationIgnored var handledFileFilterFocus = 0
+    /// The status item whose popover is showing: `checksStatus` or a bot's name.
+    var statusOpen: String?
+    static let checksStatus = "checks"
+
+    func toggleStatus() {
+        guard let detail else { return }
+        statusOpen = statusOpen != nil ? nil : detail.checks.isEmpty ? detail.bots.first?.name : Self.checksStatus
+    }
 
     private(set) var selection: PullSelection = .overview
     /// Files the viewer has marked as viewed. Kept apart from `detail` so it can change ahead of GitHub.

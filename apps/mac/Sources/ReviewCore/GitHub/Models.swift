@@ -246,6 +246,14 @@ public enum BotStatus: Int, Comparable, Sendable {
 public struct BotLink: Hashable, Sendable {
     public var label: String
     public var url: URL
+    /// When what the link points to last changed, if the service says.
+    public var date: Date?
+
+    public init(label: String, url: URL, date: Date? = nil) {
+        self.label = label
+        self.url = url
+        self.date = date
+    }
 }
 
 /// The gist of an automated service's comments: a deploy, a preview database, a code review.

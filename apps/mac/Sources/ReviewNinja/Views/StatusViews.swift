@@ -1,0 +1,323 @@
+import ReviewCore
+import SwiftUI
+
+struct Card<Content: View>: View {
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        content
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+            .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(Color(nsColor: .separatorColor)) }
+    }
+}
+
+struct BotStatusIcon: View {
+    let status: BotStatus
+
+    var body: some View {
+        switch status {
+        case .success: Image(systemName: "checkmark").foregroundStyle(Color.diffAdd)
+        case .failure: Image(systemName: "xmark").foregroundStyle(Color.diffDel)
+        case .warning: Image(systemName: "exclamationmark.triangle").foregroundStyle(Color.warning)
+        case .pending: Image(systemName: "circle.dotted").foregroundStyle(Color.warning)
+        case .neutral: Image(systemName: "minus").foregroundStyle(.tertiary)
+        }
+    }
+}
+
+extension PullDetail {
+    var passingChecks: Int { checks.filter { $0.state == .success }.count }
+
+    /// Red with the failures if any check failed, amber with the rest if some are running, else a plain green dot.
+    var checksBadge: (tone: BotStatus, count: Int?) {
+        let failing = checks.filter { $0.state?.isFailing == true }.count
+        if failing > 0 { return (.failure, failing) }
+        let running = checks.filter { $0.state == .pending || $0.state == .expected }.count
+        if running > 0 { return (.warning, running) }
+        return (.success, nil)
+    }
+}
+
+/// The pull request's checks, failing and running ones first since they need attention.
+struct ChecksList: View {
+    let detail: PullDetail
+    var maxHeight: CGFloat = 200
+
+    private var checks: [CheckItem] {
+        let rank = { (state: CheckState?) in state?.isFailing == true ? 0 : state == .success ? 2 : 1 }
+        return detail.checks.enumerated().sorted { a, b in
+            (rank(a.element.state), a.offset) < (rank(b.element.state), b.offset)
+        }.map(\.element)
+    }
+
+    var body: some View {
+        Card {
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 6) {
+                    CheckStateIcon(state: detail.summary.checkState).font(.system(size: 10, weight: .bold))
+                    Text("\(detail.passingChecks) of \(detail.checks.count) passing").foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 12)
+                .frame(height: 30)
+                Divider()
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(Array(checks.enumerated()), id: \.offset) { _, check in
+                            row(check)
+                        }
+                    }
+                }
+                .frame(maxHeight: maxHeight)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func row(_ check: CheckItem) -> some View {
+        let row = HStack(spacing: 8) {
+            CheckStateIcon(state: check.state).font(.system(size: 10, weight: .bold)).frame(width: 12)
+            Text(check.name).lineLimit(1)
+            Spacer()
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 26)
+        .contentShape(Rectangle())
+        if let url = check.url {
+            Link(destination: url) { row }.buttonStyle(.plain).handCursor()
+        } else {
+            row
+        }
+    }
+}
+
+struct BotList: View {
+    let bots: [BotSummary]
+
+    var body: some View {
+        Card {
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(Array(bots.enumerated()), id: \.element.id) { index, bot in
+                    if index > 0 { Divider() }
+                    row(bot)
+                }
+            }
+        }
+    }
+
+    private func row(_ bot: BotSummary) -> some View {
+        let identity = HStack(spacing: 6) {
+            Avatar(actor: Actor(login: bot.name, avatarURL: bot.avatarURL), size: 16)
+            Text(bot.name).fontWeight(.medium)
+            BotStatusIcon(status: bot.status).font(.system(size: 10, weight: .bold))
+        }
+        .fixedSize()
+        let text = Text(bot.text).foregroundStyle(.secondary).textSelection(.enabled)
+        let extras = Group {
+            ForEach(bot.links, id: \.url) { link in
+                Link(link.label, destination: link.url).lineLimit(1).handCursor()
+            }
+            Text(timeAgoPhrase(bot.date)).foregroundStyle(.tertiary)
+            if let url = bot.url {
+                Link(destination: url) { Image(systemName: "arrow.up.right.square") }
+                    .foregroundStyle(.tertiary)
+                    .help("Open the full comment on GitHub")
+                    .handCursor()
+            }
+        }
+        // Links move under the status, wrapping as whole links, when the row is too narrow for both.
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) {
+                HStack(spacing: 6) {
+                    identity
+                    text
+                }
+                .fixedSize()
+                Spacer(minLength: 0)
+                HStack(spacing: 12) { extras }.fixedSize()
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    identity
+                    text.fixedSize(horizontal: false, vertical: true)
+                }
+                FlowRow(spacing: 12, lineSpacing: 4) { extras }
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+    }
+}
+
+/// One automation's summary, as its toolbar button shows it.
+struct BotDetail: View {
+    let bot: BotSummary
+    @FocusState private var focusedLink: URL?
+
+    var body: some View {
+        // Dated links carry their own times, so the comment's time is shown only without them.
+        let linksDated = bot.links.contains { $0.date != nil }
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                if let logo = BrandLogo.bots[bot.name] {
+                    logo.fill(.primary).frame(width: 14, height: 14)
+                }
+                Text(bot.name).fontWeight(.medium)
+                Text(bot.text)
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 8)
+                if !linksDated {
+                    Text(timeAgoPhrase(bot.date)).foregroundStyle(.tertiary)
+                }
+                if let url = bot.url {
+                    Link(destination: url) { Image(systemName: "arrow.up.right.square") }
+                        .foregroundStyle(.secondary)
+                        .help("Open the full comment on GitHub")
+                        .handCursor()
+                }
+            }
+            if !bot.links.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(bot.links, id: \.url) { link in
+                        HStack(spacing: 12) {
+                            Link(link.label, destination: link.url)
+                                .lineLimit(1)
+                                .focused($focusedLink, equals: link.url)
+                                .handCursor()
+                            Spacer(minLength: 0)
+                            if let date = link.date {
+                                Text(timeAgoPhrase(date)).foregroundStyle(.tertiary)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .font(.system(size: 13))
+        .frame(width: 340, alignment: .leading)
+        .padding(14)
+        .task {
+            // The popover's window only becomes key after it appears; focus set before then is dropped.
+            try? await Task.sleep(for: .milliseconds(50))
+            focusedLink = bot.links.first?.url
+        }
+    }
+}
+
+private struct HandCursor: ViewModifier {
+    @State private var hovering = false
+
+    func body(content: Content) -> some View {
+        content
+            .onHover { inside in
+                guard inside != hovering else { return }
+                hovering = inside
+                if inside { NSCursor.pointingHand.push() } else { NSCursor.pop() }
+            }
+            // A view that goes away under the pointer gets no hover exit, which would leave the hand showing.
+            .onDisappear {
+                if hovering { NSCursor.pop() }
+                hovering = false
+            }
+    }
+}
+
+extension View {
+    /// Shows the pointing hand over the view, as over a link in a web page.
+    func handCursor() -> some View {
+        modifier(HandCursor())
+    }
+
+    /// Marks the view's corner with a colored dot, holding a count when there is one.
+    func cornerBadge(_ tone: BotStatus?, count: Int? = nil) -> some View {
+        overlay(alignment: .topTrailing) {
+            if let tone {
+                let color = tone == .failure ? Color.diffDel : tone == .warning ? Color.warning : Color.diffAdd
+                if let count {
+                    Text(String(count))
+                        .font(.system(size: 9, weight: .semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 3)
+                        .frame(minWidth: 14, minHeight: 14)
+                        .background(color, in: Capsule())
+                        .fixedSize()
+                        .offset(x: 8, y: -6)
+                } else {
+                    Circle().fill(color).frame(width: 7, height: 7).offset(x: 3, y: -2)
+                }
+            }
+        }
+    }
+}
+
+/// A toolbar button whose details open in a popover, so the diff stays in view.
+private struct StatusItem<Face: View, Details: View>: View {
+    let model: PullModel
+    let id: String
+    let label: String
+    let help: String
+    @ViewBuilder var face: Face
+    @ViewBuilder var details: Details
+
+    var body: some View {
+        Button {
+            model.statusOpen = model.statusOpen == id ? nil : id
+        } label: {
+            HStack(spacing: 4) { face }.padding(.horizontal, 2)
+        }
+        .accessibilityLabel(label)
+        .help(help)
+        .popover(
+            isPresented: Binding(
+                get: { model.statusOpen == id },
+                set: { if !$0, model.statusOpen == id { model.statusOpen = nil } }
+            ),
+            arrowEdge: .bottom
+        ) { details }
+    }
+}
+
+/// One toolbar button for the checks and one per automation, each with its details a click away.
+struct StatusItems: View {
+    let model: PullModel
+    let detail: PullDetail
+
+    var body: some View {
+        HStack(spacing: 2) {
+            if !detail.checks.isEmpty {
+                StatusItem(
+                    model: model,
+                    id: PullModel.checksStatus,
+                    label: "Checks: \(detail.passingChecks) of \(detail.checks.count) passing",
+                    help: "Checks (I)"
+                ) {
+                    Image(systemName: "testtube.2")
+                        .font(.system(size: 13))
+                        .foregroundStyle(.primary)
+                        .cornerBadge(detail.checksBadge.tone, count: detail.checksBadge.count)
+                        // Leaves room for the badge, which hangs past the icon's edge.
+                        .padding(.trailing, detail.checksBadge.count == nil ? 0 : 6)
+                } details: {
+                    ChecksList(detail: detail, maxHeight: 320).frame(width: 400).padding(12)
+                }
+            }
+            ForEach(detail.bots, id: \.name) { bot in
+                StatusItem(model: model, id: bot.name, label: "\(bot.name): \(bot.text)", help: bot.name) {
+                    Group {
+                        if let logo = BrandLogo.bots[bot.name] {
+                            logo.fill(.primary).frame(width: 14, height: 14)
+                        } else {
+                            Text(bot.name)
+                        }
+                    }
+                    .cornerBadge(bot.status == .failure || bot.status == .warning ? bot.status : nil)
+                } details: {
+                    BotDetail(bot: bot)
+                }
+            }
+        }
+    }
+}

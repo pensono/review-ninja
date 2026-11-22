@@ -62,6 +62,12 @@ private func decodeBase64(_ text: Substring) -> Data? {
     return Data(base64Encoded: String(padded))
 }
 
+private func parseVercelDate(_ text: String) -> Date? {
+    let fractional = ISO8601DateFormatter()
+    fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    return fractional.date(from: text) ?? ISO8601DateFormatter().date(from: text)
+}
+
 /// Vercel keeps one comment up to date, with its deployments as base64 JSON in a hidden link definition.
 private func readVercel(_ body: String, _: Int) -> Reading? {
     struct Payload: Decodable { var projects: [VercelProject]? }
@@ -75,12 +81,19 @@ private func readVercel(_ body: String, _: Int) -> Reading? {
     if active.isEmpty {
         return Reading(status: .neutral, text: skipped > 0 ? "All deployments skipped" : "No deployments")
     }
+    // The visible table has each project's last update; the hidden data has none.
+    var updated: [String: Date] = [:]
+    let row = #/^\|.*?\[([^\]]+)\]\(https://vercel\.com/[^)]*\).*?<relative-time datetime="([^"]+)"/#
+    for match in body.matches(of: row.anchorsMatchLineEndings()) {
+        if let date = parseVercelDate(String(match.output.2)) { updated[String(match.output.1)] = date }
+    }
     let named = active.count > 1
     var statuses: [BotStatus] = []
     var parts: [String] = []
     var ready: [String] = []
     var links: [BotLink] = []
     for project in active {
+        let date = updated[project.name]
         let (word, status): (String, BotStatus) =
             switch project.nextCommitStatus {
             case "DEPLOYED": ("ready", .success)
@@ -93,9 +106,9 @@ private func readVercel(_ body: String, _: Int) -> Reading? {
         if status == .success, let preview = project.previewUrl, !preview.isEmpty,
             let url = URL(string: preview.hasPrefix("http") ? preview : "https://\(preview)")
         {
-            links.append(BotLink(label: named ? project.name : "Preview", url: url))
+            links.append(BotLink(label: named ? project.name : "Preview", url: url, date: date))
         } else if status == .failure, let inspector = project.inspectorUrl, let url = URL(string: inspector) {
-            links.append(BotLink(label: named ? "\(project.name) logs" : "Build logs", url: url))
+            links.append(BotLink(label: named ? "\(project.name) logs" : "Build logs", url: url, date: date))
         }
     }
     if ready.count == 1 {

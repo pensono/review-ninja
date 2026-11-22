@@ -1,4 +1,4 @@
-import type { BotStatus, BotSummary } from "./types";
+import type { BotLink, BotStatus, BotSummary } from "./types";
 
 /** A comment or review, with the Markdown source the services hide their data in. */
 export interface BotPost {
@@ -13,7 +13,7 @@ export interface BotPost {
 interface Reading {
   status: BotStatus;
   text: string;
-  links?: { label: string; url: string }[];
+  links?: BotLink[];
   /** Outranks the same service's other posts, however recent they are. */
   authoritative?: boolean;
 }
@@ -72,21 +72,30 @@ function readVercel(body: string): Reading | null {
   if (active.length === 0) {
     return { status: "neutral", text: skipped > 0 ? "All deployments skipped" : "No deployments" };
   }
+  // The visible table has each project's last update; the hidden data has none.
+  const updated = new Map<string, string>();
+  for (const [, name, at] of body.matchAll(
+    /^\|.*?\[([^\]]+)\]\(https:\/\/vercel\.com\/[^)]*\).*?<relative-time datetime="([^"]+)"/gm,
+  )) {
+    updated.set(name, at);
+  }
   const named = active.length > 1;
   const statuses: BotStatus[] = [];
   const parts: string[] = [];
   const ready: string[] = [];
-  const links: { label: string; url: string }[] = [];
+  const links: BotLink[] = [];
   for (const project of active) {
     const [word, status] = VERCEL_STATUS[project.nextCommitStatus ?? ""] ?? ["building", "pending"];
     statuses.push(status);
     if (status === "success") ready.push(project.name);
     else parts.push(`${project.name} ${word}`);
+    const at = updated.get(project.name);
+    const link = (label: string, url: string): BotLink => (at ? { label, url, at } : { label, url });
     if (status === "success" && project.previewUrl) {
       const url = /^https?:/.test(project.previewUrl) ? project.previewUrl : `https://${project.previewUrl}`;
-      links.push({ label: named ? project.name : "Preview", url });
+      links.push(link(named ? project.name : "Preview", url));
     } else if (status === "failure" && project.inspectorUrl) {
-      links.push({ label: named ? `${project.name} logs` : "Build logs", url: project.inspectorUrl });
+      links.push(link(named ? `${project.name} logs` : "Build logs", project.inspectorUrl));
     }
   }
   if (ready.length === 1) parts.push(`${ready[0]} ready`);

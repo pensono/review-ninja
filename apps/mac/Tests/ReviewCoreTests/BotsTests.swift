@@ -51,6 +51,25 @@ private func one(_ posts: [BotPost], openFindings: Int = 0) throws -> BotSummary
         #expect(bot.status == .pending)
     }
 
+    @Test func datesEachDeploymentFromTheTablesUpdatedColumn() throws {
+        let row = { (name: String, at: String) in
+            "| <a href=\"https://vercel.com/o/\(name)\"><img src=\"x\" /></a> [\(name)](https://vercel.com/o/\(name)) | [Ready](https://vercel.com/o/\(name)/1) | | <relative-time datetime=\"\(at)\">then</relative-time> |"
+        }
+        let body = try [
+            vercel([
+                ["name": "web", "nextCommitStatus": "DEPLOYED", "previewUrl": "web.vercel.app"],
+                ["name": "docs", "nextCommitStatus": "DEPLOYED", "previewUrl": "docs.vercel.app"],
+            ]),
+            row("web", "2026-11-19T10:00:00.000Z"),
+            row("docs", "2026-11-18T09:00:00Z"),
+        ].joined(separator: "\n")
+        let bot = try one([post("vercel", body)])
+        #expect(bot.links.map(\.date) == [
+            ISO8601DateFormatter().date(from: "2026-11-19T10:00:00Z"),
+            ISO8601DateFormatter().date(from: "2026-11-18T09:00:00Z"),
+        ])
+    }
+
     @Test func leavesCommentsWithoutTheHiddenDataAlone() {
         #expect(summarizeBots([post("vercel", "Thanks for the PR!")], openCodexFindings: 0).bots.isEmpty)
     }

@@ -1,11 +1,12 @@
 "use client";
 
-import { ArrowRight, Columns2, FoldVertical, PanelLeft, Rows2, WrapText } from "lucide-react";
+import { ArrowRight, Columns2, FoldVertical, PanelLeft, Rows2, TestTubes, WrapText } from "lucide-react";
+import { useEffect, useRef } from "react";
 
+import { BOT_LOGOS } from "@/components/logos";
 import {
   Avatar,
   Button,
-  CheckIcon,
   IconButton,
   PullStateIcon,
   ReviewStateIcon,
@@ -16,6 +17,8 @@ import { setPrefs, type Prefs } from "@/lib/prefs";
 import { pendingCommentCount } from "@/lib/pull-hooks";
 import { cn } from "@/lib/util";
 
+import { BotDetail, ChecksList, passingChecks } from "./status";
+
 export type PullTab = "overview" | "changes";
 
 interface PullHeaderProps {
@@ -24,12 +27,174 @@ interface PullHeaderProps {
   refreshing: boolean;
   tab: PullTab;
   onShowTab: (tab: PullTab) => void;
+  /** The status item whose popover is showing: `"checks"` or a bot's name. */
+  statusOpen: string | null;
+  onStatusOpenChange: (item: string | null) => void;
   onReview: () => void;
 }
 
-export function PullHeader({ pull, prefs, refreshing, tab, onShowTab, onReview }: PullHeaderProps) {
+/** A header button whose details open in a popover, so the diff stays in view. */
+function StatusItem({
+  label,
+  title,
+  open,
+  onOpenChange,
+  button,
+  children,
+}: {
+  label: string;
+  title: string;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  button: React.ReactNode;
+  children: React.ReactNode;
+}) {
+  const root = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.stopPropagation();
+        onOpenChange(false);
+      }
+    };
+    const onPointer = (event: PointerEvent) => {
+      if (!root.current?.contains(event.target as Node)) onOpenChange(false);
+    };
+    window.addEventListener("keydown", onKey, true);
+    window.addEventListener("pointerdown", onPointer, true);
+    return () => {
+      window.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("pointerdown", onPointer, true);
+    };
+  }, [open, onOpenChange]);
+
+  return (
+    <div ref={root} className="relative">
+      <Button
+        variant="ghost"
+        size="sm"
+        aria-expanded={open}
+        aria-haspopup="dialog"
+        aria-label={label}
+        title={title}
+        className={cn("gap-1", open && "bg-active text-fg")}
+        onClick={() => onOpenChange(!open)}
+      >
+        {button}
+      </Button>
+      {open && (
+        <div
+          role="dialog"
+          aria-label={title}
+          className="absolute top-full right-0 z-30 mt-1.5 max-h-[70vh] overflow-y-auto rounded-xl bg-raised p-3 text-[13px] shadow-popover"
+        >
+          {children}
+        </div>
+      )}
+    </div>
+  );
+}
+
+type Tone = "failure" | "warning" | "success";
+
+/** Marks an icon's corner with a colored dot, holding a count when there is one. */
+function CornerBadge({ tone, count, children }: { tone: Tone | null; count?: number; children: React.ReactNode }) {
+  const color = tone === "failure" ? "bg-del" : tone === "warning" ? "bg-warn" : "bg-add";
+  return (
+    // Room on the right for a count, which hangs past the icon's edge.
+    <span className={cn("relative flex items-center", tone && !!count && "mr-1.5")}>
+      {children}
+      {tone &&
+        (count ? (
+          <span
+            className={cn(
+              "absolute -top-1.5 -right-2 h-3.5 min-w-3.5 rounded-full px-[3px] text-center text-[9px] leading-3.5 font-semibold text-white tabular-nums ring-2 ring-panel",
+              color,
+            )}
+          >
+            {count}
+          </span>
+        ) : (
+          <span className={cn("absolute -top-0.5 -right-1 size-[7px] rounded-full ring-2 ring-panel", color)} />
+        ))}
+    </span>
+  );
+}
+
+/** Red with the failures if any check failed, amber with the rest if some are running, else a plain green dot. */
+function checksBadge(pull: PullDetail): { tone: Tone; count?: number } {
+  const failing = pull.checks.filter((check) => check.state === "FAILURE" || check.state === "ERROR").length;
+  if (failing > 0) return { tone: "failure", count: failing };
+  const running = pull.checks.filter((check) => check.state === "PENDING" || check.state === "EXPECTED").length;
+  if (running > 0) return { tone: "warning", count: running };
+  return { tone: "success" };
+}
+
+/** One button for the checks and one per automation, each with its details a click away. */
+function StatusItems({
+  pull,
+  open,
+  onOpenChange,
+}: {
+  pull: PullDetail;
+  open: string | null;
+  onOpenChange: (item: string | null) => void;
+}) {
+  const toggle = (item: string) => (next: boolean) => onOpenChange(next ? item : open === item ? null : open);
+
+  return (
+    <>
+      {pull.checks.length > 0 && (
+        <StatusItem
+          label={`Checks: ${passingChecks(pull)} of ${pull.checks.length} passing`}
+          title="Checks (I)"
+          open={open === "checks"}
+          onOpenChange={toggle("checks")}
+          button={
+            <CornerBadge {...checksBadge(pull)}>
+              <TestTubes size={14} className="text-fg" />
+            </CornerBadge>
+          }
+        >
+          <ChecksList pull={pull} className="max-h-80 w-[400px]" />
+        </StatusItem>
+      )}
+      {pull.bots.map((bot) => {
+        const Logo = BOT_LOGOS[bot.name];
+        return (
+          <StatusItem
+            key={bot.name}
+            label={`${bot.name}: ${bot.text}`}
+            title={bot.name}
+            open={open === bot.name}
+            onOpenChange={toggle(bot.name)}
+            button={
+              <CornerBadge tone={bot.status === "failure" || bot.status === "warning" ? bot.status : null}>
+                {Logo ? <Logo className="text-fg" /> : bot.name}
+              </CornerBadge>
+            }
+          >
+            <BotDetail bot={bot} />
+          </StatusItem>
+        );
+      })}
+    </>
+  );
+}
+
+export function PullHeader({
+  pull,
+  prefs,
+  refreshing,
+  tab,
+  onShowTab,
+  statusOpen,
+  onStatusOpenChange,
+  onReview,
+}: PullHeaderProps) {
   const pending = pendingCommentCount(pull);
-  const passing = pull.checks.filter((check) => check.state === "SUCCESS").length;
   const decision = reviewDecisionLabel(pull.reviewDecision);
 
   return (
@@ -89,14 +254,7 @@ export function PullHeader({ pull, prefs, refreshing, tab, onShowTab, onReview }
 
         <div className="mx-1.5 h-4 w-px bg-line" />
 
-        {pull.checks.length > 0 && (
-          <Button variant="ghost" size="sm" onClick={() => onShowTab("overview")} title="Checks">
-            <CheckIcon state={pull.checkState} />
-            <span className="tabular-nums">
-              {passing}/{pull.checks.length}
-            </span>
-          </Button>
-        )}
+        <StatusItems pull={pull} open={statusOpen} onOpenChange={onStatusOpenChange} />
         {decision && (
           <Button variant="ghost" size="sm" onClick={() => onShowTab("overview")} title="Review status">
             <ReviewStateIcon state={pull.reviewDecision} />
