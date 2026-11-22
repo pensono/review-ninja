@@ -1,0 +1,61 @@
+import type { PullCommit } from "@/lib/github/types";
+
+/** A run of the pull request's commits, as inclusive indices into its commit list. */
+export interface CommitRange {
+  from: number;
+  to: number;
+}
+
+/** The two commits a diff is between: the one before the first commit of the run, and the last. */
+export interface RangeRevision {
+  base: string;
+  head: string;
+}
+
+/** The smallest run that holds every commit given; null when none of them belong to the pull request. */
+export function rangeOf(commits: readonly PullCommit[], oids: readonly string[]): CommitRange | null {
+  const indices = oids.map((oid) => commits.findIndex((commit) => commit.oid === oid)).filter((i) => i !== -1);
+  if (indices.length === 0) return null;
+  return { from: Math.min(...indices), to: Math.max(...indices) };
+}
+
+/** `abc1234` for one commit, `abc1234..def5678` for a run. */
+export function rangeParam(commits: readonly PullCommit[], range: CommitRange): string {
+  const from = commits[range.from].shortOid;
+  return range.from === range.to ? from : `${from}..${commits[range.to].shortOid}`;
+}
+
+/** Reads `rangeParam`'s format, matching each end by the start of its SHA. */
+export function parseRange(param: string | null, commits: readonly PullCommit[]): CommitRange | null {
+  if (!param) return null;
+  const [first, last = first] = param.split("..");
+  const find = (prefix: string) =>
+    /^[0-9a-f]{4,40}$/.test(prefix) ? commits.findIndex((commit) => commit.oid.startsWith(prefix)) : -1;
+  const from = find(first);
+  const to = find(last);
+  if (from === -1 || to === -1) return null;
+  return { from: Math.min(from, to), to: Math.max(from, to) };
+}
+
+/** Null when the commit before the run is unknown, as for a pull request's root commit. */
+export function rangeRevision(commits: readonly PullCommit[], range: CommitRange): RangeRevision | null {
+  const base = commits[range.from]?.parentOid;
+  const head = commits[range.to]?.oid;
+  return base && head ? { base, head } : null;
+}
+
+/** "Fix the parser" for one commit, "3 commits" for a run. */
+export function rangeLabel(commits: readonly PullCommit[], range: CommitRange): string {
+  if (range.from === range.to) return commits[range.from].headline;
+  return `${range.to - range.from + 1} commits`;
+}
+
+/**
+ * Null for a run that is every commit of the pull request, which is just
+ * its whole diff. `total` is the pull request's commit count, which the
+ * list falls short of when it holds only the latest commits.
+ */
+export function narrowed(range: CommitRange | null, commits: readonly PullCommit[], total: number): CommitRange | null {
+  if (!range) return null;
+  return range.from === 0 && range.to === commits.length - 1 && commits.length === total ? null : range;
+}

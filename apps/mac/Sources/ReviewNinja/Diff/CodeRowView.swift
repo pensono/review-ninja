@@ -133,7 +133,7 @@ final class CodeRowView: NSView {
         default:
             return nil
         }
-        guard cell.row.commentable else { return nil }
+        guard cell.row.commentable, coordinator?.model.showsCommits != true else { return nil }
 
         let x = point.x - origin
         let zone: Zone = x < numbers ? .number : x < numbers + Theme.markWidth ? .mark : .code

@@ -160,9 +160,10 @@ struct OverviewView: View {
                     SectionBox(title: "Activity", count: detail.activity.count) {
                         VStack(spacing: 8) {
                             ForEach(detail.activity) { entry in
-                                ActivityRow(entry: entry) { item in
-                                    model.select(.file(item.path), position: .thread(item.threadID))
-                                }
+                                ActivityRow(
+                                    entry: entry,
+                                    onOpenThread: { model.openThread(path: $0.path, id: $0.threadID) },
+                                    onOpenCommits: { model.openCommits($0) })
                             }
                         }
                     }
@@ -206,7 +207,7 @@ struct OverviewView: View {
 
     private func conversationRow(_ thread: ReviewThread) -> some View {
         Button {
-            model.select(.file(thread.path), position: .thread(thread.id))
+            model.openThread(path: thread.path, id: thread.id)
         } label: {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
@@ -244,11 +245,16 @@ struct OverviewView: View {
 struct ActivityRow: View {
     let entry: ActivityEntry
     let onOpenThread: (InlineComment) -> Void
+    let onOpenCommits: ([String]) -> Void
     @State private var open: Bool
 
-    init(entry: ActivityEntry, onOpenThread: @escaping (InlineComment) -> Void) {
+    init(
+        entry: ActivityEntry, onOpenThread: @escaping (InlineComment) -> Void,
+        onOpenCommits: @escaping ([String]) -> Void
+    ) {
         self.entry = entry
         self.onOpenThread = onOpenThread
+        self.onOpenCommits = onOpenCommits
         _open = State(initialValue: !entry.collapsedByDefault)
     }
 
@@ -290,12 +296,22 @@ struct ActivityRow: View {
     var body: some View {
         Card {
             VStack(alignment: .leading, spacing: 0) {
-                if expandable {
-                    Button { open.toggle() } label: { header.contentShape(Rectangle()) }
-                        .buttonStyle(.plain)
-                        .accessibilityValue(open ? "Expanded" : "Collapsed")
-                } else {
-                    header
+                HStack(spacing: 0) {
+                    if expandable {
+                        Button { open.toggle() } label: { header.contentShape(Rectangle()) }
+                            .buttonStyle(.plain)
+                            .accessibilityValue(open ? "Expanded" : "Collapsed")
+                    } else {
+                        header
+                    }
+                    if !commits.isEmpty {
+                        Button("View Changes") { onOpenCommits(commits.map(\.oid)) }
+                            .buttonStyle(.plain)
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                            .padding(.trailing, 12)
+                            .help("Show the changes of \(commits.count == 1 ? "this commit" : "these commits")")
+                    }
                 }
                 if open && hasBody {
                     Divider()
@@ -311,7 +327,7 @@ struct ActivityRow: View {
                     Divider()
                     VStack(alignment: .leading, spacing: 0) {
                         ForEach(commits, id: \.oid) { commit in
-                            commitRow(commit)
+                            CommitRow(commit: commit) { onOpenCommits([commit.oid]) }
                         }
                     }
                     .padding(.vertical, 4)
@@ -374,22 +390,40 @@ struct ActivityRow: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    @ViewBuilder
-    private func commitRow(_ commit: PushedCommit) -> some View {
-        let row = HStack(spacing: 8) {
-            Text(commit.shortOid).font(.system(size: 11, design: .monospaced)).foregroundStyle(.tertiary)
-            Text(commit.headline).lineLimit(1)
-            Spacer(minLength: 8)
-            Text(timeAgoPhrase(commit.date)).foregroundStyle(.tertiary).fixedSize()
+}
+
+/// A pushed commit, which opens its changes; GitHub's page for it is a link at the end.
+private struct CommitRow: View {
+    let commit: PushedCommit
+    let onOpen: () -> Void
+    @State private var hovered = false
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Button(action: onOpen) {
+                HStack(spacing: 8) {
+                    Text(commit.shortOid).font(.system(size: 11, design: .monospaced)).foregroundStyle(.tertiary)
+                    Text(commit.headline).lineLimit(1)
+                    Spacer(minLength: 8)
+                    Text(timeAgoPhrase(commit.date)).foregroundStyle(.tertiary).fixedSize()
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Show this commit's changes")
+            if let url = commit.url {
+                Link(destination: url) {
+                    Image(systemName: "arrow.up.right").font(.system(size: 10, weight: .medium))
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                .opacity(hovered ? 1 : 0)
+                .help("Open on GitHub")
+            }
         }
         .padding(.horizontal, 12)
         .frame(height: 22)
-        .contentShape(Rectangle())
-        if let url = commit.url {
-            Link(destination: url) { row }.buttonStyle(.plain).foregroundStyle(.primary)
-        } else {
-            row
-        }
+        .onHover { hovered = $0 }
     }
 }
 

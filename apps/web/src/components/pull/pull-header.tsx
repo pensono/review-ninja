@@ -33,7 +33,7 @@ interface PullHeaderProps {
 }
 
 /** Closes a popover on Escape or a click outside `root`. */
-function useDismiss(open: boolean, root: React.RefObject<HTMLElement | null>, onClose: () => void) {
+export function useDismiss(open: boolean, root: React.RefObject<HTMLElement | null>, onClose: () => void) {
   useEffect(() => {
     if (!open) return;
     const onKey = (event: KeyboardEvent) => {

@@ -106,8 +106,21 @@ struct FileTreeView: View {
             .map(\.0)
     }
 
+    private var truncationNote: String? {
+        if model.showsCommits {
+            return model.rangeTruncated ? "GitHub lists only the first \(model.files.count) files of these commits." : nil
+        }
+        guard let detail = model.detail, detail.filesTruncated else { return nil }
+        return "GitHub lists only the first \(detail.files.count) files."
+    }
+
     var body: some View {
         VStack(spacing: 0) {
+            if let detail = model.detail, !detail.commits.isEmpty {
+                CommitPicker(model: model, detail: detail)
+                    .padding(.horizontal, 8)
+                    .padding(.top, 8)
+            }
             HStack(spacing: 6) {
                 Image(systemName: "line.3.horizontal.decrease").foregroundStyle(.tertiary)
                 TextField("Filter files", text: $model.fileFilter)
@@ -150,8 +163,8 @@ struct FileTreeView: View {
                     if matches.isEmpty { Text("No matching files").foregroundStyle(.tertiary) }
                 } else {
                     TreeRows(nodes: model.tree, model: model)
-                    if model.detail?.filesTruncated == true {
-                        Text("GitHub lists only the first \(model.detail?.files.count ?? 0) files.")
+                    if let truncationNote {
+                        Text(truncationNote)
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -159,6 +172,7 @@ struct FileTreeView: View {
             }
             .listStyle(.sidebar)
             .scrollContentBackground(.hidden)
+            .id(model.treeID)
         }
         .background(Color.panel)
         .task(id: model.focusFileFilter) {

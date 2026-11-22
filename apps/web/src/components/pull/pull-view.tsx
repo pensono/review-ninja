@@ -8,18 +8,28 @@ import { Resizer } from "@/components/resizer";
 import { Button, Spinner } from "@/components/ui";
 import { ApiFailure } from "@/lib/api";
 import { key, mod, useCommands, type Command } from "@/lib/commands";
+import {
+  narrowed,
+  parseRange,
+  rangeLabel,
+  rangeOf,
+  rangeParam,
+  rangeRevision,
+  type CommitRange,
+} from "@/lib/commits";
 import type { ChangedFile, PullDetail, PullRef, ReviewThread } from "@/lib/github/types";
 import { useProvidePaletteFiles } from "@/lib/palette";
 import { setPrefs, usePrefs } from "@/lib/prefs";
-import { prefetchFile, usePull, usePullActions } from "@/lib/pull-hooks";
+import { prefetchFile, pullRevision, useCompare, usePull, usePullActions } from "@/lib/pull-hooks";
 import { togglePin, usePinned, visitPull } from "@/lib/saved-pulls";
 import type { SearchQuery } from "@/lib/search";
 import { showToast } from "@/lib/toast";
 import { buildTree, filesInTreeOrder } from "@/lib/tree";
 import { cn, selectedText } from "@/lib/util";
 
+import { CommitPicker } from "./commit-picker";
 import type { DiffViewHandle, InitialPosition, RevealTarget } from "./diff-view";
-import { FilePane, UnchangedFilePane } from "./file-pane";
+import { FilePane, UnchangedFilePane, type ShownCommits } from "./file-pane";
 import { FileTree } from "./file-tree";
 import { Overview } from "./overview";
 import { PreviewPane } from "./preview-pane";
@@ -123,22 +133,43 @@ function PullWorkspace({
   const filter = useRef<HTMLInputElement>(null);
   const [scrollMemory] = useState(() => new Map<string, number>());
 
-  const tree = useMemo(() => buildTree(pull.files), [pull.files]);
+  // The run of commits whose changes are shown, as its URL parameter; null for the whole pull request.
+  const [commitsParam, setCommitsParam] = useState(() => new URLSearchParams(window.location.search).get("commits"));
+  const range = useMemo(() => {
+    const parsed = narrowed(parseRange(commitsParam, pull.commits), pull.commits, pull.commitCount);
+    return parsed && rangeRevision(pull.commits, parsed) ? parsed : null;
+  }, [commitsParam, pull.commits, pull.commitCount]);
+  const rangeRev = useMemo(() => (range ? rangeRevision(pull.commits, range) : null), [range, pull.commits]);
+  const revision = useMemo(() => rangeRev ?? pullRevision(pull), [rangeRev, pull]);
+  const compare = useCompare(pullRef, rangeRev);
+  const rangeLoading = range !== null && !compare.data;
+  // After the run changes, a file it doesn't touch gives way to its first file once its files are known.
+  const [choosingFile, setChoosingFile] = useState(range !== null);
+
+  const files = useMemo(() => {
+    if (!range) return pull.files;
+    const viewed = new Map(pull.files.map((file) => [file.path, file.viewed]));
+    return (compare.data?.files ?? []).map((file) => ({ ...file, viewed: viewed.get(file.path) ?? "UNVIEWED" }));
+  }, [range, pull.files, compare.data]);
+
+  const tree = useMemo(() => buildTree(files), [files]);
   const ordered = useMemo(() => filesInTreeOrder(tree), [tree]);
   const orderedPaths = useMemo(() => ordered.map((file) => file.path), [ordered]);
-  const changedByPath = useMemo(() => new Map(pull.files.map((file) => [file.path, file])), [pull.files]);
+  const changedByPath = useMemo(() => new Map(files.map((file) => [file.path, file])), [files]);
   const selectedIndex = ordered.findIndex((file) => file.path === target.path);
   const selectedFile: ChangedFile | undefined = ordered[selectedIndex];
 
   const threadsByPath = useMemo(() => {
     const map = new Map<string, ReviewThread[]>();
+    // A run of commits has its own line numbers, which the conversations' don't match.
+    if (range) return map;
     for (const thread of pull.threads) {
       const list = map.get(thread.path);
       if (list) list.push(thread);
       else map.set(thread.path, [thread]);
     }
     return map;
-  }, [pull.threads]);
+  }, [pull.threads, range]);
 
   const openThreads = useMemo(() => {
     const counts = new Map<string, number>();
@@ -152,18 +183,41 @@ function PullWorkspace({
   /** The file Changes returns to after a visit to another tab. */
   const lastFile = useRef(target.path === OVERVIEW || target.path === PREVIEW ? null : target.path);
 
-  const open = useCallback((path: string, position: Position = null) => {
-    setTarget({ path, position });
+  const open = useCallback((path: string, position: Position = null) => setTarget({ path, position }), []);
+
+  useEffect(() => {
     const url = new URL(window.location.href);
     url.searchParams.delete("file");
     url.searchParams.delete("view");
-    if (path === PREVIEW) url.searchParams.set("view", "preview");
-    else if (path !== OVERVIEW) {
-      lastFile.current = path;
-      url.searchParams.set("file", path);
+    if (target.path === PREVIEW) url.searchParams.set("view", "preview");
+    else if (target.path !== OVERVIEW) {
+      lastFile.current = target.path;
+      url.searchParams.set("file", target.path);
     }
     window.history.replaceState(null, "", url);
-  }, []);
+  }, [target.path]);
+
+  const showCommits = useCallback(
+    (next: CommitRange | null) => {
+      const shown = narrowed(next, pull.commits, pull.commitCount);
+      const param = shown ? rangeParam(pull.commits, shown) : null;
+      setCommitsParam(param);
+      setChoosingFile(true);
+      const url = new URL(window.location.href);
+      if (param) url.searchParams.set("commits", param);
+      else url.searchParams.delete("commits");
+      window.history.replaceState(null, "", url);
+    },
+    [pull.commits, pull.commitCount],
+  );
+
+  if (choosingFile && !rangeLoading) {
+    setChoosingFile(false);
+    const showing = target.path !== OVERVIEW && target.path !== PREVIEW;
+    if (showing && ordered.length > 0 && !ordered.some((file) => file.path === target.path)) {
+      setTarget({ path: ordered[0].path, position: null });
+    }
+  }
 
   const tab: PullTab = target.path === OVERVIEW ? "overview" : target.path === PREVIEW ? "preview" : "changes";
   const hasPreview = pull.previewPages.length > 0;
@@ -187,9 +241,9 @@ function PullWorkspace({
   // Load the files the reviewer is most likely to open next.
   useEffect(() => {
     for (const file of ordered.slice(selectedIndex + 1, selectedIndex + 3)) {
-      prefetchFile(client, pullRef, pull, file);
+      prefetchFile(client, pullRef, revision, file);
     }
-  }, [client, pullRef, pull, ordered, selectedIndex]);
+  }, [client, pullRef, revision, ordered, selectedIndex]);
 
   const stepFile = useCallback(
     (direction: 1 | -1, position: Position = null): boolean => {
@@ -250,15 +304,31 @@ function PullWorkspace({
 
   const openThread = useCallback(
     (thread: ReviewThread) => {
-      if (!ordered.some((file) => file.path === thread.path)) {
+      if (!pull.files.some((file) => file.path === thread.path)) {
         showToast("That file is no longer part of this pull request.");
-      } else if (thread.path === target.path && diffView.current) {
+      } else if (!range && thread.path === target.path && diffView.current) {
         diffView.current.revealThread(thread.id);
       } else {
+        // Conversations are placed on the whole pull request's diff.
+        if (range) showCommits(null);
         open(thread.path, { threadId: thread.id });
       }
     },
-    [ordered, target.path, open],
+    [pull.files, range, showCommits, target.path, open],
+  );
+
+  const openCommits = useCallback(
+    (oids: string[]) => {
+      const next = rangeOf(pull.commits, oids);
+      if (!next || !rangeRevision(pull.commits, next)) {
+        showToast("Those commits are no longer part of this pull request.");
+        return;
+      }
+      showCommits(next);
+      const path = lastFile.current ?? pull.files[0]?.path;
+      if (path) open(path);
+    },
+    [pull.commits, pull.files, showCommits, open],
   );
 
   const showingFile = tab === "changes";
@@ -416,6 +486,17 @@ function PullWorkspace({
   );
   useCommands(commands);
 
+  const shownCommits = useMemo<ShownCommits | null>(
+    () => (range ? { label: rangeLabel(pull.commits, range), onShowAll: () => showCommits(null) } : null),
+    [range, pull.commits, showCommits],
+  );
+  let treeNote: string | null = null;
+  if (range && compare.data?.truncated) {
+    treeNote = `Showing the first ${files.length} files. GitHub lists no more for a run of commits.`;
+  } else if (!range && pull.filesTruncated) {
+    treeNote = `Showing the first ${files.length} of ${pull.changedFiles} files. GitHub does not list more.`;
+  }
+
   const paletteFiles = useMemo(() => ({ files: ordered, open: (path: string) => open(path) }), [ordered, open]);
   useProvidePaletteFiles(paletteFiles);
 
@@ -455,14 +536,25 @@ function PullWorkspace({
           <>
             <div style={{ width: prefs.treeWidth }} className="shrink-0">
               <FileTree
-                pull={pull}
+                files={files}
+                note={treeNote}
+                header={
+                  pull.commits.length > 0 && (
+                    <CommitPicker
+                      commits={pull.commits}
+                      total={pull.commitCount}
+                      range={range}
+                      onChange={showCommits}
+                    />
+                  )
+                }
                 tree={tree}
                 selected={target.path}
                 openThreads={openThreads}
                 filterRef={filter}
                 onSelect={(path) => open(path)}
                 onToggleViewed={toggleViewed}
-                onHover={(file) => prefetchFile(client, pullRef, pull, file)}
+                onHover={(file) => prefetchFile(client, pullRef, revision, file)}
               />
             </div>
             <Resizer
@@ -479,13 +571,27 @@ function PullWorkspace({
               <PreviewPane pages={pull.previewPages} />
             </div>
           )}
-          {tab === "preview" ? null : selectedFile ? (
+          {tab === "preview" ? null : tab === "changes" && compare.error ? (
+            <div className="flex h-full items-center justify-center p-8 text-center text-fg-2">
+              Could not load these commits: {compare.error.message}
+            </div>
+          ) : tab === "changes" && (rangeLoading || choosingFile) ? (
+            <div className="flex h-full items-center justify-center">
+              <Spinner size={18} />
+            </div>
+          ) : tab === "changes" && range && files.length === 0 ? (
+            <div className="flex h-full items-center justify-center p-8 text-center text-fg-2">
+              {range.from === range.to ? "This commit changes" : "These commits change"} no files.
+            </div>
+          ) : selectedFile ? (
             <FilePane
               // Each file gets a fresh pane: selection and scroll must not leak between files.
-              key={selectedFile.path}
+              key={`${revision.base}:${revision.head}:${selectedFile.path}`}
               pullRef={pullRef}
               pull={pull}
               file={selectedFile}
+              revision={revision}
+              commits={shownCommits}
               threads={threadsByPath.get(selectedFile.path) ?? NO_THREADS}
               actions={actions}
               mode={prefs.viewMode}
@@ -511,7 +617,7 @@ function PullWorkspace({
               scrollMemory={scrollMemory}
             />
           ) : (
-            <Overview pull={pull} onOpenThread={openThread} />
+            <Overview pull={pull} onOpenThread={openThread} onOpenCommits={openCommits} />
           )}
         </div>
       </div>

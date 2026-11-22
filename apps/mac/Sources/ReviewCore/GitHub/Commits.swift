@@ -1,0 +1,87 @@
+import Foundation
+
+/// One of the pull request's commits; `PullDetail.commits` lists them oldest first.
+public struct PullCommit: Hashable, Sendable {
+    public var oid: String
+    public var shortOid: String
+    public var headline: String
+    public var url: URL?
+    public var date: Date
+    public var author: Actor?
+    /// The commit it was made on, where the diff of a run of commits starting with it begins.
+    public var parentOid: String?
+
+    public init(
+        oid: String, shortOid: String, headline: String, url: URL? = nil, date: Date, author: Actor? = nil,
+        parentOid: String?
+    ) {
+        self.oid = oid
+        self.shortOid = shortOid
+        self.headline = headline
+        self.url = url
+        self.date = date
+        self.author = author
+        self.parentOid = parentOid
+    }
+}
+
+/// A run of the pull request's commits, as inclusive indices into its commit list.
+public struct CommitRange: Hashable, Sendable {
+    public var from: Int
+    public var to: Int
+
+    public init(from: Int, to: Int) {
+        self.from = min(from, to)
+        self.to = max(from, to)
+    }
+
+    public var count: Int { to - from + 1 }
+}
+
+/// The two commits a diff is between. For the whole pull request `base` is the
+/// base branch's tip, and the diff starts at its merge base with `head`; for a
+/// run of commits it is the commit before the first, its own merge base with `head`.
+public struct Revision: Hashable, Sendable {
+    public var base: String
+    public var head: String
+
+    public init(base: String, head: String) {
+        self.base = base
+        self.head = head
+    }
+}
+
+/// The files changed between two commits.
+public struct CompareResult: Sendable, Equatable {
+    public var files: [ChangedFile]
+    /// True when GitHub stopped listing files at its limit of 300.
+    public var truncated: Bool
+}
+
+/// The smallest run that holds every commit given; nil when none of them belong to the pull request.
+public func rangeOf(_ commits: [PullCommit], oids: [String]) -> CommitRange? {
+    let indices = oids.compactMap { oid in commits.firstIndex { $0.oid == oid } }
+    guard let low = indices.min(), let high = indices.max() else { return nil }
+    return CommitRange(from: low, to: high)
+}
+
+/// Nil when the commit before the run is unknown, as for a pull request's root commit.
+public func rangeRevision(_ commits: [PullCommit], _ range: CommitRange) -> Revision? {
+    guard commits.indices.contains(range.from), commits.indices.contains(range.to),
+        let base = commits[range.from].parentOid
+    else { return nil }
+    return Revision(base: base, head: commits[range.to].oid)
+}
+
+/// "Fix the parser" for one commit, "3 commits" for a run.
+public func rangeLabel(_ commits: [PullCommit], _ range: CommitRange) -> String {
+    range.count == 1 ? commits[range.from].headline : "\(range.count) commits"
+}
+
+/// Nil for a run that is every commit of the pull request, which is just its
+/// whole diff. `total` is the pull request's commit count, which the list
+/// falls short of when it holds only the latest commits.
+public func narrowed(_ range: CommitRange?, commits: [PullCommit], total: Int) -> CommitRange? {
+    guard let range else { return nil }
+    return range.from == 0 && range.to == commits.count - 1 && commits.count == total ? nil : range
+}

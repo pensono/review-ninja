@@ -135,6 +135,20 @@ export interface InlineComment {
   comment: ReviewComment;
 }
 
+/** One of the pull request's commits; `PullDetail.commits` lists them oldest first. */
+export interface PullCommit extends PushedCommit {
+  author: ActivityAuthor | null;
+  /** The commit it was made on, where the diff of a run of commits starting with it begins. */
+  parentOid: string | null;
+}
+
+/** The files changed between two commits. */
+export interface CompareResult {
+  files: ChangedFile[];
+  /** True when GitHub stopped listing files at its limit of 300. */
+  truncated: boolean;
+}
+
 export type ActivityKind =
   | { type: "comment" }
   /** `inlineComments` counts them all; `inline` has those in threads that were loaded. */
@@ -218,6 +232,8 @@ export interface PullDetail extends PullSummary {
   /** `owner:branch` label for cross-repository pull requests. */
   headLabel: string;
   commitCount: number;
+  /** Oldest first; only the latest 100 when there are more. */
+  commits: PullCommit[];
   viewerDidAuthor: boolean;
   /** Node id of the viewer's unsubmitted review, if one exists. */
   pendingReviewId: string | null;

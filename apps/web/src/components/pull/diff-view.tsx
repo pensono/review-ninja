@@ -118,6 +118,8 @@ interface DiffViewProps {
   initialPosition: InitialPosition;
   /** Remembers the scroll offset between visits to the same file. */
   scrollMemory: Map<string, number>;
+  /** No selecting or commenting, for diffs whose lines aren't the pull request's. */
+  readOnly?: boolean;
 }
 
 function lineOf(row: DiffRow, side: DiffSide): number | null {
@@ -164,6 +166,7 @@ export function DiffView({
   collapseUnchanged,
   initialPosition,
   scrollMemory,
+  readOnly = false,
 }: DiffViewProps) {
   const scroller = useRef<HTMLDivElement>(null);
   const [viewport, setViewport] = useState({ width: 0, height: 0 });
@@ -529,11 +532,12 @@ export function DiffView({
       goToChange,
       commentOnSelection() {
         const current = selectionRef.current;
-        if (!current) return false;
+        if (!current || readOnly) return false;
         setComposer({ side: current.side, startRowIndex: current.start, rowIndex: current.end });
         return true;
       },
       commentOnFile() {
+        if (readOnly) return;
         setComposer("file");
         virtualizer.scrollToOffset(0);
       },
@@ -568,7 +572,7 @@ export function DiffView({
         if (index !== -1) virtualizer.scrollToIndex(index, { align: "center" });
       },
     }),
-    [goToChange, virtualizer, find, topVisible, stepFind, diff.rows, revealRow, items],
+    [goToChange, virtualizer, find, topVisible, stepFind, diff.rows, revealRow, items, readOnly],
   );
 
   const closeComposer = useCallback(() => {
@@ -652,6 +656,7 @@ export function DiffView({
             found={foundByRow.get(item.cell.index)}
             selected={isSelected(item.cell.index, rowSide(item.cell.row))}
             active={activeItem === index}
+            readOnly={readOnly}
             onSelect={select}
             onComment={openComposer}
           />
@@ -670,6 +675,7 @@ export function DiffView({
             leftSelected={item.left !== null && item.left !== item.right && isSelected(item.left.index, "LEFT")}
             rightSelected={item.right !== null && isSelected(item.right.index, "RIGHT")}
             active={activeItem === index}
+            readOnly={readOnly}
             onSelect={select}
             onComment={openComposer}
           />

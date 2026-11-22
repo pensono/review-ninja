@@ -226,6 +226,11 @@ export const PULL_QUERY = /* GraphQL */ `
                 abbreviatedOid
                 messageHeadline
                 committedDate
+                parents(first: 1) {
+                  nodes {
+                    oid
+                  }
+                }
                 author {
                   name
                   user {

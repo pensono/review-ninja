@@ -33,7 +33,7 @@ struct ReviewPopover: View {
                         ForEach(items) { item in
                             PendingRow(model: model, item: item, inDiff: changed.contains(item.thread.path)) {
                                 onClose()
-                                model.select(.file(item.thread.path), position: .thread(item.thread.id))
+                                model.openThread(path: item.thread.path, id: item.thread.id)
                             }
                         }
                     }

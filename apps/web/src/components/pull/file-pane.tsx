@@ -1,22 +1,41 @@
 "use client";
 
-import { ArrowDown, ArrowUp, Check, Copy, ExternalLink, FileText, MessageSquarePlus } from "lucide-react";
+import {
+  ArrowDown,
+  ArrowUp,
+  Check,
+  Copy,
+  ExternalLink,
+  FileText,
+  GitCommitHorizontal,
+  MessageSquarePlus,
+} from "lucide-react";
 import { useMemo, type Ref } from "react";
 
 import { Button, DiffStat, IconButton, Spinner } from "@/components/ui";
 import type { ViewMode } from "@/lib/diff/layout";
 import type { ChangedFile, PullDetail, PullRef, ReviewThread } from "@/lib/github/types";
-import { useFileDiff, useUnchangedFile, type PullActions } from "@/lib/pull-hooks";
+import { useFileDiff, useUnchangedFile, type PullActions, type Revision } from "@/lib/pull-hooks";
 import { showToast } from "@/lib/toast";
 import { basename, cn, dirname } from "@/lib/util";
 
 import { DiffView, type DiffViewHandle, type InitialPosition } from "./diff-view";
 import { StatusBadge } from "./file-tree";
 
+/** A run of commits being shown in place of the whole pull request. */
+export interface ShownCommits {
+  /** "3 commits", or one commit's headline. */
+  label: string;
+  onShowAll: () => void;
+}
+
 interface FilePaneProps {
   pullRef: PullRef;
   pull: PullDetail;
   file: ChangedFile;
+  revision: Revision;
+  /** Null for the whole pull request. A run of commits is read-only: comments belong to the whole diff. */
+  commits: ShownCommits | null;
   threads: readonly ReviewThread[];
   actions: PullActions;
   mode: ViewMode;
@@ -31,10 +50,10 @@ interface FilePaneProps {
 }
 
 /** GitHub anchors each file in a pull request's diff by the SHA-256 of its path. */
-async function githubFileUrl(pull: PullDetail, path: string): Promise<string> {
+async function githubFileUrl(pull: PullDetail, path: string, range: Revision | null): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(path));
   const hex = [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
-  return `${pull.url}/files#diff-${hex}`;
+  return `${pull.url}/files${range ? `/${range.base}..${range.head}` : ""}#diff-${hex}`;
 }
 
 const UNAVAILABLE = {
@@ -47,6 +66,8 @@ export function FilePane({
   pullRef,
   pull,
   file,
+  revision,
+  commits,
   threads,
   actions,
   mode,
@@ -59,7 +80,7 @@ export function FilePane({
   onNavigateChange,
   onCommentOnFile,
 }: FilePaneProps) {
-  const state = useFileDiff(pullRef, pull, file);
+  const state = useFileDiff(pullRef, revision, file);
   const isViewed = file.viewed === "VIEWED";
   const directory = dirname(file.path);
 
@@ -124,13 +145,17 @@ export function FilePane({
               </IconButton>
             </>
           )}
-          <IconButton label="Comment on this file" onClick={onCommentOnFile} disabled={state.status !== "ready"}>
-            <MessageSquarePlus size={14} />
-          </IconButton>
+          {!commits && (
+            <IconButton label="Comment on this file" onClick={onCommentOnFile} disabled={state.status !== "ready"}>
+              <MessageSquarePlus size={14} />
+            </IconButton>
+          )}
           <IconButton
             label="Open on GitHub"
             onClick={() => {
-              void githubFileUrl(pull, file.path).then((url) => window.open(url, "_blank", "noopener"));
+              void githubFileUrl(pull, file.path, commits && revision).then((url) =>
+                window.open(url, "_blank", "noopener"),
+              );
             }}
           >
             <ExternalLink size={14} />
@@ -155,6 +180,17 @@ export function FilePane({
         </div>
       </div>
 
+      {commits && (
+        <div className="flex shrink-0 items-center gap-2 border-b border-line-soft bg-panel px-3 py-1.5 text-xs text-fg-2">
+          <GitCommitHorizontal size={13} className="shrink-0 text-fg-3" />
+          <span className="min-w-0 truncate">
+            Showing <span className="font-medium text-fg">{commits.label}</span>. Comments are on all changes.
+          </span>
+          <button type="button" onClick={commits.onShowAll} className="shrink-0 font-medium text-accent hover:underline">
+            Show all changes
+          </button>
+        </div>
+      )}
       {notice && (
         <div className="shrink-0 border-b border-line-soft bg-warn-bg px-3 py-1.5 text-xs text-warn">
           {notice}
@@ -183,6 +219,7 @@ export function FilePane({
           collapseUnchanged={collapseUnchanged}
           initialPosition={initialPosition}
           scrollMemory={scrollMemory}
+          readOnly={commits !== null}
         />
       )}
       {state.status === "ready" && state.diff.rows.length === 0 && <div className="flex-1" />}

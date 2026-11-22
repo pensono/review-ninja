@@ -184,15 +184,17 @@ interface LineRowProps {
   found: FoundInLine | undefined;
   selected: boolean;
   active: boolean;
+  /** No selecting or commenting. */
+  readOnly: boolean;
   onSelect: SelectHandler;
   onComment: CommentHandler;
 }
 
 /** One line of the unified view. */
-export const LineRow = memo(function LineRow({ active, ...cell }: LineRowProps) {
+export const LineRow = memo(function LineRow({ active, readOnly, ...cell }: LineRowProps) {
   return (
     <div className="diff-row" data-active={active || undefined}>
-      <CodeCell numbers="both" interactive {...cell} />
+      <CodeCell numbers="both" interactive={!readOnly} {...cell} />
     </div>
   );
 });
@@ -209,6 +211,7 @@ interface PairRowProps {
   leftSelected: boolean;
   rightSelected: boolean;
   active: boolean;
+  readOnly: boolean;
   onSelect: SelectHandler;
   onComment: CommentHandler;
 }
@@ -226,6 +229,7 @@ export const PairRow = memo(function PairRow({
   leftSelected,
   rightSelected,
   active,
+  readOnly,
   onSelect,
   onComment,
 }: PairRowProps) {
@@ -238,7 +242,7 @@ export const PairRow = memo(function PairRow({
         <CodeCell
           cell={left}
           numbers="old"
-          interactive={!isContext}
+          interactive={!readOnly && !isContext}
           tokens={leftTokens}
           classes={leftClasses}
           found={leftFound}
@@ -253,7 +257,7 @@ export const PairRow = memo(function PairRow({
         <CodeCell
           cell={right}
           numbers="new"
-          interactive
+          interactive={!readOnly}
           tokens={rightTokens}
           classes={rightClasses}
           found={rightFound}

@@ -1,9 +1,9 @@
 "use client";
 
 import { Check, ChevronDown, ChevronRight, Folder, MessageSquare, Search } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type Ref } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
 
-import type { ChangedFile, FileStatus, PullDetail } from "@/lib/github/types";
+import type { ChangedFile, FileStatus } from "@/lib/github/types";
 import { flattenTree, type TreeNode } from "@/lib/tree";
 import { basename, cn, dirname, fuzzyScore } from "@/lib/util";
 
@@ -30,7 +30,11 @@ export function StatusBadge({ status }: { status: FileStatus }) {
 }
 
 interface FileTreeProps {
-  pull: PullDetail;
+  files: ChangedFile[];
+  /** Says why the list is incomplete, if it is. */
+  note: string | null;
+  /** Shown above the filter. */
+  header: ReactNode;
   tree: TreeNode[];
   selected: string;
   /** Unresolved conversation counts by file path. */
@@ -42,7 +46,9 @@ interface FileTreeProps {
 }
 
 export function FileTree({
-  pull,
+  files,
+  note,
+  header,
   tree,
   selected,
   openThreads,
@@ -55,18 +61,18 @@ export function FileTree({
   const [filter, setFilter] = useState("");
   const list = useRef<HTMLDivElement>(null);
 
-  const viewedCount = pull.files.filter((file) => file.viewed === "VIEWED").length;
-  const total = pull.files.length;
+  const viewedCount = files.filter((file) => file.viewed === "VIEWED").length;
+  const total = files.length;
 
   const matches = useMemo(() => {
     const query = filter.trim();
     if (!query) return null;
-    return pull.files
+    return files
       .map((file) => ({ file, score: fuzzyScore(query, file.path) }))
       .filter((entry): entry is { file: ChangedFile; score: number } => entry.score !== null)
       .sort((a, b) => b.score - a.score)
       .map((entry) => entry.file);
-  }, [filter, pull.files]);
+  }, [filter, files]);
 
   const rows = useMemo(() => flattenTree(tree, collapsed), [tree, collapsed]);
 
@@ -139,6 +145,7 @@ export function FileTree({
   return (
     <div className="flex h-full min-h-0 flex-col bg-panel">
       <div className="flex flex-col gap-2 border-b border-line-soft p-2">
+        {header}
         <label className="flex h-7 items-center gap-1.5 rounded-md border border-line bg-bg px-2 focus-within:border-accent">
           <Search size={13} className="shrink-0 text-fg-3" />
           <input
@@ -200,11 +207,7 @@ export function FileTree({
             )}
 
         {matches?.length === 0 && <div className="px-2 py-3 text-fg-3">No files match</div>}
-        {pull.filesTruncated && (
-          <div className="px-2 py-3 text-[11px] text-fg-3">
-            Showing the first {total} of {pull.changedFiles} files. GitHub does not list more.
-          </div>
-        )}
+        {note && <div className="px-2 py-3 text-[11px] text-fg-3">{note}</div>}
       </div>
     </div>
   );

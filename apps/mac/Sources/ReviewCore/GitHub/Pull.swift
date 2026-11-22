@@ -234,10 +234,12 @@ private struct WirePull: Decodable, Sendable {
                 var name: String?
                 var user: WireActor?
             }
+            struct Parent: Decodable, Sendable { var oid: String }
             var oid: String
             var abbreviatedOid: String
             var messageHeadline: String
             var committedDate: Date
+            var parents: Nodes<Parent>
             var author: GitAuthor?
         }
         struct ShortCommit: Decodable, Sendable { var abbreviatedOid: String }
@@ -329,6 +331,17 @@ private struct WirePull: Decodable, Sendable {
             }
         }
         return buildActivity(entries, commits: commits)
+    }
+
+    var pullCommits: [PullCommit] {
+        timelineItems.nodes.compactMap { item in
+            guard let commit = item.commit else { return nil }
+            return PullCommit(
+                oid: commit.oid, shortOid: commit.abbreviatedOid, headline: commit.messageHeadline, url: item.url,
+                date: commit.committedDate,
+                author: commit.author?.user?.actor ?? commit.author?.name.map { Actor(login: $0) },
+                parentOid: commit.parents.nodes.first?.oid)
+        }
     }
 }
 
@@ -556,6 +569,7 @@ extension GitHubClient {
             headLabel: headLabel,
             headOid: pull.headRefOid,
             commitCount: combined.summary.commits.totalCount,
+            commits: pull.pullCommits,
             viewerDidAuthor: pull.viewerDidAuthor,
             pendingReviewID: pull.pendingReviews.nodes.first(where: \.viewerDidAuthor)?.id,
             viewerHasReviewed: pull.viewerLatestReview.map { $0.state != "PENDING" } ?? false,
@@ -568,6 +582,21 @@ extension GitHubClient {
             checks: pull.checkCommit.nodes.first?.commit.statusCheckRollup?.contexts.nodes.map(\.item) ?? [],
             previewPages: previewPages(previews, description: pull.body)
         )
+    }
+
+    /// Lists the files changed from `base` to `head`, where `base` is an ancestor
+    /// of `head`: the diff of the commits after `base` up to and including `head`.
+    public func compare(_ ref: PullRef, base: String, head: String) async throws -> CompareResult {
+        struct Response: Decodable, Sendable { var files: [RestFile]? }
+        let response = try await rest(
+            "/repos/\(ref.owner)/\(ref.repo)/compare/\(base)...\(head)?per_page=1", as: Response.self)
+        let files = (response.files ?? []).map {
+            ChangedFile(
+                path: $0.filename, previousPath: $0.previous_filename, status: $0.status, additions: $0.additions,
+                deletions: $0.deletions, patch: $0.patch)
+        }
+        // GitHub's compare lists at most 300 files.
+        return CompareResult(files: files, truncated: files.count >= 300)
     }
 
     /// Finds the commit a pull request's diff is taken against: the merge base of

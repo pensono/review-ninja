@@ -24,6 +24,8 @@ import {
   type InlineComment,
   type InboxSection,
   type InboxSectionId,
+  type CompareResult,
+  type PullCommit,
   type PullDetail,
   type PullRef,
   type PullSummary,
@@ -59,6 +61,7 @@ type GqlTimelineItem =
         abbreviatedOid: string;
         messageHeadline: string;
         committedDate: string;
+        parents: { nodes: { oid: string }[] };
         author: { name: string | null; user: GqlActor | null } | null;
       };
     }
@@ -267,6 +270,26 @@ export function checkItem(c: GqlCheckContext): CheckItem {
   return { name: c.name, state, url: c.detailsUrl };
 }
 
+function commitsOf(p: GqlPull): (PullCommit & { id: string })[] {
+  return p.timelineItems.nodes.flatMap((item) => {
+    if (item.__typename !== "PullRequestCommit") return [];
+    const { commit } = item;
+    const user = commit.author?.user;
+    return [
+      {
+        id: item.id,
+        author: user ? actor(user) : commit.author?.name ? { login: commit.author.name, avatarUrl: null } : null,
+        oid: commit.oid,
+        shortOid: commit.abbreviatedOid,
+        headline: commit.messageHeadline,
+        url: item.url,
+        at: commit.committedDate,
+        parentOid: commit.parents.nodes[0]?.oid ?? null,
+      },
+    ];
+  });
+}
+
 function activity(p: GqlPull, summarized: Set<string>, threads: ReviewThread[]): ActivityEntry[] {
   const isAutomated = (id: string, author: GqlAuthor | null) => summarized.has(id) || author?.__typename === "Bot";
   const inlineById = new Map<string, InlineComment>();
@@ -304,21 +327,9 @@ function activity(p: GqlPull, summarized: Set<string>, threads: ReviewThread[]):
       hiddenReason: hiddenReason(r.isMinimized, r.minimizedReason),
     });
   }
-  const commits: TimelineCommit[] = [];
+  const commits: TimelineCommit[] = commitsOf(p);
   for (const item of p.timelineItems.nodes) {
-    if (item.__typename === "PullRequestCommit") {
-      const { commit } = item;
-      const user = commit.author?.user;
-      commits.push({
-        id: item.id,
-        author: user ? actor(user) : commit.author?.name ? { login: commit.author.name, avatarUrl: null } : null,
-        oid: commit.oid,
-        shortOid: commit.abbreviatedOid,
-        headline: commit.messageHeadline,
-        url: item.url,
-        at: commit.committedDate,
-      });
-    } else {
+    if (item.__typename === "HeadRefForcePushedEvent") {
       entries.push({
         id: item.id,
         author: actor(item.actor),
@@ -542,6 +553,7 @@ export async function fetchPull(token: string, ref: PullRef): Promise<PullDetail
         ? `${pull.headRepositoryOwner.login}:${pull.headRefName}`
         : pull.headRefName,
     commitCount: pull.commits.totalCount,
+    commits: commitsOf(pull),
     viewerDidAuthor: pull.viewerDidAuthor,
     pendingReviewId: pull.pendingReviews.nodes.find((r) => r.viewerDidAuthor)?.id ?? null,
     viewerHasReviewed: !!pull.viewerLatestReview && pull.viewerLatestReview.state !== "PENDING",
@@ -578,6 +590,35 @@ export async function fetchMergeBase(
   );
   mergeBases.set(key, data.merge_base_commit.sha);
   return data.merge_base_commit.sha;
+}
+
+/** GitHub's compare lists at most this many files, all on the first page. */
+const COMPARE_FILE_LIMIT = 300;
+
+/**
+ * Lists the files changed from `base` to `head`, where `base` is an ancestor
+ * of `head`: the diff of the commits after `base` up to and including `head`.
+ */
+export async function fetchCompare(
+  token: string,
+  repo: { owner: string; repo: string },
+  base: string,
+  head: string,
+): Promise<CompareResult> {
+  const data = await rest<{ files?: RestFile[] }>(
+    token,
+    `/repos/${repo.owner}/${repo.repo}/compare/${base}...${head}?per_page=1`,
+  );
+  const files = (data.files ?? []).map((f) => ({
+    path: f.filename,
+    previousPath: f.previous_filename ?? null,
+    status: f.status,
+    additions: f.additions,
+    deletions: f.deletions,
+    patch: f.patch ?? null,
+    viewed: "UNVIEWED" as const,
+  }));
+  return { files, truncated: files.length >= COMPARE_FILE_LIMIT };
 }
 
 /**

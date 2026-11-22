@@ -242,8 +242,8 @@ struct AppCommands: Commands {
         }
         CommandMenu("Review") {
             item(.toggleViewed)
-            item(.comment)
-            Button("Comment on File") { app.pull?.commentOnFile() }
+            item(.comment).disabled(app.pull?.showsCommits == true)
+            Button("Comment on File") { app.pull?.commentOnFile() }.disabled(app.pull?.showsCommits == true)
             Divider()
             item(.review)
         }

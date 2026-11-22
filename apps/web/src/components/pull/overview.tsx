@@ -67,7 +67,15 @@ function activityVerb(kind: ActivityKind): string {
 }
 
 /** A post, push or force push; the header toggles whatever it has to show. */
-function ActivityItem({ entry, onOpenThread }: { entry: ActivityEntry; onOpenThread: (threadId: string) => void }) {
+function ActivityItem({
+  entry,
+  onOpenThread,
+  onOpenCommits,
+}: {
+  entry: ActivityEntry;
+  onOpenThread: (threadId: string) => void;
+  onOpenCommits: (oids: string[]) => void;
+}) {
   const [open, setOpen] = useState(() => !collapsedByDefault(entry));
   const { kind } = entry;
   const inline = kind.type === "review" ? kind.inline : [];
@@ -112,18 +120,29 @@ function ActivityItem({ entry, onOpenThread }: { entry: ActivityEntry; onOpenThr
 
   return (
     <div className="rounded-lg border border-line">
-      {expandable ? (
-        <button
-          type="button"
-          aria-expanded={open}
-          onClick={() => setOpen((value) => !value)}
-          className="flex h-8 w-full items-center gap-2 rounded-lg px-3 text-left text-fg-2 hover:bg-hover"
-        >
-          {header}
-        </button>
-      ) : (
-        <div className="flex h-8 items-center gap-2 px-3 text-fg-2">{header}</div>
-      )}
+      <div className="flex items-center">
+        {expandable ? (
+          <button
+            type="button"
+            aria-expanded={open}
+            onClick={() => setOpen((value) => !value)}
+            className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-lg px-3 text-left text-fg-2 hover:bg-hover"
+          >
+            {header}
+          </button>
+        ) : (
+          <div className="flex h-8 min-w-0 flex-1 items-center gap-2 px-3 text-fg-2">{header}</div>
+        )}
+        {kind.type === "push" && (
+          <button
+            type="button"
+            onClick={() => onOpenCommits(kind.commits.map((commit) => commit.oid))}
+            className="mr-1.5 h-6 shrink-0 rounded px-2 text-xs text-fg-2 hover:bg-hover hover:text-fg"
+          >
+            View changes
+          </button>
+        )}
+      </div>
       {open && entry.bodyHTML && (
         <div className="border-t border-line-soft px-3 py-2.5">
           <Markdown html={entry.bodyHTML} />
@@ -153,19 +172,30 @@ function ActivityItem({ entry, onOpenThread }: { entry: ActivityEntry; onOpenThr
       {open && kind.type === "push" && (
         <div className="border-t border-line-soft py-1">
           {kind.commits.map((commit) => (
-            <a
-              key={commit.oid}
-              href={commit.url}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="flex h-6 items-center gap-2 px-3 hover:bg-hover"
-            >
-              <code className="shrink-0 font-mono text-[11px] text-fg-3">{commit.shortOid}</code>
-              <span className="selectable truncate">{commit.headline}</span>
-              <span className="ml-auto shrink-0 text-fg-3" title={new Date(commit.at).toLocaleString()}>
-                {timeAgoPhrase(commit.at)}
-              </span>
-            </a>
+            <div key={commit.oid} className="group/commit flex h-6 items-center hover:bg-hover">
+              <button
+                type="button"
+                title="View this commit's changes"
+                onClick={() => onOpenCommits([commit.oid])}
+                className="flex h-full min-w-0 flex-1 items-center gap-2 pl-3 text-left"
+              >
+                <code className="shrink-0 font-mono text-[11px] text-fg-3">{commit.shortOid}</code>
+                <span className="truncate">{commit.headline}</span>
+                <span className="ml-auto shrink-0 text-fg-3" title={new Date(commit.at).toLocaleString()}>
+                  {timeAgoPhrase(commit.at)}
+                </span>
+              </button>
+              <a
+                href={commit.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label="Open on GitHub"
+                title="Open on GitHub"
+                className="flex h-full w-8 shrink-0 items-center justify-center text-fg-3 opacity-0 group-hover/commit:opacity-100 hover:text-fg focus-visible:opacity-100"
+              >
+                <ExternalLink size={12} />
+              </a>
+            </div>
           ))}
         </div>
       )}
@@ -176,10 +206,12 @@ function ActivityItem({ entry, onOpenThread }: { entry: ActivityEntry; onOpenThr
 interface OverviewProps {
   pull: PullDetail;
   onOpenThread: (thread: ReviewThread) => void;
+  /** Shows the changes of the run of commits that holds them all. */
+  onOpenCommits: (oids: string[]) => void;
 }
 
 /** The pull request's description, status and discussion: what to read before the code. */
-export function Overview({ pull, onOpenThread }: OverviewProps) {
+export function Overview({ pull, onOpenThread, onOpenCommits }: OverviewProps) {
   const [showResolved, setShowResolved] = useState(false);
 
   const openThreads = pull.threads.filter((thread) => !thread.isResolved);
@@ -329,6 +361,7 @@ export function Overview({ pull, onOpenThread }: OverviewProps) {
                 <ActivityItem
                   key={entry.id}
                   entry={entry}
+                  onOpenCommits={onOpenCommits}
                   onOpenThread={(threadId) => {
                     const thread = pull.threads.find((t) => t.id === threadId);
                     if (thread) onOpenThread(thread);

@@ -164,6 +164,7 @@ enum Queries {
                       abbreviatedOid
                       messageHeadline
                       committedDate
+                      parents(first: 1) { nodes { oid } }
                       author { name user { ...ActorFields } }
                     }
                   }

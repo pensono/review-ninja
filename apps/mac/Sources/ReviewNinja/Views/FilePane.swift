@@ -70,7 +70,7 @@ private struct OverviewRuler: View {
     }
 }
 
-private struct Notice: View {
+struct Notice: View {
     let symbol: String
     let title: String
     var detail: String?
@@ -100,8 +100,30 @@ struct FilePane: View {
         VStack(spacing: 0) {
             header
             Divider()
+            if let range = model.commitRange, let detail = model.detail {
+                commitsNotice(rangeLabel(detail.commits, range))
+                Divider()
+            }
             content
         }
+    }
+
+    private func commitsNotice(_ label: String) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: "circle.and.line.horizontal").foregroundStyle(.tertiary)
+            (Text("Showing ") + Text(label).fontWeight(.medium) + Text(". Comments are on all changes."))
+                .lineLimit(1)
+                .truncationMode(.middle)
+            Spacer(minLength: 8)
+            Button("Show All Changes") { model.showCommits(nil) }
+                .buttonStyle(.plain)
+                .foregroundStyle(Color.accentColor)
+        }
+        .font(.system(size: 11))
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 12)
+        .frame(height: 26)
+        .background(Color.accentColor.opacity(0.08))
     }
 
     private var header: some View {
@@ -132,12 +154,14 @@ struct FilePane: View {
                 Text("Not changed in this pull request").font(.system(size: 11)).foregroundStyle(.secondary)
             } else {
                 DiffStat(additions: file.additions, deletions: file.deletions)
-                Toggle(isOn: Binding(get: { model.isViewed(file.path) }, set: { model.setViewed(file.path, $0) })) {
-                    Text("Viewed")
+                if model.isInPull(file.path) {
+                    Toggle(isOn: Binding(get: { model.isViewed(file.path) }, set: { model.setViewed(file.path, $0) })) {
+                        Text("Viewed")
+                    }
+                    .toggleStyle(.checkbox)
+                    .controlSize(.small)
+                    .help("Mark this file as viewed (V)")
                 }
-                .toggleStyle(.checkbox)
-                .controlSize(.small)
-                .help("Mark this file as viewed (V)")
             }
         }
         .padding(.horizontal, 12)

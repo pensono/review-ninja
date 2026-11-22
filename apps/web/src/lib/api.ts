@@ -1,5 +1,6 @@
 import type {
   ApiError,
+  CompareResult,
   FileContent,
   InboxSection,
   InboxSectionId,
@@ -67,6 +68,9 @@ export const api = {
     if (base) query.set("base", base);
     return request<FileContent>(`${pullPath(ref)}/file?${query}`);
   },
+  /** The files changed by the commits after `base` up to and including `head`. */
+  compare: (ref: PullRef, base: string, head: string) =>
+    request<CompareResult>(`${pullPath(ref)}/compare?${new URLSearchParams({ base, head })}`),
   act: (ref: PullRef, action: PullAction) =>
     request<{ ok: true }>(`${pullPath(ref)}/actions`, json("POST", action)),
   /** Searches the whole repository at `sha`. */
@@ -88,6 +92,7 @@ export const keys = {
   pull: (ref: PullRef) => ["pull", ref.owner, ref.repo, ref.number] as const,
   file: (ref: PullRef, path: string, sha: string, base?: string) =>
     ["file", ref.owner, ref.repo, sha, base ?? "", path] as const,
+  compare: (ref: PullRef, base: string, head: string) => ["compare", ref.owner, ref.repo, base, head] as const,
   search: (ref: PullRef, sha: string, query: SearchQuery, context: number) =>
     ["search", ref.owner, ref.repo, sha, query, context] as const,
 };

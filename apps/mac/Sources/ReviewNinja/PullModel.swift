@@ -124,6 +124,11 @@ final class PullModel {
     private(set) var isLoading = false
 
     private(set) var tree: [TreeNode] = []
+    /// Changes when the tree gets different files. SwiftUI's outline list leaves
+    /// rows overlapping when its nested folders change wholesale, so the list is
+    /// rebuilt rather than updated.
+    private(set) var treeID = 0
+    @ObservationIgnored private var treePaths: Set<String> = []
     /// Files in the order the tree shows them, which is the order navigation follows.
     private(set) var orderedFiles: [ChangedFile] = []
     var collapsedDirectories: Set<String> = []
@@ -207,37 +212,72 @@ final class PullModel {
     }
 
     private func apply(_ new: PullDetail) {
-        let headChanged = detail?.headOid != new.headOid
-        // A diff is only valid for the commit and patch it was built from.
-        if headChanged {
-            diffStates = [:]
-            highlights = [:]
-            highlightKeys = [:]
+        // The commits on show stay on show while the pull request still has them all,
+        // and their diffs stay valid, since they don't depend on anything pushed later.
+        if let range = commitRange, let detail {
+            let kept = rangeOf(new.commits, oids: [detail.commits[range.from].oid, detail.commits[range.to].oid])
+            if let kept, kept.count == range.count, narrowed(kept, commits: new.commits, total: new.commitCount) != nil {
+                commitRange = kept
+            } else {
+                clearCommits()
+            }
         }
-        for file in new.files where patches[file.path] != .some(file.patch) {
-            diffStates[file.path] = nil
-            highlights[file.path] = nil
-            highlightKeys[file.path] = nil
+        if commitRange == nil {
+            // A diff is only valid for the commit and patch it was built from.
+            if detail?.headOid != new.headOid { resetDiffs() }
+            for file in new.files where patches[file.path] != .some(file.patch) {
+                diffStates[file.path] = nil
+                highlights[file.path] = nil
+                highlightKeys[file.path] = nil
+            }
         }
-        patches = Dictionary(new.files.map { ($0.path, $0.patch) }, uniquingKeysWith: { $1 })
         detail = new
         app.visit(new.summary)
-        tree = buildTree(new.files)
-        orderedFiles = filesInTreeOrder(tree)
         // A viewed toggle still on its way to GitHub is newer than what GitHub just reported.
         var viewed = Set(new.files.filter(\.viewed).map(\.path))
         for path in new.files.map(\.path) where busy.contains("viewed:\(path)") {
             if viewedPaths.contains(path) { viewed.insert(path) } else { viewed.remove(path) }
         }
         viewedPaths = viewed
+        listFiles()
+    }
 
-        if case .file(let path) = selection, let file = displayedFile(at: path) {
+    /// Rebuilds the file list from the files on show, and loads the open file's diff.
+    private func listFiles() {
+        let files = files
+        patches = Dictionary(files.map { ($0.path, $0.patch) }, uniquingKeysWith: { $1 })
+        tree = buildTree(files)
+        orderedFiles = filesInTreeOrder(tree)
+        let paths = Set(files.map(\.path))
+        if paths != treePaths {
+            treePaths = paths
+            treeID += 1
+        }
+        guard !isLoadingCommits, case .file(let path) = selection else { return }
+        if commitRange != nil, file(at: path) == nil, let first = orderedFiles.first {
+            select(.file(first.path))
+        } else if let file = displayedFile(at: path) {
             loadDiff(file)
         }
     }
 
+    private func resetDiffs() {
+        diffStates = [:]
+        highlights = [:]
+        highlightKeys = [:]
+    }
+
+    /// The files the changes list: the pull request's, or those of the commits on show.
+    var files: [ChangedFile] {
+        commitRange == nil ? detail?.files ?? [] : rangeFiles ?? []
+    }
+
     func file(at path: String) -> ChangedFile? {
-        detail?.files.first { $0.path == path }
+        files.first { $0.path == path }
+    }
+
+    func isInPull(_ path: String) -> Bool {
+        detail?.files.contains { $0.path == path } ?? false
     }
 
     /// The changed file at a path, or a stand-in for a file the pull request did not change.
@@ -251,7 +291,98 @@ final class PullModel {
     }
 
     func threads(for path: String) -> [ReviewThread] {
-        detail?.threads.filter { $0.path == path } ?? []
+        guard !showsCommits else { return [] }
+        return detail?.threads.filter { $0.path == path } ?? []
+    }
+
+    // MARK: Commits
+
+    /// The run of commits whose changes are on show; nil for the whole pull request.
+    private(set) var commitRange: CommitRange?
+    /// The files the commits change; nil while they load.
+    private(set) var rangeFiles: [ChangedFile]?
+    private(set) var rangeTruncated = false
+    private(set) var rangeError: String?
+
+    /// Whether the diffs are of some commits only. Conversations and comments
+    /// belong to the whole pull request's diff, whose lines these don't match.
+    var showsCommits: Bool { commitRange != nil }
+
+    var isLoadingCommits: Bool { commitRange != nil && rangeFiles == nil && rangeError == nil }
+
+    /// The commits the diffs are between.
+    var revision: Revision? {
+        guard let detail else { return nil }
+        if let commitRange { return rangeRevision(detail.commits, commitRange) }
+        return Revision(base: detail.baseOid, head: detail.headOid)
+    }
+
+    /// Shows the changes of a run of commits, or of the whole pull request for nil.
+    func showCommits(_ range: CommitRange?) {
+        guard let detail else { return }
+        let next = narrowed(
+            range.flatMap { rangeRevision(detail.commits, $0) != nil ? $0 : nil }, commits: detail.commits,
+            total: detail.commitCount)
+        guard next != commitRange else { return }
+        clearCommits()
+        commitRange = next
+        composer = nil
+        lineSelection = nil
+        find = nil
+        listFiles()
+        guard let next, let revision else { return }
+        let ref = ref
+        let client = client
+        Task {
+            do {
+                let result = try await client.compare(ref, base: revision.base, head: revision.head)
+                guard commitRange == next, self.revision == revision else { return }
+                rangeFiles = result.files
+                rangeTruncated = result.truncated
+                listFiles()
+            } catch {
+                guard commitRange == next, self.revision == revision else { return }
+                app.handleAuthFailure(error)
+                rangeError = error.localizedDescription
+            }
+        }
+    }
+
+    func retryCommits() {
+        let range = commitRange
+        clearCommits()
+        showCommits(range)
+    }
+
+    private func clearCommits() {
+        commitRange = nil
+        rangeFiles = nil
+        rangeError = nil
+        rangeTruncated = false
+        resetDiffs()
+        expandedFolds = [:]
+    }
+
+    /// Shows the changes of the commits from the activity, in the file last open.
+    func openCommits(_ oids: [String]) {
+        guard let detail, let range = rangeOf(detail.commits, oids: oids) else {
+            app.showToast("These commits are no longer in the pull request.")
+            return
+        }
+        showCommits(range)
+        if tab != .changes, let path = lastFile ?? detail.files.first?.path {
+            select(.file(path))
+        }
+    }
+
+    /// Opens a conversation, which is on the whole pull request's diff.
+    func openThread(path: String, id: String) {
+        if showsCommits {
+            showCommits(nil)
+            // The diff is reloading, so the position applies once it is back.
+            initialPosition = .thread(id)
+        }
+        select(.file(path), position: .thread(id))
     }
 
     // MARK: Selection
@@ -358,16 +489,16 @@ final class PullModel {
     }
 
     private func loadDiff(_ file: ChangedFile) {
-        guard let detail, diffStates[file.path] == nil else { return }
+        guard !isLoadingCommits, let revision, diffStates[file.path] == nil else { return }
         diffStates[file.path] = .loading
         let ref = ref
         let client = client
-        let head = detail.headOid
-        let base = detail.baseOid
+        let head = revision.head
+        let base = revision.base
         Task {
             let state = await Self.buildDiff(file, ref: ref, client: client, head: head, base: base, id: makeID())
-            // A reload may have replaced the file while this was running.
-            guard self.detail?.headOid == head, patches[file.path] ?? nil == file.patch else { return }
+            // A reload, or other commits put on show, may have replaced the file while this was running.
+            guard self.revision == revision, patches[file.path] ?? nil == file.patch else { return }
             diffStates[file.path] = state
             if case .ready(let diff, _) = state { diffDidLoad(path: file.path, diff: diff) }
         }
@@ -633,6 +764,8 @@ final class PullModel {
     /// Opens a search result, with find set to the match so that stepping continues from it.
     func openSearchResult(path: String, line: Int, start: Int?) {
         let query = searchedQuery
+        // Results are lines of the head commit, which the commits on show may predate.
+        showCommits(nil)
         select(.file(path), position: .line(line))
         guard let start else { return }
         lastFindQuery = query
@@ -693,6 +826,7 @@ final class PullModel {
     }
 
     func openComposer(at rowIndex: Int, side: DiffSide) {
+        guard !showsCommits else { return }
         var range = LineSelection(side: side, start: rowIndex, end: rowIndex)
         if let current = lineSelection, current.side == side, rowIndex >= current.start, rowIndex <= current.end {
             range = current
@@ -703,7 +837,9 @@ final class PullModel {
 
     /// Opens the comment box for the selected lines, or for the whole file when none are selected.
     func comment() {
-        guard case .file = selection, case .ready = selectedFile.map({ diffState(for: $0.path) }) else { return }
+        guard !showsCommits, case .file = selection, case .ready = selectedFile.map({ diffState(for: $0.path) }) else {
+            return
+        }
         if let current = lineSelection {
             composer = .line(ComposerAnchor(rowIndex: current.end, startRowIndex: current.start, side: current.side))
         } else {
@@ -712,7 +848,7 @@ final class PullModel {
     }
 
     func commentOnFile() {
-        guard selectedFile != nil else { return }
+        guard !showsCommits, selectedFile != nil else { return }
         composer = .file
         requestScroll(.top)
     }
@@ -865,7 +1001,7 @@ final class PullModel {
 
     /// Marks the current file viewed and moves on to the next one still to review.
     func toggleViewed() {
-        guard let file = selectedFile else { return }
+        guard let file = selectedFile, isInPull(file.path) else { return }
         let wasViewed = isViewed(file.path)
         setViewed(file.path, !wasViewed)
         guard !wasViewed, let index = orderedFiles.firstIndex(where: { $0.path == file.path }) else { return }

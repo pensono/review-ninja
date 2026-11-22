@@ -38,10 +38,36 @@ function fileQueryOptions(ref: PullRef, path: string, sha: string, base?: string
   };
 }
 
+/**
+ * The two commits a diff is between. For the whole pull request `base` is
+ * the base branch's tip, and the diff starts at its merge base with `head`;
+ * for a run of commits it is the commit before the first, which is its own
+ * merge base with `head`.
+ */
+export interface Revision {
+  base: string;
+  head: string;
+}
+
+export function pullRevision(pull: PullDetail): Revision {
+  return { base: pull.baseRefOid, head: pull.headRefOid };
+}
+
+/** The files a run of commits changes; disabled while `revision` is null. */
+export function useCompare(ref: PullRef, revision: Revision | null) {
+  return useQuery({
+    queryKey: keys.compare(ref, revision?.base ?? "", revision?.head ?? ""),
+    queryFn: () => api.compare(ref, revision!.base, revision!.head),
+    enabled: revision !== null,
+    staleTime: Infinity,
+    gcTime: 30 * 60_000,
+  });
+}
+
 /** Warms the cache for a file the user is likely to open next. */
-export function prefetchFile(client: QueryClient, ref: PullRef, pull: PullDetail, file: ChangedFile) {
+export function prefetchFile(client: QueryClient, ref: PullRef, revision: Revision, file: ChangedFile) {
   if (file.status === "removed") return;
-  void client.prefetchQuery(fileQueryOptions(ref, file.path, pull.headRefOid));
+  void client.prefetchQuery(fileQueryOptions(ref, file.path, revision.head));
 }
 
 const DIFF_CACHE_SIZE = 60;
@@ -86,16 +112,16 @@ export type FileDiffState =
  * file is fetched only when that fails: GitHub sent no patch, or the file was
  * deleted without one.
  */
-export function useFileDiff(ref: PullRef, pull: PullDetail, file: ChangedFile): FileDiffState {
+export function useFileDiff(ref: PullRef, revision: Revision, file: ChangedFile): FileDiffState {
   const wantsHead = file.status !== "removed";
   const head = useQuery({
-    ...fileQueryOptions(ref, file.path, pull.headRefOid),
+    ...fileQueryOptions(ref, file.path, revision.head),
     enabled: wantsHead,
   });
   const headSettled = !wantsHead || head.isSuccess || head.isError;
   const headText = head.data?.text ?? null;
 
-  const cacheKey = `${ref.owner}/${ref.repo}:${pull.baseRefOid}:${pull.headRefOid}:${file.path}`;
+  const cacheKey = `${ref.owner}/${ref.repo}:${revision.base}:${revision.head}:${file.path}`;
 
   const fromHead = useMemo(
     () =>
@@ -117,7 +143,7 @@ export function useFileDiff(ref: PullRef, pull: PullDetail, file: ChangedFile): 
   const wantsBase =
     headSettled && incomplete && hasLineChanges && !headUnreadable && file.status !== "added";
   const base = useQuery({
-    ...fileQueryOptions(ref, file.previousPath ?? file.path, pull.headRefOid, pull.baseRefOid),
+    ...fileQueryOptions(ref, file.previousPath ?? file.path, revision.head, revision.base),
     enabled: wantsBase,
   });
   const baseText = base.data?.text ?? null;

@@ -185,7 +185,22 @@ private struct PullView: View {
                         SidePane {
                             FileTreeView(model: model)
                         } main: {
-                            if let file = model.displayedFile(at: path) {
+                            if let message = model.rangeError {
+                                Notice(
+                                    symbol: "exclamationmark.triangle", title: "Could not load these commits",
+                                    detail: message, action: ("Try Again", { model.retryCommits() }))
+                            } else if model.isLoadingCommits {
+                                ProgressView()
+                                    .controlSize(.small)
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                    .background(Color(nsColor: Theme.background))
+                            } else if model.showsCommits, model.files.isEmpty {
+                                Notice(
+                                    symbol: "doc",
+                                    title: model.commitRange?.count == 1
+                                        ? "This commit changes no files" : "These commits change no files",
+                                    action: ("Show All Changes", { model.showCommits(nil) }))
+                            } else if let file = model.displayedFile(at: path) {
                                 FilePane(app: app, model: model, file: file)
                             }
                         }

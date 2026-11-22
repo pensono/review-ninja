@@ -430,6 +430,8 @@ public struct PullDetail: Sendable, Equatable {
     public var headLabel: String
     public var headOid: String
     public var commitCount: Int
+    /// Oldest first; only the latest 100 when there are more.
+    public var commits: [PullCommit]
     public var viewerDidAuthor: Bool
     public var pendingReviewID: String?
     /// Whether the viewer has submitted a review before, which a new one would update.
