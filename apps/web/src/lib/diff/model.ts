@@ -109,7 +109,7 @@ export function buildFileDiff(input: DiffInput): FileDiff | null {
  * Git numbers an empty side of a hunk by the line *before* it, so a hunk that
  * adds nothing (`+12,0`) sits after line 12 rather than at it.
  */
-function firstLine(start: number, count: number): number {
+export function firstLine(start: number, count: number): number {
   return count === 0 ? start + 1 : start;
 }
 

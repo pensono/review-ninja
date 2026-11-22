@@ -17,6 +17,7 @@ import {
   rangeRevision,
   type CommitRange,
 } from "@/lib/commits";
+import { runLines, type RunLines } from "@/lib/diff/line-map";
 import type { ChangedFile, PullDetail, PullRef, ReviewThread } from "@/lib/github/types";
 import { useProvidePaletteFiles } from "@/lib/palette";
 import { setPrefs, usePrefs } from "@/lib/prefs";
@@ -159,17 +160,42 @@ function PullWorkspace({
   const selectedIndex = ordered.findIndex((file) => file.path === target.path);
   const selectedFile: ChangedFile | undefined = ordered[selectedIndex];
 
+  // A run of commits has lines of its own. Conversations and comments are on the pull
+  // request's head, so they are carried over by the changes after the run.
+  const laterRev = useMemo(
+    () => (rangeRev && rangeRev.head !== pull.headRefOid ? { base: rangeRev.head, head: pull.headRefOid } : null),
+    [rangeRev, pull.headRefOid],
+  );
+  const later = useCompare(pullRef, laterRev);
+  const runs = useMemo(() => {
+    const map = new Map<string, RunLines>();
+    if (!range || (laterRev && !later.data)) return map;
+    for (const file of files) {
+      const lines = runLines(file.path, pull.files, later.data?.files ?? null, later.data?.truncated !== true);
+      if (lines) map.set(file.path, lines);
+    }
+    return map;
+  }, [range, laterRev, later.data, files, pull.files]);
+
   const threadsByPath = useMemo(() => {
     const map = new Map<string, ReviewThread[]>();
-    // A run of commits has its own line numbers, which the conversations' don't match.
-    if (range) return map;
+    if (range) {
+      for (const [path, lines] of runs) {
+        const placed = pull.threads.flatMap((thread) => {
+          const moved = thread.path === lines.headPath ? lines.place(thread) : null;
+          return moved ? [moved] : [];
+        });
+        if (placed.length > 0) map.set(path, placed);
+      }
+      return map;
+    }
     for (const thread of pull.threads) {
       const list = map.get(thread.path);
       if (list) list.push(thread);
       else map.set(thread.path, [thread]);
     }
     return map;
-  }, [pull.threads, range]);
+  }, [pull.threads, range, runs]);
 
   const openThreads = useMemo(() => {
     const counts = new Map<string, number>();
@@ -304,17 +330,18 @@ function PullWorkspace({
 
   const openThread = useCallback(
     (thread: ReviewThread) => {
+      // The file the conversation is shown in, if it is on what is shown.
+      const shownIn = [...threadsByPath].find(([, threads]) => threads.some((t) => t.id === thread.id))?.[0];
       if (!pull.files.some((file) => file.path === thread.path)) {
         showToast("That file is no longer part of this pull request.");
-      } else if (!range && thread.path === target.path && diffView.current) {
+      } else if (shownIn && shownIn === target.path && diffView.current) {
         diffView.current.revealThread(thread.id);
       } else {
-        // Conversations are placed on the whole pull request's diff.
-        if (range) showCommits(null);
-        open(thread.path, { threadId: thread.id });
+        if (!shownIn) showCommits(null);
+        open(shownIn ?? thread.path, { threadId: thread.id });
       }
     },
-    [pull.files, range, showCommits, target.path, open],
+    [pull.files, threadsByPath, showCommits, target.path, open],
   );
 
   const openCommits = useCallback(
@@ -599,6 +626,7 @@ function PullWorkspace({
               file={selectedFile}
               revision={revision}
               commits={shownCommits}
+              run={range ? (runs.get(selectedFile.path) ?? null) : undefined}
               threads={threadsByPath.get(selectedFile.path) ?? NO_THREADS}
               actions={actions}
               mode={prefs.viewMode}

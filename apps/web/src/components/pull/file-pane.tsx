@@ -14,6 +14,7 @@ import { useMemo, type Ref } from "react";
 
 import { Button, DiffStat, IconButton, Spinner } from "@/components/ui";
 import type { ViewMode } from "@/lib/diff/layout";
+import { withRunComments, type RunLines } from "@/lib/diff/line-map";
 import type { ChangedFile, PullDetail, PullRef, ReviewThread } from "@/lib/github/types";
 import { useFileDiff, useUnchangedFile, type PullActions, type Revision } from "@/lib/pull-hooks";
 import { showToast } from "@/lib/toast";
@@ -34,8 +35,10 @@ interface FilePaneProps {
   pull: PullDetail;
   file: ChangedFile;
   revision: Revision;
-  /** Null for the whole pull request. A run of commits is read-only: comments belong to the whole diff. */
+  /** Null for the whole pull request. */
   commits: ShownCommits | null;
+  /** For a run of commits, how its lines carry over to the pull request's head, where comments go. */
+  run?: RunLines | null;
   threads: readonly ReviewThread[];
   actions: PullActions;
   mode: ViewMode;
@@ -68,6 +71,7 @@ export function FilePane({
   file,
   revision,
   commits,
+  run,
   threads,
   actions,
   mode,
@@ -81,6 +85,11 @@ export function FilePane({
   onCommentOnFile,
 }: FilePaneProps) {
   const state = useFileDiff(pullRef, revision, file);
+  const loaded = state.status === "ready" ? state.diff : null;
+  const diff = useMemo(
+    () => (loaded && run !== undefined ? withRunComments(loaded, run) : loaded),
+    [loaded, run],
+  );
   const isViewed = file.viewed === "VIEWED";
   const directory = dirname(file.path);
 
@@ -145,7 +154,7 @@ export function FilePane({
               </IconButton>
             </>
           )}
-          {!commits && (
+          {run !== null && (
             <IconButton label="Comment on this file" onClick={onCommentOnFile} disabled={state.status !== "ready"}>
               <MessageSquarePlus size={14} />
             </IconButton>
@@ -184,7 +193,7 @@ export function FilePane({
         <div className="flex shrink-0 items-center gap-2 border-b border-line-soft bg-panel px-3 py-1.5 text-xs text-fg-2">
           <GitCommitHorizontal size={13} className="shrink-0 text-fg-3" />
           <span className="min-w-0 truncate">
-            Showing <span className="font-medium text-fg">{commits.label}</span>. Comments are on all changes.
+            Showing <span className="font-medium text-fg">{commits.label}</span>. Comments go on the latest code.
           </span>
           <button type="button" onClick={commits.onShowAll} className="shrink-0 font-medium text-accent hover:underline">
             Show all changes
@@ -206,11 +215,11 @@ export function FilePane({
         <Placeholder>{UNAVAILABLE[state.reason]}</Placeholder>
       )}
       {state.status === "error" && <Placeholder>Could not load this file: {state.message}</Placeholder>}
-      {state.status === "ready" && state.diff.rows.length > 0 && (
+      {diff && diff.rows.length > 0 && (
         <DiffView
           ref={diffRef}
           path={file.path}
-          diff={state.diff}
+          diff={diff}
           threads={threads}
           pull={pull}
           actions={actions}
@@ -219,7 +228,7 @@ export function FilePane({
           collapseUnchanged={collapseUnchanged}
           initialPosition={initialPosition}
           scrollMemory={scrollMemory}
-          readOnly={commits !== null}
+          run={run}
         />
       )}
       {state.status === "ready" && state.diff.rows.length === 0 && <div className="flex-1" />}

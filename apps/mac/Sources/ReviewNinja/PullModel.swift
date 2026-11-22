@@ -247,6 +247,8 @@ final class PullModel {
         }
         seenThreads = (seenThreads ?? []).union(new.threads.map(\.id))
         detail = new
+        runLinesCache = [:]
+        loadLaterFiles()
         app.visit(new.summary)
         // A viewed toggle still on its way to GitHub is newer than what GitHub just reported.
         var viewed = Set(new.files.filter(\.viewed).map(\.path))
@@ -306,8 +308,9 @@ final class PullModel {
     }
 
     func threads(for path: String) -> [ReviewThread] {
-        guard !showsCommits else { return [] }
-        return detail?.threads.filter { $0.path == path } ?? []
+        guard showsCommits else { return detail?.threads.filter { $0.path == path } ?? [] }
+        guard let lines = runLines(for: path) else { return [] }
+        return detail?.threads.filter { $0.path == lines.headPath }.compactMap(lines.place) ?? []
     }
 
     // MARK: Commits
@@ -319,9 +322,47 @@ final class PullModel {
     private(set) var rangeTruncated = false
     private(set) var rangeError: String?
 
-    /// Whether the diffs are of some commits only. Conversations and comments
-    /// belong to the whole pull request's diff, whose lines these don't match.
+    /// The files changed after the commits on show, up to the head they were
+    /// compared with. Nil files when the commits end at that head.
+    private(set) var laterFiles: (head: String, files: CompareResult?)?
+    @ObservationIgnored private var runLinesCache: [String: RunLines?] = [:]
+
+    /// Whether the diffs are of some commits only. Their lines are not the
+    /// pull request's, which conversations and comments are on.
     var showsCommits: Bool { commitRange != nil }
+
+    /// How the commits on show line up with the pull request's head, for a file
+    /// they change. Nil when that is unknown, and the file takes no comments.
+    func runLines(for path: String) -> RunLines? {
+        guard let detail, let revision, let later = laterFiles, later.head == detail.headOid,
+            later.files != nil || revision.head == detail.headOid
+        else { return nil }
+        if let cached = runLinesCache[path] { return cached }
+        let lines = ReviewCore.runLines(
+            path: path, pullFiles: detail.files, later: later.files?.files, laterComplete: later.files?.truncated != true)
+        runLinesCache[path] = lines
+        return lines
+    }
+
+    /// Compares the commits on show with the pull request's head, where comments on them go.
+    private func loadLaterFiles() {
+        guard let detail, let revision, let range = commitRange, laterFiles?.head != detail.headOid else { return }
+        let head = detail.headOid
+        guard revision.head != head else {
+            laterFiles = (head, nil)
+            runLinesCache = [:]
+            return
+        }
+        let ref = ref
+        let client = client
+        Task {
+            guard let result = try? await client.compare(ref, base: revision.head, head: head),
+                commitRange == range, self.detail?.headOid == head
+            else { return }
+            laterFiles = (head, result)
+            runLinesCache = [:]
+        }
+    }
 
     var isLoadingCommits: Bool { commitRange != nil && rangeFiles == nil && rangeError == nil }
 
@@ -345,6 +386,7 @@ final class PullModel {
         lineSelection = nil
         find = nil
         listFiles()
+        loadLaterFiles()
         guard let next, let revision else { return }
         let ref = ref
         let client = client
@@ -374,6 +416,8 @@ final class PullModel {
         rangeFiles = nil
         rangeError = nil
         rangeTruncated = false
+        laterFiles = nil
+        runLinesCache = [:]
         resetDiffs()
         expandedFolds = [:]
     }
@@ -390,11 +434,11 @@ final class PullModel {
         }
     }
 
-    /// Opens a conversation, which is on the whole pull request's diff.
+    /// Opens a conversation, in the commits on show if it is on their lines, otherwise in the whole pull request.
     func openThread(path: String, id: String) {
         // A collapsed conversation has no place in the diff to scroll to.
         threadExpanded[id] = true
-        if showsCommits {
+        if showsCommits, !threads(for: path).contains(where: { $0.id == id }) {
             showCommits(nil)
             // The diff is reloading, so the position applies once it is back.
             initialPosition = .thread(id)
@@ -815,6 +859,19 @@ final class PullModel {
         side == .left ? row.kind != .add : row.kind != .del
     }
 
+    /// Whether a line of the open file takes comments. Of the commits on show,
+    /// only new lines that are still at the pull request's head do.
+    func isCommentable(_ row: DiffRow, side: DiffSide) -> Bool {
+        guard showsCommits else { return row.commentable }
+        guard side == .right, let line = row.newLine, case .file(let path) = selection else { return false }
+        return runLines(for: path)?.headLine(line) != nil
+    }
+
+    var canCommentOnFile: Bool {
+        guard let file = selectedFile else { return false }
+        return !showsCommits || runLines(for: file.path) != nil
+    }
+
     func isSelected(_ rowIndex: Int, side: DiffSide, in diff: FileDiff) -> Bool {
         guard let selection = lineSelection, selection.side == side else { return false }
         return rowIndex >= selection.start && rowIndex <= selection.end && onSide(diff.rows[rowIndex], side)
@@ -838,14 +895,13 @@ final class PullModel {
         let start = min(a, b)
         let end = max(a, b)
         let single = LineSelection(side: side, start: b, end: b)
-        for i in start...end where onSide(rows[i], side) && !rows[i].commentable { return single }
+        for i in start...end where onSide(rows[i], side) && !isCommentable(rows[i], side: side) { return single }
         // The range must begin and end on lines that exist on this side.
         guard onSide(rows[start], side), onSide(rows[end], side) else { return single }
         return LineSelection(side: side, start: start, end: end)
     }
 
     func openComposer(at rowIndex: Int, side: DiffSide) {
-        guard !showsCommits else { return }
         var range = LineSelection(side: side, start: rowIndex, end: rowIndex)
         if let current = lineSelection, current.side == side, rowIndex >= current.start, rowIndex <= current.end {
             range = current
@@ -856,9 +912,7 @@ final class PullModel {
 
     /// Opens the comment box for the selected lines, or for the whole file when none are selected.
     func comment() {
-        guard !showsCommits, case .file = selection, case .ready = selectedFile.map({ diffState(for: $0.path) }) else {
-            return
-        }
+        guard case .file = selection, case .ready = selectedFile.map({ diffState(for: $0.path) }) else { return }
         if let current = lineSelection {
             composer = .line(ComposerAnchor(rowIndex: current.end, startRowIndex: current.start, side: current.side))
         } else {
@@ -867,7 +921,7 @@ final class PullModel {
     }
 
     func commentOnFile() {
-        guard !showsCommits, selectedFile != nil else { return }
+        guard canCommentOnFile else { return }
         composer = .file
         requestScroll(.top)
     }
@@ -922,12 +976,20 @@ final class PullModel {
         let body = (drafts[key] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !body.isEmpty else { return }
 
+        // The commits on show have lines of their own, which comments go on at the pull request's head.
+        let run = showsCommits ? runLines(for: path) : nil
+        if showsCommits && run == nil { return }
         let target: CommentTarget
         switch composer {
         case .file:
             target = .file
         case .line(let anchor):
-            let line = { (index: Int) in anchor.side == .left ? diff.rows[index].oldLine : diff.rows[index].newLine }
+            let line = { (index: Int) -> Int? in
+                let row = diff.rows[index]
+                guard let line = anchor.side == .left ? row.oldLine : row.newLine else { return nil }
+                guard let run else { return line }
+                return run.headLine(line)
+            }
             guard let end = line(anchor.rowIndex) else { return }
             if let start = line(anchor.startRowIndex), start != end {
                 target = .lines(start: start, startSide: anchor.side, line: end, side: anchor.side)
@@ -937,8 +999,9 @@ final class PullModel {
         }
         let client = client
         let ref = ref
+        let headPath = run?.headPath ?? path
         let sent = await perform("composer") {
-            try await client.addThread(ref, path: path, target: target, body: body, publish: publish)
+            try await client.addThread(ref, path: headPath, target: target, body: body, publish: publish)
         }
         if sent {
             drafts[key] = nil

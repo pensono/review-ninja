@@ -23,6 +23,7 @@ import {
   type DisplayItem,
   type ViewMode,
 } from "@/lib/diff/layout";
+import type { RunLines } from "@/lib/diff/line-map";
 import type { DiffRow, FileDiff } from "@/lib/diff/model";
 import type { DiffSide, PullDetail, ReviewThread } from "@/lib/github/types";
 import { useDiffHighlight } from "@/lib/highlight/client";
@@ -118,8 +119,11 @@ interface DiffViewProps {
   initialPosition: InitialPosition;
   /** Remembers the scroll offset between visits to the same file. */
   scrollMemory: Map<string, number>;
-  /** No selecting or commenting, for diffs whose lines aren't the pull request's. */
-  readOnly?: boolean;
+  /**
+   * For a run of commits, how its lines carry over to the pull request's head,
+   * where comments go; its rows say which lines do. Null when none do.
+   */
+  run?: RunLines | null;
 }
 
 function lineOf(row: DiffRow, side: DiffSide): number | null {
@@ -166,8 +170,9 @@ export function DiffView({
   collapseUnchanged,
   initialPosition,
   scrollMemory,
-  readOnly = false,
+  run,
 }: DiffViewProps) {
+  const readOnly = run === null;
   const scroller = useRef<HTMLDivElement>(null);
   const [viewport, setViewport] = useState({ width: 0, height: 0 });
   const [charWidth, setCharWidth] = useState(7.2);
@@ -635,16 +640,21 @@ export function DiffView({
 
   const submitComment = useCallback(
     async (body: string, publish: boolean) => {
-      if (composer === null) return;
+      if (composer === null || run === null) return;
+      const headPath = run?.headPath ?? path;
       if (composer === "file") {
-        await actions.addThread({ path, body, publish });
+        await actions.addThread({ path: headPath, body, publish });
       } else {
         const { side, startRowIndex, rowIndex } = composer;
-        const line = lineOf(rows[rowIndex], side);
-        const startLine = lineOf(rows[startRowIndex], side);
+        const headLine = (index: number) => {
+          const line = lineOf(rows[index], side);
+          return line !== null && run ? run.headLine(line) : line;
+        };
+        const line = headLine(rowIndex);
+        const startLine = headLine(startRowIndex);
         if (line === null) return;
         await actions.addThread({
-          path,
+          path: headPath,
           body,
           publish,
           line,
@@ -654,7 +664,7 @@ export function DiffView({
       }
       closeComposer();
     },
-    [composer, actions, path, rows, closeComposer],
+    [composer, actions, path, rows, run, closeComposer],
   );
 
   const isSelected = (rowIndex: number, side: DiffSide) =>

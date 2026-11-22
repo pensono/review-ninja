@@ -116,7 +116,7 @@ struct FilePane: View {
     private func commitsNotice(_ label: String) -> some View {
         HStack(spacing: 6) {
             Image(systemName: "circle.and.line.horizontal").foregroundStyle(.tertiary)
-            (Text("Showing ") + Text(label).fontWeight(.medium) + Text(". Comments are on all changes."))
+            (Text("Showing ") + Text(label).fontWeight(.medium) + Text(". Comments go on the latest code."))
                 .lineLimit(1)
                 .truncationMode(.middle)
             Spacer(minLength: 8)

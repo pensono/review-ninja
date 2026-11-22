@@ -110,7 +110,7 @@ public func buildFileDiff(status: String, patch: String?, headText: String?, bas
 
 /// Git numbers an empty side of a hunk by the line *before* it, so a hunk that
 /// adds nothing (`+12,0`) sits after line 12 rather than at it.
-private func firstLine(_ start: Int, _ count: Int) -> Int {
+func firstLine(_ start: Int, _ count: Int) -> Int {
     count == 0 ? start + 1 : start
 }
 

@@ -207,7 +207,7 @@ final class CodeRowView: NSView {
         default:
             return nil
         }
-        guard cell.row.commentable, coordinator?.model.showsCommits != true else { return nil }
+        guard coordinator?.model.isCommentable(cell.row, side: side) == true else { return nil }
 
         let x = point.x - origin
         let zone: Zone = x < numbers ? .number : x < numbers + Theme.markWidth ? .mark : .code
@@ -318,7 +318,7 @@ final class CodeRowView: NSView {
 
         let markRect = NSRect(x: x, y: 0, width: Theme.markWidth, height: Theme.lineHeight)
         let isHovered = hovered.map { $0.cell.index == cell.index && $0.side == side } ?? false
-        if isHovered && interactive && row.commentable {
+        if isHovered && interactive {
             drawAddButton(in: markRect)
         } else if row.kind != .context {
             let mark = NSAttributedString(
