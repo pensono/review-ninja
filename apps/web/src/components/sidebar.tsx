@@ -4,6 +4,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import {
   ChevronDown,
   ChevronRight,
+  CircleDot,
   LogOut,
   PanelLeftClose,
   Pin,
@@ -11,15 +12,16 @@ import {
   RefreshCw,
   Search,
   Settings,
+  X,
 } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useMemo, useState } from "react";
 
 import { showSettings } from "@/components/settings-dialog";
-import { Avatar, CheckIcon, IconButton, PullStateIcon, ReviewStateIcon, Spinner } from "@/components/ui";
+import { Avatar, IconButton, PullStateIcon, Spinner } from "@/components/ui";
 import { api, keys, type Session } from "@/lib/api";
-import type { PullSummary } from "@/lib/github/types";
+import type { CheckState, PullSummary, ReviewDecision } from "@/lib/github/types";
 import { forgetInbox, useInbox } from "@/lib/inbox";
 import { setPrefs, usePrefs } from "@/lib/prefs";
 import { pullQueryOptions } from "@/lib/pull-hooks";
@@ -32,6 +34,38 @@ function matches(pull: PullSummary, query: string): boolean {
     .toLowerCase()
     .split(/\s+/)
     .every((word) => haystack.toLowerCase().includes(word));
+}
+
+/** Approved or changes requested; nothing while a review is still needed. */
+function ReviewBadge({ decision, active }: { decision: ReviewDecision; active: boolean }) {
+  if (decision !== "APPROVED" && decision !== "CHANGES_REQUESTED") return null;
+  const approved = decision === "APPROVED";
+  return (
+    <span
+      className={cn(
+        "rounded px-1 text-[10px] leading-4 font-medium",
+        active ? "bg-accent-fg/20 text-accent-fg" : approved ? "bg-add/15 text-add" : "bg-del/15 text-del",
+      )}
+    >
+      {approved ? "Approved" : "Changes requested"}
+    </span>
+  );
+}
+
+/** Checks that need attention, failing or still running; passing checks stay quiet. */
+function ChecksBadge({ state, active }: { state: CheckState; active: boolean }) {
+  if (!state || state === "SUCCESS") return null;
+  const failing = state === "FAILURE" || state === "ERROR";
+  const Icon = failing ? X : CircleDot;
+  return (
+    <span
+      title={failing ? "Checks failed" : "Checks running"}
+      className={cn("flex items-center gap-0.5", active ? "text-accent-fg" : failing ? "text-del" : "text-warn")}
+    >
+      <Icon size={11} aria-hidden />
+      Checks
+    </span>
+  );
 }
 
 function PullRow({ pull, active, pinned }: { pull: PullSummary; active: boolean; pinned: boolean }) {
@@ -60,11 +94,10 @@ function PullRow({ pull, active, pinned }: { pull: PullSummary; active: boolean;
           <span className={active ? "text-accent-fg/60" : "text-fg-3"}>·</span>
           <span className="truncate">{pull.author?.login ?? "ghost"}</span>
           <span className="ml-auto flex shrink-0 items-center gap-1.5">
-            {!active && pull.reviewDecision && pull.reviewDecision !== "REVIEW_REQUIRED" && (
-              <ReviewStateIcon state={pull.reviewDecision} size={11} />
-            )}
-            {!active && <CheckIcon state={pull.checkState} size={11} />}
-            <span className="tabular-nums">{timeAgo(pull.updatedAt)}</span>
+            <ReviewBadge decision={pull.reviewDecision} active={active} />
+            <ChecksBadge state={pull.checkState} active={active} />
+            {/* A fixed width keeps the badges of every row in line. */}
+            <span className="w-7 text-right tabular-nums">{timeAgo(pull.updatedAt)}</span>
           </span>
         </span>
       </Link>

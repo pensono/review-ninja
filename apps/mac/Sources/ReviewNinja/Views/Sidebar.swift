@@ -49,6 +49,58 @@ struct DiffStat: View {
     }
 }
 
+/// Approved or changes requested; nothing while a review is still needed.
+private struct ReviewBadge: View {
+    let decision: ReviewDecision?
+
+    var body: some View {
+        if let (label, color) = style {
+            Text(label)
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(color)
+                .padding(.horizontal, 4)
+                .padding(.vertical, 1)
+                .background(color.opacity(0.15), in: RoundedRectangle(cornerRadius: 3))
+                .fixedSize()
+        }
+    }
+
+    private var style: (String, Color)? {
+        switch decision {
+        case .approved: ("Approved", .diffAdd)
+        case .changesRequested: ("Changes requested", .diffDel)
+        case .reviewRequired, nil: nil
+        }
+    }
+}
+
+/// Checks that need attention, failing or still running; passing checks stay quiet.
+private struct ChecksBadge: View {
+    let state: CheckState?
+
+    var body: some View {
+        if let (symbol, color, meaning) = style {
+            HStack(spacing: 2) {
+                Image(systemName: symbol).font(.system(size: 8, weight: .bold))
+                Text("Checks")
+            }
+            .foregroundStyle(color)
+            .fixedSize()
+            .help(meaning)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(meaning)
+        }
+    }
+
+    private var style: (String, Color, String)? {
+        switch state {
+        case .failure, .error: ("xmark", .diffDel, "Checks failed")
+        case .pending, .expected: ("circle.dotted", .warning, "Checks running")
+        case .success, nil: nil
+        }
+    }
+}
+
 private struct PullRow: View {
     let pull: PullSummary
 
@@ -67,8 +119,12 @@ private struct PullRow: View {
                     Text(author.login).lineLimit(1)
                 }
                 Spacer(minLength: 4)
-                CheckStateIcon(state: pull.checkState).font(.system(size: 9, weight: .bold))
+                ReviewBadge(decision: pull.reviewDecision)
+                ChecksBadge(state: pull.checkState)
                 Text(timeAgo(pull.updatedAt))
+                    .monospacedDigit()
+                    // A fixed width keeps the badges of every row in line.
+                    .frame(width: 26, alignment: .trailing)
             }
             .font(.system(size: 11))
             .foregroundStyle(.secondary)
