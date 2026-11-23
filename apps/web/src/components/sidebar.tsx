@@ -27,6 +27,7 @@ import { setPrefs, usePrefs } from "@/lib/prefs";
 import { pullQueryOptions } from "@/lib/pull-hooks";
 import { forgetPlaces } from "@/lib/pull-places";
 import { forgetSavedPulls, shownRecents, togglePin, useSavedPulls, withoutPinned } from "@/lib/saved-pulls";
+import { moveSection, orderSections } from "@/lib/sections";
 import { cn, pullHref, timeAgo } from "@/lib/util";
 
 function matches(pull: PullSummary, query: string): boolean {
@@ -134,7 +135,7 @@ interface SectionData {
   /** Shown beside the title; how many match, when more than `pulls` holds. */
   total?: number;
   error?: Error | null;
-  /** High Priority before it has rules. */
+  /** A custom section before it has rules. */
   needsSetup?: boolean;
   /** Left out while it has nothing to list, unless it is the only section showing. */
   hideEmpty?: boolean;
@@ -143,7 +144,7 @@ interface SectionData {
 }
 
 function Section({
-  section: { title, pulls: all, total, error = null, needsSetup = false, hideEmpty = false, actions = [] },
+  section: { id, title, pulls: all, total, error = null, needsSetup = false, hideEmpty = false, actions = [] },
   alone,
   onAloneChange,
   filter,
@@ -198,9 +199,6 @@ function Section({
         >
           {open ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
           <span className="truncate">{title}</span>
-          {!needsSetup && (
-            <span className="font-normal text-fg-3 tabular-nums">{filter ? pulls.length : total}</span>
-          )}
         </button>
         <button
           type="button"
@@ -216,7 +214,7 @@ function Section({
       {open && needsSetup && (
         <button
           type="button"
-          onClick={showSettings}
+          onClick={() => showSettings({ section: id })}
           className="px-2 py-1 text-left text-fg-3 hover:text-fg-2"
         >
           Choose what counts in <span className="text-accent">Settings</span>
@@ -257,12 +255,12 @@ export function Sidebar({ session }: { session: Session }) {
   const saved = useSavedPulls();
   const pinned = useMemo(() => new Set(saved.pinned.map((pull) => pull.id)), [saved.pinned]);
   const recents = useMemo(() => shownRecents(saved), [saved]);
-  const { sidebarSection } = usePrefs();
+  const { sidebarSection, sectionOrder, hiddenSections } = usePrefs();
   const client = useQueryClient();
   const pathname = usePathname();
   const [filter, setFilter] = useState("");
 
-  const sections: SectionData[] = [
+  const unordered: SectionData[] = [
     { id: "pinned", title: "Pinned", pulls: saved.pinned, hideEmpty: true },
     { id: "recents", title: "Recents", pulls: recents, hideEmpty: true },
     ...inbox.sections.map((section) => {
@@ -276,13 +274,44 @@ export function Sidebar({ session }: { session: Session }) {
         needsSetup: section.needsSetup,
         actions: [
           ...(section.needsSetup ? [] : [{ label: "Refresh", onSelect: () => inbox.refreshSection(section.id) }]),
-          ...(section.id === "high-priority"
-            ? [{ label: "High Priority settings…", onSelect: showSettings }]
+          ...(section.custom
+            ? [{ label: "Edit section…", onSelect: () => showSettings({ section: section.id }) }]
             : []),
         ],
       };
     }),
   ];
+  const arranged = orderSections(
+    sectionOrder,
+    unordered.map((section) => section.id),
+  );
+  const order = arranged.filter((id) => !hiddenSections.includes(id));
+  // Sections left out while empty are not a step when moving another past them.
+  const listed = new Set(
+    unordered
+      .filter((section) => order.includes(section.id) && !(section.hideEmpty && section.pulls?.length === 0))
+      .map((section) => section.id),
+  );
+  const sections = order.map((id): SectionData => {
+    const section = unordered.find((other) => other.id === id)!;
+    const up = moveSection(arranged, id, -1, listed);
+    const down = moveSection(arranged, id, 1, listed);
+    const moves: MenuItem[] = [
+      ...(up ? [{ label: "Move up", onSelect: () => setPrefs({ sectionOrder: up }) }] : []),
+      ...(down ? [{ label: "Move down", onSelect: () => setPrefs({ sectionOrder: down }) }] : []),
+      {
+        label: "Hide section",
+        onSelect: () =>
+          setPrefs({
+            hiddenSections: [...hiddenSections, id],
+            ...(sidebarSection === id ? { sidebarSection: null } : {}),
+          }),
+      },
+    ];
+    const actions = section.actions ?? [];
+    const separated: MenuItem[] = actions.length > 0 && moves.length > 0 ? ["separator"] : [];
+    return { ...section, actions: [...actions, ...separated, ...moves] };
+  });
   const alone = sections.find((section) => section.id === sidebarSection);
   const shownSections = alone ? [alone] : sections;
 
@@ -345,7 +374,7 @@ export function Sidebar({ session }: { session: Session }) {
       <div className="flex h-10 shrink-0 items-center gap-2 border-t border-line-soft px-3">
         <Avatar src={session.viewer.avatarUrl} name={session.viewer.login} size={18} />
         <span className="truncate text-fg-2">{session.viewer.login}</span>
-        <IconButton label="Settings" className="ml-auto size-6" onClick={showSettings}>
+        <IconButton label="Settings" className="ml-auto size-6" onClick={() => showSettings()}>
           <Settings size={13} />
         </IconButton>
         {session.source === "cookie" && (

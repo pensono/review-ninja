@@ -19,7 +19,7 @@ interface Remembered {
   section: InboxSection;
 }
 
-function remembered(id: InboxSectionId, params: string): InboxSection | undefined {
+function remembered(id: string, params: string): InboxSection | undefined {
   try {
     const stored = localStorage.getItem(STORAGE_PREFIX + id);
     const parsed = stored ? (JSON.parse(stored) as Partial<Remembered>) : undefined;
@@ -37,6 +37,15 @@ function remember(section: InboxSection, params: string) {
   }
 }
 
+/** Removes a deleted custom section's remembered list. */
+export function forgetSection(id: string) {
+  try {
+    localStorage.removeItem(STORAGE_PREFIX + id);
+  } catch {
+    // Nothing to clean up if storage is unavailable.
+  }
+}
+
 /** Removes remembered pull request titles, for when the user signs out. */
 export function forgetInbox() {
   try {
@@ -50,82 +59,95 @@ export function forgetInbox() {
 
 export interface InboxState {
   /**
-   * One entry per section, in display order. `data` is undefined until first loaded,
-   * and High Priority `needsSetup` until it has rules.
+   * One entry per section: the custom sections, then the inbox's own. `data` is undefined
+   * until first loaded, and a custom section `needsSetup` until it has rules.
    */
   sections: {
-    id: InboxSectionId;
+    id: string;
     title: string;
+    custom: boolean;
     data: InboxSection | undefined;
     error: Error | null;
     needsSetup: boolean;
   }[];
   isFetching: boolean;
   refresh: () => void;
-  refreshSection: (id: InboxSectionId) => void;
+  refreshSection: (id: string) => void;
 }
 
-/**
- * Shapes the section queries into one value. Defined at module level so its
- * identity is stable, which lets `useQueries` return the same object until a
- * section actually changes.
- */
-function combine(results: UseQueryResult<InboxSection>[]): Omit<InboxState, "refresh" | "refreshSection"> {
-  return {
-    sections: INBOX_SECTIONS.map(({ id, title }, index) => ({
-      id,
-      title,
-      data: results[index].data,
-      error: results[index].error,
-      needsSetup: false,
-    })),
-    isFetching: results.some((result) => result.isFetching),
-  };
+interface Definition {
+  id: string;
+  title: string;
+  search: InboxSectionId | "custom";
+  params: string;
+  ready: boolean;
+  hidden: boolean;
 }
 
 export function useInbox(): InboxState {
   const client = useQueryClient();
-  const { priority } = usePrefs();
-  const hasPriority = hasPriorityRules(priority);
-  const priorityKey = priorityParams(priority).toString();
+  const { customSections, hiddenSections } = usePrefs();
+  const definitions = useMemo<Definition[]>(
+    () => [
+      ...customSections.map((section) => ({
+        id: section.id,
+        title: section.name,
+        search: "custom" as const,
+        params: priorityParams(section.rules).toString(),
+        ready: hasPriorityRules(section.rules),
+        hidden: hiddenSections.includes(section.id),
+      })),
+      ...INBOX_SECTIONS.map(({ id, title }) => ({
+        id,
+        title,
+        search: id,
+        params: "",
+        ready: true,
+        hidden: hiddenSections.includes(id),
+      })),
+    ],
+    [customSections, hiddenSections],
+  );
+  // A stable identity lets `useQueries` return the same object until a section actually changes.
+  const combine = useCallback(
+    (results: UseQueryResult<InboxSection>[]) => ({
+      sections: definitions.map((definition, index) => ({
+        id: definition.id,
+        title: definition.title,
+        custom: definition.search === "custom",
+        data: results[index].data,
+        error: results[index].error,
+        needsSetup: !definition.ready,
+      })),
+      isFetching: results.some((result) => result.isFetching),
+    }),
+    [definitions],
+  );
   const inbox = useQueries({
     combine,
-    queries: INBOX_SECTIONS.map(({ id }) => {
-      const params = id === "high-priority" ? priorityKey : "";
-      return {
-        queryKey: keys.inboxSection(id, params),
-        queryFn: async () => {
-          const section = await api.inboxSection(id, params);
-          remember(section, params);
-          return section;
-        },
-        enabled: id !== "high-priority" || hasPriority,
-        staleTime: 60_000,
-        refetchInterval: REFRESH_MS,
-        initialData: () => remembered(id, params),
-        // Remembered data is of unknown age: show it, but fetch straight away.
-        initialDataUpdatedAt: 0,
-      };
-    }),
+    queries: definitions.map(({ id, search, params, ready, hidden }) => ({
+      queryKey: keys.inboxSection(id, params),
+      queryFn: async () => {
+        const section = { ...(await api.inboxSection(search, params)), id };
+        remember(section, params);
+        return section;
+      },
+      enabled: ready && !hidden,
+      staleTime: 60_000,
+      refetchInterval: REFRESH_MS,
+      initialData: () => remembered(id, params),
+      // Remembered data is of unknown age: show it, but fetch straight away.
+      initialDataUpdatedAt: 0,
+    })),
   });
 
   const refresh = useCallback(() => {
     void client.invalidateQueries({ queryKey: keys.inbox });
   }, [client]);
   const refreshSection = useCallback(
-    (id: InboxSectionId) => void client.invalidateQueries({ queryKey: ["inbox", id] }),
+    (id: string) => void client.invalidateQueries({ queryKey: ["inbox", id] }),
     [client],
   );
 
-  return useMemo(
-    () => ({
-      ...inbox,
-      sections: inbox.sections.map((section) =>
-        section.id === "high-priority" ? { ...section, needsSetup: !hasPriority } : section,
-      ),
-      refresh,
-      refreshSection,
-    }),
-    [inbox, hasPriority, refresh, refreshSection],
-  );
+  return useMemo(() => ({ ...inbox, refresh, refreshSection }), [inbox, refresh, refreshSection]);
 }

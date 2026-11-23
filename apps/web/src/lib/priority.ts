@@ -1,4 +1,4 @@
-/** What puts a pull request in the High Priority section. Any one rule is enough. */
+/** What puts a pull request in a custom section. Any one rule is enough. */
 export interface PriorityRules {
   /** Your review was requested by name, not through a team. */
   requestedByName: boolean;

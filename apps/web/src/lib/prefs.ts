@@ -2,6 +2,7 @@ import { useSyncExternalStore } from "react";
 
 import type { ViewMode } from "@/lib/diff/layout";
 import { DEFAULT_PRIORITY, type PriorityRules } from "@/lib/priority";
+import { DEFAULT_SECTIONS, type CustomSection } from "@/lib/sections";
 
 export interface Prefs {
   viewMode: ViewMode;
@@ -18,7 +19,12 @@ export interface Prefs {
   searchPanelHeight: number;
   /** The share of split view's width taken by the old file, on the left. */
   splitRatio: number;
-  priority: PriorityRules;
+  /** Sidebar sections listing pull requests that match the viewer's rules. */
+  customSections: CustomSection[];
+  /** Sidebar section ids in the order the viewer arranged them; see `orderSections`. */
+  sectionOrder: string[];
+  /** Sidebar sections the viewer chose not to see; inbox sections among them are not fetched. */
+  hiddenSections: string[];
   /** The one sidebar section showing, or null for all of them. */
   sidebarSection: string | null;
 }
@@ -34,7 +40,9 @@ const DEFAULTS: Prefs = {
   searchContext: 1,
   searchPanelHeight: 280,
   splitRatio: 0.5,
-  priority: DEFAULT_PRIORITY,
+  customSections: [...DEFAULT_SECTIONS],
+  sectionOrder: [],
+  hiddenSections: [],
   sidebarSection: null,
 };
 
@@ -48,8 +56,14 @@ function load(): Prefs {
   if (!loaded && typeof window !== "undefined") {
     loaded = true;
     try {
-      const stored = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "{}") as Partial<Prefs>;
+      const { priority, ...stored } = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "{}") as Partial<Prefs> & {
+        priority?: PriorityRules;
+      };
       current = { ...DEFAULTS, ...stored };
+      // Before custom sections there was only High Priority, with its rules here.
+      if (!stored.customSections && priority) {
+        current.customSections = [{ ...DEFAULT_SECTIONS[0], rules: { ...DEFAULT_PRIORITY, ...priority } }];
+      }
     } catch {
       // Unreadable storage: fall back to defaults.
     }

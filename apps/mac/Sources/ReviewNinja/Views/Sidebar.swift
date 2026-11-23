@@ -143,10 +143,10 @@ private struct SidebarSection: Identifiable {
     var title: String
     /// Nil until first loaded.
     var pulls: [PullSummary]?
-    /// Shown beside the title; how many match, when more than `pulls` holds.
-    var total: Int?
     var error: String?
-    /// High Priority before it has rules.
+    /// One of the viewer's own sections, searched by their rules.
+    var custom = false
+    /// A custom section before it has rules.
     var needsSetup = false
     /// Left out while it has nothing to list, unless it is the only section showing.
     var hideEmpty = false
@@ -155,8 +155,9 @@ private struct SidebarSection: Identifiable {
 /// Rows a section lists until asked for more.
 private let sectionRows = 7
 
-/// Pinned and recently opened pull requests, then the inbox: those the viewer's rules call
-/// high priority, waiting on the viewer, written by them, or reviewed by them.
+/// Pinned and recently opened pull requests, the viewer's own sections, and the inbox:
+/// those waiting on the viewer, written by them, or reviewed by them. In the order the
+/// viewer arranged them.
 struct Sidebar: View {
     @Bindable var app: AppModel
     @State private var expanded: Set<String> = []
@@ -171,32 +172,51 @@ struct Sidebar: View {
     }
 
     private var sections: [SidebarSection] {
-        [
-            SidebarSection(id: "pinned", title: "Pinned", pulls: app.saved.pinned, hideEmpty: true),
-            SidebarSection(id: "recents", title: "Recents", pulls: app.saved.shownRecents, hideEmpty: true),
-        ]
-            + InboxSectionID.allCases.map { id in
-                let section = app.inbox[id].map(app.saved.withoutPinned)
-                return SidebarSection(
-                    id: id.rawValue, title: id.title, pulls: section?.pulls, total: section?.total,
-                    error: app.inboxErrors[id], needsSetup: id == .highPriority && app.priorityRules.isEmpty)
+        let inbox = { (id: String) in app.inbox[id].map(app.saved.withoutPinned) }
+        let all =
+            [
+                SidebarSection(id: "pinned", title: "Pinned", pulls: app.saved.pinned, hideEmpty: true),
+                SidebarSection(id: "recents", title: "Recents", pulls: app.saved.shownRecents, hideEmpty: true),
+            ]
+            + app.customSections.map { custom in
+                SidebarSection(
+                    id: custom.id, title: custom.name, pulls: inbox(custom.id)?.pulls,
+                    error: app.inboxErrors[custom.id], custom: true, needsSetup: custom.rules.isEmpty)
             }
+            + InboxSectionID.allCases.map { id in
+                SidebarSection(
+                    id: id.rawValue, title: id.title, pulls: inbox(id.rawValue)?.pulls,
+                    error: app.inboxErrors[id.rawValue])
+            }
+        return app.shownSectionIDs.compactMap { id in all.first { $0.id == id } }
+    }
+
+    private func editSection(_ id: String) {
+        app.settingsTab = .sidebar
+        app.editingSectionID = id
+        openSettings()
     }
 
     @ViewBuilder
-    private func headerMenu(_ section: SidebarSection, alone: Bool) -> some View {
+    private func headerMenu(_ section: SidebarSection, alone: Bool, listed: Set<String>) -> some View {
         Button(alone ? "Show All Sections" : "Show Only This Section") {
             app.setSidebarSection(alone ? nil : section.id)
         }
-        if let id = InboxSectionID(rawValue: section.id) {
+        if InboxSectionID(rawValue: section.id) != nil || section.custom {
             Divider()
             if !section.needsSetup {
-                Button("Refresh") { app.refreshInbox([id]) }
+                Button("Refresh") { app.refreshInbox([section.id]) }
             }
-            if id == .highPriority {
-                Button("High Priority Settings…") { openSettings() }
+            if section.custom {
+                Button("Edit Section…") { editSection(section.id) }
             }
         }
+        let up = moveSection(app.sectionIDs, section.id, by: -1, shown: listed)
+        let down = moveSection(app.sectionIDs, section.id, by: 1, shown: listed)
+        Divider()
+        if let up { Button("Move Up") { app.setSectionOrder(up) } }
+        if let down { Button("Move Down") { app.setSectionOrder(down) } }
+        Button("Hide Section") { app.setSectionHidden(section.id, true) }
     }
 
     private func row(_ pull: PullSummary) -> some View {
@@ -210,6 +230,8 @@ struct Sidebar: View {
     var body: some View {
         let all = sections
         let shownSections = all.first { $0.id == app.sidebarSection }.map { [$0] } ?? all
+        // Sections left out while empty are not a step when moving another past them.
+        let listed = Set(all.filter { !($0.hideEmpty && $0.pulls?.isEmpty == true) }.map(\.id))
         List(selection: Binding(get: { app.pull?.ref }, set: { app.open($0) })) {
             ForEach(shownSections) { section in
                 let alone = section.id == app.sidebarSection
@@ -232,7 +254,7 @@ struct Sidebar: View {
                             .foregroundStyle(.secondary)
                         }
                         if section.needsSetup {
-                            SettingsLink { Text("Choose what counts in Settings…") }
+                            Button("Choose what counts in Settings…") { editSection(section.id) }
                                 .buttonStyle(.plain)
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
@@ -246,9 +268,6 @@ struct Sidebar: View {
                     } header: {
                         HStack {
                             Text(section.title)
-                            if !section.needsSetup, let total = section.total {
-                                Text(String(total)).foregroundStyle(.tertiary)
-                            }
                             Spacer()
                             Button(alone ? "Show All" : "Show Only") {
                                 app.setSidebarSection(alone ? nil : section.id)
@@ -262,7 +281,7 @@ struct Sidebar: View {
                         // In line with the end of the rows rather than the edge of the list.
                         .padding(.trailing, 10)
                         .contentShape(Rectangle())
-                        .contextMenu { headerMenu(section, alone: alone) }
+                        .contextMenu { headerMenu(section, alone: alone, listed: listed) }
                         .onHover { inside in
                             if inside {
                                 hoveredHeader = section.id

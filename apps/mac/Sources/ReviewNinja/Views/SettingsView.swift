@@ -1,22 +1,25 @@
 import ReviewCore
 import SwiftUI
 
-struct SettingsView: View {
-    let app: AppModel
+enum SettingsTab: Hashable {
+    case diff, comments, search, sidebar
+}
 
-    private func setPriority(_ change: (inout PriorityRules) -> Void) {
-        var rules = app.priorityRules
-        change(&rules)
-        app.setPriorityRules(rules)
-    }
+struct SettingsView: View {
+    @Bindable var app: AppModel
+    @State private var expanded: Set<String> = []
+    @State private var drag: SectionDrag?
+    @State private var rowHeights: [String: CGFloat] = [:]
 
     var body: some View {
-        TabView {
-            pane(diff).tabItem { Label("Diff", systemImage: "rectangle.split.2x1") }
-            pane(comments).tabItem { Label("Comments", systemImage: "text.bubble") }
-            pane(search).tabItem { Label("Search", systemImage: "magnifyingglass") }
-            pane(priority).tabItem { Label("Priority", systemImage: "flame") }
+        TabView(selection: $app.settingsTab) {
+            pane(diff).tabItem { Label("Diff", systemImage: "rectangle.split.2x1") }.tag(SettingsTab.diff)
+            pane(comments).tabItem { Label("Comments", systemImage: "text.bubble") }.tag(SettingsTab.comments)
+            pane(search).tabItem { Label("Search", systemImage: "magnifyingglass") }.tag(SettingsTab.search)
+            pane(sidebar).tabItem { Label("Sidebar", systemImage: "sidebar.left") }.tag(SettingsTab.sidebar)
         }
+        .onAppear(perform: openEditingSection)
+        .onChange(of: app.editingSectionID) { openEditingSection() }
     }
 
     private func pane(_ content: some View) -> some View {
@@ -73,72 +76,563 @@ struct SettingsView: View {
         }
     }
 
-    @ViewBuilder private var priority: some View {
+    private func title(_ id: String) -> String {
+        if let custom = app.customSections.first(where: { $0.id == id }) { return custom.name }
+        if let inbox = InboxSectionID(rawValue: id) { return inbox.title }
+        return id == "pinned" ? "Pinned" : "Recents"
+    }
+
+    private func toggle(_ id: String) {
+        if expanded.remove(id) == nil { expanded.insert(id) }
+    }
+
+    /// Opens up the section Settings was asked to show.
+    private func openEditingSection() {
+        guard let id = app.editingSectionID else { return }
+        expanded.insert(id)
+        app.editingSectionID = nil
+    }
+
+    @ViewBuilder private var sidebar: some View {
         Section {
-            Toggle(
-                isOn: Binding(
-                    get: { app.priorityRules.requestedByName },
-                    set: { value in setPriority { $0.requestedByName = value } })
-            ) {
-                Text("Asked for by name")
-                Text("Your review was requested directly, not through a team.")
-            }
-            RuleField(
-                "From these people", prompt: "alice, bob", value: app.priorityRules.people.joined(separator: ", ")
-            ) { text in setPriority { $0.people = parsePeople(text) } }
-            RuleField(
-                "In these repositories", prompt: "owner/repo, owner/other",
-                value: app.priorityRules.repos.joined(separator: ", ")
-            ) { text in setPriority { $0.repos = parseRepos(text) } }
-            RuleField(
-                "With these labels", prompt: "urgent, p0", value: app.priorityRules.labels.joined(separator: ", ")
-            ) { text in setPriority { $0.labels = parseLabels(text) } }
-            RuleField("Matching this search", prompt: "org:acme label:hotfix", value: app.priorityRules.query) {
-                text in setPriority { $0.query = text.trimmingCharacters(in: .whitespaces) }
-            }
-            .font(.system(.body, design: .monospaced))
+            sectionList
         } header: {
-            Text("High Priority")
+            Text("Sections")
         } footer: {
-            Text(
-                "Pull requests matching any of these are listed under High Priority, at the top of the sidebar. "
-                    + "People and repositories count every open pull request, drafts included; labels count "
-                    + "those waiting for your review; the search can be any GitHub search, limited to open pull "
-                    + "requests."
-            )
-            .font(.caption)
-            .foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 8) {
+                Button("New Section") { app.addCustomSection() }
+                Text(
+                    "Top to bottom, as the sidebar lists them; drag the handles to reorder them. Your own sections "
+                        + "list the open pull requests matching any of their rules."
+                )
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    /// The sections as rows of one list, so a row being dragged can float over the others as they make way.
+    private var sectionList: some View {
+        let ids = app.sectionIDs
+        let order = drag?.order ?? ids
+        return VStack(spacing: 0) {
+            ForEach(Array(order.enumerated()), id: \.element) { index, id in
+                let dragging = drag?.id == id
+                let belowDragged = index > 0 && drag.map { $0.order[index - 1] == $0.id } == true
+                sectionRow(id, ids: ids)
+                    .padding(.vertical, 7)
+                    .background {
+                        GeometryReader { geometry in
+                            Color.clear.preference(key: RowHeights.self, value: [id: geometry.size.height])
+                        }
+                    }
+                    .overlay(alignment: .top) {
+                        if index > 0 && !dragging && !belowDragged { Divider() }
+                    }
+                    .background {
+                        RoundedRectangle(cornerRadius: 6)
+                            .fill(Color(nsColor: .controlBackgroundColor))
+                            .shadow(color: .black.opacity(0.25), radius: 6, y: 2)
+                            .padding(.horizontal, -6)
+                            .opacity(dragging ? 1 : 0)
+                    }
+                    .offset(y: drag.map { dragging ? offset(of: $0) : 0 } ?? 0)
+                    .zIndex(dragging ? 1 : 0)
+            }
+        }
+        .coordinateSpace(name: Self.listSpace)
+        .onPreferenceChange(RowHeights.self) { rowHeights = $0 }
+        // The Form pads its row as well as each section row padding itself.
+        .padding(.vertical, -8)
+    }
+
+    private static let listSpace = "sections"
+    private static let reorderAnimation = Animation.snappy(duration: 0.2)
+
+    private func top(of id: String, in order: [String]) -> CGFloat {
+        order.prefix { $0 != id }.reduce(0) { $0 + (rowHeights[$1] ?? 0) }
+    }
+
+    /// How far the dragged row sits from its place in the order so far, keeping it under the pointer and
+    /// within the list.
+    private func offset(of drag: SectionDrag) -> CGFloat {
+        let total = drag.start.reduce(0) { $0 + (rowHeights[$1] ?? 0) }
+        let wanted = top(of: drag.id, in: drag.start) + drag.translation
+        let clamped = min(max(wanted, 0), total - (rowHeights[drag.id] ?? 0))
+        return clamped - top(of: drag.id, in: drag.order)
+    }
+
+    private func reorder(_ id: String, ids: [String]) -> some Gesture {
+        DragGesture(minimumDistance: 2, coordinateSpace: .named(Self.listSpace))
+            .onChanged { value in
+                var current = drag ?? SectionDrag(id: id, start: ids, order: ids, translation: 0)
+                current.translation = value.translation.height
+                let center = top(of: id, in: current.start) + current.translation + (rowHeights[id] ?? 0) / 2
+                let order = dragOrder(
+                    current.start, moving: id, center: center, heights: rowHeights.mapValues(Double.init))
+                if order == current.order {
+                    drag = current
+                } else {
+                    current.order = order
+                    withAnimation(Self.reorderAnimation) { drag = current }
+                }
+            }
+            .onEnded { _ in
+                guard let current = drag else { return }
+                if current.order != current.start { app.setSectionOrder(current.order) }
+                withAnimation(Self.reorderAnimation) { drag = nil }
+            }
+    }
+
+    /// One row per section, holding its editor while it is open so the section reads as one block.
+    private func sectionRow(_ id: String, ids: [String]) -> some View {
+        let custom = app.customSections.first(where: { $0.id == id })
+        let open = custom != nil && expanded.contains(id)
+        let hidden = app.hiddenSections.contains(id)
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                HStack(spacing: 6) {
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .rotationEffect(.degrees(open ? 90 : 0))
+                        .frame(width: 12)
+                        .opacity(custom == nil ? 0 : 1)
+                    if let custom {
+                        Text(custom.name).fontWeight(open ? .semibold : .regular).opacity(hidden ? 0.5 : 1)
+                        if hidden {
+                            Text("Hidden").font(.caption).foregroundStyle(.tertiary)
+                        } else if custom.rules.isEmpty {
+                            Text("No rules yet").font(.caption).foregroundStyle(.tertiary)
+                        }
+                        Spacer()
+                    } else {
+                        Text(title(id)).foregroundStyle(.secondary).opacity(hidden ? 0.5 : 1)
+                        Text(hidden ? "Hidden" : "Built in").font(.caption).foregroundStyle(.tertiary)
+                        Spacer()
+                    }
+                }
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    guard custom != nil else { return }
+                    withAnimation(.snappy(duration: 0.2)) { toggle(id) }
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityAddTraits(custom == nil ? [] : .isButton)
+                .help(custom == nil ? "" : open ? "Click to close" : "Click to edit")
+                Button {
+                    app.setSectionHidden(id, !hidden)
+                } label: {
+                    Image(systemName: hidden ? "eye.slash" : "eye")
+                        .foregroundStyle(.tertiary)
+                        .frame(width: 22, height: 22)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(hidden ? "Show in the sidebar" : "Hide from the sidebar")
+                .accessibilityLabel(hidden ? "Show \(title(id))" : "Hide \(title(id))")
+                Image(systemName: "line.3.horizontal")
+                    .foregroundStyle(drag?.id == id ? .secondary : .tertiary)
+                    .frame(width: 22, height: 22)
+                    .contentShape(Rectangle())
+                    .onHover { inside in inside ? NSCursor.openHand.push() : NSCursor.pop() }
+                    .gesture(reorder(id, ids: ids))
+                    .help("Drag to reorder")
+                    .accessibilityLabel("Reorder \(title(id))")
+            }
+            .contextMenu {
+                if let up = moveSection(ids, id, by: -1) { Button("Move Up") { app.setSectionOrder(up) } }
+                if let down = moveSection(ids, id, by: 1) { Button("Move Down") { app.setSectionOrder(down) } }
+            }
+            if let custom, open {
+                SectionEditor(app: app, section: custom) {
+                    withAnimation(.snappy(duration: 0.2)) { toggle(id) }
+                }
+            }
         }
     }
 }
 
-/// A text field that applies its value on Return or when left, rather than on every keystroke.
+/// A section row being dragged: the order when it started, the order it would be dropped in, and how far
+/// the pointer has moved.
+private struct SectionDrag: Equatable {
+    var id: String
+    var start: [String]
+    var order: [String]
+    var translation: CGFloat
+}
+
+private struct RowHeights: PreferenceKey {
+    static let defaultValue: [String: CGFloat] = [:]
+
+    static func reduce(value: inout [String: CGFloat], nextValue: () -> [String: CGFloat]) {
+        value.merge(nextValue()) { $1 }
+    }
+}
+
+/// A custom section's name and rules, laid out within the section's own row.
+private struct SectionEditor: View {
+    let app: AppModel
+    let section: CustomSection
+    let onDone: () -> Void
+
+    private static let labelWidth: CGFloat = 110
+
+    private func setRules(_ change: @escaping (inout PriorityRules) -> Void) {
+        app.updateCustomSection(section.id) { change(&$0.rules) }
+    }
+
+    private func row(_ label: String, help: String, @ViewBuilder field: () -> some View) -> some View {
+        HStack(spacing: 8) {
+            Text(label)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .frame(width: Self.labelWidth, alignment: .trailing)
+                .help(help)
+            field()
+        }
+    }
+
+    private func note(@ViewBuilder content: () -> some View) -> some View {
+        content().padding(.leading, Self.labelWidth + 8)
+    }
+
+    var body: some View {
+        let rules = section.rules
+        VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 6) {
+                row("Name", help: "The section's title in the sidebar.") {
+                    RuleField(app: app, label: "Name", prompt: "High Priority", value: section.name) { text in
+                        let name = text.trimmingCharacters(in: .whitespaces)
+                        if !name.isEmpty { app.updateCustomSection(section.id) { $0.name = name } }
+                    }
+                }
+                note {
+                    Text("Lists open pull requests matching any of these:")
+                        .foregroundStyle(.secondary)
+                        .padding(.top, 4)
+                }
+                row("From people", help: "Every open pull request one of them wrote, drafts included.") {
+                    RuleField(
+                        app: app, label: "From people", prompt: "alice, bob",
+                        value: rules.people.joined(separator: ", "), suggest: .people, repos: rules.repos
+                    ) { text in setRules { $0.people = parsePeople(text) } }
+                }
+                row("In repositories", help: "Every open pull request in one of them, drafts included.") {
+                    RuleField(
+                        app: app, label: "In repositories", prompt: "owner/repo, owner/other",
+                        value: rules.repos.joined(separator: ", "), suggest: .repos
+                    ) { text in setRules { $0.repos = parseRepos(text) } }
+                }
+                row("With labels", help: "Waiting for your review and carrying one of them.") {
+                    RuleField(
+                        app: app, label: "With labels", prompt: "urgent, p0",
+                        value: rules.labels.joined(separator: ", "), suggest: .labels, repos: rules.repos
+                    ) { text in setRules { $0.labels = parseLabels(text) } }
+                }
+                row("Matching search", help: "Any GitHub search, limited to open pull requests.") {
+                    RuleField(app: app, label: "Matching search", prompt: "org:acme label:hotfix", value: rules.query) {
+                        text in setRules { $0.query = text.trimmingCharacters(in: .whitespaces) }
+                    }
+                }
+                note {
+                    Toggle(
+                        "Asked for your review by name",
+                        isOn: Binding(
+                            get: { rules.requestedByName },
+                            set: { value in setRules { $0.requestedByName = value } })
+                    )
+                    .toggleStyle(.checkbox)
+                    .help("Your review was requested directly, not through a team.")
+                }
+            }
+            HStack {
+                Button("Delete Section", role: .destructive) { app.deleteCustomSection(section.id) }
+                Spacer()
+                Button("Done", action: onDone)
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.quinary, in: RoundedRectangle(cornerRadius: 8))
+    }
+}
+
+/// A text field that applies its value on Return or when left, rather than on every keystroke, and can
+/// offer completions for the comma-separated entry being typed.
 private struct RuleField: View {
+    let app: AppModel
     let label: String
     let prompt: String
     let value: String
+    var suggest: SuggestionKind?
+    var repos: [String] = []
     let onCommit: (String) -> Void
     @State private var text: String
-    @FocusState private var focused: Bool
+    @State private var focused = false
+    @State private var dismissed = false
+    @State private var highlight = 0
+    @State private var suggestions: [String] = []
 
-    init(_ label: String, prompt: String, value: String, onCommit: @escaping (String) -> Void) {
+    init(
+        app: AppModel, label: String, prompt: String, value: String, suggest: SuggestionKind? = nil,
+        repos: [String] = [], onCommit: @escaping (String) -> Void
+    ) {
+        self.app = app
         self.label = label
         self.prompt = prompt
         self.value = value
+        self.suggest = suggest
+        self.repos = repos
         self.onCommit = onCommit
         _text = State(initialValue: value)
     }
 
+    private struct Lookup: Equatable {
+        var text: String
+        var focused: Bool
+        var repos: [String]
+    }
+
+    private var open: Bool { focused && !dismissed && !suggestions.isEmpty }
+    private var active: Int { min(highlight, suggestions.count - 1) }
+
     var body: some View {
-        TextField(label, text: $text, prompt: Text(prompt))
-            .focused($focused)
-            .onSubmit(commit)
-            .onChange(of: focused) { if !focused { commit() } }
-            // Shows the saved value once parsed, such as without entries that were not valid.
-            .onChange(of: value) { text = value }
+        KeyedTextField(
+            text: Binding(get: { text }, set: { edit($0) }), label: label, prompt: prompt,
+            suggestions: open ? suggestions : [], highlight: active,
+            onFocus: { isFocused in
+                focused = isFocused
+                if !isFocused { commit() }
+            },
+            onKey: handle, onPick: accept)
+        .frame(maxWidth: .infinity)
+        // Shows the saved value once parsed, such as without entries that were not valid.
+        .onChange(of: value) { text = value }
+        .task(id: Lookup(text: text, focused: focused, repos: repos)) {
+            guard let suggest, focused else { return suggestions = [] }
+            try? await Task.sleep(for: .milliseconds(150))
+            guard !Task.isCancelled else { return }
+            let found = await app.suggestions(suggest, for: text, listedRepos: repos)
+            if !Task.isCancelled { suggestions = found }
+        }
+    }
+
+    private func edit(_ next: String) {
+        text = next
+        dismissed = false
+        highlight = 0
+    }
+
+    private func accept(_ suggestion: String) {
+        edit(completeEntry(text, with: suggestion))
+    }
+
+    private func handle(_ key: KeyedTextField.Key) -> Bool {
+        switch key {
+        case .up, .down:
+            guard open else { return false }
+            highlight = (active + (key == .down ? 1 : -1) + suggestions.count) % suggestions.count
+            return true
+        case .tab:
+            guard open, !typedEntry(text).isEmpty else { return false }
+            accept(suggestions[active])
+            return true
+        case .submit:
+            if open {
+                accept(suggestions[active])
+                return true
+            }
+            commit()
+            return false
+        case .cancel:
+            guard open else { return false }
+            dismissed = true
+            return true
+        }
     }
 
     private func commit() {
         if text != value { onCommit(text) }
+    }
+}
+
+/// The suggestions shown under a rule field.
+private struct SuggestionList: View {
+    let suggestions: [String]
+    let highlight: Int
+    let width: CGFloat
+    let onPick: (String) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(suggestions.enumerated()), id: \.element) { index, suggestion in
+                Text(suggestion)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .foregroundStyle(index == highlight ? Color.white : Color.primary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 3)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(
+                        index == highlight ? Color.accentColor : Color.clear, in: RoundedRectangle(cornerRadius: 4)
+                    )
+                    .contentShape(Rectangle())
+                    .onTapGesture { onPick(suggestion) }
+            }
+        }
+        .padding(4)
+        .frame(width: width)
+        .background(Color(nsColor: .windowBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
+        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(.separator))
+    }
+}
+
+/// An AppKit text field, so the arrows, Return, Tab and Escape can be handled before the field editor's
+/// own use of them, and focus is known as soon as it arrives rather than on the first keystroke. Its
+/// suggestions float under it in a panel of their own, leaving the layout around it alone.
+private struct KeyedTextField: NSViewRepresentable {
+    enum Key { case up, down, tab, submit, cancel }
+
+    @Binding var text: String
+    let label: String
+    let prompt: String
+    let suggestions: [String]
+    let highlight: Int
+    let onFocus: (Bool) -> Void
+    /// Whether the key was handled, keeping the field from acting on it too.
+    let onKey: (Key) -> Bool
+    let onPick: (String) -> Void
+
+    func makeNSView(context: Context) -> FocusReportingField {
+        let field = FocusReportingField()
+        field.bezelStyle = .roundedBezel
+        field.placeholderString = prompt
+        field.setAccessibilityLabel(label)
+        field.lineBreakMode = .byTruncatingTail
+        field.cell?.isScrollable = true
+        field.cell?.wraps = false
+        field.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        field.delegate = context.coordinator
+        field.stringValue = text
+        return field
+    }
+
+    func updateNSView(_ field: FocusReportingField, context: Context) {
+        context.coordinator.parent = self
+        field.onFocus = { onFocus(true) }
+        if field.stringValue != text {
+            field.stringValue = text
+            field.currentEditor()?.selectedRange = NSRange(location: (text as NSString).length, length: 0)
+        }
+        if suggestions.isEmpty {
+            context.coordinator.hideSuggestions()
+        } else {
+            context.coordinator.showSuggestions(below: field) { width in
+                SuggestionList(suggestions: suggestions, highlight: highlight, width: width, onPick: onPick)
+            }
+        }
+    }
+
+    static func dismantleNSView(_ field: FocusReportingField, coordinator: Coordinator) {
+        coordinator.hideSuggestions()
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: FocusReportingField, context: Context) -> CGSize? {
+        let width = proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? 200
+        return CGSize(width: width, height: nsView.intrinsicContentSize.height)
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
+
+    final class Coordinator: NSObject, NSTextFieldDelegate {
+        var parent: KeyedTextField
+        private var panel: SuggestionPanel?
+        private var host: FirstMouseHostingView<SuggestionList>?
+
+        init(parent: KeyedTextField) { self.parent = parent }
+
+        func showSuggestions(below field: NSTextField, content: (CGFloat) -> SuggestionList) {
+            guard let window = field.window else { return }
+            let width = field.bounds.width
+            let list = content(width)
+            let host = self.host ?? FirstMouseHostingView(rootView: list)
+            host.rootView = list
+            let panel = self.panel ?? SuggestionPanel(content: host)
+            self.host = host
+            self.panel = panel
+            let height = host.fittingSize.height
+            let anchor = window.convertToScreen(field.convert(field.bounds, to: nil))
+            panel.setFrame(
+                NSRect(x: anchor.minX, y: anchor.minY - 4 - height, width: width, height: height), display: true)
+            if panel.parent !== window {
+                panel.parent?.removeChildWindow(panel)
+                window.addChildWindow(panel, ordered: .above)
+            }
+            panel.orderFront(nil)
+        }
+
+        func hideSuggestions() {
+            guard let panel, panel.isVisible else { return }
+            panel.parent?.removeChildWindow(panel)
+            panel.orderOut(nil)
+        }
+
+        func controlTextDidChange(_ notification: Notification) {
+            guard let field = notification.object as? NSTextField else { return }
+            parent.text = field.stringValue
+        }
+
+        func controlTextDidBeginEditing(_ notification: Notification) {
+            parent.onFocus(true)
+        }
+
+        func controlTextDidEndEditing(_ notification: Notification) {
+            parent.onFocus(false)
+        }
+
+        func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+            switch selector {
+            case #selector(NSResponder.moveUp(_:)): parent.onKey(.up)
+            case #selector(NSResponder.moveDown(_:)): parent.onKey(.down)
+            case #selector(NSResponder.insertTab(_:)): parent.onKey(.tab)
+            case #selector(NSResponder.insertNewline(_:)): parent.onKey(.submit)
+            case #selector(NSResponder.cancelOperation(_:)): parent.onKey(.cancel)
+            default: false
+            }
+        }
+    }
+
+    final class FocusReportingField: NSTextField {
+        var onFocus: (() -> Void)?
+
+        override func becomeFirstResponder() -> Bool {
+            let became = super.becomeFirstResponder()
+            if became { onFocus?() }
+            return became
+        }
+    }
+
+    /// Never key, so typing stays in the field while the suggestions show.
+    final class SuggestionPanel: NSPanel {
+        init(content: NSView) {
+            super.init(
+                contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
+            contentView = content
+            isOpaque = false
+            backgroundColor = .clear
+            hasShadow = true
+            isReleasedWhenClosed = false
+            hidesOnDeactivate = true
+        }
+
+        override var canBecomeKey: Bool { false }
+        override var canBecomeMain: Bool { false }
+    }
+
+    /// Takes the click that picks a suggestion even though its panel is never key.
+    final class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     }
 }

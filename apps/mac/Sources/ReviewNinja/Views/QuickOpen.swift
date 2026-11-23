@@ -37,8 +37,8 @@ final class QuickOpenModel {
             if let score = fuzzyScore(query, file.path) { scored.append((.file(file), score + 1)) }
         }
         var seen = Set<String>()
-        for section in InboxSectionID.allCases {
-            for pull in app.inbox[section]?.pulls ?? [] where seen.insert(pull.id).inserted {
+        for id in app.shownSectionIDs {
+            for pull in app.inbox[id]?.pulls ?? [] where seen.insert(pull.id).inserted {
                 if let score = fuzzyScore(query, "\(pull.ref.description) \(pull.title)") {
                     scored.append((.pull(pull), score))
                 }

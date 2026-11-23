@@ -222,7 +222,7 @@ export function SearchPanel({
         <span className="shrink-0 text-[11px] text-fg-3" title="Lines of context around each result">
           {plural(context, "line")} of context
         </span>
-        <IconButton label="Search settings" onClick={showSettings}>
+        <IconButton label="Search settings" onClick={() => showSettings({ tab: "search" })}>
           <Settings2 size={14} />
         </IconButton>
         <IconButton

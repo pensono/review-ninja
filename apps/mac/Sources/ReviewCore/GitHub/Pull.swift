@@ -390,17 +390,18 @@ extension GitHubClient {
         return Viewer(login: wire.login, name: wire.name, avatarURL: wire.avatarUrl)
     }
 
-    public func inboxSection(_ id: InboxSectionID, rules: PriorityRules = PriorityRules()) async throws -> InboxSection {
-        guard let query = id.search else {
-            let results = try await withThrowingTaskGroup(of: (total: Int, pulls: [PullSummary]).self) { group in
-                for query in rules.queries { group.addTask { try await self.searchPulls(query) } }
-                return try await group.reduce(into: []) { $0.append($1) }
-            }
-            let merged = mergeSearches(results, limit: 50)
-            return InboxSection(id: id, total: merged.total, pulls: merged.pulls)
+    public func inboxSection(_ id: InboxSectionID) async throws -> InboxSection {
+        let result = try await searchPulls(id.search)
+        return InboxSection(id: id.rawValue, total: result.total, pulls: result.pulls)
+    }
+
+    public func inboxSection(_ section: CustomSection) async throws -> InboxSection {
+        let results = try await withThrowingTaskGroup(of: (total: Int, pulls: [PullSummary]).self) { group in
+            for query in section.rules.queries { group.addTask { try await self.searchPulls(query) } }
+            return try await group.reduce(into: []) { $0.append($1) }
         }
-        let result = try await searchPulls(query)
-        return InboxSection(id: id, total: result.total, pulls: result.pulls)
+        let merged = mergeSearches(results, limit: 50)
+        return InboxSection(id: section.id, total: merged.total, pulls: merged.pulls)
     }
 
     /// Up to 100 pull requests by node id, leaving out any GitHub cannot find.

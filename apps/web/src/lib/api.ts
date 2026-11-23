@@ -11,6 +11,7 @@ import type {
   Viewer,
 } from "@/lib/github/types";
 import type { SearchQuery, SearchResults } from "@/lib/search";
+import type { SuggestionKind } from "@/lib/suggestions";
 
 /** A failed call to this app's own API. `status` mirrors the HTTP status. */
 export class ApiFailure extends Error {
@@ -55,9 +56,9 @@ export const api = {
   session: () => request<Session>("/api/session"),
   signIn: (token: string) => request<Session>("/api/session", json("POST", { token })),
   signOut: () => request<{ signedOut: boolean }>("/api/session", { method: "DELETE" }),
-  /** `params` carries the High Priority rules. */
-  inboxSection: (id: InboxSectionId, params: string) =>
-    request<InboxSection>(`/api/inbox/${id}${params ? `?${params}` : ""}`),
+  /** `params` carries a custom section's rules. */
+  inboxSection: (search: InboxSectionId | "custom", params: string) =>
+    request<InboxSection>(`/api/inbox/${search}${params ? `?${params}` : ""}`),
   /** Pull requests by node id, leaving out any GitHub cannot find. */
   summaries: (ids: string[]) =>
     request<PullSummary[]>(`/api/pulls?${new URLSearchParams(ids.map((id) => ["id", id]))}`),
@@ -81,13 +82,16 @@ export const api = {
     if (query.regex) params.set("regex", "1");
     return request<SearchResults>(`${pullPath(ref)}/search?${params}`);
   },
+  /** Candidates for a custom section's rule; `query` narrows people, `repos` scopes people and labels. */
+  suggestions: (kind: SuggestionKind, query: string, repos: readonly string[]) =>
+    request<string[]>(`/api/suggestions/${kind}?${new URLSearchParams({ q: query, repos: repos.join(",") })}`),
 };
 
 export const keys = {
   session: ["session"] as const,
   /** Prefix shared by every inbox section, for invalidating them together. */
   inbox: ["inbox"] as const,
-  inboxSection: (id: InboxSectionId, params: string) => ["inbox", id, params] as const,
+  inboxSection: (id: string, params: string) => ["inbox", id, params] as const,
   savedPulls: (ids: string[]) => ["inbox", "saved", ids] as const,
   pull: (ref: PullRef) => ["pull", ref.owner, ref.repo, ref.number] as const,
   file: (ref: PullRef, path: string, sha: string, base?: string) =>
@@ -95,4 +99,6 @@ export const keys = {
   compare: (ref: PullRef, base: string, head: string) => ["compare", ref.owner, ref.repo, base, head] as const,
   search: (ref: PullRef, sha: string, query: SearchQuery, context: number) =>
     ["search", ref.owner, ref.repo, sha, query, context] as const,
+  suggestions: (kind: SuggestionKind, query: string, repos: readonly string[]) =>
+    ["suggestions", kind, query, repos] as const,
 };

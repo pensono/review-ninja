@@ -5,7 +5,7 @@ import { useEffect, useMemo, useState, type ReactNode } from "react";
 
 import { CommandPalette } from "@/components/command-palette";
 import { Resizer } from "@/components/resizer";
-import { registerSettingsOpener, SettingsDialog } from "@/components/settings-dialog";
+import { registerSettingsOpener, SettingsDialog, type SettingsTarget } from "@/components/settings-dialog";
 import { ShortcutsHelp } from "@/components/shortcuts-help";
 import { Sidebar } from "@/components/sidebar";
 import type { Session } from "@/lib/api";
@@ -48,11 +48,11 @@ export function Shell({ session, children }: { session: Session; children: React
   const prefs = usePrefs();
   const [palette, setPalette] = useState<PaletteMode | null>(null);
   const [help, setHelp] = useState(false);
-  const [settings, setSettings] = useState(false);
+  const [settings, setSettings] = useState<SettingsTarget | null>(null);
 
   useEffect(() => {
     registerPaletteOpener(setPalette);
-    registerSettingsOpener(() => setSettings(true));
+    registerSettingsOpener(setSettings);
     return () => {
       registerPaletteOpener(null);
       registerSettingsOpener(null);
@@ -109,7 +109,7 @@ export function Shell({ session, children }: { session: Session; children: React
         title: "Settings…",
         group: "General",
         shortcut: mod(","),
-        run: () => setSettings(true),
+        run: () => setSettings({}),
       },
     ],
     [prefs.sidebarOpen],
@@ -134,7 +134,7 @@ export function Shell({ session, children }: { session: Session; children: React
       <main className="min-w-0 flex-1">{children}</main>
       {palette && <CommandPalette mode={palette} onClose={() => setPalette(null)} />}
       {help && <ShortcutsHelp onClose={() => setHelp(false)} />}
-      {settings && <SettingsDialog onClose={() => setSettings(false)} />}
+      {settings && <SettingsDialog target={settings} onClose={() => setSettings(null)} />}
       <Toaster />
     </div>
   );

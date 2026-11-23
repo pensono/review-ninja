@@ -221,6 +221,8 @@ export function Dialog({
   useEffect(() => {
     const previous = document.activeElement as HTMLElement | null;
     const onKey = (event: KeyboardEvent) => {
+      // A focused control with its own popup open, such as suggestions, closes that first.
+      if (event.target instanceof Element && event.target.getAttribute("aria-expanded") === "true") return;
       if (event.key === "Escape") {
         event.stopPropagation();
         onClose();

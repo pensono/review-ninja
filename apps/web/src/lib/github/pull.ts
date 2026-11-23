@@ -13,7 +13,6 @@ import {
   VIEWER_QUERY,
 } from "./queries";
 import {
-  INBOX_SECTIONS,
   type ActivityEntry,
   type Actor,
   type ChangedFile,
@@ -376,14 +375,17 @@ export async function fetchViewer(token: string): Promise<Viewer> {
   return data.viewer;
 }
 
-const INBOX_SEARCHES: Record<Exclude<InboxSectionId, "high-priority">, string> = {
+const INBOX_SEARCHES: Record<InboxSectionId, string> = {
   "review-requested": "is:pr is:open archived:false review-requested:@me sort:updated-desc",
   authored: "is:pr is:open archived:false author:@me sort:updated-desc",
   reviewed: "is:pr is:open archived:false reviewed-by:@me -author:@me sort:updated-desc",
 };
 
-export function isInboxSectionId(value: string): value is InboxSectionId {
-  return value === "high-priority" || value in INBOX_SEARCHES;
+/** What the inbox route serves: one of the inbox's searches, or `custom` for a custom section's rules. */
+export type InboxSearch = InboxSectionId | "custom";
+
+export function isInboxSearch(value: string): value is InboxSearch {
+  return value === "custom" || value in INBOX_SEARCHES;
 }
 
 const SEARCH_LIMIT = 50;
@@ -413,15 +415,14 @@ export async function fetchSummaries(token: string, ids: string[]): Promise<Pull
 
 export async function fetchInboxSection(
   token: string,
-  id: InboxSectionId,
+  search: InboxSearch,
   rules: PriorityRules = DEFAULT_PRIORITY,
 ): Promise<InboxSection> {
-  const title = INBOX_SECTIONS.find((section) => section.id === id)!.title;
-  if (id === "high-priority") {
+  if (search === "custom") {
     const results = await Promise.all(priorityQueries(rules).map((query) => searchPulls(token, query)));
-    return { id, title, ...mergeSearches(results, SEARCH_LIMIT) };
+    return { id: search, ...mergeSearches(results, SEARCH_LIMIT) };
   }
-  return { id, title, ...(await searchPulls(token, INBOX_SEARCHES[id])) };
+  return { id: search, ...(await searchPulls(token, INBOX_SEARCHES[search])) };
 }
 
 async function fetchFilePage(token: string, ref: PullRef, page: number): Promise<RestFile[]> {

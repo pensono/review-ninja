@@ -35,19 +35,19 @@ export interface PullSummary extends PullRef {
   checkState: CheckState;
 }
 
-export type InboxSectionId = "high-priority" | "review-requested" | "authored" | "reviewed";
+/** The inbox's own searches; custom sections are searched by their rules instead. */
+export type InboxSectionId = "review-requested" | "authored" | "reviewed";
 
 export interface InboxSection {
-  id: InboxSectionId;
-  title: string;
+  /** An `InboxSectionId`, or a custom section's id. */
+  id: string;
   /** How many pull requests match; `pulls` holds only the most recently updated. */
   total: number;
   pulls: PullSummary[];
 }
 
-/** The inbox sections in display order. */
+/** The inbox's own sections, in their default order. */
 export const INBOX_SECTIONS: readonly { id: InboxSectionId; title: string }[] = [
-  { id: "high-priority", title: "High Priority" },
   { id: "review-requested", title: "Needs your review" },
   { id: "authored", title: "Your pull requests" },
   { id: "reviewed", title: "Reviewed by you" },

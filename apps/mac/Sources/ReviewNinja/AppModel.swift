@@ -22,8 +22,9 @@ final class AppModel {
     var signInError: String?
     var isSigningIn = false
 
-    private(set) var inbox: [InboxSectionID: InboxSection] = [:]
-    private(set) var inboxErrors: [InboxSectionID: String] = [:]
+    /// By section id: an `InboxSectionID`'s raw value, or a custom section's id.
+    private(set) var inbox: [String: InboxSection] = [:]
+    private(set) var inboxErrors: [String: String] = [:]
     private(set) var inboxLoading = false
     var inboxFilter = ""
     /// Pinned and recently opened pull requests, listed above the inbox.
@@ -44,8 +45,17 @@ final class AppModel {
     private(set) var searchContext: Int
     /// The share of split view's width taken by the old file, on the left.
     private(set) var splitRatio: CGFloat
-    /// What the High Priority section lists.
-    private(set) var priorityRules: PriorityRules
+    /// Sidebar sections listing pull requests that match the viewer's rules.
+    private(set) var customSections: [CustomSection]
+    /// Sidebar section ids in the order the viewer arranged them; see `sectionIDs`.
+    private(set) var sectionOrder: [String]
+    /// Sidebar sections the viewer chose not to see; inbox sections among them are not fetched.
+    private(set) var hiddenSections: Set<String>
+
+    /// The Settings tab showing, and a custom section for it to open up for editing; Settings
+    /// clears the section once it has done so.
+    var settingsTab: SettingsTab = .diff
+    var editingSectionID: String?
 
     var showQuickOpen = false
     var showReview = false
@@ -61,9 +71,17 @@ final class AppModel {
         commentsStartReview = defaults.bool(forKey: "commentsStartReview")
         searchContext = defaults.object(forKey: "searchContext") == nil ? 1 : defaults.integer(forKey: "searchContext")
         splitRatio = defaults.object(forKey: "splitRatio") == nil ? 0.5 : Self.clampSplit(defaults.double(forKey: "splitRatio"))
-        priorityRules =
-            defaults.data(forKey: "priorityRules").flatMap { try? JSONDecoder().decode(PriorityRules.self, from: $0) }
-            ?? PriorityRules()
+        // Before custom sections there was only High Priority, with its rules under "priorityRules".
+        customSections =
+            defaults.data(forKey: "customSections").flatMap { try? JSONDecoder().decode([CustomSection].self, from: $0) }
+            ?? [
+                .highPriority(
+                    defaults.data(forKey: "priorityRules").flatMap {
+                        try? JSONDecoder().decode(PriorityRules.self, from: $0)
+                    } ?? PriorityRules())
+            ]
+        sectionOrder = defaults.stringArray(forKey: "sectionOrder") ?? []
+        hiddenSections = Set(defaults.stringArray(forKey: "hiddenSections") ?? [])
         saved =
             defaults.data(forKey: "savedPulls").flatMap { try? JSONDecoder().decode(SavedPulls.self, from: $0) }
             ?? SavedPulls()
@@ -155,13 +173,114 @@ final class AppModel {
             ?? [:]
     }
 
-    func setPriorityRules(_ rules: PriorityRules) {
-        guard rules != priorityRules else { return }
-        priorityRules = rules
-        defaults.set(try? JSONEncoder().encode(rules), forKey: "priorityRules")
-        inbox[.highPriority] = nil
-        inboxErrors[.highPriority] = nil
-        refreshInbox([.highPriority])
+    // MARK: Sections
+
+    static let savedSectionIDs = ["pinned", "recents"]
+
+    /// Every sidebar section, in the order the viewer arranged them.
+    var sectionIDs: [String] {
+        orderSections(
+            sectionOrder, ids: Self.savedSectionIDs + customSections.map(\.id) + InboxSectionID.allCases.map(\.rawValue))
+    }
+
+    /// The sections the sidebar lists, in order.
+    var shownSectionIDs: [String] {
+        sectionIDs.filter { !hiddenSections.contains($0) }
+    }
+
+    func setSectionOrder(_ order: [String]) {
+        sectionOrder = order
+        defaults.set(order, forKey: "sectionOrder")
+    }
+
+    func setSectionHidden(_ id: String, _ hidden: Bool) {
+        guard hiddenSections.contains(id) != hidden else { return }
+        if hidden {
+            hiddenSections.insert(id)
+            inbox[id] = nil
+            inboxErrors[id] = nil
+            if sidebarSection == id { setSidebarSection(nil) }
+        } else {
+            hiddenSections.remove(id)
+        }
+        defaults.set(hiddenSections.sorted(), forKey: "hiddenSections")
+        if !hidden { refreshInbox([id]) }
+    }
+
+    func addCustomSection() {
+        let section = CustomSection()
+        setCustomSections(customSections + [section])
+        editingSectionID = section.id
+    }
+
+    func updateCustomSection(_ id: String, _ change: (inout CustomSection) -> Void) {
+        setCustomSections(customSections.map { section in
+            guard section.id == id else { return section }
+            var changed = section
+            change(&changed)
+            return changed
+        })
+    }
+
+    func deleteCustomSection(_ id: String) {
+        setCustomSections(customSections.filter { $0.id != id })
+        setSectionOrder(sectionOrder.filter { $0 != id })
+        setSectionHidden(id, false)
+        if sidebarSection == id { setSidebarSection(nil) }
+        if editingSectionID == id { editingSectionID = nil }
+    }
+
+    private func setCustomSections(_ sections: [CustomSection]) {
+        guard sections != customSections else { return }
+        let old = Dictionary(customSections.map { ($0.id, $0.rules) }, uniquingKeysWith: { $1 })
+        customSections = sections
+        defaults.set(try? JSONEncoder().encode(sections), forKey: "customSections")
+        let kept = Set(sections.map(\.id))
+        for id in old.keys where !kept.contains(id) {
+            inbox[id] = nil
+            inboxErrors[id] = nil
+        }
+        let changed = sections.filter { old[$0.id] != $0.rules }.map(\.id)
+        for id in changed {
+            inbox[id] = nil
+            inboxErrors[id] = nil
+        }
+        if !changed.isEmpty { refreshInbox(changed) }
+    }
+
+    /// What GitHub suggested for each lookup, kept for the session.
+    @ObservationIgnored private var suggestionCache: [String: [String]] = [:]
+
+    /// Candidates for the entry being typed in a custom section's rule field: people and repositories from
+    /// the inbox first, then what GitHub knows. `listedRepos` scopes people and labels to the rule's
+    /// repositories when it has any.
+    func suggestions(_ kind: SuggestionKind, for text: String, listedRepos: [String]) async -> [String] {
+        let known = inbox.values.flatMap(\.pulls)
+        let seenRepos = known.map { "\($0.ref.owner)/\($0.ref.repo)" }
+        let scope = suggestionRepos(listedRepos, seen: seenRepos)
+        let candidates: [String]
+        switch kind {
+        case .people:
+            let query = parsePeople(typedEntry(text)).first ?? ""
+            let found = query.isEmpty ? [] : await remoteSuggestions("people|\(query)|\(scope)") {
+                try await $0.peopleSuggestions(query, repos: scope)
+            }
+            candidates = known.compactMap(\.author?.login) + found
+        case .repos:
+            candidates = seenRepos + (await remoteSuggestions("repos") { try await $0.repoSuggestions() })
+        case .labels:
+            candidates = await remoteSuggestions("labels|\(scope)") { try await $0.labelSuggestions(scope) }
+        }
+        return matchSuggestions(candidates, text: text)
+    }
+
+    private func remoteSuggestions(
+        _ key: String, _ fetch: (GitHubClient) async throws -> [String]
+    ) async -> [String] {
+        if let cached = suggestionCache[key] { return cached }
+        guard let client, let found = try? await fetch(client) else { return [] }
+        suggestionCache[key] = found
+        return found
     }
 
     // MARK: Session
@@ -229,36 +348,52 @@ final class AppModel {
         pull = nil
         inbox = [:]
         inboxErrors = [:]
+        suggestionCache = [:]
         session = .signedOut
     }
 
     // MARK: Inbox
 
-    func refreshInbox(_ sections: [InboxSectionID] = InboxSectionID.allCases) {
+    /// Loads the sections with these ids, or all of them for nil.
+    func refreshInbox(_ ids: [String]? = nil) {
         guard let client else { return }
-        let rules = priorityRules
-        let sections = sections.filter { $0 != .highPriority || !rules.isEmpty }
-        guard !sections.isEmpty else { return }
+        let wanted = { (id: String) in !self.hiddenSections.contains(id) && (ids?.contains(id) ?? true) }
+        let builtIn = InboxSectionID.allCases.filter { wanted($0.rawValue) }
+        let custom = customSections.filter { !$0.rules.isEmpty && wanted($0.id) }
+        guard !builtIn.isEmpty || !custom.isEmpty else { return }
         inboxLoading = true
         Task {
             // The searches run side by side; each section fills in as it arrives.
             await withTaskGroup(of: Void.self) { group in
-                for id in sections {
+                for id in builtIn {
+                    group.addTask { @MainActor in await self.fill(id.rawValue) { try await client.inboxSection(id) } }
+                }
+                for section in custom {
                     group.addTask { @MainActor in
-                        do {
-                            let section = try await client.inboxSection(id, rules: rules)
+                        await self.fill(section.id) {
+                            try await client.inboxSection(section)
+                        } isCurrent: {
                             // Rules changed while this was loading; a newer request is on its way.
-                            guard id != .highPriority || rules == self.priorityRules else { return }
-                            self.inbox[id] = section
-                            self.inboxErrors[id] = nil
-                        } catch {
-                            self.inboxErrors[id] = error.localizedDescription
-                            self.handleAuthFailure(error)
+                            self.customSections.first { $0.id == section.id }?.rules == section.rules
                         }
                     }
                 }
             }
             inboxLoading = false
+        }
+    }
+
+    private func fill(
+        _ id: String, _ fetch: () async throws -> InboxSection, isCurrent: () -> Bool = { true }
+    ) async {
+        do {
+            let section = try await fetch()
+            guard isCurrent() else { return }
+            inbox[id] = section
+            inboxErrors[id] = nil
+        } catch {
+            inboxErrors[id] = error.localizedDescription
+            handleAuthFailure(error)
         }
     }
 
@@ -293,8 +428,8 @@ final class AppModel {
     }
 
     func summary(for ref: PullRef) -> PullSummary? {
-        for section in InboxSectionID.allCases {
-            if let match = inbox[section]?.pulls.first(where: { $0.ref == ref }) { return match }
+        for section in inbox.values {
+            if let match = section.pulls.first(where: { $0.ref == ref }) { return match }
         }
         return (saved.pinned + saved.recent).first { $0.ref == ref }
     }

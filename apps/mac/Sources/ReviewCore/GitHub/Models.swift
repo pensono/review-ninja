@@ -108,8 +108,8 @@ public struct PullSummary: Identifiable, Hashable, Codable, Sendable {
     public var checkState: CheckState?
 }
 
+/// The inbox's own searches; custom sections are searched by their rules instead.
 public enum InboxSectionID: String, CaseIterable, Sendable, Identifiable {
-    case highPriority
     case reviewRequested
     case authored
     case reviewed
@@ -118,17 +118,14 @@ public enum InboxSectionID: String, CaseIterable, Sendable, Identifiable {
 
     public var title: String {
         switch self {
-        case .highPriority: "High Priority"
         case .reviewRequested: "Needs your review"
         case .authored: "Created by you"
         case .reviewed: "Reviewed by you"
         }
     }
 
-    /// Nil for High Priority, whose searches come from the viewer's rules.
-    var search: String? {
+    var search: String {
         switch self {
-        case .highPriority: nil
         case .reviewRequested: "is:pr is:open archived:false review-requested:@me sort:updated-desc"
         case .authored: "is:pr is:open archived:false author:@me sort:updated-desc"
         case .reviewed: "is:pr is:open archived:false reviewed-by:@me -author:@me sort:updated-desc"
@@ -137,7 +134,8 @@ public enum InboxSectionID: String, CaseIterable, Sendable, Identifiable {
 }
 
 public struct InboxSection: Sendable, Equatable {
-    public var id: InboxSectionID
+    /// An `InboxSectionID`'s raw value, or a custom section's id.
+    public var id: String
     public var total: Int
     public var pulls: [PullSummary]
 }

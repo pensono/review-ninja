@@ -1,6 +1,6 @@
 import Foundation
 
-/// What puts a pull request in the High Priority section. Any one rule is enough.
+/// What puts a pull request in a custom section. Any one rule is enough.
 public struct PriorityRules: Codable, Equatable, Sendable {
     /// Your review was requested by name, not through a team.
     public var requestedByName = false

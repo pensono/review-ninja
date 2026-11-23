@@ -38,7 +38,7 @@ private func pull(_ id: String, _ title: String? = nil) -> PullSummary {
     }
 
     @Test func leavesPinnedOnesOutOfInboxSections() {
-        let section = InboxSection(id: .reviewRequested, total: 10, pulls: ["a", "b", "c"].map { pull($0) })
+        let section = InboxSection(id: "reviewRequested", total: 10, pulls: ["a", "b", "c"].map { pull($0) })
         let shown = SavedPulls(pinned: [pull("b"), pull("z")]).withoutPinned(section)
         #expect(shown.pulls.map(\.id) == ["a", "c"])
         #expect(shown.total == 9)
