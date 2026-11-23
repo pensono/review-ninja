@@ -1,6 +1,7 @@
 #!/bin/bash
 # Builds "Review Ninja.app" from the Swift package: the release build into
-# dist/, or with `bundle.sh debug` the debug build into dist/dev/.
+# dist/, or with `bundle.sh debug` the debug build into dist/dev/. Set
+# BUILD_NUMBER to stamp it as the bundle version.
 #
 # The bundle, its executable, and CFBundleName share one name. While an app
 # starts, macOS reports it under its executable's name; a tool that looks the
@@ -30,9 +31,13 @@ mkdir -p "$staging/Contents/MacOS" "$staging/Contents/Resources"
 cp "$build/ReviewNinja" "$staging/Contents/MacOS/$name"
 cp Resources/Info.plist "$staging/Contents/Info.plist"
 cp Resources/AppIcon.icns "$staging/Contents/Resources/AppIcon.icns"
-# SwiftPM's generated resource lookup expects a package's resource bundle at the
-# top of the app, beside Contents, so the syntax themes go there.
-cp -R "$build/Highlightr_Highlightr.bundle" "$staging/Highlightr_Highlightr.bundle"
+cp -R "$build/Highlightr_Highlightr.bundle" "$staging/Contents/Resources/Highlightr_Highlightr.bundle"
+if [[ -n "${BUILD_NUMBER:-}" ]]; then
+  /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $BUILD_NUMBER" "$staging/Contents/Info.plist"
+fi
+# An ad-hoc signature covering the whole bundle. Without one a downloaded copy
+# is reported as damaged rather than as from an unidentified developer.
+codesign --force --sign - "$staging"
 
 rm -rf "$app"
 mv "$staging" "$app"

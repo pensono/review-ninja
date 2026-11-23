@@ -5,7 +5,7 @@ let package = Package(
     name: "ReviewNinja",
     platforms: [.macOS(.v14)],
     dependencies: [
-        .package(url: "https://github.com/raspu/Highlightr.git", from: "2.2.1")
+        .package(path: "Vendor/Highlightr")
     ],
     targets: [
         // Everything that does not need a window: GitHub access and the diff model.
