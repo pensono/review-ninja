@@ -223,7 +223,8 @@ struct Sidebar: View {
         PullRow(pull: pull)
             .tag(pull.ref)
             .contextMenu {
-                Button(app.saved.isPinned(pull.id) ? "Unpin" : "Pin") { app.togglePin(pull) }
+                let pinned = app.saved.isPinned(pull.id)
+                Button(pinned ? "Unpin" : "Pin", systemImage: pinned ? "pin.slash" : "pin") { app.togglePin(pull) }
             }
     }
 
