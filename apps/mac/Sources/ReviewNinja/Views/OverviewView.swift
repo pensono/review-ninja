@@ -14,7 +14,53 @@ private struct SectionBox<Content: View>: View {
             }
             content
         }
-        .padding(.top, 26)
+    }
+}
+
+/// The description with the pull request's status beside it when there's room for both, or under it when not,
+/// then the discussion under them at the description's width. Takes those three views in that order.
+private struct OverviewColumns: Layout {
+    static let mainWidth: ClosedRange<CGFloat> = 600...880
+    static let sideWidth: CGFloat = 300
+    static let gap: CGFloat = 32
+    static let rowGap: CGFloat = 26
+
+    private func arrange(width: CGFloat, subviews: Subviews) -> (frames: [CGRect], size: CGSize) {
+        func height(_ index: Int, _ width: CGFloat) -> CGFloat {
+            subviews[index].sizeThatFits(ProposedViewSize(width: width, height: nil)).height
+        }
+        let sideHeight = height(1, Self.sideWidth)
+        let wide = sideHeight > 0 && width >= Self.mainWidth.lowerBound + Self.gap + Self.sideWidth
+        let mainWidth = min(wide ? width - Self.gap - Self.sideWidth : width, Self.mainWidth.upperBound)
+        let main = CGRect(x: 0, y: 0, width: mainWidth, height: height(0, mainWidth))
+        let side: CGRect
+        var y: CGFloat
+        if wide {
+            side = CGRect(x: mainWidth + Self.gap, y: 0, width: Self.sideWidth, height: sideHeight)
+            y = max(main.height, side.height)
+        } else {
+            let stackedHeight = height(1, mainWidth)
+            let top = main.height + (stackedHeight > 0 ? Self.rowGap : 0)
+            side = CGRect(x: 0, y: top, width: mainWidth, height: stackedHeight)
+            y = side.maxY
+        }
+        let belowHeight = height(2, mainWidth)
+        if belowHeight > 0 { y += Self.rowGap }
+        let below = CGRect(x: 0, y: y, width: mainWidth, height: belowHeight)
+        return ([main, side, below], CGSize(width: wide ? side.maxX : mainWidth, height: below.maxY))
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width ?? Self.mainWidth.upperBound + Self.gap + Self.sideWidth
+        return arrange(width: width, subviews: subviews).size
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for (subview, frame) in zip(subviews, arrange(width: bounds.width, subviews: subviews).frames) {
+            subview.place(
+                at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY),
+                proposal: ProposedViewSize(width: frame.width, height: frame.height))
+        }
     }
 }
 
@@ -84,97 +130,107 @@ struct OverviewView: View {
                 .foregroundStyle(.secondary)
                 .padding(.top, 6)
 
-                Card {
+                OverviewColumns {
                     Group {
                         if detail.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                             Text("No description provided.").foregroundStyle(.tertiary)
                         } else {
-                            MarkdownView(source: detail.body)
+                            MarkdownView(source: detail.body, size: 14)
                         }
                     }
-                    .padding(14)
-                }
-                .padding(.top, 20)
-
-                if !detail.reviewers.isEmpty {
-                    SectionBox(title: "Reviewers") {
-                        FlowRow(spacing: 8) {
-                            ForEach(detail.reviewers, id: \.reviewer.login) { entry in
-                                HStack(spacing: 6) {
-                                    Avatar(actor: entry.reviewer, size: 18)
-                                    Text(entry.reviewer.login).fontWeight(.medium)
-                                    Text(reviewerLabel(entry.state)).foregroundStyle(reviewerColor(entry.state))
-                                }
-                                .padding(.leading, 4)
-                                .padding(.trailing, 10)
-                                .frame(height: 26)
-                                .overlay { Capsule().strokeBorder(Color(nsColor: .separatorColor)) }
-                            }
-                        }
-                    }
-                }
-
-                if !detail.checks.isEmpty {
-                    SectionBox(title: "Checks", count: detail.checks.count) {
-                        ChecksList(detail: detail)
-                    }
-                }
-
-                if !detail.bots.isEmpty {
-                    SectionBox(title: "Automated") {
-                        BotList(bots: detail.bots)
-                    }
-                }
-
-                if !detail.threads.isEmpty {
-                    SectionBox(title: "Conversations", count: open.count) {
-                        Card {
-                            VStack(alignment: .leading, spacing: 0) {
-                                ForEach(listed) { thread in
-                                    conversationRow(thread)
-                                    Divider()
-                                }
-                                if listed.isEmpty {
-                                    Text("Every conversation is resolved.")
-                                        .foregroundStyle(.tertiary)
-                                        .padding(.horizontal, 12)
-                                        .frame(height: 32)
-                                    Divider()
-                                }
-                                let resolved = detail.threads.count - open.count
-                                if resolved > 0 {
-                                    Button("\(showResolved ? "Hide" : "Show") \(resolved) resolved") {
-                                        showResolved.toggle()
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    VStack(alignment: .leading, spacing: OverviewColumns.rowGap) {
+                        if !detail.reviewers.isEmpty {
+                            SectionBox(title: "Reviewers") {
+                                FlowRow(spacing: 8) {
+                                    ForEach(detail.reviewers, id: \.reviewer.login) { entry in
+                                        HStack(spacing: 6) {
+                                            Avatar(actor: entry.reviewer, size: 18)
+                                            Text(entry.reviewer.login).fontWeight(.medium)
+                                            Text(reviewerLabel(entry.state))
+                                                .foregroundStyle(reviewerColor(entry.state))
+                                        }
+                                        .padding(.leading, 4)
+                                        .padding(.trailing, 10)
+                                        .frame(height: 26)
+                                        .overlay { Capsule().strokeBorder(Color(nsColor: .separatorColor)) }
                                     }
-                                    .buttonStyle(.plain)
-                                    .foregroundStyle(.secondary)
-                                    .padding(.horizontal, 12)
-                                    .frame(height: 28)
+                                }
+                            }
+                        }
+
+                        if !detail.checks.isEmpty {
+                            SectionBox(title: "Checks") {
+                                ChecksList(detail: detail)
+                            }
+                        }
+
+                        if !detail.bots.isEmpty {
+                            SectionBox(title: "Connections") {
+                                BotList(bots: detail.bots)
+                            }
+                        }
+                    }
+                    VStack(alignment: .leading, spacing: OverviewColumns.rowGap) {
+                        if !detail.threads.isEmpty {
+                            SectionBox(title: "Conversations", count: open.count) {
+                                Card {
+                                    VStack(alignment: .leading, spacing: 0) {
+                                        ForEach(listed) { thread in
+                                            conversationRow(thread)
+                                            Divider()
+                                        }
+                                        if listed.isEmpty {
+                                            Text("Every conversation is resolved.")
+                                                .foregroundStyle(.tertiary)
+                                                .padding(.horizontal, 12)
+                                                .frame(height: 32)
+                                            Divider()
+                                        }
+                                        let resolved = detail.threads.count - open.count
+                                        if resolved > 0 {
+                                            Button("\(showResolved ? "Hide" : "Show") \(resolved) resolved") {
+                                                showResolved.toggle()
+                                            }
+                                            .buttonStyle(.plain)
+                                            .foregroundStyle(.secondary)
+                                            .padding(.horizontal, 12)
+                                            .frame(height: 28)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if !detail.activity.isEmpty {
+                            SectionBox(title: "Activity", count: detail.activity.count) {
+                                VStack(spacing: 8) {
+                                    ForEach(detail.activity) { entry in
+                                        ActivityRow(
+                                            entry: entry,
+                                            onOpenThread: { model.openThread(path: $0.path, id: $0.threadID) },
+                                            onOpenCommits: { model.openCommits($0) })
+                                    }
                                 }
                             }
                         }
                     }
                 }
-
-                if !detail.activity.isEmpty {
-                    SectionBox(title: "Activity", count: detail.activity.count) {
-                        VStack(spacing: 8) {
-                            ForEach(detail.activity) { entry in
-                                ActivityRow(
-                                    entry: entry,
-                                    onOpenThread: { model.openThread(path: $0.path, id: $0.threadID) },
-                                    onOpenCommits: { model.openCommits($0) })
-                            }
-                        }
-                    }
-                }
+                .padding(.top, 36)
             }
             .font(.system(size: 13))
             .padding(32)
-            .frame(maxWidth: 860, alignment: .leading)
+            .frame(maxWidth: contentWidth + 64, alignment: .leading)
             .frame(maxWidth: .infinity)
         }
         .background(Color(nsColor: Theme.background))
+    }
+
+    /// The widest the page gets: the header spans the description and, when there is one, the side column.
+    private var contentWidth: CGFloat {
+        let hasSide = !detail.reviewers.isEmpty || !detail.checks.isEmpty || !detail.bots.isEmpty
+        let main = OverviewColumns.mainWidth.upperBound
+        return hasSide ? main + OverviewColumns.gap + OverviewColumns.sideWidth : main
     }
 
     private func branch(_ name: String) -> some View {

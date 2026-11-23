@@ -112,11 +112,13 @@ struct BotList: View {
             BotStatusIcon(status: bot.status).font(.system(size: 10, weight: .bold))
         }
         .fixedSize()
-        let text = Text(bot.text).foregroundStyle(.secondary).textSelection(.enabled)
-        let extras = Group {
-            ForEach(bot.links, id: \.url) { link in
-                Link(link.label, destination: link.url).lineLimit(1).handCursor()
-            }
+        // macOS pulls a second word down rather than leave one alone on the last line, which in a narrow column
+        // wraps well short of the edge. An invisible word joiner held to the end counts as that word.
+        let text = Text(bot.text + "\u{00A0}\u{2060}").foregroundStyle(.secondary).textSelection(.enabled)
+        let links = ForEach(bot.links, id: \.url) { link in
+            Link(link.label, destination: link.url).lineLimit(1).handCursor()
+        }
+        let meta = Group {
             Text(timeAgoPhrase(bot.date)).foregroundStyle(.tertiary)
             if let url = bot.url {
                 Link(destination: url) { Image(systemName: "arrow.up.right.square") }
@@ -125,7 +127,8 @@ struct BotList: View {
                     .handCursor()
             }
         }
-        // Links move under the status, wrapping as whole links, when the row is too narrow for both.
+        // When the row is too narrow for everything on one line, the status and links go under the name,
+        // lined up with it.
         return ViewThatFits(in: .horizontal) {
             HStack(spacing: 12) {
                 HStack(spacing: 6) {
@@ -134,14 +137,23 @@ struct BotList: View {
                 }
                 .fixedSize()
                 Spacer(minLength: 0)
-                HStack(spacing: 12) { extras }.fixedSize()
-            }
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    identity
-                    text.fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 12) {
+                    links
+                    meta
                 }
-                FlowRow(spacing: 12, lineSpacing: 4) { extras }
+                .fixedSize()
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 8) {
+                    identity
+                    Spacer(minLength: 0)
+                    meta
+                }
+                Group {
+                    text.fixedSize(horizontal: false, vertical: true)
+                    if !bot.links.isEmpty { FlowRow(spacing: 12, lineSpacing: 4) { links } }
+                }
+                .padding(.leading, 22)
             }
         }
         .padding(.horizontal, 12)
