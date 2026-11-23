@@ -1,6 +1,6 @@
 "use client";
 
-import { QueryCache, QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
+import { QueryCache, QueryClient, QueryClientProvider, useQuery, useQueryClient } from "@tanstack/react-query";
 import { use, type ReactNode } from "react";
 import { browser } from "react-dom";
 
@@ -8,6 +8,7 @@ import { Shell } from "@/components/shell";
 import { SignIn } from "@/components/sign-in";
 import { Button, Spinner } from "@/components/ui";
 import { ApiFailure, api, keys } from "@/lib/api";
+import { claimAccount, forgetQueries, syncPersister } from "@/lib/sync";
 
 let queryClient: QueryClient | undefined;
 
@@ -17,12 +18,14 @@ function getQueryClient(): QueryClient {
       onError: (error) => {
         // Any 401 means the session ended; re-checking it brings up the sign-in screen.
         if (error instanceof ApiFailure && error.status === 401) {
+          void forgetQueries(keys.session);
           void queryClient?.invalidateQueries({ queryKey: keys.session });
         }
       },
     }),
     defaultOptions: {
       queries: {
+        persister: syncPersister,
         // Retrying a request GitHub refused (not found, forbidden) only delays the error.
         retry: (failures, error) =>
           failures < 2 && !(error instanceof ApiFailure && error.status >= 400 && error.status < 500),
@@ -46,10 +49,19 @@ export function AppRoot({ children }: { children: ReactNode }) {
   );
 }
 
+/**
+ * The last session seen is shown straight away, so the app opens on the kept
+ * copy of GitHub data while the token is checked in the background.
+ */
 function SessionGate({ children }: { children: ReactNode }) {
+  const client = useQueryClient();
   const session = useQuery({
     queryKey: keys.session,
-    queryFn: api.session,
+    queryFn: async () => {
+      const fresh = await api.session();
+      await claimAccount(client, fresh.viewer.login, keys.session);
+      return fresh;
+    },
     staleTime: 5 * 60_000,
     retry: false,
   });

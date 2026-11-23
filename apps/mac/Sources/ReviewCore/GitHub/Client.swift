@@ -61,15 +61,44 @@ private struct GraphQLEnvelope<T: Decodable>: Decodable {
     var errors: [GraphQLFailure]?
 }
 
+/// Thrown by a client that may only answer from its cache, for a request it has no answer to.
+public struct NotKept: Error, LocalizedError {
+    public var errorDescription: String? { "This has not been loaded from GitHub yet." }
+}
+
+/// Where a client's reads are answered from. Writes always go to GitHub.
+public enum CachePolicy: Sendable {
+    /// Ask GitHub, and keep what it answers.
+    case network
+    /// Answer from the cache when it can, otherwise ask GitHub. For data that never changes, like a file at a commit.
+    case cacheFirst
+    /// Answer only from the cache, throwing `NotKept` otherwise.
+    case cacheOnly
+}
+
 /// Talks to GitHub's REST and GraphQL APIs on behalf of one user.
 public struct GitHubClient: Sendable {
     private let token: String
     private let session: URLSession
+    private let cache: ResponseCache?
+    public private(set) var policy: CachePolicy = .network
     private let api = URL(string: "https://api.github.com")!
 
-    public init(token: String, session: URLSession = .shared) {
+    public init(token: String, session: URLSession = .shared, cache: ResponseCache? = nil) {
         self.token = token
         self.session = session
+        self.cache = cache
+    }
+
+    /// A client that shows what was kept, for before a token is at hand.
+    public static func kept(_ cache: ResponseCache) -> GitHubClient {
+        GitHubClient(token: "", cache: cache).with(.cacheOnly)
+    }
+
+    public func with(_ policy: CachePolicy) -> GitHubClient {
+        var client = self
+        client.policy = policy
+        return client
     }
 
     static let decoder: JSONDecoder = {
@@ -87,7 +116,26 @@ public struct GitHubClient: Sendable {
         return request
     }
 
-    private func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+    /// `keep` is false for requests that change something, or whose answers are not worth keeping.
+    private func send(_ request: URLRequest, keep: Bool) async throws -> (Data, HTTPURLResponse) {
+        guard let cache, keep else {
+            if policy == .cacheOnly { throw NotKept() }
+            return try await fetch(request)
+        }
+        let key = ResponseCache.key(for: request)
+        if policy != .network, let url = request.url, let kept = await cache.response(for: key, url: url) {
+            return kept
+        }
+        if policy == .cacheOnly { throw NotKept() }
+        let (data, response) = try await fetch(request)
+        let headers = response.allHeaderFields.reduce(into: [String: String]()) { headers, field in
+            if let name = field.key as? String, let value = field.value as? String { headers[name] = value }
+        }
+        await cache.store(data, headers: headers, for: key)
+        return (data, response)
+    }
+
+    private func fetch(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         let data: Data
         let response: URLResponse
         do {
@@ -108,13 +156,13 @@ public struct GitHubClient: Sendable {
     }
 
     /// `path` is everything after the host, already percent-encoded.
-    func restRaw(_ path: String, accept: String = "application/vnd.github+json") async throws -> (
+    func restRaw(_ path: String, accept: String = "application/vnd.github+json", keep: Bool = true) async throws -> (
         Data, HTTPURLResponse
     ) {
         guard let url = URL(string: path, relativeTo: api) else {
             throw GitHubError("Invalid request path", status: 400)
         }
-        return try await send(request(url, accept: accept))
+        return try await send(request(url, accept: accept), keep: keep)
     }
 
     func rest<T: Decodable>(_ path: String, as type: T.Type = T.self) async throws -> T {
@@ -129,9 +177,10 @@ public struct GitHubClient: Sendable {
         var request = request(api.appendingPathComponent("graphql"), accept: "application/json")
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONEncoder().encode(GraphQLBody(query: query, variables: variables))
+        request.httpBody = try Self.graphqlBody(query, variables: variables)
 
-        let (data, _) = try await send(request)
+        let isMutation = query.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("mutation")
+        let (data, _) = try await send(request, keep: !isMutation)
         let envelope: GraphQLEnvelope<T>
         do {
             envelope = try Self.decoder.decode(GraphQLEnvelope<T>.self, from: data)
@@ -147,6 +196,13 @@ public struct GitHubClient: Sendable {
         if !missingOnly, let failure = envelope.errors?.first { throw Self.error(failure.message, type: failure.type) }
         guard let result = envelope.data else { throw GitHubError("GitHub returned no data", status: 502) }
         return result
+    }
+
+    /// Keys are sorted because the body is part of the cache key, and dictionary order changes with every launch.
+    static func graphqlBody(_ query: String, variables: [String: JSON]) throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        return try encoder.encode(GraphQLBody(query: query, variables: variables))
     }
 
     private static func error(_ message: String, type: String?) -> GitHubError {

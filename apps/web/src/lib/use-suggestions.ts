@@ -54,6 +54,7 @@ export function useSuggestions(
     enabled: active && kind === "people" && query.length > 0,
     staleTime: STALE,
     placeholderData: keepPreviousData,
+    meta: { persist: false },
   });
 
   if (!active || !kind) return [];

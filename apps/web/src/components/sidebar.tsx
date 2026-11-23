@@ -22,12 +22,14 @@ import { showSettings } from "@/components/settings-dialog";
 import { Avatar, ContextMenu, IconButton, PullStateIcon, Spinner, type MenuItem } from "@/components/ui";
 import { api, keys, type Session } from "@/lib/api";
 import type { CheckState, PullSummary, ReviewDecision } from "@/lib/github/types";
-import { forgetInbox, useInbox } from "@/lib/inbox";
+import { useInbox } from "@/lib/inbox";
 import { setPrefs, usePrefs } from "@/lib/prefs";
 import { pullQueryOptions } from "@/lib/pull-hooks";
 import { forgetPlaces } from "@/lib/pull-places";
 import { forgetSavedPulls, shownRecents, togglePin, useSavedPulls, withoutPinned } from "@/lib/saved-pulls";
 import { moveSection, orderSections } from "@/lib/sections";
+import { forgetEverything } from "@/lib/sync";
+import { useDelayed } from "@/lib/use-delayed";
 import { cn, pullHref, timeAgo } from "@/lib/util";
 
 function matches(pull: PullSummary, query: string): boolean {
@@ -252,6 +254,7 @@ function Section({
 
 export function Sidebar({ session }: { session: Session }) {
   const inbox = useInbox();
+  const syncing = useDelayed(inbox.isFetching);
   const saved = useSavedPulls();
   const pinned = useMemo(() => new Set(saved.pinned.map((pull) => pull.id)), [saved.pinned]);
   const recents = useMemo(() => shownRecents(saved), [saved]);
@@ -320,7 +323,7 @@ export function Sidebar({ session }: { session: Session }) {
 
   const signOut = async () => {
     await api.signOut();
-    forgetInbox();
+    await forgetEverything();
     forgetSavedPulls();
     forgetPlaces();
     client.clear();
@@ -332,7 +335,7 @@ export function Sidebar({ session }: { session: Session }) {
       <div className="flex h-[52px] shrink-0 items-center gap-1 pr-2 pl-3">
         <span className="mr-auto text-sm font-semibold">Pull requests</span>
         <IconButton label="Refresh" onClick={inbox.refresh} disabled={inbox.isFetching}>
-          <RefreshCw size={13} className={inbox.isFetching ? "spin" : undefined} />
+          <RefreshCw size={13} className={syncing ? "spin" : undefined} />
         </IconButton>
         <IconButton label="Hide pull requests ([)" onClick={() => setPrefs({ sidebarOpen: false })}>
           <PanelLeftClose size={15} />

@@ -9,7 +9,7 @@ struct RootView: View {
         Group {
             switch app.session {
             case .starting:
-                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                SyncSpinner(active: true).frame(maxWidth: .infinity, maxHeight: .infinity)
             case .signedOut:
                 SignInView(app: app)
             case .signedIn:
@@ -190,8 +190,7 @@ private struct PullView: View {
                                     symbol: "exclamationmark.triangle", title: "Could not load these commits",
                                     detail: message, action: ("Try Again", { model.retryCommits() }))
                             } else if model.isLoadingCommits {
-                                ProgressView()
-                                    .controlSize(.small)
+                                SyncSpinner(active: true)
                                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                                     .background(Color(nsColor: Theme.background))
                             } else if model.showsCommits, model.files.isEmpty {
@@ -222,7 +221,7 @@ private struct PullView: View {
                 .padding(40)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
+                SyncSpinner(active: true).frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .navigationTitle(model.detail?.summary.title ?? app.summary(for: model.ref)?.title ?? model.ref.description)

@@ -35,6 +35,7 @@ function fileQueryOptions(ref: PullRef, path: string, sha: string, base?: string
     queryFn: () => api.file(ref, path, sha, base),
     staleTime: Infinity,
     gcTime: 30 * 60_000,
+    meta: { immutable: true },
   };
 }
 
@@ -61,6 +62,7 @@ export function useCompare(ref: PullRef, revision: Revision | null) {
     enabled: revision !== null,
     staleTime: Infinity,
     gcTime: 30 * 60_000,
+    meta: { immutable: true },
   });
 }
 

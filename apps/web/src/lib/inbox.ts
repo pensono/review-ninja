@@ -5,56 +5,13 @@ import { api, keys } from "@/lib/api";
 import { INBOX_SECTIONS, type InboxSection, type InboxSectionId } from "@/lib/github/types";
 import { usePrefs } from "@/lib/prefs";
 import { hasPriorityRules, priorityParams } from "@/lib/priority";
+import { forgetQueries } from "@/lib/sync";
 
 const REFRESH_MS = 2 * 60_000;
-const STORAGE_PREFIX = "review-ninja:inbox:";
 
-/**
- * The last inbox seen is kept in local storage so the list appears at once on
- * the next visit, then updates when GitHub answers.
- */
-/** The last list of a section, kept only while its rules are the same. */
-interface Remembered {
-  params: string;
-  section: InboxSection;
-}
-
-function remembered(id: string, params: string): InboxSection | undefined {
-  try {
-    const stored = localStorage.getItem(STORAGE_PREFIX + id);
-    const parsed = stored ? (JSON.parse(stored) as Partial<Remembered>) : undefined;
-    return parsed?.params === params ? parsed.section : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-function remember(section: InboxSection, params: string) {
-  try {
-    localStorage.setItem(STORAGE_PREFIX + section.id, JSON.stringify({ params, section } satisfies Remembered));
-  } catch {
-    // Storage full or disabled: the list simply loads fresh next time.
-  }
-}
-
-/** Removes a deleted custom section's remembered list. */
+/** Removes the kept lists of a deleted custom section. */
 export function forgetSection(id: string) {
-  try {
-    localStorage.removeItem(STORAGE_PREFIX + id);
-  } catch {
-    // Nothing to clean up if storage is unavailable.
-  }
-}
-
-/** Removes remembered pull request titles, for when the user signs out. */
-export function forgetInbox() {
-  try {
-    for (const key of Object.keys(localStorage)) {
-      if (key.startsWith(STORAGE_PREFIX)) localStorage.removeItem(key);
-    }
-  } catch {
-    // Nothing to clean up if storage is unavailable.
-  }
+  void forgetQueries(["inbox", id]);
 }
 
 export interface InboxState {
@@ -127,17 +84,10 @@ export function useInbox(): InboxState {
     combine,
     queries: definitions.map(({ id, search, params, ready, hidden }) => ({
       queryKey: keys.inboxSection(id, params),
-      queryFn: async () => {
-        const section = { ...(await api.inboxSection(search, params)), id };
-        remember(section, params);
-        return section;
-      },
+      queryFn: async () => ({ ...(await api.inboxSection(search, params)), id }),
       enabled: ready && !hidden,
       staleTime: 60_000,
       refetchInterval: REFRESH_MS,
-      initialData: () => remembered(id, params),
-      // Remembered data is of unknown age: show it, but fetch straight away.
-      initialDataUpdatedAt: 0,
     })),
   });
 

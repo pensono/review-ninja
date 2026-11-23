@@ -1,0 +1,121 @@
+import CryptoKit
+import Foundation
+
+/// GitHub's answers kept on disk, so the app can show what it saw last time before GitHub answers again.
+/// Entries are files named for a hash of the request, whose modification date is when they were last used.
+/// The least recently used go first once the total passes `limit`, and any unused for `maxAge` are never read.
+public actor ResponseCache {
+    struct Entry: Codable {
+        var headers: [String: String]
+        var body: Data
+    }
+
+    private let directory: URL
+    private let limit: Int
+    private let maxAge: TimeInterval
+    private var pruneScheduled = false
+
+    public init(directory: URL, limit: Int = 300 << 20, maxAge: TimeInterval = 30 * 86_400) {
+        self.directory = directory
+        self.limit = limit
+        self.maxAge = maxAge
+    }
+
+    /// The app's cache. The folder name carries a format version: bump it when what is kept changes shape.
+    public static let standard: ResponseCache = {
+        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        let bundle = Bundle.main.bundleIdentifier ?? "ReviewNinja"
+        return ResponseCache(directory: caches.appending(path: bundle).appending(path: "GitHub-1"))
+    }()
+
+    /// Identifies a request by everything that shapes the answer except who is asking.
+    static func key(for request: URLRequest) -> String {
+        var hash = SHA256()
+        let parts = [
+            request.httpMethod ?? "GET", request.url?.absoluteString ?? "",
+            request.value(forHTTPHeaderField: "Accept") ?? "",
+        ]
+        for part in parts {
+            hash.update(data: Data(part.utf8))
+            hash.update(data: Data([0]))
+        }
+        if let body = request.httpBody { hash.update(data: body) }
+        return hash.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
+    private func file(_ key: String) -> URL { directory.appending(path: key) }
+
+    func response(for key: String, url: URL) -> (Data, HTTPURLResponse)? {
+        let file = file(key)
+        guard let values = try? file.resourceValues(forKeys: [.contentModificationDateKey]),
+            let modified = values.contentModificationDate, Date.now.timeIntervalSince(modified) < maxAge,
+            let data = try? Data(contentsOf: file),
+            let entry = try? PropertyListDecoder().decode(Entry.self, from: data),
+            let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: entry.headers)
+        else { return nil }
+        try? FileManager.default.setAttributes([.modificationDate: Date.now], ofItemAtPath: file.path)
+        return (entry.body, response)
+    }
+
+    func store(_ body: Data, headers: [String: String], for key: String) {
+        let encoder = PropertyListEncoder()
+        encoder.outputFormat = .binary
+        guard let data = try? encoder.encode(Entry(headers: headers, body: body)), data.count < limit / 4 else {
+            return
+        }
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try data.write(to: file(key), options: .atomic)
+        } catch {
+            // A full disk only means this answer is fetched again next time.
+            return
+        }
+        schedulePrune()
+    }
+
+    public func removeAll() {
+        try? FileManager.default.removeItem(at: directory)
+    }
+
+    private func schedulePrune() {
+        guard !pruneScheduled else { return }
+        pruneScheduled = true
+        Task {
+            try? await Task.sleep(for: .seconds(5))
+            prune()
+        }
+    }
+
+    func prune() {
+        pruneScheduled = false
+        let keys: [URLResourceKey] = [.contentModificationDateKey, .totalFileAllocatedSizeKey]
+        guard let files = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: keys)
+        else { return }
+        let entries = files.compactMap { file -> CacheFile? in
+            guard let values = try? file.resourceValues(forKeys: Set(keys)), let used = values.contentModificationDate
+            else { return nil }
+            return CacheFile(name: file.lastPathComponent, size: values.totalFileAllocatedSize ?? 0, usedAt: used)
+        }
+        for name in Self.overLimit(entries, now: .now, limit: limit, maxAge: maxAge) {
+            try? FileManager.default.removeItem(at: file(name))
+        }
+    }
+
+    struct CacheFile: Equatable {
+        var name: String
+        var size: Int
+        var usedAt: Date
+    }
+
+    /// The files to drop so that what remains fits in `limit`, least recently used first, along with any unused
+    /// for `maxAge`.
+    static func overLimit(_ files: [CacheFile], now: Date, limit: Int, maxAge: TimeInterval) -> [String] {
+        var total = 0
+        var dropped: [String] = []
+        for file in files.sorted(by: { $0.usedAt > $1.usedAt }) {
+            total += file.size
+            if total > limit || now.timeIntervalSince(file.usedAt) >= maxAge { dropped.append(file.name) }
+        }
+        return dropped
+    }
+}

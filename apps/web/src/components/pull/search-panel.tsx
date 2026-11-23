@@ -107,6 +107,7 @@ export function SearchPanel({
     staleTime: Infinity,
     gcTime: 10 * 60_000,
     retry: false,
+    meta: { persist: false },
     placeholderData: keepPreviousData,
   });
   const results = submitted.text === "" ? undefined : search.data;

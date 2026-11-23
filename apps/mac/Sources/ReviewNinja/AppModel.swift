@@ -18,7 +18,11 @@ final class AppModel {
     }
 
     private(set) var session: Session = .starting
+    /// Set once GitHub has accepted the token, or once it could not be reached to check.
     private(set) var client: GitHubClient?
+    @ObservationIgnored private let cache = ResponseCache.standard
+    /// Answers only from what was kept of GitHub's answers, to show the last known state straight away.
+    var keptClient: GitHubClient { .kept(cache) }
     var signInError: String?
     var isSigningIn = false
 
@@ -285,8 +289,17 @@ final class AppModel {
 
     // MARK: Session
 
-    /// Signs in with whatever was used last time, without asking.
+    /// Signs in with whatever was used last time, without asking. What was kept from last time shows
+    /// while the token is checked.
     func start() async {
+        let lastSource =
+            Credentials.environmentToken != nil
+            ? .environment : defaults.string(forKey: "tokenSource").flatMap(TokenSource.init(rawValue:))
+        if let lastSource, let viewer = try? await keptClient.viewer() {
+            session = .signedIn(viewer, lastSource)
+            refreshInbox()
+            restoreLastPull()
+        }
         if let token = Credentials.environmentToken {
             await signIn(token: token, source: .environment)
         } else if defaults.string(forKey: "tokenSource") == TokenSource.cli.rawValue {
@@ -317,23 +330,36 @@ final class AppModel {
     private func signIn(token: String, source: TokenSource) async {
         isSigningIn = true
         defer { isSigningIn = false }
-        let client = GitHubClient(token: token)
+        let client = GitHubClient(token: token, cache: cache)
         do {
             let viewer = try await client.viewer()
             if source == .keychain, !Credentials.saveToKeychain(token) {
                 showToast("Signed in, but the token could not be saved to the Keychain.")
             }
             defaults.set(source.rawValue, forKey: "tokenSource")
+            if let shown = self.viewer, shown.login != viewer.login {
+                // The token is now someone else's: what was kept was not theirs to see.
+                await cache.removeAll()
+                inbox = [:]
+                inboxErrors = [:]
+                pull = nil
+            }
             self.client = client
             signInError = nil
             session = .signedIn(viewer, source)
             refreshInbox()
             refreshSaved()
-            restoreLastPull()
+            if let pull { pull.reload() } else { restoreLastPull() }
         } catch {
-            signInError =
-                (error as? GitHubError)?.status == 401
-                ? "GitHub did not accept that token." : error.localizedDescription
+            let rejected = (error as? GitHubError)?.status == 401
+            if !rejected, case .signedIn = session {
+                // GitHub could not be reached: keep showing what was kept, and try again on the next refresh.
+                self.client = client
+                showToast(error.localizedDescription)
+                return
+            }
+            signInError = rejected ? "GitHub did not accept that token." : error.localizedDescription
+            if rejected { forgetSession() }
             session = .signedOut
         }
     }
@@ -344,34 +370,45 @@ final class AppModel {
         defaults.removeObject(forKey: "lastPull")
         defaults.removeObject(forKey: Self.placesKey)
         setSaved(SavedPulls())
+        forgetSession()
+        session = .signedOut
+    }
+
+    /// Drops everything shown and kept for the account that was signed in.
+    private func forgetSession() {
         client = nil
         pull = nil
         inbox = [:]
         inboxErrors = [:]
         suggestionCache = [:]
-        session = .signedOut
+        let cache = cache
+        Task { await cache.removeAll() }
     }
 
     // MARK: Inbox
 
-    /// Loads the sections with these ids, or all of them for nil.
+    /// Loads the sections with these ids, or all of them for nil. Before a token is at hand, only what was
+    /// kept shows.
     func refreshInbox(_ ids: [String]? = nil) {
-        guard let client else { return }
+        let client = client
+        let kept = keptClient
         let wanted = { (id: String) in !self.hiddenSections.contains(id) && (ids?.contains(id) ?? true) }
         let builtIn = InboxSectionID.allCases.filter { wanted($0.rawValue) }
         let custom = customSections.filter { !$0.rules.isEmpty && wanted($0.id) }
         guard !builtIn.isEmpty || !custom.isEmpty else { return }
-        inboxLoading = true
+        if client != nil { inboxLoading = true }
         Task {
             // The searches run side by side; each section fills in as it arrives.
             await withTaskGroup(of: Void.self) { group in
                 for id in builtIn {
-                    group.addTask { @MainActor in await self.fill(id.rawValue) { try await client.inboxSection(id) } }
+                    group.addTask { @MainActor in
+                        await self.fill(id.rawValue, from: client, kept: kept) { try await $0.inboxSection(id) }
+                    }
                 }
                 for section in custom {
                     group.addTask { @MainActor in
-                        await self.fill(section.id) {
-                            try await client.inboxSection(section)
+                        await self.fill(section.id, from: client, kept: kept) {
+                            try await $0.inboxSection(section)
                         } isCurrent: {
                             // Rules changed while this was loading; a newer request is on its way.
                             self.customSections.first { $0.id == section.id }?.rules == section.rules
@@ -379,15 +416,21 @@ final class AppModel {
                     }
                 }
             }
-            inboxLoading = false
+            if client != nil { inboxLoading = false }
         }
     }
 
+    /// Shows the section as it was kept, if it is not showing yet, then as GitHub has it now.
     private func fill(
-        _ id: String, _ fetch: () async throws -> InboxSection, isCurrent: () -> Bool = { true }
+        _ id: String, from client: GitHubClient?, kept: GitHubClient,
+        _ fetch: (GitHubClient) async throws -> InboxSection, isCurrent: () -> Bool = { true }
     ) async {
+        if inbox[id] == nil, let section = try? await fetch(kept), inbox[id] == nil, isCurrent() {
+            inbox[id] = section
+        }
+        guard let client else { return }
         do {
-            let section = try await fetch()
+            let section = try await fetch(client)
             guard isCurrent() else { return }
             inbox[id] = section
             inboxErrors[id] = nil
@@ -437,12 +480,12 @@ final class AppModel {
     // MARK: Pull request
 
     func open(_ ref: PullRef?) {
-        guard let ref, let client else {
+        guard let ref, viewer != nil else {
             pull = nil
             return
         }
         if pull?.ref == ref { return }
-        pull = PullModel(ref: ref, client: client, app: self)
+        pull = PullModel(ref: ref, app: self)
         defaults.set(ref.description, forKey: "lastPull")
         pull?.reload()
     }
@@ -473,8 +516,7 @@ final class AppModel {
     /// A rejected token means the session is over, whatever the user was doing.
     func handleAuthFailure(_ error: Error) {
         guard (error as? GitHubError)?.status == 401, client != nil else { return }
-        client = nil
-        pull = nil
+        forgetSession()
         signInError = "Your GitHub session has ended. Sign in again."
         session = .signedOut
     }

@@ -301,7 +301,7 @@ struct Sidebar: View {
                     Avatar(actor: Actor(login: viewer.login, avatarURL: viewer.avatarURL), size: 18)
                     Text(viewer.login).lineLimit(1)
                     Spacer()
-                    if app.inboxLoading { ProgressView().controlSize(.small) }
+                    SyncSpinner(active: app.inboxLoading)
                 }
                 .font(.system(size: 12))
                 .foregroundStyle(.secondary)

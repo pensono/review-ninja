@@ -4,12 +4,13 @@ import { ArrowRight, Columns2, FoldVertical, PanelLeft, Pin, Rows2, TestTubes, U
 import { useEffect, useRef } from "react";
 
 import { BOT_LOGOS } from "@/components/logos";
-import { Avatar, Button, IconButton, PullStateIcon, reviewDecisionLabel } from "@/components/ui";
+import { Avatar, Button, IconButton, PullStateIcon, reviewDecisionLabel, Spinner } from "@/components/ui";
 import type { PullDetail } from "@/lib/github/types";
 import { setPrefs, type Prefs } from "@/lib/prefs";
 import { pendingCommentCount } from "@/lib/pull-hooks";
 import { togglePin } from "@/lib/saved-pulls";
 import { featuredReviewers, type FeaturedReviewers } from "@/lib/review";
+import { useDelayed } from "@/lib/use-delayed";
 import { cn } from "@/lib/util";
 
 import { BotDetail, BotFace, ChecksList, passingChecks, REVIEWING_BOTS, ReviewsDetail } from "./status";
@@ -244,6 +245,7 @@ export function PullHeader({
   review,
 }: PullHeaderProps) {
   const pending = pendingCommentCount(pull);
+  const syncing = useDelayed(refreshing);
   const reviewRoot = useRef<HTMLDivElement>(null);
   useDismiss(reviewOpen, reviewRoot, () => onReviewOpenChange(false));
 
@@ -273,7 +275,7 @@ export function PullHeader({
           >
             <Pin size={12} fill={pinned ? "currentColor" : "none"} />
           </button>
-          {refreshing && <span className="size-1.5 shrink-0 rounded-full bg-accent" title="Refreshing" />}
+          {syncing && <Spinner size={12} className="shrink-0" />}
         </div>
         <div className="mt-px flex items-center gap-1.5 text-[11px] text-fg-2">
           <span className="shrink-0">

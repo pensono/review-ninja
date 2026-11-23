@@ -1,0 +1,83 @@
+import Foundation
+import Testing
+
+@testable import ReviewCore
+
+private final class StubGitHub: URLProtocol {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        let body = Data(#"{"data":{"viewer":{"login":"octocat"}}}"#.utf8)
+        let response = HTTPURLResponse(
+            url: request.url!, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: body)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
+}
+
+struct ResponseCacheTests {
+    let directory = FileManager.default.temporaryDirectory.appending(path: "ResponseCacheTests-\(UUID().uuidString)")
+    let url = URL(string: "https://api.github.com/graphql")!
+
+    @Test func keysIgnoreWhoIsAsking() {
+        var first = URLRequest(url: url)
+        first.setValue("Bearer one", forHTTPHeaderField: "Authorization")
+        var second = first
+        second.setValue("Bearer two", forHTTPHeaderField: "Authorization")
+        var other = first
+        other.httpBody = Data("{}".utf8)
+        #expect(ResponseCache.key(for: first) == ResponseCache.key(for: second))
+        #expect(ResponseCache.key(for: first) != ResponseCache.key(for: other))
+    }
+
+    @Test func encodesGraphQLVariablesInAFixedOrder() throws {
+        let body = try GitHubClient.graphqlBody(
+            "query", variables: ["owner": "o", "repo": "r", "number": 1, "nested": ["b": true, "a": false]])
+        #expect(
+            String(decoding: body, as: UTF8.self)
+                == #"{"query":"query","variables":{"nested":{"a":false,"b":true},"number":1,"owner":"o","repo":"r"}}"#)
+    }
+
+    @Test func answersWithWhatWasStoredUntilCleared() async throws {
+        let cache = ResponseCache(directory: directory)
+        await cache.store(Data("hello".utf8), headers: ["Content-Type": "text/plain"], for: "key")
+        let (data, response) = try #require(await cache.response(for: "key", url: url))
+        #expect(String(decoding: data, as: UTF8.self) == "hello")
+        #expect(response.value(forHTTPHeaderField: "Content-Type") == "text/plain")
+        await cache.removeAll()
+        #expect(await cache.response(for: "key", url: url) == nil)
+    }
+
+    @Test func dropsTheLeastRecentlyUsedPastTheLimitAndAnyUnusedTooLong() {
+        let now = Date.now
+        let files = [
+            ResponseCache.CacheFile(name: "old", size: 10, usedAt: now.addingTimeInterval(-30)),
+            ResponseCache.CacheFile(name: "new", size: 10, usedAt: now.addingTimeInterval(-10)),
+            ResponseCache.CacheFile(name: "mid", size: 10, usedAt: now.addingTimeInterval(-20)),
+            ResponseCache.CacheFile(name: "stale", size: 1, usedAt: now.addingTimeInterval(-1000)),
+        ]
+        #expect(ResponseCache.overLimit(files, now: now, limit: 20, maxAge: 500) == ["old", "stale"])
+        #expect(ResponseCache.overLimit(files, now: now, limit: 100, maxAge: 5000).isEmpty)
+    }
+
+    @Test func aKeptClientAnswersWithWhatTheNetworkClientSaw() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [StubGitHub.self]
+        let cache = ResponseCache(directory: directory)
+        defer { Task { await cache.removeAll() } }
+        let kept = GitHubClient.kept(cache)
+        await #expect(throws: NotKept.self) { try await kept.viewer() }
+
+        let online = GitHubClient(token: "token", session: URLSession(configuration: configuration), cache: cache)
+        #expect(try await online.viewer().login == "octocat")
+        #expect(try await kept.viewer().login == "octocat")
+
+        struct Ignored: Decodable {}
+        _ = try? await online.graphql("mutation { doSomething }", as: Ignored.self)
+        await #expect(throws: NotKept.self) { try await kept.graphql("mutation { doSomething }", as: Ignored.self) }
+    }
+}

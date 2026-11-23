@@ -182,8 +182,7 @@ struct FilePane: View {
     @ViewBuilder private var content: some View {
         switch model.diffState(for: file.path) {
         case .loading:
-            ProgressView()
-                .controlSize(.small)
+            SyncSpinner(active: true)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Color(nsColor: Theme.background))
         case .unavailable(let reason):

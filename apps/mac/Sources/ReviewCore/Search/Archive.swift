@@ -9,7 +9,7 @@ extension GitHubClient {
     /// Every file of the repository at a commit, sorted by path. Binary and
     /// very large files are listed without text.
     public func repositoryFiles(_ repo: PullRef, sha: String) async throws -> [SearchableFile] {
-        let (data, _) = try await restRaw("/repos/\(repo.owner)/\(repo.repo)/tarball/\(sha)")
+        let (data, _) = try await restRaw("/repos/\(repo.owner)/\(repo.repo)/tarball/\(sha)", keep: false)
         guard data.count <= maxArchiveBytes else {
             throw GitHubError("This repository is too large to search", status: 413)
         }

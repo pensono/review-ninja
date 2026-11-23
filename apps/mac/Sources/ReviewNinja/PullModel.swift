@@ -117,8 +117,11 @@ private struct LayoutKey: Equatable {
 @Observable
 final class PullModel {
     let ref: PullRef
-    private let client: GitHubClient
     private unowned let app: AppModel
+    /// GitHub, or only what was kept from it until a token is at hand.
+    private var client: GitHubClient { app.client ?? app.keptClient }
+    /// For what a commit fixes, like a file's content, which once kept never needs asking for again.
+    private var fixedClient: GitHubClient { app.client?.with(.cacheFirst) ?? app.keptClient }
 
     private(set) var detail: PullDetail?
     private(set) var loadError: String?
@@ -181,12 +184,14 @@ final class PullModel {
     @ObservationIgnored weak var diffNavigator: DiffNavigating?
     @ObservationIgnored private var patches: [String: String?] = [:]
     @ObservationIgnored private var nextID = 0
+    @ObservationIgnored private var reloadAgain = false
+    /// Files whose diffs could not be built from what was kept, to build again once GitHub can be asked.
+    @ObservationIgnored private var unkeptDiffs: Set<String> = []
     @ObservationIgnored private var layoutCache: (key: LayoutKey, layout: DiffLayout, version: Int)?
     @ObservationIgnored private var highlightKeys: [String: String] = [:]
 
-    init(ref: PullRef, client: GitHubClient, app: AppModel) {
+    init(ref: PullRef, app: AppModel) {
         self.ref = ref
-        self.client = client
         self.app = app
     }
 
@@ -197,19 +202,34 @@ final class PullModel {
 
     // MARK: Loading
 
+    /// A reload asked for while one is running, such as when signing in finishes, runs once that one is done.
     func reload() {
-        guard !isLoading else { return }
+        guard !isLoading else {
+            reloadAgain = true
+            return
+        }
         isLoading = true
         Task {
-            await load()
+            repeat {
+                reloadAgain = false
+                await load()
+            } while reloadAgain
             isLoading = false
         }
     }
 
+    /// Shows what was kept from last time at once, then what GitHub says now.
     private func load() async {
+        if detail == nil, let kept = try? await app.keptClient.pull(ref), detail == nil { apply(kept) }
+        guard let client = app.client else { return }
         do {
             apply(try await client.pull(ref))
             loadError = nil
+            if !unkeptDiffs.isEmpty {
+                for path in unkeptDiffs { diffStates[path] = nil }
+                unkeptDiffs = []
+                listFiles()
+            }
         } catch {
             app.handleAuthFailure(error)
             if detail == nil {
@@ -389,7 +409,7 @@ final class PullModel {
             return
         }
         let ref = ref
-        let client = client
+        let client = fixedClient
         Task {
             guard let result = try? await client.compare(ref, base: revision.head, head: head),
                 commitRange == range, self.detail?.headOid == head
@@ -425,7 +445,7 @@ final class PullModel {
         rememberPlace()
         guard let next, let revision else { return }
         let ref = ref
-        let client = client
+        let client = fixedClient
         Task {
             do {
                 let result = try await client.compare(ref, base: revision.base, head: revision.head)
@@ -590,7 +610,7 @@ final class PullModel {
         guard !isLoadingCommits, let revision, diffStates[file.path] == nil else { return }
         diffStates[file.path] = .loading
         let ref = ref
-        let client = client
+        let client = fixedClient
         let head = revision.head
         let base = revision.base
         Task {
@@ -598,7 +618,11 @@ final class PullModel {
             // A reload, or other commits put on show, may have replaced the file while this was running.
             guard self.revision == revision, patches[file.path] ?? nil == file.patch else { return }
             diffStates[file.path] = state
-            if case .ready(let diff, _) = state { diffDidLoad(path: file.path, diff: diff) }
+            if case .ready(let diff, _) = state {
+                diffDidLoad(path: file.path, diff: diff)
+            } else if client.policy == .cacheOnly {
+                unkeptDiffs.insert(file.path)
+            }
         }
     }
 
