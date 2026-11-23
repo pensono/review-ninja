@@ -108,6 +108,55 @@ struct Composer: View {
     }
 }
 
+/// A box for commenting on the whole pull request; it stays open for the next comment.
+struct PullCommentBox: View {
+    let model: PullModel
+
+    @FocusState private var focused: Bool
+
+    private var text: String { model.drafts["comment"] ?? "" }
+    private var isEmpty: Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+    var body: some View {
+        let busy = model.isBusy("comment")
+        VStack(alignment: .leading, spacing: 8) {
+            TextEditor(text: Binding(get: { text }, set: { model.drafts["comment"] = $0 }))
+                .font(.system(size: 13))
+                .scrollContentBackground(.hidden)
+                .focused($focused)
+                .frame(height: 84)
+                .padding(.horizontal, 3)
+                .padding(.vertical, 6)
+                .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
+                .overlay(alignment: .topLeading) {
+                    if text.isEmpty {
+                        Text("Leave a comment")
+                            .foregroundStyle(.tertiary)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 6)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .overlay {
+                    RoundedRectangle(cornerRadius: 6)
+                        .strokeBorder(focused ? Color.accentColor : Color(nsColor: .separatorColor))
+                }
+                .disabled(busy)
+
+            HStack(spacing: 8) {
+                Text("⌘↩ to comment").font(.caption).foregroundStyle(.tertiary)
+                Spacer()
+                if busy { ProgressView().controlSize(.small) }
+                Button("Comment") { Task { await model.comment() } }
+                    .keyboardShortcut(focused ? KeyboardShortcut(.return, modifiers: .command) : nil)
+                    .buttonStyle(.borderedProminent)
+                    .disabled(isEmpty || busy)
+            }
+            .controlSize(.small)
+        }
+    }
+}
+
 private struct CommentView: View {
     let comment: ReviewComment
     let model: PullModel

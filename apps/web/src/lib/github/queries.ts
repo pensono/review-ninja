@@ -156,7 +156,7 @@ export const PULL_QUERY = /* GraphQL */ `
             ...ThreadFields
           }
         }
-        reviews(last: 50, states: [APPROVED, CHANGES_REQUESTED, COMMENTED, DISMISSED]) {
+        reviews(last: 100, states: [APPROVED, CHANGES_REQUESTED, COMMENTED, DISMISSED]) {
           nodes {
             id
             state
@@ -335,6 +335,14 @@ export const REVIEW_CONTEXT_QUERY = /* GraphQL */ `
           }
         }
       }
+    }
+  }
+`;
+
+export const ADD_COMMENT = /* GraphQL */ `
+  mutation AddComment($input: AddCommentInput!) {
+    addComment(input: $input) {
+      clientMutationId
     }
   }
 `;

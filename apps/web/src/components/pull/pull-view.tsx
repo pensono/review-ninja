@@ -665,7 +665,12 @@ function PullWorkspace({
               scrollMemory={scrollMemory}
             />
           ) : (
-            <Overview pull={pull} onOpenThread={openThread} onOpenCommits={openCommits} />
+            <Overview
+              pull={pull}
+              onOpenThread={openThread}
+              onOpenCommits={openCommits}
+              onComment={actions.comment}
+            />
           )}
         </div>
       </div>

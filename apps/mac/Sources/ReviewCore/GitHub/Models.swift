@@ -253,6 +253,8 @@ public struct InlineComment: Hashable, Sendable {
     /// Who started the thread, when the comment is a reply to someone else.
     public var replyTo: String?
     public var comment: ReviewComment
+    public var isResolved = false
+    public var isOutdated = false
 }
 
 /// One item of the pull request's history: a comment, a review, a push or a force push.
@@ -316,6 +318,16 @@ public struct TimelineCommit: Sendable {
 public func hiddenReason(isMinimized: Bool, reason: String?) -> String? {
     guard isMinimized else { return nil }
     return (reason ?? "").lowercased().replacingOccurrences(of: "_", with: " ").replacingOccurrences(of: "-", with: " ")
+}
+
+/// Leaves out the services' status reports, which their summaries stand for, unless a report is a review that
+/// commented on the code.
+public func withoutStatusReports(_ entries: [ActivityEntry], summarized: Set<String>) -> [ActivityEntry] {
+    entries.filter { entry in
+        guard summarized.contains(entry.id) else { return true }
+        if case .review(_, let count, _) = entry.kind { return count > 0 }
+        return false
+    }
 }
 
 /// Orders the posts and force pushes with the commits, gathering each run of
@@ -437,7 +449,8 @@ public struct PullDetail: Sendable, Equatable {
     public var files: [ChangedFile]
     public var filesTruncated: Bool
     public var threads: [ReviewThread]
-    /// Oldest first. Automated posts are listed here too, besides being summarized in `bots`.
+    /// Oldest first, with the review threads' comments under the reviews that left them. Status reports are
+    /// summarized in `bots` instead; other automated posts are listed.
     public var activity: [ActivityEntry]
     public var bots: [BotSummary]
     public var reviewers: [ReviewerState]

@@ -9,7 +9,7 @@ import type { ActivityEntry, ActivityKind, PullDetail, ReviewState, ReviewThread
 import { cn, timeAgoPhrase } from "@/lib/util";
 
 import { BotList, ChecksList } from "./status";
-import { excerpt, Markdown } from "./thread";
+import { CommentBox, excerpt, Markdown } from "./thread";
 
 const REVIEW_VERB: Record<ReviewState, string> = {
   APPROVED: "approved",
@@ -150,7 +150,7 @@ function ActivityItem({
       )}
       {open && inline.length > 0 && (
         <div className="divide-y divide-line-soft border-t border-line-soft">
-          {inline.map(({ threadId, path, line, replyTo, comment }) => (
+          {inline.map(({ threadId, path, line, replyTo, comment, isResolved, isOutdated }) => (
             <div key={comment.id} className="px-3 py-2.5">
               <button
                 type="button"
@@ -163,6 +163,13 @@ function ActivityItem({
                   {line !== null && `:${line}`}
                 </span>
                 {replyTo && <span className="shrink-0 font-sans text-fg-3">replying to {replyTo}</span>}
+                {isResolved && (
+                  <span className="flex shrink-0 items-center gap-1 font-sans text-fg-3">
+                    <Check size={11} className="text-add" />
+                    Resolved
+                  </span>
+                )}
+                {isOutdated && <span className="shrink-0 rounded bg-active px-1 font-sans">Outdated</span>}
               </button>
               <Markdown html={comment.bodyHTML} />
             </div>
@@ -208,19 +215,14 @@ interface OverviewProps {
   onOpenThread: (thread: ReviewThread) => void;
   /** Shows the changes of the run of commits that holds them all. */
   onOpenCommits: (oids: string[]) => void;
+  onComment: (body: string) => Promise<void>;
 }
 
 /** The pull request's description, status and discussion: what to read before the code. */
-export function Overview({ pull, onOpenThread, onOpenCommits }: OverviewProps) {
-  const [showResolved, setShowResolved] = useState(false);
-
-  const openThreads = pull.threads.filter((thread) => !thread.isResolved);
-  const resolvedCount = pull.threads.length - openThreads.length;
-  const listedThreads = showResolved ? pull.threads : openThreads;
-
+export function Overview({ pull, onOpenThread, onOpenCommits, onComment }: OverviewProps) {
   return (
     <div className="h-full overflow-y-auto bg-bg">
-      <div className="mx-auto max-w-[820px] px-8 py-8">
+      <div className="mx-auto max-w-[820px] px-8 pt-8 pb-[50vh]">
         <div className="flex items-center gap-2 text-fg-2">
           <span className="flex h-6 items-center gap-1.5 rounded-full border border-line px-2 text-xs font-medium">
             <PullStateIcon state={pull.state} isDraft={pull.isDraft} size={13} />
@@ -299,78 +301,24 @@ export function Overview({ pull, onOpenThread, onOpenCommits }: OverviewProps) {
           </Section>
         )}
 
-        {pull.threads.length > 0 && (
-          <Section title="Conversations" count={openThreads.length}>
-            <div className="overflow-hidden rounded-lg border border-line">
-              <div className="divide-y divide-line-soft">
-                {listedThreads.map((thread) => {
-                  const first = thread.comments[0];
-                  return (
-                    <button
-                      key={thread.id}
-                      type="button"
-                      onClick={() => onOpenThread(thread)}
-                      className="flex w-full flex-col gap-0.5 px-3 py-2 text-left hover:bg-hover"
-                    >
-                      <span className="flex items-center gap-2 font-mono text-[11px] text-fg-2">
-                        {thread.isResolved && <Check size={11} className="shrink-0 text-add" />}
-                        <span className="truncate">
-                          {thread.path}
-                          {thread.line !== null && `:${thread.line}`}
-                        </span>
-                        {thread.isOutdated && (
-                          <span className="shrink-0 rounded bg-active px-1 font-sans">Outdated</span>
-                        )}
-                        {thread.comments.some((comment) => comment.isPending) && (
-                          <span className="shrink-0 rounded bg-warn-bg px-1 font-sans text-warn">Pending</span>
-                        )}
-                        <span className="ml-auto shrink-0 font-sans text-fg-3">
-                          {thread.comments.length > 1 && `${thread.comments.length} comments`}
-                        </span>
-                      </span>
-                      {first && (
-                        <span className="truncate">
-                          <span className="font-medium">{first.author?.login ?? "ghost"}</span>{" "}
-                          <span className="text-fg-2">{excerpt(first)}</span>
-                        </span>
-                      )}
-                    </button>
-                  );
-                })}
-                {listedThreads.length === 0 && (
-                  <div className="px-3 py-2 text-fg-3">Every conversation is resolved.</div>
-                )}
-              </div>
-              {resolvedCount > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setShowResolved((value) => !value)}
-                  className="h-7 w-full border-t border-line-soft bg-panel px-3 text-left text-fg-2 hover:text-fg"
-                >
-                  {showResolved ? "Hide" : "Show"} {resolvedCount} resolved
-                </button>
-              )}
+        <Section title="Activity">
+          <div className="flex flex-col gap-2">
+            {pull.activity.map((entry) => (
+              <ActivityItem
+                key={entry.id}
+                entry={entry}
+                onOpenCommits={onOpenCommits}
+                onOpenThread={(threadId) => {
+                  const thread = pull.threads.find((t) => t.id === threadId);
+                  if (thread) onOpenThread(thread);
+                }}
+              />
+            ))}
+            <div className="mt-2">
+              <CommentBox draftKey={`comment:${pull.owner}/${pull.repo}#${pull.number}`} onSubmit={onComment} />
             </div>
-          </Section>
-        )}
-
-        {pull.activity.length > 0 && (
-          <Section title="Activity" count={pull.activity.length}>
-            <div className="flex flex-col gap-2">
-              {pull.activity.map((entry) => (
-                <ActivityItem
-                  key={entry.id}
-                  entry={entry}
-                  onOpenCommits={onOpenCommits}
-                  onOpenThread={(threadId) => {
-                    const thread = pull.threads.find((t) => t.id === threadId);
-                    if (thread) onOpenThread(thread);
-                  }}
-                />
-              ))}
-            </div>
-          </Section>
-        )}
+          </div>
+        </Section>
       </div>
     </div>
   );

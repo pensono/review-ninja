@@ -195,6 +195,74 @@ export function Composer({
   );
 }
 
+/** Posts a comment on the whole pull request; it stays open for the next one. */
+export function CommentBox({ draftKey, onSubmit }: { draftKey: string; onSubmit: (body: string) => Promise<void> }) {
+  const [body, setBody] = useState(() => drafts.get(draftKey) ?? "");
+  const [busy, setBusy] = useState(false);
+  const textarea = useRef<HTMLTextAreaElement>(null);
+
+  useLayoutEffect(() => {
+    const el = textarea.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.max(64, el.scrollHeight + 2)}px`;
+  }, [body]);
+
+  const change = (value: string) => {
+    setBody(value);
+    drafts.set(draftKey, value);
+  };
+
+  const submit = async () => {
+    if (body.trim() === "" || busy) return;
+    setBusy(true);
+    try {
+      await onSubmit(body);
+      setBody("");
+      drafts.delete(draftKey);
+    } catch {
+      // The failure is reported by the caller; keep the text so nothing is lost.
+    }
+    setBusy(false);
+  };
+
+  return (
+    <div className="flex flex-col gap-2 font-sans">
+      <textarea
+        ref={textarea}
+        value={body}
+        placeholder="Leave a comment"
+        aria-label="Comment on this pull request"
+        disabled={busy}
+        onChange={(event) => change(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+            event.preventDefault();
+            void submit();
+          }
+        }}
+        className="selectable w-full resize-none rounded-md border border-line bg-bg px-2.5 py-2 text-[13px] leading-snug outline-none placeholder:text-fg-3 focus:border-accent"
+      />
+      <div className="flex items-center gap-2">
+        <span className="mr-auto flex items-center gap-1 text-[11px] text-fg-3">
+          <Kbd>⌘</Kbd>
+          <Kbd>↵</Kbd>
+          <span className="ml-0.5">to comment</span>
+        </span>
+        <Button
+          variant="primary"
+          size="sm"
+          disabled={body.trim() === "" || busy}
+          busy={busy}
+          onClick={() => void submit()}
+        >
+          Comment
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 function CommentView({
   comment,
   onDelete,

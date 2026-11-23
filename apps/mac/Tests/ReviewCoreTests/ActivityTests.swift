@@ -38,6 +38,20 @@ private func pushed(_ entry: ActivityEntry) -> [String] {
         #expect(activity.map(\.author?.login) == ["ann", "bob"])
     }
 
+    @Test func leavesOutSummarizedPostsUnlessTheyAreReviewsWithInlineComments() {
+        func review(_ id: String, inlineComments: Int) -> ActivityEntry {
+            var entry = comment(id, at: 0)
+            entry.kind = .review(.commented, inlineComments: inlineComments, inline: [])
+            return entry
+        }
+        let entries = [
+            comment("status", at: 0), review("receipt", inlineComments: 0), review("findings", inlineComments: 2),
+            comment("person", at: 0),
+        ]
+        let kept = withoutStatusReports(entries, summarized: ["status", "receipt", "findings"])
+        #expect(kept.map(\.id) == ["findings", "person"])
+    }
+
     @Test func collapsesPushesAutomatedAndHiddenPostsButNotPeoplesPosts() {
         let push = buildActivity([], commits: [commit("a", at: 0)])[0]
         #expect(push.collapsedByDefault)

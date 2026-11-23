@@ -1,5 +1,6 @@
 import { GitHubError, graphql } from "./client";
 import {
+  ADD_COMMENT,
   ADD_REPLY,
   ADD_THREAD,
   CREATE_REVIEW,
@@ -133,6 +134,12 @@ export async function performAction(
       return;
     }
 
+    case "comment": {
+      const { pullId } = await reviewContext(token, ref);
+      await graphql(token, ADD_COMMENT, { input: { subjectId: pullId, body: action.body } });
+      return;
+    }
+
     case "delete-comment":
       await graphql(token, DELETE_COMMENT, { input: { id: action.commentId } });
       return;
@@ -224,6 +231,8 @@ export function parseAction(input: unknown): PullAction | null {
         typeof a.publish === "boolean"
         ? { type: "reply", threadId: a.threadId, body: a.body, publish: a.publish }
         : null;
+    case "comment":
+      return isString(a.body) && a.body.trim() !== "" ? { type: "comment", body: a.body } : null;
     case "delete-comment":
       return isString(a.commentId) ? { type: "delete-comment", commentId: a.commentId } : null;
     case "resolve":

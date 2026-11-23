@@ -113,7 +113,7 @@ enum Queries {
                 pageInfo { hasNextPage endCursor }
                 nodes { ...ThreadFields }
               }
-              reviews(last: 50, states: [APPROVED, CHANGES_REQUESTED, COMMENTED, DISMISSED]) {
+              reviews(last: 100, states: [APPROVED, CHANGES_REQUESTED, COMMENTED, DISMISSED]) {
                 nodes {
                   id
                   state
@@ -236,6 +236,12 @@ enum Queries {
               }
             }
           }
+        }
+        """
+
+    static let addComment = """
+        mutation AddComment($input: AddCommentInput!) {
+          addComment(input: $input) { clientMutationId }
         }
         """
 

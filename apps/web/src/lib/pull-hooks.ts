@@ -217,6 +217,8 @@ export interface NewThread {
 export interface PullActions {
   addThread(thread: NewThread): Promise<void>;
   reply(threadId: string, body: string, publish: boolean): Promise<void>;
+  /** Comments on the whole pull request, outside any review. */
+  comment(body: string): Promise<void>;
   deleteComment(commentId: string): Promise<void>;
   setResolved(threadId: string, resolved: boolean): Promise<void>;
   setViewed(path: string, viewed: boolean): Promise<void>;
@@ -292,6 +294,7 @@ export function usePullActions(ref: PullRef): PullActions {
     return {
       addThread: (thread) => thenReload({ type: "add-thread", ...thread }),
       reply: (threadId, body, publish) => thenReload({ type: "reply", threadId, body, publish }),
+      comment: (body) => thenReload({ type: "comment", body }),
       deleteComment: (commentId) => thenReload({ type: "delete-comment", commentId }),
       setResolved: (threadId, resolved) =>
         optimistic(

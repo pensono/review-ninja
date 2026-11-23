@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 
-import { buildActivity, collapsedByDefault, hiddenReason, type TimelineCommit } from "./activity";
+import {
+  buildActivity,
+  collapsedByDefault,
+  hiddenReason,
+  type TimelineCommit,
+  withoutStatusReports,
+} from "./activity";
 import type { ActivityEntry } from "./types";
 
 const ann = { login: "ann", avatarUrl: null };
@@ -51,6 +57,17 @@ describe("buildActivity", () => {
   it("orders commits written before a comment ahead of it", () => {
     const activity = buildActivity([comment("c1", "2026-01-02T00:00:00Z")], [commit("a", "2026-01-01T00:00:00Z")]);
     expect(activity.map((entry) => entry.id)).toEqual(["a", "c1"]);
+  });
+});
+
+describe("withoutStatusReports", () => {
+  it("leaves out summarized posts unless they are reviews with inline comments", () => {
+    const at = "2026-01-01T12:00:00Z";
+    const review = (id: string, inlineComments: number) =>
+      comment(id, at, { kind: { type: "review", state: "COMMENTED", inlineComments, inline: [] } });
+    const entries = [comment("status", at), review("receipt", 0), review("findings", 2), comment("person", at)];
+    const kept = withoutStatusReports(entries, new Set(["status", "receipt", "findings"]));
+    expect(kept.map((entry) => entry.id)).toEqual(["findings", "person"]);
   });
 });
 

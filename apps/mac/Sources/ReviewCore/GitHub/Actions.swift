@@ -132,6 +132,12 @@ extension GitHubClient {
         if publish { try await submit(reviewID: reviewID, event: .comment, body: "") }
     }
 
+    /// Comments on the whole pull request, outside any review.
+    public func comment(_ ref: PullRef, body: String) async throws {
+        let context = try await reviewContext(ref)
+        try await mutate(Queries.addComment, ["subjectId": .string(context.pullID), "body": .string(body)])
+    }
+
     private func submit(reviewID: String, event: ReviewEvent, body: String) async throws {
         var input: [String: JSON] = ["pullRequestReviewId": .string(reviewID), "event": .string(event.rawValue)]
         if !body.isEmpty { input["body"] = .string(body) }

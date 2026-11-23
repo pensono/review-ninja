@@ -292,7 +292,8 @@ private struct WirePull: Decodable, Sendable {
             for (index, comment) in thread.comments.enumerated() {
                 let replyTo = index > 0 && starter != comment.author?.login ? starter : nil
                 inlineByID[comment.id] = InlineComment(
-                    threadID: thread.id, path: thread.path, line: thread.line, replyTo: replyTo, comment: comment)
+                    threadID: thread.id, path: thread.path, line: thread.line, replyTo: replyTo, comment: comment,
+                    isResolved: thread.isResolved, isOutdated: thread.isOutdated)
             }
         }
         var entries = comments.nodes.map {
@@ -330,7 +331,7 @@ private struct WirePull: Decodable, Sendable {
                         kind: .forcePush(before: item.beforeCommit?.abbreviatedOid, after: item.afterCommit?.abbreviatedOid)))
             }
         }
-        return buildActivity(entries, commits: commits)
+        return buildActivity(withoutStatusReports(entries, summarized: summarized), commits: commits)
     }
 
     var pullCommits: [PullCommit] {

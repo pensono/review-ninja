@@ -68,7 +68,7 @@ private struct OverviewColumns: Layout {
 struct OverviewView: View {
     let model: PullModel
     let detail: PullDetail
-    @State private var showResolved = false
+    @State private var viewportHeight: CGFloat = 0
 
     private var stateLabel: String {
         switch detail.summary.state {
@@ -80,8 +80,6 @@ struct OverviewView: View {
 
     var body: some View {
         let summary = detail.summary
-        let open = detail.threads.filter { !$0.isResolved }
-        let listed = showResolved ? detail.threads : open
 
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
@@ -171,48 +169,15 @@ struct OverviewView: View {
                             }
                         }
                     }
-                    VStack(alignment: .leading, spacing: OverviewColumns.rowGap) {
-                        if !detail.threads.isEmpty {
-                            SectionBox(title: "Conversations", count: open.count) {
-                                Card {
-                                    VStack(alignment: .leading, spacing: 0) {
-                                        ForEach(listed) { thread in
-                                            conversationRow(thread)
-                                            Divider()
-                                        }
-                                        if listed.isEmpty {
-                                            Text("Every conversation is resolved.")
-                                                .foregroundStyle(.tertiary)
-                                                .padding(.horizontal, 12)
-                                                .frame(height: 32)
-                                            Divider()
-                                        }
-                                        let resolved = detail.threads.count - open.count
-                                        if resolved > 0 {
-                                            Button("\(showResolved ? "Hide" : "Show") \(resolved) resolved") {
-                                                showResolved.toggle()
-                                            }
-                                            .buttonStyle(.plain)
-                                            .foregroundStyle(.secondary)
-                                            .padding(.horizontal, 12)
-                                            .frame(height: 28)
-                                        }
-                                    }
-                                }
+                    SectionBox(title: "Activity") {
+                        VStack(spacing: 8) {
+                            ForEach(detail.activity) { entry in
+                                ActivityRow(
+                                    entry: entry,
+                                    onOpenThread: { model.openThread(path: $0.path, id: $0.threadID) },
+                                    onOpenCommits: { model.openCommits($0) })
                             }
-                        }
-
-                        if !detail.activity.isEmpty {
-                            SectionBox(title: "Activity", count: detail.activity.count) {
-                                VStack(spacing: 8) {
-                                    ForEach(detail.activity) { entry in
-                                        ActivityRow(
-                                            entry: entry,
-                                            onOpenThread: { model.openThread(path: $0.path, id: $0.threadID) },
-                                            onOpenCommits: { model.openCommits($0) })
-                                    }
-                                }
-                            }
+                            PullCommentBox(model: model).padding(.top, 8)
                         }
                     }
                 }
@@ -220,9 +185,11 @@ struct OverviewView: View {
             }
             .font(.system(size: 13))
             .padding(32)
+            .padding(.bottom, max(0, viewportHeight / 2 - 32))
             .frame(maxWidth: contentWidth + 64, alignment: .leading)
             .frame(maxWidth: .infinity)
         }
+        .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { viewportHeight = $0 }
         .background(Color(nsColor: Theme.background))
     }
 
@@ -261,40 +228,6 @@ struct OverviewView: View {
         }
     }
 
-    private func conversationRow(_ thread: ReviewThread) -> some View {
-        Button {
-            model.openThread(path: thread.path, id: thread.id)
-        } label: {
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    if thread.isResolved {
-                        Image(systemName: "checkmark").font(.system(size: 9, weight: .bold)).foregroundStyle(Color.diffAdd)
-                    }
-                    Text(thread.path + (thread.line.map { ":\($0)" } ?? ""))
-                        .font(.system(size: 11, design: .monospaced))
-                        .lineLimit(1)
-                        .truncationMode(.head)
-                    if thread.isOutdated { Badge(text: "Outdated") }
-                    if thread.comments.contains(where: \.isPending) { Badge(text: "Pending", color: .warning) }
-                    Spacer()
-                    if thread.comments.count > 1 {
-                        Text("\(thread.comments.count) comments").font(.system(size: 11)).foregroundStyle(.tertiary)
-                    }
-                }
-                .foregroundStyle(.secondary)
-                if let first = thread.comments.first {
-                    (Text(first.author?.login ?? "ghost").fontWeight(.medium)
-                        + Text(" " + Markdown.excerpt(first.body)).foregroundStyle(.secondary))
-                        .lineLimit(1)
-                }
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 7)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-    }
 }
 
 /// A post, push or force push; the header toggles whatever it has to show.
@@ -434,6 +367,18 @@ struct ActivityRow: View {
                     if let replyTo = item.replyTo {
                         Text("replying to \(replyTo)").font(.system(size: 11)).foregroundStyle(.tertiary).fixedSize()
                     }
+                    if item.isResolved {
+                        Label {
+                            Text("Resolved").foregroundStyle(.tertiary)
+                        } icon: {
+                            Image(systemName: "checkmark").font(.system(size: 9, weight: .bold))
+                                .foregroundStyle(Color.diffAdd)
+                        }
+                        .labelStyle(.titleAndIcon)
+                        .font(.system(size: 11))
+                        .fixedSize()
+                    }
+                    if item.isOutdated { Badge(text: "Outdated").fixedSize() }
                 }
                 .contentShape(Rectangle())
             }

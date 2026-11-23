@@ -13,6 +13,16 @@ export function hiddenReason(isMinimized: boolean, reason: string | null): strin
 }
 
 /**
+ * Leaves out the services' status reports, which their summaries stand for, unless a report is a review that
+ * commented on the code.
+ */
+export function withoutStatusReports(entries: ActivityEntry[], summarized: Set<string>): ActivityEntry[] {
+  return entries.filter(
+    (entry) => !summarized.has(entry.id) || (entry.kind.type === "review" && entry.kind.inlineComments > 0),
+  );
+}
+
+/**
  * Orders the posts and force pushes with the commits, gathering each run of
  * commits by one author with nothing between them into a push. GitHub doesn't
  * say when commits were pushed, so their commit dates stand in.

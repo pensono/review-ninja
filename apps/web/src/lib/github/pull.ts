@@ -1,6 +1,6 @@
 import { DEFAULT_PRIORITY, mergeSearches, priorityQueries, type PriorityRules } from "@/lib/priority";
 
-import { buildActivity, hiddenReason, type TimelineCommit } from "./activity";
+import { buildActivity, hiddenReason, type TimelineCommit, withoutStatusReports } from "./activity";
 import { CODEX_LOGIN, isSummarizedBot, summarizeBots } from "./bots";
 import { previewPages } from "./previews";
 import { encodePath, GitHubError, graphql, rest, restRaw } from "./client";
@@ -296,7 +296,15 @@ function activity(p: GqlPull, summarized: Set<string>, threads: ReviewThread[]):
     const starter = t.comments[0]?.author?.login ?? "ghost";
     t.comments.forEach((comment, index) => {
       const replyTo = index > 0 && starter !== comment.author?.login ? starter : null;
-      inlineById.set(comment.id, { threadId: t.id, path: t.path, line: t.line, replyTo, comment });
+      inlineById.set(comment.id, {
+        threadId: t.id,
+        path: t.path,
+        line: t.line,
+        replyTo,
+        comment,
+        isResolved: t.isResolved,
+        isOutdated: t.isOutdated,
+      });
     });
   }
   const entries: ActivityEntry[] = p.comments.nodes.map((c) => ({
@@ -344,7 +352,7 @@ function activity(p: GqlPull, summarized: Set<string>, threads: ReviewThread[]):
       });
     }
   }
-  return buildActivity(entries, commits);
+  return buildActivity(withoutStatusReports(entries, summarized), commits);
 }
 
 function reviewers(p: GqlPull): ReviewerState[] {

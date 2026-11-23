@@ -1115,6 +1115,18 @@ final class PullModel {
         }
     }
 
+    /// Posts `drafts["comment"]` on the whole pull request.
+    func comment() async {
+        let key = "comment"
+        let body = (drafts[key] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !body.isEmpty else { return }
+        let client = client
+        let ref = ref
+        if await perform(key, { try await client.comment(ref, body: body) }) {
+            drafts[key] = nil
+        }
+    }
+
     func reply(to thread: ReviewThread, publish: Bool) async {
         let key = "reply:\(thread.id)"
         let body = (drafts[key] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)

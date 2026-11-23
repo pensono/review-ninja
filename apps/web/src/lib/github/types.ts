@@ -133,6 +133,8 @@ export interface InlineComment {
   /** Who started the thread, when the comment is a reply to someone else. */
   replyTo: string | null;
   comment: ReviewComment;
+  isResolved: boolean;
+  isOutdated: boolean;
 }
 
 /** One of the pull request's commits; `PullDetail.commits` lists them oldest first. */
@@ -244,7 +246,10 @@ export interface PullDetail extends PullSummary {
   filesTruncated: boolean;
   threads: ReviewThread[];
   reviewers: ReviewerState[];
-  /** Oldest first. Automated posts are listed here too, besides being summarized in `bots`. */
+  /**
+   * Oldest first, with the review threads' comments under the reviews that left them. Status reports are
+   * summarized in `bots` instead; other automated posts are listed.
+   */
   activity: ActivityEntry[];
   bots: BotSummary[];
   checks: CheckItem[];
@@ -275,6 +280,8 @@ export type PullAction =
       publish: boolean;
     }
   | { type: "reply"; threadId: string; body: string; publish: boolean }
+  /** A comment on the whole pull request, outside any review. */
+  | { type: "comment"; body: string }
   | { type: "delete-comment"; commentId: string }
   | { type: "resolve"; threadId: string; resolved: boolean }
   | { type: "viewed"; path: string; viewed: boolean }
