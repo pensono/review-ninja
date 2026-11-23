@@ -90,6 +90,45 @@ final class AppModel {
             defaults.data(forKey: "savedPulls").flatMap { try? JSONDecoder().decode(SavedPulls.self, from: $0) }
             ?? SavedPulls()
         sidebarSection = defaults.string(forKey: "sidebarSection")
+        lastSource =
+            Credentials.environmentToken != nil
+            ? .environment : defaults.string(forKey: "tokenSource").flatMap(TokenSource.init(rawValue:))
+        if lastSource == .cli { cliToken = Task.detached { await Credentials.cliToken() } }
+        SyntaxHighlighter.shared.warmUp()
+        restoreKept()
+        NotificationCenter.default.addObserver(
+            forName: NSApplication.willTerminateNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.pull?.rememberScroll() }
+        }
+    }
+
+    /// How the token was found last time, which is assumed to find the same token now.
+    @ObservationIgnored private let lastSource: TokenSource?
+    /// The GitHub CLI's token, asked for as soon as the app starts since the CLI takes a moment to answer.
+    @ObservationIgnored private var cliToken: Task<String?, Never>?
+
+    /// Puts back what showed when the app last quit, from what was kept, so the first frame shows it.
+    private func restoreKept() {
+        guard let lastSource else { return }
+        let kept = keptClient
+        guard let viewer = waitForKept({ try await kept.viewer() }) else { return }
+        session = .signedIn(viewer, lastSource)
+
+        let builtIn = InboxSectionID.allCases.filter { !hiddenSections.contains($0.rawValue) }
+        let custom = customSections.filter { !$0.rules.isEmpty && !hiddenSections.contains($0.id) }
+        let sections = waitForKept {
+            await withTaskGroup(of: InboxSection?.self) { group in
+                for id in builtIn { group.addTask { try? await kept.inboxSection(id) } }
+                for section in custom { group.addTask { try? await kept.inboxSection(section) } }
+                return await group.reduce(into: [InboxSection]()) { if let section = $1 { $0.append(section) } }
+            }
+        }
+        for section in sections ?? [] { inbox[section.id] = section }
+        guard let last = defaults.string(forKey: "lastPull"), let ref = PullRef(parsing: last) else { return }
+        let model = PullModel(ref: ref, app: self)
+        if let detail = waitForKept({ try await kept.pull(ref) }) { model.restore(detail) }
+        pull = model
     }
 
     static func clampSplit(_ ratio: CGFloat) -> CGFloat {
@@ -148,6 +187,8 @@ final class AppModel {
         var file: String?
         /// The first and last of the commits on show; nil for the whole pull request.
         var commits: [String]?
+        /// How far `file` was scrolled when the app quit.
+        var offset: CGFloat?
         var date = Date()
     }
 
@@ -160,8 +201,10 @@ final class AppModel {
 
     func remember(_ place: PullPlace, for ref: PullRef) {
         var all = places()
-        guard all[ref.description].map({ $0.tab != place.tab || $0.file != place.file || $0.commits != place.commits })
-            ?? true
+        guard
+            all[ref.description].map({
+                $0.tab != place.tab || $0.file != place.file || $0.commits != place.commits || $0.offset != place.offset
+            }) ?? true
         else { return }
         all[ref.description] = place
         if all.count > Self.placesKept {
@@ -292,14 +335,6 @@ final class AppModel {
     /// Signs in with whatever was used last time, without asking. What was kept from last time shows
     /// while the token is checked.
     func start() async {
-        let lastSource =
-            Credentials.environmentToken != nil
-            ? .environment : defaults.string(forKey: "tokenSource").flatMap(TokenSource.init(rawValue:))
-        if let lastSource, let viewer = try? await keptClient.viewer() {
-            session = .signedIn(viewer, lastSource)
-            refreshInbox()
-            restoreLastPull()
-        }
         if let token = Credentials.environmentToken {
             await signIn(token: token, source: .environment)
         } else if defaults.string(forKey: "tokenSource") == TokenSource.cli.rawValue {
@@ -313,7 +348,11 @@ final class AppModel {
     func signInWithCLI() async {
         isSigningIn = true
         defer { isSigningIn = false }
-        guard let token = await Credentials.cliToken() else {
+        let asked = cliToken
+        cliToken = nil
+        var token = await asked?.value
+        if token == nil { token = await Credentials.cliToken() }
+        guard let token else {
             signInError = "The GitHub CLI is not signed in. Run “gh auth login” in a terminal, then try again."
             session = .signedOut
             return
@@ -331,6 +370,10 @@ final class AppModel {
         isSigningIn = true
         defer { isSigningIn = false }
         let client = GitHubClient(token: token, cache: cache)
+        if case .signedIn(let shown, _) = session, self.client == nil {
+            await resume(as: shown, with: client)
+            return
+        }
         do {
             let viewer = try await client.viewer()
             if source == .keychain, !Credentials.saveToKeychain(token) {
@@ -361,6 +404,32 @@ final class AppModel {
             signInError = rejected ? "GitHub did not accept that token." : error.localizedDescription
             if rejected { forgetSession() }
             session = .signedOut
+        }
+    }
+
+    /// Refreshes what was restored straight away, assuming the token is still the one it was fetched with,
+    /// and checks that alongside: a rejected token ends the session, and another account's starts afresh.
+    private func resume(as shown: Viewer, with client: GitHubClient) async {
+        self.client = client
+        refreshInbox()
+        refreshSaved()
+        if let pull { pull.reload() } else { restoreLastPull() }
+        do {
+            let viewer = try await client.viewer()
+            guard viewer.login != shown.login else { return }
+            await cache.removeAll()
+            inbox = [:]
+            inboxErrors = [:]
+            pull = nil
+            if case .signedIn(_, let source) = session { session = .signedIn(viewer, source) }
+            refreshInbox()
+            refreshSaved()
+        } catch {
+            if (error as? GitHubError)?.status == 401 {
+                handleAuthFailure(error)
+            } else {
+                showToast(error.localizedDescription)
+            }
         }
     }
 

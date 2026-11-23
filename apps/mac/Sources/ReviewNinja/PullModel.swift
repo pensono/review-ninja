@@ -185,6 +185,8 @@ final class PullModel {
     @ObservationIgnored private var patches: [String: String?] = [:]
     @ObservationIgnored private var nextID = 0
     @ObservationIgnored private var reloadAgain = false
+    /// Set while `restore` runs, when diffs are built before returning rather than in the background.
+    @ObservationIgnored private var restoring = false
     /// Files whose diffs could not be built from what was kept, to build again once GitHub can be asked.
     @ObservationIgnored private var unkeptDiffs: Set<String> = []
     @ObservationIgnored private var layoutCache: (key: LayoutKey, layout: DiffLayout, version: Int)?
@@ -201,6 +203,13 @@ final class PullModel {
     }
 
     // MARK: Loading
+
+    /// Shows what was kept as it was when the app quit, the open file's diff included, before returning.
+    func restore(_ kept: PullDetail) {
+        restoring = true
+        defer { restoring = false }
+        apply(kept)
+    }
 
     /// A reload asked for while one is running, such as when signing in finishes, runs once that one is done.
     func reload() {
@@ -294,12 +303,22 @@ final class PullModel {
         {
             showCommits(range)
         }
-        if let file = place.file, showsCommits || isInPull(file) { lastFile = file }
+        if let file = place.file, showsCommits || isInPull(file) {
+            lastFile = file
+            if let offset = place.offset { scrollMemory[file] = offset }
+        }
         switch place.tab {
         case .overview: break
         case .changes: if let path = lastFile { select(.file(path)) }
         case .preview: showTab(.preview)
         }
+    }
+
+    /// Records how far the open file is scrolled, for when the app opens again.
+    func rememberScroll() {
+        guard restoredPlace, case .file(let path) = selection, var place = app.place(for: ref) else { return }
+        place.offset = scrollMemory[path]
+        app.remember(place, for: ref)
     }
 
     private func rememberPlace() {
@@ -608,22 +627,36 @@ final class PullModel {
 
     private func loadDiff(_ file: ChangedFile) {
         guard !isLoadingCommits, let revision, diffStates[file.path] == nil else { return }
-        diffStates[file.path] = .loading
         let ref = ref
         let client = fixedClient
         let head = revision.head
         let base = revision.base
+        let id = makeID()
+        let build = { @Sendable in
+            await Self.buildDiff(file, ref: ref, client: client, head: head, base: base, id: id)
+        }
+        if restoring, let state = waitForKept(build) {
+            finishDiff(state, of: file, from: client)
+            return
+        }
+        diffStates[file.path] = .loading
         Task {
-            let state = await Self.buildDiff(file, ref: ref, client: client, head: head, base: base, id: makeID())
+            let state = await build()
             // A reload, or other commits put on show, may have replaced the file while this was running.
             guard self.revision == revision, patches[file.path] ?? nil == file.patch else { return }
-            diffStates[file.path] = state
-            if case .ready(let diff, _) = state {
-                diffDidLoad(path: file.path, diff: diff)
-            } else if client.policy == .cacheOnly {
-                unkeptDiffs.insert(file.path)
-            }
+            finishDiff(state, of: file, from: client)
         }
+    }
+
+    private func finishDiff(_ state: FileDiffState, of file: ChangedFile, from client: GitHubClient) {
+        if case .failed = state, client.policy == .cacheOnly {
+            // Not everything needed was kept; it is built again once GitHub can be asked.
+            diffStates[file.path] = .loading
+            unkeptDiffs.insert(file.path)
+            return
+        }
+        diffStates[file.path] = state
+        if case .ready(let diff, _) = state { diffDidLoad(path: file.path, diff: diff) }
     }
 
     func retryDiff(_ file: ChangedFile) {

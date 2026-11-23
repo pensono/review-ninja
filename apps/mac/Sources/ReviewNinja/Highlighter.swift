@@ -65,6 +65,18 @@ final class SyntaxHighlighter: @unchecked Sendable {
         return candidate
     }
 
+    /// Starts the JavaScript engine ahead of the first file, since starting it takes a while.
+    func warmUp() {
+        queue.async { self.startEngine() }
+    }
+
+    private func startEngine() {
+        guard engine == nil else { return }
+        engine = Highlightr()
+        engine?.ignoreIllegals = true
+        supported = Set(engine?.supportedLanguages() ?? [])
+    }
+
     /// Colors each row of a diff. Returns nil when the file's language is
     /// unknown or the file is too large.
     func highlight(_ diff: FileDiff, path: String, dark: Bool) async -> DiffHighlight? {
@@ -76,11 +88,7 @@ final class SyntaxHighlighter: @unchecked Sendable {
     }
 
     private func highlightNow(_ diff: FileDiff, path: String, dark: Bool) -> DiffHighlight? {
-        if engine == nil {
-            engine = Highlightr()
-            engine?.ignoreIllegals = true
-            supported = Set(engine?.supportedLanguages() ?? [])
-        }
+        startEngine()
         guard let engine, let language = language(for: path) else { return nil }
         let theme = dark ? "xcode-dark" : "xcode"
         if loadedTheme != theme {
