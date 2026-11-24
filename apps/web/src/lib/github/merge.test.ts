@@ -31,13 +31,20 @@ describe("headerAction", () => {
 
   it("merges the viewer's own open pull request, approved or not", () => {
     expect(headerAction(pull({ viewerDidAuthor: true }))).toEqual({ type: "merge" });
-    expect(headerAction(pull({ viewerDidAuthor: true, state: "MERGED" }))).toEqual({ type: "review", update: false });
+    expect(headerAction(pull({ viewerDidAuthor: true, state: "CLOSED" }))).toEqual({ type: "review", update: false });
+  });
+
+  it("says a merged pull request has merged, whoever wrote or approved it", () => {
+    expect(headerAction(pull({ state: "MERGED" }))).toEqual({ type: "merged" });
+    expect(headerAction(pull({ state: "MERGED", viewerDidAuthor: true }))).toEqual({ type: "merged" });
+    expect(headerAction(pull({ state: "MERGED", viewerLatestReview: "APPROVED" }))).toEqual({ type: "merged" });
   });
 
   it("puts an unsubmitted review first", () => {
     const pending = { pendingReviewId: "PRR_1", viewerHasReviewed: true };
     expect(headerAction(pull({ ...pending, viewerDidAuthor: true }))).toEqual({ type: "review", update: true });
     expect(headerAction(pull({ ...pending, viewerLatestReview: "APPROVED" }))).toEqual({ type: "review", update: true });
+    expect(headerAction(pull({ ...pending, state: "MERGED" }))).toEqual({ type: "review", update: true });
   });
 });
 

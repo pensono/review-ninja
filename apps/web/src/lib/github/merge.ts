@@ -25,14 +25,20 @@ export const MERGE_METHOD_ACTION: Record<MergeMethod, string> = {
 
 /**
  * What the button at the end of the header does: finishing a review (an update when the viewer has
- * submitted one before), showing the viewer's approval, or merging their own open pull request.
+ * submitted one before), showing the viewer's approval, merging their own open pull request, or saying it has
+ * merged. Each but merging opens the review.
  */
-export type HeaderAction = { type: "review"; update: boolean } | { type: "approved" } | { type: "merge" };
+export type HeaderAction =
+  | { type: "review"; update: boolean }
+  | { type: "approved" }
+  | { type: "merge" }
+  | { type: "merged" };
 
 /** An unsubmitted review comes first, so its comments are never stranded behind another action. */
 export function headerAction(pull: PullDetail): HeaderAction {
   const review = { type: "review", update: pull.viewerHasReviewed } as const;
   if (pull.pendingReviewId) return review;
+  if (pull.state === "MERGED") return { type: "merged" };
   if (pull.viewerDidAuthor && pull.state === "OPEN") return { type: "merge" };
   if (pull.viewerLatestReview === "APPROVED") return { type: "approved" };
   return review;

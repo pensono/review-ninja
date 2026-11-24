@@ -53,7 +53,7 @@ function reviewCommandTitle(pull: PullDetail): string {
   const action = headerAction(pull);
   if (action.type === "merge") return "Merge…";
   if (action.type === "approved") return "Review again…";
-  return action.update ? "Update review…" : "Submit review…";
+  return pull.viewerHasReviewed ? "Update review…" : "Submit review…";
 }
 
 export function PullView({ pullRef }: { pullRef: PullRef }) {

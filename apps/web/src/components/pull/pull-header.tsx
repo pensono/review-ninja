@@ -466,15 +466,27 @@ export function PullHeader({
               {conflicted ? "Merge Conflicts" : "Merge"}
             </Button>
           )}
+          {action.type === "merged" && (
+            <Button
+              variant="merged"
+              aria-expanded={reviewOpen}
+              aria-haspopup="dialog"
+              onClick={() => onReviewOpenChange(!reviewOpen)}
+              title={`This has merged. ${pull.viewerHasReviewed ? "Update" : "Submit"} a review anyway (R)`}
+            >
+              <GitMerge size={13} />
+              Merged
+            </Button>
+          )}
           {reviewOpen && (
             <div
               role="dialog"
               aria-label={
                 action.type === "merge"
                   ? "Merge pull request"
-                  : action.type === "review" && !action.update
-                    ? "Submit review"
-                    : "Update review"
+                  : pull.viewerHasReviewed
+                    ? "Update review"
+                    : "Submit review"
               }
               className="absolute top-full right-0 z-30 mt-1.5 overflow-hidden rounded-xl bg-raised text-[13px] shadow-popover"
             >

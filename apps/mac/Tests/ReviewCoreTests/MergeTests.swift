@@ -29,12 +29,19 @@ private func rule(_ type: String, methods: [String]? = nil, ruleset: Int? = nil)
         #expect(detail(latest: .commented).headerAction == .review(update: true))
         #expect(detail(latest: .approved).headerAction == .approved)
         #expect(detail(author: true).headerAction == .merge)
-        #expect(detail(author: true, state: .merged).headerAction == .review(update: false))
+        #expect(detail(author: true, state: .closed).headerAction == .review(update: false))
+    }
+
+    @Test func saysAMergedPullRequestHasMergedWhoeverWroteOrApprovedIt() {
+        #expect(detail(state: .merged).headerAction == .merged)
+        #expect(detail(author: true, state: .merged).headerAction == .merged)
+        #expect(detail(state: .merged, latest: .approved).headerAction == .merged)
     }
 
     @Test func putsAnUnsubmittedReviewFirst() {
         #expect(detail(latest: .approved, pending: true).headerAction == .review(update: true))
         #expect(detail(author: true, pending: true).headerAction == .review(update: false))
+        #expect(detail(state: .merged, pending: true).headerAction == .review(update: false))
     }
 
     @Test func offersTheStateChangesTheViewerMayMake() {

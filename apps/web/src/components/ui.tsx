@@ -33,9 +33,9 @@ export function Spinner({ size = 14, className }: { size?: number; className?: s
 interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   /**
    * `merge` and `bypass` are the solid green and red of merging, and of merging past the rules. `warn` is the
-   * solid warning color of a merge held back by conflicts.
+   * solid warning color of a merge held back by conflicts, and `merged` the purple of a merged pull request.
    */
-  variant?: "default" | "primary" | "ghost" | "danger" | "merge" | "bypass" | "warn";
+  variant?: "default" | "primary" | "ghost" | "danger" | "merge" | "bypass" | "warn" | "merged";
   size?: "sm" | "md";
   busy?: boolean;
 }
@@ -63,10 +63,11 @@ export function Button({
           "bg-accent text-accent-fg enabled:hover:brightness-110 enabled:active:brightness-95",
         variant === "ghost" && "text-fg-2 enabled:hover:bg-hover enabled:hover:text-fg enabled:active:bg-active",
         variant === "danger" && "border border-line bg-raised text-del enabled:hover:bg-del-bg",
-        (variant === "merge" || variant === "bypass") &&
+        (variant === "merge" || variant === "bypass" || variant === "merged") &&
           "text-white enabled:hover:brightness-110 enabled:active:brightness-95",
         variant === "merge" && "bg-merge",
         variant === "bypass" && "bg-del",
+        variant === "merged" && "bg-done",
         variant === "warn" && "bg-warn text-bg enabled:hover:brightness-110 enabled:active:brightness-95",
         className,
       )}
@@ -77,7 +78,7 @@ export function Button({
           size={12}
           className={cn(
             variant === "primary" && "text-accent-fg",
-            (variant === "merge" || variant === "bypass") && "text-white",
+            (variant === "merge" || variant === "bypass" || variant === "merged") && "text-white",
           )}
         />
       )}

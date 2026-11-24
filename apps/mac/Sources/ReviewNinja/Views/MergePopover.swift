@@ -56,6 +56,9 @@ struct HeaderActionButton: View {
             } else {
                 Text("Merge").help("Merge this pull request (R)")
             }
+        case .merged:
+            let verb = model.detail?.viewerHasReviewed == true ? "Update" : "Submit"
+            Text("Merged").help("This has merged. \(verb) a review anyway (R)")
         }
     }
 
@@ -64,6 +67,7 @@ struct HeaderActionButton: View {
         case .review: button.buttonStyle(.borderedProminent)
         case .approved: button
         case .merge: button.buttonStyle(.borderedProminent).tint(conflicted ? .warning : .merge)
+        case .merged: button.buttonStyle(.borderedProminent).tint(.merged)
         }
     }
 }

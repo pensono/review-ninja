@@ -58,12 +58,15 @@ public enum HeaderAction: Equatable, Sendable {
     case approved
     /// The viewer's own open pull request.
     case merge
+    /// A merged pull request, which can still be reviewed.
+    case merged
 }
 
 extension PullDetail {
     /// An unsubmitted review comes first, so its comments are never stranded behind another action.
     public var headerAction: HeaderAction {
         if pendingReviewID != nil { return .review(update: viewerHasReviewed) }
+        if summary.state == .merged { return .merged }
         if viewerDidAuthor, summary.state == .open { return .merge }
         if viewerLatestReview == .approved { return .approved }
         return .review(update: viewerHasReviewed)
