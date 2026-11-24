@@ -43,6 +43,7 @@ export function mergeReadiness(
   decision: ReviewDecision,
   canBypass = false,
 ): MergeReadiness {
+  if (status === "DIRTY") return { type: "blocked", reason: "This branch has conflicts to resolve first." };
   if (isDraft || status === "DRAFT") {
     return { type: "blocked", reason: "Drafts can't be merged. Mark it ready for review first." };
   }
@@ -52,8 +53,6 @@ export function mergeReadiness(
       return { type: "ready", note: null };
     case "UNSTABLE":
       return { type: "ready", note: "Some checks that aren't required have failed." };
-    case "DIRTY":
-      return { type: "blocked", reason: "This branch has conflicts to resolve first." };
     case "UNKNOWN":
     case null:
       return { type: "blocked", reason: "GitHub is still working out whether this can merge." };

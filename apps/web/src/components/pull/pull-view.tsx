@@ -22,7 +22,7 @@ import { headerAction } from "@/lib/github/merge";
 import type { ChangedFile, PullDetail, PullRef, ReviewThread } from "@/lib/github/types";
 import { useProvidePaletteFiles } from "@/lib/palette";
 import { setPrefs, usePrefs } from "@/lib/prefs";
-import { prefetchFile, pullRevision, useCompare, usePull, usePullActions } from "@/lib/pull-hooks";
+import { prefetchFile, pullRevision, useCompare, useMergeOptions, usePull, usePullActions } from "@/lib/pull-hooks";
 import { pullPlace, rememberPlace } from "@/lib/pull-places";
 import { togglePin, usePinned, visitPull } from "@/lib/saved-pulls";
 import type { SearchQuery } from "@/lib/search";
@@ -142,6 +142,7 @@ function PullWorkspace({
   const client = useQueryClient();
   const actions = usePullActions(pullRef);
   const pinned = usePinned(pull.id);
+  const mergeOptions = useMergeOptions(pullRef, headerAction(pull).type === "merge");
 
   const [initial] = useState(() => initialPlace(pullRef, pull));
   const [target, setTarget] = useState<Target>({ path: initial.path, position: null });
@@ -586,6 +587,7 @@ function PullWorkspace({
             }}
           />
         }
+        conflicted={mergeOptions.data?.status === "DIRTY"}
         merge={<MergePopover pullRef={pullRef} pull={pull} actions={actions} onClose={() => setReviewing(false)} />}
       />
       <div className="flex min-h-0 flex-1">

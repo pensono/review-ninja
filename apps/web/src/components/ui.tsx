@@ -23,8 +23,11 @@ export function Spinner({ size = 14, className }: { size?: number; className?: s
 }
 
 interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
-  /** `merge` and `bypass` are the solid green and red of merging, and of merging past the rules. */
-  variant?: "default" | "primary" | "ghost" | "danger" | "merge" | "bypass";
+  /**
+   * `merge` and `bypass` are the solid green and red of merging, and of merging past the rules. `warn` is the
+   * solid warning color of a merge held back by conflicts.
+   */
+  variant?: "default" | "primary" | "ghost" | "danger" | "merge" | "bypass" | "warn";
   size?: "sm" | "md";
   busy?: boolean;
 }
@@ -56,6 +59,7 @@ export function Button({
           "text-white enabled:hover:brightness-110 enabled:active:brightness-95",
         variant === "merge" && "bg-merge",
         variant === "bypass" && "bg-del",
+        variant === "warn" && "bg-warn text-bg enabled:hover:brightness-110 enabled:active:brightness-95",
         className,
       )}
       {...rest}

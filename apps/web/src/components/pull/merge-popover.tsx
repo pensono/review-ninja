@@ -137,7 +137,7 @@ function MergeForm({
         </label>
       )}
 
-      {options.methods.length === 1 && method && (
+      {readiness.type !== "blocked" && options.methods.length === 1 && method && (
         <span className="pl-[26px] text-[11px] text-fg-3">{ONLY_METHOD[method]}</span>
       )}
 

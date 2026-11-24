@@ -10,15 +10,19 @@ struct HeaderActionButton: View {
     var body: some View {
         let detail = model.detail
         let action = detail?.headerAction ?? .review(update: false)
+        let conflicted = model.mergeOptions?.status == .dirty
         styled(
             Button {
                 app.showReview.toggle()
             } label: {
-                label(action, pending: detail?.pendingCommentCount ?? 0)
+                label(action, pending: detail?.pendingCommentCount ?? 0, conflicted: conflicted)
             },
-            action: action
+            action: action, conflicted: conflicted
         )
         .disabled(detail == nil)
+        .task(id: detail?.headOid) {
+            if action == .merge { await model.loadMergeOptions() }
+        }
         .popover(
             isPresented: Binding(get: { app.showReview && detail != nil }, set: { app.showReview = $0 }),
             arrowEdge: .bottom
@@ -33,7 +37,7 @@ struct HeaderActionButton: View {
         }
     }
 
-    @ViewBuilder private func label(_ action: HeaderAction, pending: Int) -> some View {
+    @ViewBuilder private func label(_ action: HeaderAction, pending: Int, conflicted: Bool) -> some View {
         switch action {
         case .review(let update):
             let verb = update ? "Update" : "Submit"
@@ -47,15 +51,19 @@ struct HeaderActionButton: View {
             .labelStyle(.titleAndIcon)
             .help("You approved this. Review it again (R)")
         case .merge:
-            Text("Merge").help("Merge this pull request (R)")
+            if conflicted {
+                Text("Merge Conflicts").help("This branch has conflicts to resolve first (R)")
+            } else {
+                Text("Merge").help("Merge this pull request (R)")
+            }
         }
     }
 
-    @ViewBuilder private func styled(_ button: some View, action: HeaderAction) -> some View {
+    @ViewBuilder private func styled(_ button: some View, action: HeaderAction, conflicted: Bool) -> some View {
         switch action {
         case .review: button.buttonStyle(.borderedProminent)
         case .approved: button
-        case .merge: button.buttonStyle(.borderedProminent).tint(.merge)
+        case .merge: button.buttonStyle(.borderedProminent).tint(conflicted ? .warning : .merge)
         }
     }
 }
@@ -137,7 +145,8 @@ struct MergePopover: View {
             }
         }
 
-        if options.methods.count == 1, let chosen {
+        let blocked = if case .blocked = readiness { true } else { false }
+        if !blocked, options.methods.count == 1, let chosen {
             Text(chosen.only).font(.caption).foregroundStyle(.tertiary).padding(.leading, Self.textInset)
         }
 

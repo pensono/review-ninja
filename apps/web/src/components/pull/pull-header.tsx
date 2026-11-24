@@ -46,6 +46,8 @@ interface PullHeaderProps {
   review: React.ReactNode;
   /** What the merge button, shown instead on the viewer's own open pull request, opens. */
   merge: React.ReactNode;
+  /** The branch has conflicts with its base, so the merge button says so. */
+  conflicted: boolean;
 }
 
 /** Closes a popover on Escape or a click outside `root`. */
@@ -259,6 +261,7 @@ export function PullHeader({
   onReviewOpenChange,
   review,
   merge,
+  conflicted,
 }: PullHeaderProps) {
   const pending = pendingCommentCount(pull);
   const action = headerAction(pull);
@@ -425,14 +428,14 @@ export function PullHeader({
           )}
           {action.type === "merge" && (
             <Button
-              variant="merge"
+              variant={conflicted ? "warn" : "merge"}
               aria-expanded={reviewOpen}
               aria-haspopup="dialog"
               onClick={() => onReviewOpenChange(!reviewOpen)}
-              title="Merge this pull request (R)"
+              title={conflicted ? "This branch has conflicts to resolve first (R)" : "Merge this pull request (R)"}
             >
               <GitMerge size={13} />
-              Merge
+              {conflicted ? "Merge Conflicts" : "Merge"}
             </Button>
           )}
           {reviewOpen && (

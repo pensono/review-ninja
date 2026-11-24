@@ -81,19 +81,18 @@ public enum MergeReadiness: Equatable, Sendable {
 public func mergeReadiness(
     status: MergeStatus?, isDraft: Bool, decision: ReviewDecision?, canBypass: Bool = false
 ) -> MergeReadiness {
-    if isDraft || status == .draft {
-        return .blocked("Drafts can't be merged. Mark it ready for review first.")
-    }
     switch status {
+    case .dirty:
+        return .blocked("This branch has conflicts to resolve first.")
+    case .draft, _ where isDraft:
+        return .blocked("Drafts can't be merged. Mark it ready for review first.")
     case .clean, .hasHooks:
         return .ready(note: nil)
     case .unstable:
         return .ready(note: "Some checks that aren't required have failed.")
-    case .dirty:
-        return .blocked("This branch has conflicts to resolve first.")
     case .unknown, nil:
         return .blocked("GitHub is still working out whether this can merge.")
-    case .blocked, .behind, .draft:
+    case .blocked, .behind:
         let reason =
             if status == .behind {
                 "The branch is behind its base and has to be brought up to date."

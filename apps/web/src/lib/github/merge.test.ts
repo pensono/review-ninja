@@ -62,6 +62,13 @@ describe("mergeReadiness", () => {
     expect(mergeReadiness("UNKNOWN", false, "APPROVED", true).type).toBe("blocked");
     expect(mergeReadiness(null, false, "APPROVED", true).type).toBe("blocked");
   });
+
+  it("names conflicts before a draft, as the merge button does", () => {
+    expect(mergeReadiness("DIRTY", true, "APPROVED")).toEqual({
+      type: "blocked",
+      reason: "This branch has conflicts to resolve first.",
+    });
+  });
 });
 
 describe("allowedMergeMethods", () => {

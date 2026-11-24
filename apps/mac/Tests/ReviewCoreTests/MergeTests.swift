@@ -50,6 +50,8 @@ private func rule(_ type: String, methods: [String]? = nil, ruleset: Int? = nil)
             Issue.record("Drafts can't merge")
             return
         }
+        #expect(mergeReadiness(status: .dirty, isDraft: true, decision: .approved)
+            == .blocked("This branch has conflicts to resolve first."))
     }
 
     @Test func offersABypassOnlyToThoseAllowed() {
