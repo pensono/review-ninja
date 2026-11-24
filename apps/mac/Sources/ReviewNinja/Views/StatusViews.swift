@@ -242,9 +242,10 @@ extension View {
         modifier(HandCursor())
     }
 
-    /// Marks the view's corner with a colored dot, holding a count when there is one.
+    /// Marks the view's corner with a colored dot, holding a count when there is one. The corner is that of a box
+    /// of one height, so dots line up across icons of different heights.
     func cornerBadge(_ tone: BotStatus?, count: Int? = nil) -> some View {
-        overlay(alignment: .topTrailing) {
+        frame(height: 16).overlay(alignment: .topTrailing) {
             if let tone {
                 let color = tone == .failure ? Color.diffDel : tone == .warning ? Color.warning : Color.diffAdd
                 if let count {
@@ -306,7 +307,7 @@ struct StatusItems: View {
                     label: "Checks: \(detail.passingChecks) of \(detail.checks.count) passing",
                     help: "Checks (I)"
                 ) {
-                    Image(systemName: "testtube.2")
+                    Image(systemName: "flask")
                         .font(.system(size: 13))
                         .foregroundStyle(.primary)
                         .cornerBadge(detail.checksBadge.tone, count: detail.checksBadge.count)

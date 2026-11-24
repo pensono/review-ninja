@@ -93,20 +93,20 @@ describe("featuredReviewers", () => {
   });
   const pull = (reviewers: ReviewerState[], threads: ReviewThread[] = []) => ({ reviewers, threads }) as PullDetail;
 
-  it("shows approvers and those yet to review, amber while anyone is yet to review", () => {
+  it("shows only those requesting changes, in red", () => {
     const featured = featuredReviewers(
       pull([person("ann", "APPROVED"), person("bob", null), person("cat", "COMMENTED"), person("dan", "CHANGES_REQUESTED")]),
       [codex("success")],
     );
-    expect(featured.people.map(({ reviewer }) => reviewer.login)).toEqual(["ann", "bob"]);
+    expect(featured.people.map(({ reviewer }) => reviewer.login)).toEqual(["dan"]);
     expect(featured.bots).toEqual([]);
-    expect(featured.tone).toBe("warning");
+    expect(featured.tone).toBe("failure");
   });
 
-  it("adds anyone with a conversation still open, keeping the dot amber", () => {
+  it("shows anyone with a conversation still open, in amber", () => {
     const featured = featuredReviewers(
       pull(
-        [person("ann", "APPROVED"), person("cat", "COMMENTED"), person("dan", "CHANGES_REQUESTED")],
+        [person("ann", "APPROVED"), person("cat", "COMMENTED"), person("dan", "COMMENTED")],
         [
           thread("t1", "a.ts", 1, [by("cat")]),
           thread("t2", "a.ts", 2, [by("dan")], { isResolved: true }),
@@ -115,18 +115,23 @@ describe("featuredReviewers", () => {
       ),
       [],
     );
-    expect(featured.people.map(({ reviewer }) => reviewer.login)).toEqual(["ann", "cat"]);
+    expect(featured.people.map(({ reviewer }) => reviewer.login)).toEqual(["cat"]);
     expect(featured.tone).toBe("warning");
   });
 
-  it("adds a reviewing bot with open findings", () => {
+  it("shows a reviewing bot with open findings or a failed run, in amber", () => {
     const featured = featuredReviewers(pull([person("ann", "APPROVED")]), [codex("warning")]);
     expect(featured.bots.map((bot) => bot.name)).toEqual(["Codex"]);
     expect(featured.tone).toBe("warning");
+    expect(featuredReviewers(pull([]), [codex("failure")]).bots.map((bot) => bot.name)).toEqual(["Codex"]);
   });
 
-  it("is green once everyone shown has approved, and empty with no one to show", () => {
-    expect(featuredReviewers(pull([person("ann", "APPROVED")]), [codex("success")]).tone).toBe("success");
+  it("shows no one without a problem: amber while anyone is yet to review, green once someone approved", () => {
+    const approved = featuredReviewers(pull([person("ann", "APPROVED")]), [codex("success")]);
+    expect([approved.people, approved.bots, approved.tone]).toEqual([[], [], "success"]);
+    expect(featuredReviewers(pull([]), [codex("success")]).tone).toBe("success");
+    expect(featuredReviewers(pull([person("ann", "APPROVED"), person("bob", null)]), []).tone).toBe("warning");
+    expect(featuredReviewers(pull([person("ann", "APPROVED")]), [codex("pending")]).tone).toBe("warning");
     expect(featuredReviewers(pull([person("cat", "COMMENTED")]), []).tone).toBeNull();
   });
 });

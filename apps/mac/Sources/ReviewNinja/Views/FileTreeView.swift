@@ -34,7 +34,7 @@ struct StatusBadge: View {
 extension FileKind {
     fileprivate var symbol: String {
         switch self {
-        case .test: "testtube.2"
+        case .test: "flask"
         case .source: "chevron.left.forwardslash.chevron.right"
         case .style: "paintpalette"
         case .docs: "doc.text"

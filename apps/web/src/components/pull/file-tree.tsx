@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  Beaker,
   Check,
   ChevronDown,
   ChevronRight,
@@ -9,7 +10,6 @@ import {
   FileCog,
   FileImage,
   FileText,
-  FlaskConical,
   Folder,
   MessageSquare,
   Palette,
@@ -46,7 +46,7 @@ export function StatusBadge({ status }: { status: FileStatus }) {
 }
 
 const KIND: Record<FileKind, { icon: LucideIcon; label: string; className: string }> = {
-  test: { icon: FlaskConical, label: "Test", className: "text-kind-test" },
+  test: { icon: Beaker, label: "Test", className: "text-kind-test" },
   source: { icon: FileCode, label: "Source", className: "text-kind-source" },
   style: { icon: Palette, label: "Style", className: "text-kind-style" },
   docs: { icon: FileText, label: "Docs", className: "text-kind-docs" },

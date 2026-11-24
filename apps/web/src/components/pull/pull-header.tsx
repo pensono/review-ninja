@@ -2,7 +2,9 @@
 
 import {
   ArrowRight,
+  Beaker,
   Check,
+  ClipboardList,
   Columns2,
   Ellipsis,
   FoldVertical,
@@ -10,8 +12,6 @@ import {
   PanelLeft,
   Pin,
   Rows2,
-  TestTubes,
-  Users,
   WrapText,
 } from "lucide-react";
 import { useEffect, useRef } from "react";
@@ -174,7 +174,7 @@ function ReviewFaces({ featured }: { featured: FeaturedReviewers }) {
     )),
     ...featured.bots.map((bot) => <BotFace key={bot.name} bot={bot} size={18} />),
   ];
-  if (faces.length === 0) return <Users size={14} className="text-fg" />;
+  if (faces.length === 0) return <ClipboardList size={14} className="text-fg" />;
   const shown = faces.slice(0, 3);
   return (
     <span className="flex items-center -space-x-1.5">
@@ -218,7 +218,7 @@ function StatusItems({
           onOpenChange={toggle("checks")}
           button={
             <CornerBadge {...checksBadge(pull)}>
-              <TestTubes size={14} className="text-fg" />
+              <Beaker size={14} className="text-fg" />
             </CornerBadge>
           }
         >
