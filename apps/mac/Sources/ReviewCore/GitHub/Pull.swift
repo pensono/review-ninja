@@ -575,6 +575,8 @@ extension GitHubClient {
             viewerDidAuthor: pull.viewerDidAuthor,
             pendingReviewID: pull.pendingReviews.nodes.first(where: \.viewerDidAuthor)?.id,
             viewerHasReviewed: pull.viewerLatestReview.map { $0.state != "PENDING" } ?? false,
+            viewerLatestReview: pull.viewerLatestReview.flatMap { ReviewState(rawValue: $0.state) }
+                .flatMap { $0 == .pending ? nil : $0 },
             files: files,
             filesTruncated: pull.changedFiles > files.count,
             threads: threads,

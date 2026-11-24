@@ -446,6 +446,8 @@ public struct PullDetail: Sendable, Equatable {
     public var pendingReviewID: String?
     /// Whether the viewer has submitted a review before, which a new one would update.
     public var viewerHasReviewed: Bool
+    /// The verdict of the viewer's latest submitted review.
+    public var viewerLatestReview: ReviewState?
     public var files: [ChangedFile]
     public var filesTruncated: Bool
     public var threads: [ReviewThread]

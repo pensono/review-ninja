@@ -132,6 +132,17 @@ extension GitHubClient {
         if publish { try await submit(reviewID: reviewID, event: .comment, body: "") }
     }
 
+    /// Merges the pull request, unless its head has moved on from `headOid`, which the viewer has not seen.
+    public func merge(_ ref: PullRef, method: MergeMethod, headOid: String) async throws {
+        let context = try await reviewContext(ref)
+        try await mutate(
+            Queries.mergePull,
+            [
+                "pullRequestId": .string(context.pullID), "mergeMethod": .string(method.rawValue),
+                "expectedHeadOid": .string(headOid),
+            ])
+    }
+
     /// Comments on the whole pull request, outside any review.
     public func comment(_ ref: PullRef, body: String) async throws {
         let context = try await reviewContext(ref)

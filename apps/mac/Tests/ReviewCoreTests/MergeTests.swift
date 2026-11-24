@@ -1,0 +1,77 @@
+import Foundation
+import Testing
+
+@testable import ReviewCore
+
+private func detail(
+    author: Bool = false, state: PullState = .open, latest: ReviewState? = nil, pending: Bool = false
+) -> PullDetail {
+    PullDetail(
+        summary: PullSummary(
+            id: "p", ref: PullRef(owner: "o", repo: "r", number: 1), title: "t", url: nil, state: state,
+            isDraft: false, author: nil, createdAt: .distantPast, updatedAt: .distantPast, reviewDecision: nil,
+            checkState: nil),
+        additions: 0, deletions: 0, changedFiles: 0, body: "", baseRefName: "main", baseOid: "b", headLabel: "h",
+        headOid: "h", commitCount: 0, commits: [], viewerDidAuthor: author, pendingReviewID: pending ? "r" : nil,
+        viewerHasReviewed: latest != nil, viewerLatestReview: latest, files: [],
+        filesTruncated: false, threads: [], activity: [], bots: [], reviewers: [], checks: [], previewPages: [])
+}
+
+private func rule(_ type: String, methods: [String]? = nil, ruleset: Int? = nil) -> BaseRule {
+    BaseRule(
+        type: type, parameters: methods.map { BaseRule.Parameters(allowedMergeMethods: $0) },
+        repositoryRuleset: BaseRule.Ruleset(databaseId: ruleset))
+}
+
+@Suite struct MergeTests {
+    @Test func picksTheHeaderActionFromTheViewersPartInThePullRequest() {
+        #expect(detail().headerAction == .review(update: false))
+        #expect(detail(latest: .commented).headerAction == .review(update: true))
+        #expect(detail(latest: .approved).headerAction == .approved)
+        #expect(detail(author: true).headerAction == .merge)
+        #expect(detail(author: true, state: .merged).headerAction == .review(update: false))
+    }
+
+    @Test func putsAnUnsubmittedReviewFirst() {
+        #expect(detail(latest: .approved, pending: true).headerAction == .review(update: true))
+        #expect(detail(author: true, pending: true).headerAction == .review(update: false))
+    }
+
+    @Test func mergesNowOnlyWhenGitHubWould() {
+        #expect(mergeReadiness(status: .clean, isDraft: false, decision: .approved) == .ready(note: nil))
+        guard case .ready(let note?) = mergeReadiness(status: .unstable, isDraft: false, decision: nil) else {
+            Issue.record("Failing optional checks should not stop a merge")
+            return
+        }
+        #expect(note.contains("checks"))
+        #expect(mergeReadiness(status: .dirty, isDraft: false, decision: .approved, canBypass: true)
+            == .blocked("This branch has conflicts to resolve first."))
+        guard case .blocked = mergeReadiness(status: .clean, isDraft: true, decision: .approved) else {
+            Issue.record("Drafts can't merge")
+            return
+        }
+    }
+
+    @Test func offersABypassOnlyToThoseAllowed() {
+        let blocked = mergeReadiness(status: .blocked, isDraft: false, decision: .reviewRequired)
+        #expect(blocked == .blocked("It needs an approving review."))
+        let bypass = mergeReadiness(status: .blocked, isDraft: false, decision: .reviewRequired, canBypass: true)
+        #expect(bypass == .needsBypass("It needs an approving review."))
+    }
+
+    @Test func allowsTheMethodsBothTheRepositoryAndTheRulesAllow() {
+        let rules = [
+            rule("PULL_REQUEST", methods: ["SQUASH", "REBASE"], ruleset: 1), rule("NON_FAST_FORWARD", ruleset: 1),
+            rule("PULL_REQUEST", methods: ["SQUASH", "MERGE"], ruleset: 2),
+        ]
+        #expect(allowedMergeMethods(repository: [.merge, .squash, .rebase], rules: rules) == [.squash])
+        #expect(allowedMergeMethods(repository: [.merge, .rebase], rules: []) == [.merge, .rebase])
+    }
+
+    @Test func startsWithGitHubsChoiceWhenItIsAllowed() {
+        #expect(MergeOptions(methods: [.merge, .squash], preferred: .squash, status: nil, canBypass: false)
+            .initialMethod == .squash)
+        #expect(MergeOptions(methods: [.squash], preferred: .rebase, status: nil, canBypass: false)
+            .initialMethod == .squash)
+    }
+}

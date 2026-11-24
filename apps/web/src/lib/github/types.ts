@@ -241,6 +241,8 @@ export interface PullDetail extends PullSummary {
   pendingReviewId: string | null;
   /** Whether the viewer has submitted a review before, which a new one would update. */
   viewerHasReviewed: boolean;
+  /** The verdict of the viewer's latest submitted review. */
+  viewerLatestReview: ReviewState | null;
   files: ChangedFile[];
   /** True when the pull request has more files than GitHub will list. */
   filesTruncated: boolean;
@@ -265,6 +267,26 @@ export interface FileContent {
 
 export type ReviewEvent = "APPROVE" | "REQUEST_CHANGES" | "COMMENT";
 
+/**
+ * Whether GitHub would merge the pull request now, as its `mergeStateStatus` puts it. BLOCKED means something
+ * required is missing, BEHIND that the branch must be brought up to date, DIRTY that it has conflicts,
+ * HAS_HOOKS and UNSTABLE that it can merge with hooks to pass or optional checks failing.
+ */
+export type MergeStatus = "CLEAN" | "BLOCKED" | "BEHIND" | "DIRTY" | "DRAFT" | "HAS_HOOKS" | "UNKNOWN" | "UNSTABLE";
+
+export type MergeMethod = "MERGE" | "SQUASH" | "REBASE";
+
+/** How the viewer may merge a pull request, looked up when they set out to. */
+export interface MergeOptions {
+  /** The methods both the repository and the base branch's rules allow, in GitHub's order. */
+  methods: MergeMethod[];
+  /** GitHub's choice for the viewer, which is the method they used last. */
+  preferred: MergeMethod | null;
+  status: MergeStatus | null;
+  /** Whether the viewer may merge past the base branch's protections and rules. */
+  canBypass: boolean;
+}
+
 /** Mutations accepted by `POST /api/pulls/:owner/:repo/:number/actions`. */
 export type PullAction =
   | {
@@ -282,6 +304,8 @@ export type PullAction =
   | { type: "reply"; threadId: string; body: string; publish: boolean }
   /** A comment on the whole pull request, outside any review. */
   | { type: "comment"; body: string }
+  /** Refused by GitHub if the head has moved on from `headOid`, which the viewer has not seen. */
+  | { type: "merge"; method: MergeMethod; headOid: string }
   | { type: "delete-comment"; commentId: string }
   | { type: "resolve"; threadId: string; resolved: boolean }
   | { type: "viewed"; path: string; viewed: boolean }

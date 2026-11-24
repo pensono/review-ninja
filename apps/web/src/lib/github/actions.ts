@@ -7,13 +7,17 @@ import {
   DELETE_COMMENT,
   DELETE_REVIEW,
   MARK_VIEWED,
+  MERGE_PULL,
   RESOLVE_THREAD,
   REVIEW_CONTEXT_QUERY,
   SUBMIT_REVIEW,
   UNMARK_VIEWED,
   UNRESOLVE_THREAD,
 } from "./queries";
-import type { PullAction, PullRef } from "./types";
+import { MERGE_METHODS } from "./merge";
+import type { MergeMethod, PullAction, PullRef } from "./types";
+
+const SHA = /^[0-9a-f]{40}$/;
 
 interface ReviewContext {
   pullId: string;
@@ -140,6 +144,14 @@ export async function performAction(
       return;
     }
 
+    case "merge": {
+      const { pullId } = await reviewContext(token, ref);
+      await graphql(token, MERGE_PULL, {
+        input: { pullRequestId: pullId, mergeMethod: action.method, expectedHeadOid: action.headOid },
+      });
+      return;
+    }
+
     case "delete-comment":
       await graphql(token, DELETE_COMMENT, { input: { id: action.commentId } });
       return;
@@ -250,6 +262,10 @@ export function parseAction(input: unknown): PullAction | null {
         : null;
     case "discard-review":
       return { type: "discard-review" };
+    case "merge":
+      return (MERGE_METHODS as readonly unknown[]).includes(a.method) && isString(a.headOid) && SHA.test(a.headOid)
+        ? { type: "merge", method: a.method as MergeMethod, headOid: a.headOid }
+        : null;
     default:
       return null;
   }

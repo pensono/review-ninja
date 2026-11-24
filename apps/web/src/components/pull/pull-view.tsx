@@ -18,6 +18,7 @@ import {
   type CommitRange,
 } from "@/lib/commits";
 import { runLines, type RunLines } from "@/lib/diff/line-map";
+import { headerAction } from "@/lib/github/merge";
 import type { ChangedFile, PullDetail, PullRef, ReviewThread } from "@/lib/github/types";
 import { useProvidePaletteFiles } from "@/lib/palette";
 import { setPrefs, usePrefs } from "@/lib/prefs";
@@ -33,11 +34,19 @@ import { CommitPicker } from "./commit-picker";
 import type { DiffViewHandle, InitialPosition, RevealTarget } from "./diff-view";
 import { FilePane, UnchangedFilePane, type ShownCommits } from "./file-pane";
 import { FileTree } from "./file-tree";
+import { MergePopover } from "./merge-popover";
 import { Overview } from "./overview";
 import { PreviewPane } from "./preview-pane";
 import { PullHeader, type PullTab } from "./pull-header";
 import { ReviewPopover } from "./review-popover";
 import { SearchPanel, type SearchHit } from "./search-panel";
+
+function reviewCommandTitle(pull: PullDetail): string {
+  const action = headerAction(pull);
+  if (action.type === "merge") return "Merge…";
+  if (action.type === "approved") return "Review again…";
+  return action.update ? "Update review…" : "Submit review…";
+}
 
 export function PullView({ pullRef }: { pullRef: PullRef }) {
   const query = usePull(pullRef);
@@ -480,7 +489,7 @@ function PullWorkspace({
       },
       {
         id: "review",
-        title: pull.viewerHasReviewed ? "Update review…" : "Submit review…",
+        title: reviewCommandTitle(pull),
         group: "Review",
         shortcut: key("r"),
         run: () => setReviewing((open) => !open),
@@ -577,6 +586,7 @@ function PullWorkspace({
             }}
           />
         }
+        merge={<MergePopover pullRef={pullRef} pull={pull} actions={actions} onClose={() => setReviewing(false)} />}
       />
       <div className="flex min-h-0 flex-1">
         {tab === "changes" && (

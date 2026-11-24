@@ -4,6 +4,7 @@ import type {
   FileContent,
   InboxSection,
   InboxSectionId,
+  MergeOptions,
   PullAction,
   PullDetail,
   PullRef,
@@ -74,6 +75,7 @@ export const api = {
     request<CompareResult>(`${pullPath(ref)}/compare?${new URLSearchParams({ base, head })}`),
   act: (ref: PullRef, action: PullAction) =>
     request<{ ok: true }>(`${pullPath(ref)}/actions`, json("POST", action)),
+  mergeOptions: (ref: PullRef) => request<MergeOptions>(`${pullPath(ref)}/merge-options`),
   /** Searches the whole repository at `sha`. */
   search: (ref: PullRef, sha: string, query: SearchQuery, context: number) => {
     const params = new URLSearchParams({ sha, q: query.text, context: String(context) });
@@ -97,6 +99,7 @@ export const keys = {
   file: (ref: PullRef, path: string, sha: string, base?: string) =>
     ["file", ref.owner, ref.repo, sha, base ?? "", path] as const,
   compare: (ref: PullRef, base: string, head: string) => ["compare", ref.owner, ref.repo, base, head] as const,
+  mergeOptions: (ref: PullRef) => ["merge-options", ref.owner, ref.repo, ref.number] as const,
   search: (ref: PullRef, sha: string, query: SearchQuery, context: number) =>
     ["search", ref.owner, ref.repo, sha, query, context] as const,
   suggestions: (kind: SuggestionKind, query: string, repos: readonly string[]) =>

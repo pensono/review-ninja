@@ -339,6 +339,44 @@ export const REVIEW_CONTEXT_QUERY = /* GraphQL */ `
   }
 `;
 
+export const MERGE_OPTIONS = /* GraphQL */ `
+  query MergeOptions($owner: String!, $repo: String!, $number: Int!) {
+    repository(owner: $owner, name: $repo) {
+      mergeCommitAllowed
+      squashMergeAllowed
+      rebaseMergeAllowed
+      viewerDefaultMergeMethod
+      pullRequest(number: $number) {
+        mergeStateStatus
+        viewerCanMergeAsAdmin
+        baseRef {
+          rules(first: 100) {
+            nodes {
+              type
+              parameters {
+                ... on PullRequestParameters {
+                  allowedMergeMethods
+                }
+              }
+              repositoryRuleset {
+                databaseId
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+`;
+
+export const MERGE_PULL = /* GraphQL */ `
+  mutation MergePull($input: MergePullRequestInput!) {
+    mergePullRequest(input: $input) {
+      clientMutationId
+    }
+  }
+`;
+
 export const ADD_COMMENT = /* GraphQL */ `
   mutation AddComment($input: AddCommentInput!) {
     addComment(input: $input) {

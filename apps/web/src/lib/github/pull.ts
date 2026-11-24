@@ -566,6 +566,8 @@ export async function fetchPull(token: string, ref: PullRef): Promise<PullDetail
     viewerDidAuthor: pull.viewerDidAuthor,
     pendingReviewId: pull.pendingReviews.nodes.find((r) => r.viewerDidAuthor)?.id ?? null,
     viewerHasReviewed: !!pull.viewerLatestReview && pull.viewerLatestReview.state !== "PENDING",
+    viewerLatestReview:
+      pull.viewerLatestReview && pull.viewerLatestReview.state !== "PENDING" ? pull.viewerLatestReview.state : null,
     files,
     filesTruncated: pull.changedFiles > files.length,
     threads,

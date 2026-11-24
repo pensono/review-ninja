@@ -1241,6 +1241,44 @@ final class PullModel {
         return await perform("review") { try await client.discardReview(ref) }
     }
 
+    // MARK: Merging
+
+    private(set) var mergeOptions: MergeOptions?
+    private(set) var mergeOptionsError: String?
+
+    /// Looks up how the viewer may merge. GitHub works out whether a pull request can merge only once asked,
+    /// so an unknown answer is asked again a few times before it is shown.
+    func loadMergeOptions() async {
+        let client = client
+        let ref = ref
+        mergeOptionsError = nil
+        do {
+            var options = try await client.mergeOptions(ref)
+            for _ in 0..<3 where options.status == .unknown {
+                try await Task.sleep(for: .seconds(1.5))
+                options = try await client.mergeOptions(ref)
+            }
+            mergeOptions = options
+        } catch is CancellationError {
+        } catch {
+            Logger.pull.error("Could not look up how \(ref) can merge: \(error)")
+            app.handleAuthFailure(error)
+            mergeOptionsError = error.localizedDescription
+        }
+    }
+
+    func merge(_ method: MergeMethod) async -> Bool {
+        guard let headOid = detail?.headOid else { return false }
+        let client = client
+        let ref = ref
+        let merged = await perform("merge") { try await client.merge(ref, method: method, headOid: headOid) }
+        if merged {
+            mergeOptions = nil
+            app.refreshInbox()
+        }
+        return merged
+    }
+
     var viewedCount: Int {
         viewedPaths.count
     }

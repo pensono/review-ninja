@@ -26,6 +26,8 @@
   --del: #cf222e;
   --del-bg: #fdeeed;
   --del-strong: #f8c5c1;
+  /* Apple's system green, darkened by a fifth: the merge button. */
+  --merge: #2a9f47;
   --warn: #9a6700;
   --warn-bg: #fff8c5;
   --done: #8250df;
@@ -66,6 +68,7 @@
     --del: #ff7b72;
     --del-bg: rgb(248 81 73 / 0.14);
     --del-strong: rgb(248 81 73 / 0.42);
+    --merge: #26a746;
     --warn: #e3b341;
     --warn-bg: rgb(187 128 9 / 0.18);
     --done: #a371f7;
@@ -104,6 +107,7 @@
   --color-add-bg: var(--add-bg);
   --color-del: var(--del);
   --color-del-bg: var(--del-bg);
+  --color-merge: var(--merge);
   --color-warn: var(--warn);
   --color-warn-bg: var(--warn-bg);
   --color-done: var(--done);

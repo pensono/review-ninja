@@ -1,0 +1,213 @@
+import Foundation
+
+/// Whether GitHub would merge the pull request now, as its `mergeStateStatus` puts it.
+public enum MergeStatus: String, Sendable {
+    case clean = "CLEAN"
+    /// Something required, such as a review or a check, is missing.
+    case blocked = "BLOCKED"
+    /// The base branch has moved on, and the branch must be brought up to date.
+    case behind = "BEHIND"
+    /// The branch has conflicts.
+    case dirty = "DIRTY"
+    case draft = "DRAFT"
+    /// Mergeable, with pre-receive hooks to pass.
+    case hasHooks = "HAS_HOOKS"
+    /// Still being worked out.
+    case unknown = "UNKNOWN"
+    /// Mergeable, with checks that are not required failing.
+    case unstable = "UNSTABLE"
+}
+
+public enum MergeMethod: String, Sendable, CaseIterable {
+    case merge = "MERGE"
+    case squash = "SQUASH"
+    case rebase = "REBASE"
+
+    /// What the merge button says.
+    public var action: String {
+        switch self {
+        case .merge: "Merge"
+        case .squash: "Squash and Merge"
+        case .rebase: "Rebase and Merge"
+        }
+    }
+
+    public var name: String {
+        switch self {
+        case .merge: "Merge commit"
+        case .squash: "Squash"
+        case .rebase: "Rebase"
+        }
+    }
+
+    /// Said when it is the only method allowed.
+    public var only: String {
+        switch self {
+        case .merge: "Only merge commits are allowed"
+        case .squash: "Only squash merges are allowed"
+        case .rebase: "Only rebase merges are allowed"
+        }
+    }
+}
+
+/// What the button at the end of the toolbar does.
+public enum HeaderAction: Equatable, Sendable {
+    /// Finishing a review; `update` when the viewer has submitted one before.
+    case review(update: Bool)
+    /// The viewer's latest review approved; another can still be given.
+    case approved
+    /// The viewer's own open pull request.
+    case merge
+}
+
+extension PullDetail {
+    /// An unsubmitted review comes first, so its comments are never stranded behind another action.
+    public var headerAction: HeaderAction {
+        if pendingReviewID != nil { return .review(update: viewerHasReviewed) }
+        if viewerDidAuthor, summary.state == .open { return .merge }
+        if viewerLatestReview == .approved { return .approved }
+        return .review(update: viewerHasReviewed)
+    }
+}
+
+public enum MergeReadiness: Equatable, Sendable {
+    /// `note` mentions anything worth knowing that does not stop the merge.
+    case ready(note: String?)
+    /// Only someone allowed to bypass the base branch's rules can merge it now.
+    case needsBypass(String)
+    case blocked(String)
+}
+
+public func mergeReadiness(
+    status: MergeStatus?, isDraft: Bool, decision: ReviewDecision?, canBypass: Bool = false
+) -> MergeReadiness {
+    if isDraft || status == .draft {
+        return .blocked("Drafts can't be merged. Mark it ready for review first.")
+    }
+    switch status {
+    case .clean, .hasHooks:
+        return .ready(note: nil)
+    case .unstable:
+        return .ready(note: "Some checks that aren't required have failed.")
+    case .dirty:
+        return .blocked("This branch has conflicts to resolve first.")
+    case .unknown, nil:
+        return .blocked("GitHub is still working out whether this can merge.")
+    case .blocked, .behind, .draft:
+        let reason =
+            if status == .behind {
+                "The branch is behind its base and has to be brought up to date."
+            } else {
+                switch decision {
+                case .reviewRequired: "It needs an approving review."
+                case .changesRequested: "A reviewer requested changes."
+                case .approved, nil: "Required checks haven't passed."
+                }
+            }
+        return canBypass ? .needsBypass(reason) : .blocked(reason)
+    }
+}
+
+/// How the viewer may merge a pull request, looked up when they set out to.
+public struct MergeOptions: Equatable, Sendable {
+    /// The methods both the repository and the base branch's rules allow, in GitHub's order.
+    public var methods: [MergeMethod]
+    /// GitHub's choice for the viewer, which is the method they used last.
+    public var preferred: MergeMethod?
+    public var status: MergeStatus?
+    /// Whether the viewer may merge past the base branch's protections and rules.
+    public var canBypass: Bool
+
+    public init(methods: [MergeMethod], preferred: MergeMethod?, status: MergeStatus?, canBypass: Bool) {
+        self.methods = methods
+        self.preferred = preferred
+        self.status = status
+        self.canBypass = canBypass
+    }
+
+    /// The method to start with.
+    public var initialMethod: MergeMethod? {
+        preferred.flatMap { methods.contains($0) ? $0 : nil } ?? methods.first
+    }
+}
+
+/// Rules that hold a merge back until they are met. Others, such as blocking force pushes, don't.
+let mergeBlockingRules: Set<String> = [
+    "PULL_REQUEST", "REQUIRED_STATUS_CHECKS", "REQUIRED_DEPLOYMENTS", "MERGE_QUEUE", "CODE_SCANNING",
+    "REQUIRED_LINEAR_HISTORY", "REQUIRED_SIGNATURES",
+]
+
+struct BaseRule: Decodable, Sendable {
+    struct Parameters: Decodable, Sendable { var allowedMergeMethods: [String]? }
+    struct Ruleset: Decodable, Sendable { var databaseId: Int? }
+    var type: String
+    var parameters: Parameters?
+    var repositoryRuleset: Ruleset?
+}
+
+/// The methods allowed by both the repository's settings and every rule on the base branch that limits them.
+func allowedMergeMethods(repository: Set<MergeMethod>, rules: [BaseRule]) -> [MergeMethod] {
+    var allowed = repository
+    for rule in rules {
+        guard let methods = rule.parameters?.allowedMergeMethods, !methods.isEmpty else { continue }
+        allowed.formIntersection(methods.compactMap(MergeMethod.init))
+    }
+    return MergeMethod.allCases.filter(allowed.contains)
+}
+
+extension GitHubClient {
+    public func mergeOptions(_ ref: PullRef) async throws -> MergeOptions {
+        struct Response: Decodable {
+            struct Repository: Decodable {
+                struct Pull: Decodable {
+                    struct Base: Decodable {
+                        struct Rules: Decodable { var nodes: [BaseRule] }
+                        var rules: Rules?
+                    }
+                    var mergeStateStatus: String?
+                    var viewerCanMergeAsAdmin: Bool
+                    var baseRef: Base?
+                }
+                var mergeCommitAllowed: Bool
+                var squashMergeAllowed: Bool
+                var rebaseMergeAllowed: Bool
+                var viewerDefaultMergeMethod: String?
+                var pullRequest: Pull?
+            }
+            var repository: Repository?
+        }
+        let data = try await graphql(
+            Queries.mergeOptions,
+            variables: ["owner": .string(ref.owner), "repo": .string(ref.repo), "number": .int(ref.number)],
+            as: Response.self)
+        guard let repository = data.repository, let pull = repository.pullRequest else {
+            throw GitHubError("Pull request not found", status: 404)
+        }
+        var settings = Set<MergeMethod>()
+        if repository.mergeCommitAllowed { settings.insert(.merge) }
+        if repository.squashMergeAllowed { settings.insert(.squash) }
+        if repository.rebaseMergeAllowed { settings.insert(.rebase) }
+        let rules = pull.baseRef?.rules?.nodes ?? []
+        let canBypass =
+            if pull.viewerCanMergeAsAdmin { true } else { await canBypassRulesets(ref, rules: rules) }
+        return MergeOptions(
+            methods: allowedMergeMethods(repository: settings, rules: rules),
+            preferred: repository.viewerDefaultMergeMethod.flatMap(MergeMethod.init),
+            status: pull.mergeStateStatus.flatMap(MergeStatus.init),
+            canBypass: canBypass)
+    }
+
+    /// Whether the viewer may bypass every ruleset that holds the merge back. GraphQL's
+    /// `viewerCanMergeAsAdmin` only knows about branch protection, so the rulesets are asked one by one.
+    private func canBypassRulesets(_ ref: PullRef, rules: [BaseRule]) async -> Bool {
+        struct Ruleset: Decodable { var current_user_can_bypass: String? }
+        let ids = Set(rules.filter { mergeBlockingRules.contains($0.type) }.compactMap(\.repositoryRuleset?.databaseId))
+        guard !ids.isEmpty else { return false }
+        for id in ids {
+            let ruleset = try? await rest("/repos/\(ref.owner)/\(ref.repo)/rulesets/\(id)", as: Ruleset.self)
+            guard let mode = ruleset?.current_user_can_bypass, mode == "always" || mode == "pull_requests_only"
+            else { return false }
+        }
+        return true
+    }
+}

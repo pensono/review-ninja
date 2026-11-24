@@ -73,6 +73,8 @@ enum Theme {
     static let lineNumber = NSColor.tertiaryLabelColor
     static let warning = NSColor.dynamic(light: 0x9A6700, dark: 0xD29922)
     static let merged = NSColor.dynamic(light: 0x8250DF, dark: 0xA371F7)
+    /// Apple's system green, darkened by a fifth: the merge button.
+    static let merge = NSColor.dynamic(light: 0x2A9F47, dark: 0x26A746)
 }
 
 extension Color {
@@ -81,6 +83,7 @@ extension Color {
     static let panel = Color(nsColor: Theme.panel)
     static let warning = Color(nsColor: Theme.warning)
     static let merged = Color(nsColor: Theme.merged)
+    static let merge = Color(nsColor: Theme.merge)
 }
 
 /// "3h", "2d": how long ago something happened, as briefly as possible.

@@ -7,6 +7,7 @@ import type {
   ChangedFile,
   DiffSide,
   FileContent,
+  MergeMethod,
   PullAction,
   PullDetail,
   PullRef,
@@ -26,6 +27,22 @@ export function pullQueryOptions(ref: PullRef) {
 
 export function usePull(ref: PullRef) {
   return useQuery(pullQueryOptions(ref));
+}
+
+/**
+ * How the viewer may merge, looked up while `enabled`. GitHub works out whether a pull request can merge
+ * only once asked, so an unknown answer is asked again a few times.
+ */
+export function useMergeOptions(ref: PullRef, enabled: boolean) {
+  return useQuery({
+    queryKey: keys.mergeOptions(ref),
+    queryFn: () => api.mergeOptions(ref),
+    enabled,
+    staleTime: 0,
+    refetchInterval: (query) =>
+      query.state.data?.status === "UNKNOWN" && query.state.dataUpdateCount < 4 ? 1500 : false,
+    meta: { persist: false },
+  });
 }
 
 /** File content at a commit never changes, so it is fetched once and kept. */
@@ -219,6 +236,7 @@ export interface PullActions {
   reply(threadId: string, body: string, publish: boolean): Promise<void>;
   /** Comments on the whole pull request, outside any review. */
   comment(body: string): Promise<void>;
+  merge(method: MergeMethod, headOid: string): Promise<void>;
   deleteComment(commentId: string): Promise<void>;
   setResolved(threadId: string, resolved: boolean): Promise<void>;
   setViewed(path: string, viewed: boolean): Promise<void>;
@@ -295,6 +313,10 @@ export function usePullActions(ref: PullRef): PullActions {
       addThread: (thread) => thenReload({ type: "add-thread", ...thread }),
       reply: (threadId, body, publish) => thenReload({ type: "reply", threadId, body, publish }),
       comment: (body) => thenReload({ type: "comment", body }),
+      merge: async (method, headOid) => {
+        await thenReload({ type: "merge", method, headOid });
+        void client.invalidateQueries({ queryKey: keys.inbox });
+      },
       deleteComment: (commentId) => thenReload({ type: "delete-comment", commentId }),
       setResolved: (threadId, resolved) =>
         optimistic(

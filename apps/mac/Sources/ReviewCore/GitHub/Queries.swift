@@ -239,6 +239,36 @@ enum Queries {
         }
         """
 
+    static let mergeOptions = """
+        query MergeOptions($owner: String!, $repo: String!, $number: Int!) {
+          repository(owner: $owner, name: $repo) {
+            mergeCommitAllowed
+            squashMergeAllowed
+            rebaseMergeAllowed
+            viewerDefaultMergeMethod
+            pullRequest(number: $number) {
+              mergeStateStatus
+              viewerCanMergeAsAdmin
+              baseRef {
+                rules(first: 100) {
+                  nodes {
+                    type
+                    parameters { ... on PullRequestParameters { allowedMergeMethods } }
+                    repositoryRuleset { databaseId }
+                  }
+                }
+              }
+            }
+          }
+        }
+        """
+
+    static let mergePull = """
+        mutation MergePull($input: MergePullRequestInput!) {
+          mergePullRequest(input: $input) { clientMutationId }
+        }
+        """
+
     static let addComment = """
         mutation AddComment($input: AddCommentInput!) {
           addComment(input: $input) { clientMutationId }

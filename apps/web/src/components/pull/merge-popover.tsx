@@ -1,0 +1,182 @@
+"use client";
+
+import { CircleCheck, OctagonX, TriangleAlert } from "lucide-react";
+import { useState } from "react";
+
+import { Button, Spinner } from "@/components/ui";
+import {
+  initialMergeMethod,
+  MERGE_METHOD_ACTION,
+  MERGE_METHOD_NAME,
+  mergeReadiness,
+  type MergeReadiness,
+} from "@/lib/github/merge";
+import type { MergeMethod, MergeOptions, PullDetail, PullRef } from "@/lib/github/types";
+import { type PullActions, useMergeOptions } from "@/lib/pull-hooks";
+import { cn } from "@/lib/util";
+
+const ONLY_METHOD: Record<MergeMethod, string> = {
+  MERGE: "Only merge commits are allowed",
+  SQUASH: "Only squash merges are allowed",
+  REBASE: "Only rebase merges are allowed",
+};
+
+interface MergePopoverProps {
+  pullRef: PullRef;
+  pull: PullDetail;
+  actions: PullActions;
+  onClose: () => void;
+}
+
+/**
+ * Merging the viewer's own pull request: whether GitHub would merge it now, how, and, for those allowed,
+ * merging past the base branch's rules.
+ */
+export function MergePopover({ pullRef, pull, actions, onClose }: MergePopoverProps) {
+  const options = useMergeOptions(pullRef, true);
+
+  return (
+    <div className="flex w-[420px] flex-col gap-3 p-3.5">
+      {options.data ? (
+        <MergeForm pull={pull} options={options.data} actions={actions} onClose={onClose} />
+      ) : options.isError ? (
+        <>
+          <Status
+            tone="warn"
+            title="Could not check whether this can merge"
+            detail={options.error instanceof Error ? options.error.message : null}
+          />
+          <div className="flex justify-end">
+            <Button onClick={() => void options.refetch()}>Try again</Button>
+          </div>
+        </>
+      ) : (
+        <div className="flex h-10 items-center gap-2 text-fg-2">
+          <Spinner size={13} />
+          Checking whether this can merge…
+        </div>
+      )}
+    </div>
+  );
+}
+
+function MergeForm({
+  pull,
+  options,
+  actions,
+  onClose,
+}: {
+  pull: PullDetail;
+  options: MergeOptions;
+  actions: PullActions;
+  onClose: () => void;
+}) {
+  const [picked, setPicked] = useState<MergeMethod | null>(null);
+  const [bypass, setBypass] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  const method = picked && options.methods.includes(picked) ? picked : initialMergeMethod(options);
+  const readiness: MergeReadiness =
+    options.methods.length === 0
+      ? { type: "blocked", reason: "The repository allows no merge method for this branch." }
+      : mergeReadiness(options.status, pull.isDraft, pull.reviewDecision, options.canBypass);
+  const allowed = readiness.type === "ready" || (readiness.type === "needs-bypass" && bypass);
+
+  const merge = async () => {
+    if (!method || !allowed || busy) return;
+    setBusy(true);
+    try {
+      await actions.merge(method, pull.headRefOid);
+      onClose();
+    } catch {
+      // The failure is reported by the caller.
+      setBusy(false);
+    }
+  };
+
+  return (
+    <>
+      {readiness.type === "ready" && <Status tone="ready" title="Ready to merge" detail={readiness.note} />}
+      {readiness.type === "needs-bypass" && <Status tone="warn" title="Merging is blocked" detail={readiness.reason} />}
+      {readiness.type === "blocked" && <Status tone="blocked" title="This can't merge yet" detail={readiness.reason} />}
+
+      {options.methods.length > 1 && (
+        <div className="ml-[26px] flex rounded-md bg-active p-0.5" role="radiogroup" aria-label="Merge method">
+          {options.methods.map((m) => (
+            <button
+              key={m}
+              type="button"
+              role="radio"
+              aria-checked={method === m}
+              onClick={() => setPicked(m)}
+              className={cn(
+                "h-6 flex-1 rounded text-xs font-medium",
+                method === m ? "bg-raised text-fg shadow-[0_1px_2px_rgb(0_0_0/0.12)]" : "text-fg-2 hover:text-fg",
+              )}
+            >
+              {MERGE_METHOD_NAME[m]}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {readiness.type === "needs-bypass" && (
+        <label className="flex items-start gap-2.5">
+          <span className="flex h-5 w-4 shrink-0 items-center justify-center">
+            <input
+              type="checkbox"
+              checked={bypass}
+              onChange={(event) => setBypass(event.target.checked)}
+              className="m-0 accent-del"
+            />
+          </span>
+          <span className="flex flex-col">
+            <span>Bypass rules and merge</span>
+            <span className="text-[11px] text-fg-2">Merges now, without waiting for the requirements to be met.</span>
+          </span>
+        </label>
+      )}
+
+      {options.methods.length === 1 && method && (
+        <span className="pl-[26px] text-[11px] text-fg-3">{ONLY_METHOD[method]}</span>
+      )}
+
+      <div className="flex items-center justify-end gap-2">
+        <Button variant="ghost" onClick={onClose} disabled={busy}>
+          Cancel
+        </Button>
+        <Button
+          variant={bypass ? "bypass" : "merge"}
+          disabled={!allowed || !method}
+          busy={busy}
+          onClick={() => void merge()}
+        >
+          {method ? MERGE_METHOD_ACTION[method] : "Merge"}
+        </Button>
+      </div>
+    </>
+  );
+}
+
+function Status({
+  tone,
+  title,
+  detail,
+}: {
+  tone: "ready" | "warn" | "blocked";
+  title: string;
+  detail: string | null;
+}) {
+  const Icon = tone === "ready" ? CircleCheck : tone === "warn" ? TriangleAlert : OctagonX;
+  return (
+    <div className="flex items-start gap-2.5">
+      <span className="flex h-5 w-4 shrink-0 items-center justify-center">
+        <Icon size={16} className={tone === "ready" ? "text-add" : tone === "warn" ? "text-warn" : "text-del"} />
+      </span>
+      <div className="flex flex-col gap-0.5">
+        <span className="font-semibold">{title}</span>
+        {detail && <span className="text-fg-2">{detail}</span>}
+      </div>
+    </div>
+  );
+}

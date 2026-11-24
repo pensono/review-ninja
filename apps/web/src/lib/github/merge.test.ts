@@ -1,0 +1,91 @@
+import { describe, expect, it } from "vitest";
+
+import { allowedMergeMethods, headerAction, initialMergeMethod, mergeReadiness } from "./merge";
+import type { MergeMethod, PullDetail } from "./types";
+
+const pull = (options: Partial<PullDetail> = {}) =>
+  ({
+    state: "OPEN",
+    isDraft: false,
+    viewerDidAuthor: false,
+    viewerHasReviewed: false,
+    viewerLatestReview: null,
+    pendingReviewId: null,
+    ...options,
+  }) as PullDetail;
+
+describe("headerAction", () => {
+  it("submits a first review and updates a later one", () => {
+    expect(headerAction(pull())).toEqual({ type: "review", update: false });
+    expect(headerAction(pull({ viewerHasReviewed: true, viewerLatestReview: "COMMENTED" }))).toEqual({
+      type: "review",
+      update: true,
+    });
+  });
+
+  it("shows the viewer's approval", () => {
+    expect(headerAction(pull({ viewerHasReviewed: true, viewerLatestReview: "APPROVED" }))).toEqual({
+      type: "approved",
+    });
+  });
+
+  it("merges the viewer's own open pull request, approved or not", () => {
+    expect(headerAction(pull({ viewerDidAuthor: true }))).toEqual({ type: "merge" });
+    expect(headerAction(pull({ viewerDidAuthor: true, state: "MERGED" }))).toEqual({ type: "review", update: false });
+  });
+
+  it("puts an unsubmitted review first", () => {
+    const pending = { pendingReviewId: "PRR_1", viewerHasReviewed: true };
+    expect(headerAction(pull({ ...pending, viewerDidAuthor: true }))).toEqual({ type: "review", update: true });
+    expect(headerAction(pull({ ...pending, viewerLatestReview: "APPROVED" }))).toEqual({ type: "review", update: true });
+  });
+});
+
+describe("mergeReadiness", () => {
+  it("is ready when GitHub would merge it", () => {
+    expect(mergeReadiness("CLEAN", false, "APPROVED")).toEqual({ type: "ready", note: null });
+    expect(mergeReadiness("UNSTABLE", false, "APPROVED").type).toBe("ready");
+  });
+
+  it("offers a bypass for blocked merges only to those allowed one", () => {
+    expect(mergeReadiness("BLOCKED", false, "REVIEW_REQUIRED", true)).toEqual({
+      type: "needs-bypass",
+      reason: "It needs an approving review.",
+    });
+    expect(mergeReadiness("BLOCKED", false, "REVIEW_REQUIRED").type).toBe("blocked");
+    expect(mergeReadiness("BEHIND", false, "APPROVED", true).type).toBe("needs-bypass");
+  });
+
+  it("never bypasses conflicts, drafts or an unknown state", () => {
+    expect(mergeReadiness("DIRTY", false, "APPROVED", true).type).toBe("blocked");
+    expect(mergeReadiness("CLEAN", true, "APPROVED", true).type).toBe("blocked");
+    expect(mergeReadiness("UNKNOWN", false, "APPROVED", true).type).toBe("blocked");
+    expect(mergeReadiness(null, false, "APPROVED", true).type).toBe("blocked");
+  });
+});
+
+describe("allowedMergeMethods", () => {
+  const repository = new Set<MergeMethod>(["MERGE", "SQUASH"]);
+
+  it("keeps the repository's methods that every limiting rule allows", () => {
+    expect(allowedMergeMethods(repository, [])).toEqual(["MERGE", "SQUASH"]);
+    expect(allowedMergeMethods(repository, [{ allowedMergeMethods: ["SQUASH", "REBASE"] }])).toEqual(["SQUASH"]);
+  });
+
+  it("ignores rules that don't limit methods", () => {
+    expect(allowedMergeMethods(repository, [{ allowedMergeMethods: null }, { allowedMergeMethods: [] }])).toEqual([
+      "MERGE",
+      "SQUASH",
+    ]);
+  });
+});
+
+describe("initialMergeMethod", () => {
+  const options = { status: "CLEAN", canBypass: false } as const;
+
+  it("starts with the viewer's default when it is allowed", () => {
+    expect(initialMergeMethod({ ...options, methods: ["MERGE", "SQUASH"], preferred: "SQUASH" })).toBe("SQUASH");
+    expect(initialMergeMethod({ ...options, methods: ["SQUASH"], preferred: "MERGE" })).toBe("SQUASH");
+    expect(initialMergeMethod({ ...options, methods: [], preferred: "MERGE" })).toBeNull();
+  });
+});

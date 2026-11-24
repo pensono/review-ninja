@@ -296,24 +296,7 @@ private struct PullView: View {
             .help(pinned ? "Unpin (⇧P)" : "Pin (⇧P)")
         }
         ToolbarItem(placement: .primaryAction) {
-            let pending = model.detail?.pendingCommentCount ?? 0
-            let verb = model.detail?.viewerHasReviewed == true ? "Update" : "Submit"
-            Button {
-                app.showReview.toggle()
-            } label: {
-                Text(pending > 0 ? "\(verb) Review (\(pending))" : "\(verb) Review")
-            }
-            .buttonStyle(.borderedProminent)
-            .disabled(model.detail == nil)
-            .help("\(verb) your review (R)")
-            .popover(
-                isPresented: Binding(get: { app.showReview && model.detail != nil }, set: { app.showReview = $0 }),
-                arrowEdge: .bottom
-            ) {
-                if let detail = model.detail {
-                    ReviewPopover(model: model, detail: detail) { app.showReview = false }
-                }
-            }
+            HeaderActionButton(app: app, model: model)
         }
     }
 }

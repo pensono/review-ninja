@@ -1,10 +1,23 @@
 "use client";
 
-import { ArrowRight, Columns2, FoldVertical, PanelLeft, Pin, Rows2, TestTubes, Users, WrapText } from "lucide-react";
+import {
+  ArrowRight,
+  Check,
+  Columns2,
+  FoldVertical,
+  GitMerge,
+  PanelLeft,
+  Pin,
+  Rows2,
+  TestTubes,
+  Users,
+  WrapText,
+} from "lucide-react";
 import { useEffect, useRef } from "react";
 
 import { BOT_LOGOS } from "@/components/logos";
 import { Avatar, Button, IconButton, PullStateIcon, reviewDecisionLabel, Spinner } from "@/components/ui";
+import { headerAction } from "@/lib/github/merge";
 import type { PullDetail } from "@/lib/github/types";
 import { setPrefs, type Prefs } from "@/lib/prefs";
 import { pendingCommentCount } from "@/lib/pull-hooks";
@@ -31,6 +44,8 @@ interface PullHeaderProps {
   onReviewOpenChange: (open: boolean) => void;
   /** What the review button opens. */
   review: React.ReactNode;
+  /** What the merge button, shown instead on the viewer's own open pull request, opens. */
+  merge: React.ReactNode;
 }
 
 /** Closes a popover on Escape or a click outside `root`. */
@@ -243,8 +258,10 @@ export function PullHeader({
   reviewOpen,
   onReviewOpenChange,
   review,
+  merge,
 }: PullHeaderProps) {
   const pending = pendingCommentCount(pull);
+  const action = headerAction(pull);
   const syncing = useDelayed(refreshing);
   const reviewRoot = useRef<HTMLDivElement>(null);
   useDismiss(reviewOpen, reviewRoot, () => onReviewOpenChange(false));
@@ -381,25 +398,56 @@ export function PullHeader({
         <div className="mx-1.5 h-4 w-px bg-line" />
 
         <div ref={reviewRoot} className="relative">
-          <Button
-            variant="primary"
-            aria-expanded={reviewOpen}
-            aria-haspopup="dialog"
-            onClick={() => onReviewOpenChange(!reviewOpen)}
-            title={`${pull.viewerHasReviewed ? "Update" : "Submit"} your review (R)`}
-          >
-            {pull.viewerHasReviewed ? "Update Review" : "Submit Review"}
-            {pending > 0 && (
-              <span className="rounded-full bg-white/25 px-1.5 text-[11px] leading-4 tabular-nums">{pending}</span>
-            )}
-          </Button>
+          {action.type === "review" && (
+            <Button
+              variant="primary"
+              aria-expanded={reviewOpen}
+              aria-haspopup="dialog"
+              onClick={() => onReviewOpenChange(!reviewOpen)}
+              title={`${action.update ? "Update" : "Submit"} your review (R)`}
+            >
+              {action.update ? "Update Review" : "Submit Review"}
+              {pending > 0 && (
+                <span className="rounded-full bg-white/25 px-1.5 text-[11px] leading-4 tabular-nums">{pending}</span>
+              )}
+            </Button>
+          )}
+          {action.type === "approved" && (
+            <Button
+              aria-expanded={reviewOpen}
+              aria-haspopup="dialog"
+              onClick={() => onReviewOpenChange(!reviewOpen)}
+              title="You approved this. Review it again (R)"
+            >
+              <Check size={13} className="text-add" />
+              Approved
+            </Button>
+          )}
+          {action.type === "merge" && (
+            <Button
+              variant="merge"
+              aria-expanded={reviewOpen}
+              aria-haspopup="dialog"
+              onClick={() => onReviewOpenChange(!reviewOpen)}
+              title="Merge this pull request (R)"
+            >
+              <GitMerge size={13} />
+              Merge
+            </Button>
+          )}
           {reviewOpen && (
             <div
               role="dialog"
-              aria-label={`${pull.viewerHasReviewed ? "Update" : "Submit"} review`}
+              aria-label={
+                action.type === "merge"
+                  ? "Merge pull request"
+                  : action.type === "review" && !action.update
+                    ? "Submit review"
+                    : "Update review"
+              }
               className="absolute top-full right-0 z-30 mt-1.5 overflow-hidden rounded-xl bg-raised text-[13px] shadow-popover"
             >
-              {review}
+              {action.type === "merge" ? merge : review}
             </div>
           )}
         </div>
