@@ -204,10 +204,15 @@ public enum Markdown {
                 default: .leading
                 }
             }
+            // An empty cell has no text, so no node of its own; each cell says which column it fills.
             let rows = node.children.map { row in
-                (0..<alignments.count).map { column in
-                    column < row.children.count ? trimmed(row.children[column].text) : AttributedString()
+                var cells = Array(repeating: AttributedString(), count: alignments.count)
+                for cell in row.children {
+                    if case .tableCell(let column) = cell.kind, cells.indices.contains(column) {
+                        cells[column] = trimmed(cell.text)
+                    }
                 }
+                return cells
             }
             return rows.isEmpty ? nil : .table(MarkdownTable(alignments: alignments, rows: rows))
         default:

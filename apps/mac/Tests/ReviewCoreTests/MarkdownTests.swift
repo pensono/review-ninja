@@ -59,6 +59,13 @@ private func fail(_ message: Comment) {
         #expect(table.rows.map { $0.map { String($0.characters) } } == [["A", "B"], ["1", ""]])
     }
 
+    @Test func keepsEmptyCellsInTheirColumns() {
+        guard case .table(let table) = Markdown.blocks("| | Before | After |\n|--|--|--|\n| Row | | b |").first else {
+            return fail("not a table")
+        }
+        #expect(table.rows.map { $0.map { String($0.characters) } } == [["", "Before", "After"], ["Row", "", "b"]])
+    }
+
     @Test func reducesHTMLToItsText() {
         let source = """
             Badge <img alt="passing" src="x"> and <b>bold</b>

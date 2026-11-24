@@ -154,6 +154,9 @@ private struct ListBlock: View {
 private struct TableBlock: View {
     let table: MarkdownTable
     let style: MarkdownStyle
+    @State private var width: CGFloat?
+    /// The cell under the pointer, as row and column, whose row is highlighted.
+    @State private var hovered: [Int]?
 
     private func alignment(_ column: Int) -> Alignment {
         switch table.alignments[column] {
@@ -164,29 +167,92 @@ private struct TableBlock: View {
     }
 
     var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            Grid(alignment: .topLeading, horizontalSpacing: 0, verticalSpacing: 0) {
+        ScrollView(.horizontal) {
+            TableLayout(columns: table.alignments.count, available: width) {
                 ForEach(Array(table.rows.enumerated()), id: \.offset) { index, row in
-                    if index > 0 {
-                        // A divider would otherwise stretch the table to the full width.
-                        Divider().gridCellUnsizedAxes(.horizontal)
+                    ForEach(Array(row.enumerated()), id: \.offset) { column, cell in
+                        Text(style.inline(cell))
+                            .font(.system(size: style.size, weight: index == 0 ? .semibold : .regular))
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: alignment(column))
+                            .background(
+                                index == 0 ? Color.primary.opacity(0.05)
+                                    : hovered?.first == index ? Color.primary.opacity(0.04) : .clear
+                            )
+                            .overlay(alignment: .top) {
+                                if index > 0 { Color(nsColor: .separatorColor).frame(height: 1) }
+                            }
+                            // Leaving one cell can come after entering the next, so only the cell it names clears it.
+                            .onHover { inside in
+                                if inside {
+                                    hovered = [index, column]
+                                } else if hovered == [index, column] {
+                                    hovered = nil
+                                }
+                            }
                     }
-                    GridRow {
-                        ForEach(Array(row.enumerated()), id: \.offset) { column, cell in
-                            Text(style.inline(cell))
-                                .font(.system(size: style.size, weight: index == 0 ? .semibold : .regular))
-                                .textSelection(.enabled)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 6)
-                                .gridColumnAlignment(alignment(column).horizontal)
-                        }
-                    }
-                    .background(index == 0 ? Color.primary.opacity(0.05) : .clear)
                 }
             }
             .clipShape(RoundedRectangle(cornerRadius: 6))
             .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(Color(nsColor: .separatorColor)) }
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+    }
+}
+
+/// Cells in rows of `columns`, each column as wide as its widest line. When that's wider than `available`, the
+/// widest columns narrow and wrap until the table fits, but no column goes below `least`; past that it overflows.
+private struct TableLayout: Layout {
+    let columns: Int
+    let available: CGFloat?
+    var least: CGFloat = 140
+
+    private func widths(_ cells: Subviews) -> [CGFloat] {
+        var ideal = Array(repeating: CGFloat(0), count: columns)
+        for (index, cell) in cells.enumerated() {
+            ideal[index % columns] = max(ideal[index % columns], cell.sizeThatFits(.unspecified).width.rounded(.up))
+        }
+        let narrowest = ideal.map { min($0, least) }
+        guard let available, ideal.reduce(0, +) > available else { return ideal }
+        let room = available - narrowest.reduce(0, +)
+        guard room > 0 else { return narrowest }
+        // Shares the room out by how much each column wanted beyond its narrowest.
+        let wanted = zip(ideal, narrowest).map { $0 - $1 }
+        let total = wanted.reduce(0, +)
+        return zip(narrowest, wanted).map { ($0 + room * $1 / total).rounded(.down) }
+    }
+
+    private func heights(_ cells: Subviews, widths: [CGFloat]) -> [CGFloat] {
+        var heights = Array(repeating: CGFloat(0), count: (cells.count + columns - 1) / columns)
+        for (index, cell) in cells.enumerated() {
+            let size = cell.sizeThatFits(ProposedViewSize(width: widths[index % columns], height: nil))
+            heights[index / columns] = max(heights[index / columns], size.height)
+        }
+        return heights
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard columns > 0 else { return .zero }
+        let widths = widths(subviews)
+        return CGSize(width: widths.reduce(0, +), height: heights(subviews, widths: widths).reduce(0, +))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard columns > 0 else { return }
+        let widths = widths(subviews)
+        let heights = heights(subviews, widths: widths)
+        var y = bounds.minY
+        for row in heights.indices {
+            var x = bounds.minX
+            for column in 0..<columns where row * columns + column < subviews.count {
+                subviews[row * columns + column].place(
+                    at: CGPoint(x: x, y: y), proposal: ProposedViewSize(width: widths[column], height: heights[row]))
+                x += widths[column]
+            }
+            y += heights[row]
         }
     }
 }
