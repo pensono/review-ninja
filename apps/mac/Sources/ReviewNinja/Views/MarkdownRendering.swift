@@ -1,0 +1,361 @@
+import AppKit
+import ReviewCore
+
+/// A body row of a table, whose cells are highlighted together under the pointer.
+struct MarkdownTableRow {
+    var cells: [(block: NSTextTableBlock, range: NSRange)] = []
+}
+
+/// Markdown laid out as one attributed string, so a selection can run across its blocks.
+struct MarkdownRendering {
+    let text: NSAttributedString
+    let rows: [MarkdownTableRow]
+    /// Whether the text was fitted to the width it was rendered for, and needs rendering again for another.
+    let fitsWidth: Bool
+
+    /// Tables are fitted to `width`, or left as wide as their contents without one.
+    static func render(_ source: String, size: CGFloat, width: CGFloat?) -> MarkdownRendering {
+        var renderer = MarkdownRenderer(style: MarkdownStyle(size: size), width: width)
+        renderer.append(Markdown.blocks(source), Context(), firstGap: 0)
+        return renderer.finish()
+    }
+
+    /// Each column as wide as its longest line when they fit in `available`. Otherwise the widest narrow to fit,
+    /// sharing the room by how much each wanted, but none below `least` unless even that doesn't fit.
+    static func columnWidths(_ ideal: [CGFloat], available: CGFloat?, least: CGFloat = 120) -> [CGFloat] {
+        guard let available, ideal.reduce(0, +) > available else { return ideal }
+        let narrowest = ideal.map { min($0, least) }
+        let room = available - narrowest.reduce(0, +)
+        guard room > 0 else {
+            let scale = max(available, 0) / narrowest.reduce(0, +)
+            return narrowest.map { max(($0 * scale).rounded(.down), 1) }
+        }
+        let wanted = zip(ideal, narrowest).map { $0 - $1 }
+        let total = wanted.reduce(0, +)
+        return zip(narrowest, wanted).map { ($0 + room * $1 / total).rounded(.down) }
+    }
+}
+
+/// Sizes and spacing for Markdown, all derived from the size of its body text.
+private struct MarkdownStyle {
+    let size: CGFloat
+
+    var lineSpacing: CGFloat { size * 0.32 }
+    var paragraphGap: CGFloat { size * 0.8 }
+    var itemGap: CGFloat { size * 0.3 }
+    var codeSize: CGFloat { (size * 0.88).rounded() }
+
+    func headingSize(_ level: Int) -> CGFloat {
+        switch level {
+        case 1: (size * 1.5).rounded()
+        case 2: (size * 1.28).rounded()
+        case 3: (size * 1.12).rounded()
+        default: size
+        }
+    }
+
+    /// Space above a block: more before a heading than after one, so it reads as the start of what follows.
+    func gap(before block: MarkdownBlock, after previous: MarkdownBlock, inItem: Bool) -> CGFloat {
+        if case .heading(let level, _) = block { return size * (level <= 2 ? 1.6 : 1.3) }
+        if case .heading = previous { return size * 0.5 }
+        if inItem, case .list = block { return itemGap }
+        return paragraphGap
+    }
+}
+
+/// Where a block sits: how far in its text starts, and the quotes around it.
+private struct Context {
+    var indent: CGFloat = 0
+    /// The width the quotes around the block take up, before `indent`.
+    var inset: CGFloat = 0
+    var blocks: [NSTextBlock] = []
+    var color: NSColor = .labelColor
+    /// How many lists the block is inside.
+    var depth = 0
+    var inItem = false
+}
+
+/// A list item's marker, waiting for the item's first paragraph to start with it.
+private struct Marker {
+    let text: NSAttributedString
+    let indent: CGFloat
+    let tabs: [NSTextTab]
+}
+
+/// Builds the string a block at a time. Each paragraph or table cell is one paragraph of the string, with its line
+/// breaks as line separators, so the spacing between paragraphs falls only between blocks.
+private struct MarkdownRenderer {
+    let style: MarkdownStyle
+    let width: CGFloat?
+    private let output = NSMutableAttributedString()
+    private var rows: [MarkdownTableRow] = []
+    private var marker: Marker?
+    private var fitsWidth = false
+
+    init(style: MarkdownStyle, width: CGFloat?) {
+        self.style = style
+        self.width = width
+    }
+
+    func finish() -> MarkdownRendering {
+        MarkdownRendering(text: output, rows: rows, fitsWidth: fitsWidth)
+    }
+
+    mutating func append(_ blocks: [MarkdownBlock], _ context: Context, firstGap: CGFloat) {
+        for (index, block) in blocks.enumerated() {
+            let gap = index == 0 ? firstGap : style.gap(before: block, after: blocks[index - 1], inItem: context.inItem)
+            append(block, context, gap: gap)
+        }
+    }
+
+    private mutating func append(_ block: MarkdownBlock, _ context: Context, gap: CGFloat) {
+        switch block {
+        case .paragraph(let text):
+            let paragraph = paragraphStyle(context, gap: gap, lineSpacing: style.lineSpacing)
+            add(inline(text, size: style.size, weight: .regular, color: context.color), paragraph)
+        case .heading(let level, let text):
+            let paragraph = paragraphStyle(context, gap: gap, lineSpacing: style.lineSpacing * 0.5)
+            add(inline(text, size: style.headingSize(level), weight: .semibold, color: context.color), paragraph)
+        case .code(let code, _):
+            let (blocks, block) = textBlocks(context, above: flushMarker(context, gap: gap))
+            block.backgroundColor = NSColor.labelColor.withAlphaComponent(0.05)
+            pad(block, horizontal: 12, vertical: 10)
+            let font = NSFont.monospacedSystemFont(ofSize: style.codeSize, weight: .regular)
+            for line in code.components(separatedBy: "\n") {
+                let paragraph = NSMutableParagraphStyle()
+                paragraph.lineSpacing = style.size * 0.15
+                paragraph.textBlocks = blocks
+                add(NSMutableAttributedString(string: line, attributes: [.font: font, .foregroundColor: context.color]),
+                    paragraph)
+            }
+        case .list(let list):
+            appendList(list, context, gap: gap)
+        case .quote(let quoted):
+            let (blocks, block) = textBlocks(context, above: flushMarker(context, gap: gap))
+            block.setWidth(3, type: .absoluteValueType, for: .border, edge: .minX)
+            block.setBorderColor(.quaternaryLabelColor, for: .minX)
+            block.setWidth(style.size * 0.9 - 3, type: .absoluteValueType, for: .padding, edge: .minX)
+            let inner = Context(
+                inset: context.inset + context.indent + style.size * 0.9, blocks: blocks, color: .secondaryLabelColor,
+                depth: context.depth)
+            append(quoted, inner, firstGap: 0)
+        case .table(let table):
+            appendTable(table, context, gap: flushMarker(context, gap: gap))
+        case .rule:
+            let space = style.size * 0.3
+            let (blocks, block) = textBlocks(context, above: flushMarker(context, gap: gap) + space, below: space)
+            block.setWidth(1, type: .absoluteValueType, for: .border, edge: .maxY)
+            block.setBorderColor(.separatorColor, for: .maxY)
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.maximumLineHeight = 1
+            paragraph.textBlocks = blocks
+            add(NSMutableAttributedString(string: "", attributes: [.font: NSFont.systemFont(ofSize: 1)]), paragraph)
+        }
+    }
+
+    private mutating func appendList(_ list: MarkdownList, _ context: Context, gap: CGFloat) {
+        let markerWidth: CGFloat
+        if list.ordered {
+            let digits = String(list.items.map(\.number).max() ?? 1).count
+            markerWidth = style.size * (0.62 * CGFloat(digits) + 0.4)
+        } else {
+            markerWidth = style.size
+        }
+        let content = context.indent + markerWidth + style.size * 0.45
+        // An item that starts with a list puts its own marker on a line of its own, which takes the gap.
+        let gap = flushMarker(context, gap: gap)
+        for (index, item) in list.items.enumerated() {
+            let edge = list.ordered ? context.indent + markerWidth : context.indent + markerWidth / 2
+            marker = Marker(
+                text: markerText(item, ordered: list.ordered, depth: context.depth), indent: context.indent,
+                tabs: [
+                    NSTextTab(textAlignment: list.ordered ? .right : .center, location: edge),
+                    NSTextTab(textAlignment: .left, location: content),
+                ])
+            var inner = context
+            inner.indent = content
+            inner.depth += 1
+            inner.inItem = true
+            append(item.blocks, inner, firstGap: index == 0 ? gap : style.itemGap)
+            flushMarker(inner, gap: index == 0 ? gap : style.itemGap)
+        }
+    }
+
+    private func markerText(_ item: MarkdownListItem, ordered: Bool, depth: Int) -> NSAttributedString {
+        let font = NSFont.systemFont(ofSize: style.size)
+        let text = NSMutableAttributedString(string: "\t", attributes: [.font: font])
+        if let checked = item.checked {
+            let color: NSColor = checked ? .controlAccentColor : .secondaryLabelColor
+            let symbol = NSImage(
+                systemSymbolName: checked ? "checkmark.square.fill" : "square",
+                accessibilityDescription: checked ? "Done" : "Not done"
+            )?.withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: style.size, weight: .regular))
+            // Tinting the template keeps the checkmark cut out, and resolves the color when it's drawn.
+            let image = symbol.map { symbol in
+                NSImage(size: symbol.size, flipped: false) { rect in
+                    symbol.draw(in: rect)
+                    color.set()
+                    rect.fill(using: .sourceAtop)
+                    return true
+                }
+            }
+            let attachment = NSTextAttachment()
+            attachment.image = image
+            if let image {
+                attachment.bounds = CGRect(
+                    x: 0, y: (font.capHeight - image.size.height) / 2, width: image.size.width,
+                    height: image.size.height)
+            }
+            text.append(NSAttributedString(attachment: attachment))
+        } else if ordered {
+            text.append(NSAttributedString(string: "\(item.number).", attributes: [
+                .font: NSFont.monospacedDigitSystemFont(ofSize: style.size, weight: .regular),
+                .foregroundColor: NSColor.secondaryLabelColor,
+            ]))
+        } else {
+            text.append(NSAttributedString(string: ["•", "◦", "▪︎"][min(depth, 2)], attributes: [
+                .font: NSFont.systemFont(ofSize: style.size, weight: .black),
+                .foregroundColor: NSColor.secondaryLabelColor,
+            ]))
+        }
+        text.append(NSAttributedString(string: "\t", attributes: [.font: font]))
+        return text
+    }
+
+    private mutating func appendTable(_ source: MarkdownTable, _ context: Context, gap: CGFloat) {
+        let table = NSTextTable()
+        table.numberOfColumns = source.alignments.count
+        table.layoutAlgorithm = .automaticLayoutAlgorithm
+        table.collapsesBorders = true
+        table.hidesEmptyCells = false
+        table.setWidth(1, type: .absoluteValueType, for: .border)
+        table.setBorderColor(.separatorColor)
+        table.setWidth(gap, type: .absoluteValueType, for: .margin, edge: .minY)
+        table.setWidth(context.indent, type: .absoluteValueType, for: .margin, edge: .minX)
+        let texts = source.rows.enumerated().map { index, cells in
+            cells.map { inline($0, size: style.size, weight: index == 0 ? .semibold : .regular, color: context.color) }
+        }
+        // TextKit spreads a table across the width, and narrows it to fit by squeezing whichever column it likes,
+        // so each column is given its width.
+        let padding: CGFloat = 10
+        let ideal = (0..<table.numberOfColumns).map { column in
+            texts.map { ceil($0[column].size().width) + 1 }.max() ?? 0
+        }
+        let chrome = CGFloat(ideal.count) * (padding * 2 + 1) + 1
+        let widths = MarkdownRendering.columnWidths(
+            ideal, available: width.map { $0 - context.inset - context.indent - chrome })
+        fitsWidth = true
+        for (index, cells) in texts.enumerated() {
+            var row = MarkdownTableRow()
+            for (column, text) in cells.enumerated() {
+                let block = NSTextTableBlock(
+                    table: table, startingRow: index, rowSpan: 1, startingColumn: column, columnSpan: 1)
+                block.verticalAlignment = .middleAlignment
+                block.setValue(widths[column], type: .absoluteValueType, for: .width)
+                pad(block, horizontal: padding, vertical: 6)
+                if index == 0 {
+                    block.backgroundColor = NSColor.labelColor.withAlphaComponent(0.05)
+                } else {
+                    block.setWidth(1, type: .absoluteValueType, for: .border, edge: .minY)
+                    block.setBorderColor(.separatorColor, for: .minY)
+                }
+                let paragraph = NSMutableParagraphStyle()
+                paragraph.lineSpacing = style.lineSpacing * 0.5
+                paragraph.textBlocks = context.blocks + [block]
+                paragraph.alignment = switch source.alignments[column] {
+                case .leading: .natural
+                case .center: .center
+                case .trailing: .right
+                }
+                let start = output.length
+                add(text, paragraph)
+                row.cells.append((block, NSRange(location: start, length: output.length - start)))
+            }
+            if index > 0 { rows.append(row) }
+        }
+    }
+
+    /// A block to style, indented as far as its text would be, inside one that holds the space around it: TextKit
+    /// paints a block's margins with its background.
+    private func textBlocks(
+        _ context: Context, above: CGFloat, below: CGFloat = 0
+    ) -> (blocks: [NSTextBlock], block: NSTextBlock) {
+        let space = fullWidthBlock()
+        space.setWidth(above, type: .absoluteValueType, for: .margin, edge: .minY)
+        space.setWidth(below, type: .absoluteValueType, for: .margin, edge: .maxY)
+        space.setWidth(context.indent, type: .absoluteValueType, for: .margin, edge: .minX)
+        let block = fullWidthBlock()
+        return (context.blocks + [space, block], block)
+    }
+
+    private func fullWidthBlock() -> NSTextBlock {
+        let block = NSTextBlock()
+        // Without a width, TextKit lays the block's text out as if it weren't in one.
+        block.setContentWidth(100, type: .percentageValueType)
+        return block
+    }
+
+    private func pad(_ block: NSTextBlock, horizontal: CGFloat, vertical: CGFloat) {
+        block.setWidth(horizontal, type: .absoluteValueType, for: .padding, edge: .minX)
+        block.setWidth(horizontal, type: .absoluteValueType, for: .padding, edge: .maxX)
+        block.setWidth(vertical, type: .absoluteValueType, for: .padding, edge: .minY)
+        block.setWidth(vertical, type: .absoluteValueType, for: .padding, edge: .maxY)
+    }
+
+    private func paragraphStyle(_ context: Context, gap: CGFloat, lineSpacing: CGFloat) -> NSMutableParagraphStyle {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineSpacing = lineSpacing
+        paragraph.paragraphSpacingBefore = gap
+        paragraph.firstLineHeadIndent = context.indent
+        paragraph.headIndent = context.indent
+        paragraph.textBlocks = context.blocks
+        if let marker {
+            paragraph.firstLineHeadIndent = marker.indent
+            paragraph.tabStops = marker.tabs
+        }
+        return paragraph
+    }
+
+    /// Ends a paragraph, starting it with the waiting list marker if there is one.
+    private mutating func add(_ text: NSMutableAttributedString, _ paragraph: NSParagraphStyle) {
+        if let marker {
+            text.insert(marker.text, at: 0)
+            self.marker = nil
+        }
+        text.append(NSAttributedString(string: "\n", attributes: [.font: NSFont.systemFont(ofSize: style.size)]))
+        text.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(location: 0, length: text.length))
+        output.append(text)
+    }
+
+    /// Puts a waiting marker on a line of its own, for an item that starts with something other than text. Returns
+    /// the gap still to leave above what follows, none when the marker's line took it.
+    @discardableResult
+    private mutating func flushMarker(_ context: Context, gap: CGFloat) -> CGFloat {
+        guard marker != nil else { return gap }
+        add(NSMutableAttributedString(), paragraphStyle(context, gap: gap, lineSpacing: style.lineSpacing))
+        return 0
+    }
+
+    private func inline(
+        _ text: AttributedString, size: CGFloat, weight: NSFont.Weight, color: NSColor
+    ) -> NSMutableAttributedString {
+        let result = NSMutableAttributedString()
+        for run in text.runs {
+            let intent = run.inlinePresentationIntent ?? []
+            let strong = intent.contains(.stronglyEmphasized)
+            let codeSize = style.codeSize * size / style.size
+            var font =
+                intent.contains(.code)
+                ? NSFont.monospacedSystemFont(ofSize: codeSize, weight: strong ? .semibold : .regular)
+                : NSFont.systemFont(ofSize: size, weight: strong ? .bold : weight)
+            if intent.contains(.emphasized) { font = NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask) }
+            var attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color]
+            if intent.contains(.code) { attributes[.backgroundColor] = NSColor.labelColor.withAlphaComponent(0.07) }
+            if intent.contains(.strikethrough) { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
+            if let link = run.link { attributes[.link] = link }
+            let string = String(text[run.range].characters).replacingOccurrences(of: "\n", with: "\u{2028}")
+            result.append(NSAttributedString(string: string, attributes: attributes))
+        }
+        return result
+    }
+}

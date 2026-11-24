@@ -155,6 +155,8 @@ final class KeyCommands {
         }
 
         let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        // Selected text in a comment is still not typing.
+        let typing = (window.firstResponder as? NSText)?.isEditable == true
         if let pull = app.pull, modifiers == [.control] || modifiers == [.control, .shift],
             event.charactersIgnoringModifiers?.lowercased() == "f"
         {
@@ -164,7 +166,7 @@ final class KeyCommands {
                 return true
             }
             // In a text field ⌃F moves the cursor forward.
-            if !(window.firstResponder is NSText) {
+            if !typing {
                 pull.openFind()
                 return true
             }
@@ -173,7 +175,7 @@ final class KeyCommands {
 
         guard modifiers.isEmpty || modifiers == [.shift] else { return false }
         // Typing in a text field, or in a web page, is typing, not a command.
-        if window.firstResponder is NSText { return false }
+        if typing { return false }
         if let responder = window.firstResponder as? NSView,
             sequence(first: responder, next: \.superview).contains(where: { $0 is WKWebView })
         {
