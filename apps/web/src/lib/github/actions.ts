@@ -3,11 +3,15 @@ import {
   ADD_COMMENT,
   ADD_REPLY,
   ADD_THREAD,
+  CLOSE_PULL,
+  CONVERT_TO_DRAFT,
   CREATE_REVIEW,
   DELETE_COMMENT,
   DELETE_REVIEW,
+  MARK_READY,
   MARK_VIEWED,
   MERGE_PULL,
+  REOPEN_PULL,
   RESOLVE_THREAD,
   REVIEW_CONTEXT_QUERY,
   SUBMIT_REVIEW,
@@ -152,6 +156,18 @@ export async function performAction(
       return;
     }
 
+    case "closed": {
+      const { pullId } = await reviewContext(token, ref);
+      await graphql(token, action.closed ? CLOSE_PULL : REOPEN_PULL, { input: { pullRequestId: pullId } });
+      return;
+    }
+
+    case "draft": {
+      const { pullId } = await reviewContext(token, ref);
+      await graphql(token, action.draft ? CONVERT_TO_DRAFT : MARK_READY, { input: { pullRequestId: pullId } });
+      return;
+    }
+
     case "delete-comment":
       await graphql(token, DELETE_COMMENT, { input: { id: action.commentId } });
       return;
@@ -262,6 +278,10 @@ export function parseAction(input: unknown): PullAction | null {
         : null;
     case "discard-review":
       return { type: "discard-review" };
+    case "closed":
+      return typeof a.closed === "boolean" ? { type: "closed", closed: a.closed } : null;
+    case "draft":
+      return typeof a.draft === "boolean" ? { type: "draft", draft: a.draft } : null;
     case "merge":
       return (MERGE_METHODS as readonly unknown[]).includes(a.method) && isString(a.headOid) && SHA.test(a.headOid)
         ? { type: "merge", method: a.method as MergeMethod, headOid: a.headOid }

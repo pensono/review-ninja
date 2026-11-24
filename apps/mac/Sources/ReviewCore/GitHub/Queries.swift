@@ -14,6 +14,7 @@ enum Queries {
           url
           state
           isDraft
+          viewerCanUpdate
           createdAt
           updatedAt
           reviewDecision
@@ -266,6 +267,30 @@ enum Queries {
     static let mergePull = """
         mutation MergePull($input: MergePullRequestInput!) {
           mergePullRequest(input: $input) { clientMutationId }
+        }
+        """
+
+    static let closePull = """
+        mutation ClosePull($input: ClosePullRequestInput!) {
+          closePullRequest(input: $input) { clientMutationId }
+        }
+        """
+
+    static let reopenPull = """
+        mutation ReopenPull($input: ReopenPullRequestInput!) {
+          reopenPullRequest(input: $input) { clientMutationId }
+        }
+        """
+
+    static let convertToDraft = """
+        mutation ConvertToDraft($input: ConvertPullRequestToDraftInput!) {
+          convertPullRequestToDraft(input: $input) { clientMutationId }
+        }
+        """
+
+    static let markReady = """
+        mutation MarkReady($input: MarkPullRequestReadyForReviewInput!) {
+          markPullRequestReadyForReview(input: $input) { clientMutationId }
         }
         """
 

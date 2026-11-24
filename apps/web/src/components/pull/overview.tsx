@@ -1,9 +1,17 @@
 "use client";
 
-import { ArrowRight, Check, ChevronRight, ExternalLink } from "lucide-react";
+import { ArrowRight, Check, ChevronDown, ChevronRight, ExternalLink } from "lucide-react";
 import { useState } from "react";
 
-import { Avatar, DiffStat, PullStateIcon, ReviewStateIcon } from "@/components/ui";
+import {
+  Avatar,
+  ContextMenu,
+  DiffStat,
+  type MenuItem,
+  PullStateIcon,
+  ReviewStateIcon,
+  useAnchoredMenu,
+} from "@/components/ui";
 import { collapsedByDefault } from "@/lib/github/activity";
 import type { ActivityEntry, ActivityKind, PullDetail, ReviewState, ReviewThread } from "@/lib/github/types";
 import { cn, timeAgoPhrase } from "@/lib/util";
@@ -216,18 +224,48 @@ interface OverviewProps {
   /** Shows the changes of the run of commits that holds them all. */
   onOpenCommits: (oids: string[]) => void;
   onComment: (body: string) => Promise<void>;
+  /** Closing it or changing whether it is a draft, opened from its state; plain text without any. */
+  stateMenu: MenuItem[];
+}
+
+/** The pull request's state, which opens what can change it. */
+function StateBadge({ pull, menu }: { pull: PullDetail; menu: MenuItem[] }) {
+  const anchored = useAnchoredMenu("left");
+  const badge = "flex h-6 items-center gap-1.5 rounded-full border border-line px-2 text-xs font-medium";
+  const content = (
+    <>
+      <PullStateIcon state={pull.state} isDraft={pull.isDraft} size={13} />
+      {stateLabel(pull)}
+    </>
+  );
+  if (menu.length === 0) return <span className={badge}>{content}</span>;
+  return (
+    <>
+      <button
+        type="button"
+        aria-haspopup="menu"
+        aria-expanded={anchored.at !== null}
+        title="Change the pull request's state"
+        onClick={(event) => anchored.open(event.currentTarget)}
+        className={cn(badge, "hover:bg-hover hover:text-fg", anchored.at && "bg-active text-fg")}
+      >
+        {content}
+        <ChevronDown size={12} className="-mr-0.5 text-fg-3" />
+      </button>
+      {anchored.at && (
+        <ContextMenu at={anchored.at} items={menu} label="Pull request state" onClose={anchored.close} />
+      )}
+    </>
+  );
 }
 
 /** The pull request's description, status and discussion: what to read before the code. */
-export function Overview({ pull, onOpenThread, onOpenCommits, onComment }: OverviewProps) {
+export function Overview({ pull, onOpenThread, onOpenCommits, onComment, stateMenu }: OverviewProps) {
   return (
     <div className="h-full overflow-y-auto bg-bg">
       <div className="mx-auto max-w-[820px] px-8 pt-8 pb-[50vh]">
         <div className="flex items-center gap-2 text-fg-2">
-          <span className="flex h-6 items-center gap-1.5 rounded-full border border-line px-2 text-xs font-medium">
-            <PullStateIcon state={pull.state} isDraft={pull.isDraft} size={13} />
-            {stateLabel(pull)}
-          </span>
+          <StateBadge pull={pull} menu={stateMenu} />
           <span className="selectable">
             {pull.owner}/{pull.repo} #{pull.number}
           </span>

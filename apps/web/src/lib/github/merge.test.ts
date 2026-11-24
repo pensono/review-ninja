@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { allowedMergeMethods, headerAction, initialMergeMethod, mergeReadiness } from "./merge";
+import { allowedMergeMethods, headerAction, initialMergeMethod, mergeReadiness, stateChanges } from "./merge";
 import type { MergeMethod, PullDetail } from "./types";
 
 const pull = (options: Partial<PullDetail> = {}) =>
@@ -38,6 +38,22 @@ describe("headerAction", () => {
     const pending = { pendingReviewId: "PRR_1", viewerHasReviewed: true };
     expect(headerAction(pull({ ...pending, viewerDidAuthor: true }))).toEqual({ type: "review", update: true });
     expect(headerAction(pull({ ...pending, viewerLatestReview: "APPROVED" }))).toEqual({ type: "review", update: true });
+  });
+});
+
+describe("stateChanges", () => {
+  it("drafts or closes an open pull request, and readies a draft", () => {
+    expect(stateChanges(pull({ viewerCanUpdate: true }))).toEqual({ draft: true, closed: true });
+    expect(stateChanges(pull({ viewerCanUpdate: true, isDraft: true }))).toEqual({ draft: false, closed: true });
+  });
+
+  it("only reopens a closed one", () => {
+    expect(stateChanges(pull({ viewerCanUpdate: true, state: "CLOSED" }))).toEqual({ draft: null, closed: false });
+  });
+
+  it("changes nothing that has merged, or that the viewer may not change", () => {
+    expect(stateChanges(pull({ viewerCanUpdate: true, state: "MERGED" }))).toEqual({ draft: null, closed: null });
+    expect(stateChanges(pull())).toEqual({ draft: null, closed: null });
   });
 });
 

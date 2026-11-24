@@ -26,6 +26,7 @@ const pull = (id: string, title = id): PullSummary => ({
   updatedAt: "2026-01-01",
   reviewDecision: null,
   checkState: null,
+  viewerCanUpdate: false,
 });
 
 const ids = (pulls: PullSummary[]) => pulls.map((p) => p.id);

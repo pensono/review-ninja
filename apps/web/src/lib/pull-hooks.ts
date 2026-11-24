@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
-import { useMemo } from "react";
+import { useCallback, useMemo } from "react";
 
 import { ApiFailure, api, keys } from "@/lib/api";
 import { buildFileDiff, type DiffInput, type FileDiff } from "@/lib/diff/model";
@@ -11,6 +11,7 @@ import type {
   PullAction,
   PullDetail,
   PullRef,
+  PullStateAction,
   ReviewEvent,
 } from "@/lib/github/types";
 import { showToast } from "@/lib/toast";
@@ -237,6 +238,8 @@ export interface PullActions {
   /** Comments on the whole pull request, outside any review. */
   comment(body: string): Promise<void>;
   merge(method: MergeMethod, headOid: string): Promise<void>;
+  setClosed(closed: boolean): Promise<void>;
+  setDraft(draft: boolean): Promise<void>;
   deleteComment(commentId: string): Promise<void>;
   setResolved(threadId: string, resolved: boolean): Promise<void>;
   setViewed(path: string, viewed: boolean): Promise<void>;
@@ -248,8 +251,42 @@ function describe(error: unknown): string {
   return error instanceof ApiFailure ? error.message : "Something went wrong";
 }
 
+/**
+ * Closes or reopens a pull request, or changes whether it is a draft. Shown at once where the pull request is
+ * open; the inbox, and whether it can merge, follow from GitHub.
+ */
+export function usePullStateChange(): (ref: PullRef, action: PullStateAction) => Promise<void> {
+  const client = useQueryClient();
+  return useCallback(
+    async (ref, action) => {
+      const queryKey = keys.pull(ref);
+      const on = action.type === "closed" ? action.closed : action.draft;
+      const apply = (value: boolean) => (pull: PullDetail | undefined) =>
+        pull &&
+        (action.type === "closed"
+          ? { ...pull, state: value ? ("CLOSED" as const) : ("OPEN" as const) }
+          : { ...pull, isDraft: value });
+      // A reload already in flight would overwrite the local change with older data.
+      await client.cancelQueries({ queryKey });
+      client.setQueryData<PullDetail>(queryKey, apply(on));
+      try {
+        await api.act(ref, action);
+      } catch (error) {
+        client.setQueryData<PullDetail>(queryKey, apply(!on));
+        showToast(describe(error), "error");
+        throw error;
+      }
+      void client.invalidateQueries({ queryKey });
+      void client.invalidateQueries({ queryKey: keys.inbox });
+      void client.invalidateQueries({ queryKey: keys.mergeOptions(ref) });
+    },
+    [client],
+  );
+}
+
 export function usePullActions(ref: PullRef): PullActions {
   const client = useQueryClient();
+  const changeState = usePullStateChange();
 
   return useMemo(() => {
     const queryKey = keys.pull(ref);
@@ -317,6 +354,8 @@ export function usePullActions(ref: PullRef): PullActions {
         await thenReload({ type: "merge", method, headOid });
         void client.invalidateQueries({ queryKey: keys.inbox });
       },
+      setClosed: (closed) => changeState(ref, { type: "closed", closed }),
+      setDraft: (draft) => changeState(ref, { type: "draft", draft }),
       deleteComment: (commentId) => thenReload({ type: "delete-comment", commentId }),
       setResolved: (threadId, resolved) =>
         optimistic(
@@ -332,7 +371,7 @@ export function usePullActions(ref: PullRef): PullActions {
       },
       discardReview: () => thenReload({ type: "discard-review" }),
     };
-  }, [client, ref]);
+  }, [client, ref, changeState]);
 }
 
 /** Comments the viewer has written but not yet submitted. */

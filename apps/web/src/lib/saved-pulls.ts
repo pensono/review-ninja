@@ -39,6 +39,7 @@ export function summaryOf(pull: PullSummary): PullSummary {
     updatedAt: pull.updatedAt,
     reviewDecision: pull.reviewDecision,
     checkState: pull.checkState,
+    viewerCanUpdate: pull.viewerCanUpdate,
   };
 }
 

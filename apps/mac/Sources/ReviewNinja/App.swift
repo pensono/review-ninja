@@ -257,6 +257,10 @@ struct AppCommands: Commands {
             Button("Comment on File") { app.pull?.commentOnFile() }.disabled(app.pull?.canCommentOnFile != true)
             Divider()
             item(.review)
+            if let summary = app.pull?.detail?.summary, PullStateButtons.available(summary) {
+                Divider()
+                PullStateButtons(app: app, pull: summary)
+            }
         }
         CommandGroup(after: .appInfo) {
             Divider()

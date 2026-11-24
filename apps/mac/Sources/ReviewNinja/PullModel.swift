@@ -1279,6 +1279,38 @@ final class PullModel {
         return merged
     }
 
+    // MARK: Closing and drafts
+
+    func setClosed(_ closed: Bool) {
+        let client = client
+        let ref = ref
+        optimistic("state") { [weak self] applying in
+            self?.detail?.summary.state = applying == closed ? .closed : .open
+        } action: { [weak self] in
+            try await client.setClosed(ref, closed)
+            await self?.stateChanged()
+        }
+    }
+
+    func setDraft(_ draft: Bool) {
+        let client = client
+        let ref = ref
+        optimistic("state") { [weak self] applying in
+            self?.detail?.summary.isDraft = applying == draft
+        } action: { [weak self] in
+            try await client.setDraft(ref, draft)
+            await self?.stateChanged()
+        }
+    }
+
+    /// The inbox and whether it can merge change with it, and so may the timeline.
+    private func stateChanged() async {
+        await load()
+        app.refreshInbox()
+        app.refreshSaved()
+        if detail?.headerAction == .merge { await loadMergeOptions() }
+    }
+
     var viewedCount: Int {
         viewedPaths.count
     }

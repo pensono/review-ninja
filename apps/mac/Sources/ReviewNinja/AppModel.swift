@@ -548,8 +548,36 @@ final class AppModel {
         defaults.set(try? JSONEncoder().encode(new), forKey: "savedPulls")
     }
 
+    /// Closes or reopens a pull request. The open one shows the change at once; elsewhere it follows from GitHub.
+    func setClosed(_ pull: PullSummary, _ closed: Bool) {
+        if let open = self.pull, open.ref == pull.ref { return open.setClosed(closed) }
+        changeState(of: pull) { try await $0.setClosed(pull.ref, closed) }
+    }
+
+    /// Makes a pull request a draft, or ready for review, as `setClosed` does.
+    func setDraft(_ pull: PullSummary, _ draft: Bool) {
+        if let open = self.pull, open.ref == pull.ref { return open.setDraft(draft) }
+        changeState(of: pull) { try await $0.setDraft(pull.ref, draft) }
+    }
+
+    private func changeState(of pull: PullSummary, _ change: @escaping (GitHubClient) async throws -> Void) {
+        guard let client else { return }
+        Task {
+            do {
+                try await change(client)
+            } catch {
+                Logger.session.error("Could not change the state of \(pull.ref): \(error)")
+                handleAuthFailure(error)
+                showToast(error.localizedDescription)
+                return
+            }
+            refreshInbox()
+            refreshSaved()
+        }
+    }
+
     /// Brings pinned and recent pull requests up to date; any GitHub cannot find stay as they were.
-    private func refreshSaved() {
+    func refreshSaved() {
         guard let client, !saved.ids.isEmpty else { return }
         let ids = saved.ids
         Task {

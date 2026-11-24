@@ -143,6 +143,16 @@ extension GitHubClient {
             ])
     }
 
+    public func setClosed(_ ref: PullRef, _ closed: Bool) async throws {
+        let context = try await reviewContext(ref)
+        try await mutate(closed ? Queries.closePull : Queries.reopenPull, ["pullRequestId": .string(context.pullID)])
+    }
+
+    public func setDraft(_ ref: PullRef, _ draft: Bool) async throws {
+        let context = try await reviewContext(ref)
+        try await mutate(draft ? Queries.convertToDraft : Queries.markReady, ["pullRequestId": .string(context.pullID)])
+    }
+
     /// Comments on the whole pull request, outside any review.
     public func comment(_ ref: PullRef, body: String) async throws {
         let context = try await reviewContext(ref)

@@ -79,6 +79,7 @@ interface GqlPullSummary {
   number: number;
   title: string;
   url: string;
+  viewerCanUpdate: boolean;
   state: PullSummary["state"];
   isDraft: boolean;
   createdAt: string;
@@ -227,6 +228,7 @@ function summary(p: GqlPullSummary): PullSummary {
     updatedAt: p.updatedAt,
     reviewDecision: p.reviewDecision,
     checkState: p.commits.nodes[0]?.commit.statusCheckRollup?.state ?? null,
+    viewerCanUpdate: p.viewerCanUpdate,
   };
 }
 

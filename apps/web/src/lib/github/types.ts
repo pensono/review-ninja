@@ -33,6 +33,8 @@ export interface PullSummary extends PullRef {
   updatedAt: string;
   reviewDecision: ReviewDecision;
   checkState: CheckState;
+  /** Whether the viewer may close, reopen, or change whether it is a draft. */
+  viewerCanUpdate: boolean;
 }
 
 /** The inbox's own searches; custom sections are searched by their rules instead. */
@@ -306,11 +308,16 @@ export type PullAction =
   | { type: "comment"; body: string }
   /** Refused by GitHub if the head has moved on from `headOid`, which the viewer has not seen. */
   | { type: "merge"; method: MergeMethod; headOid: string }
+  | { type: "closed"; closed: boolean }
+  | { type: "draft"; draft: boolean }
   | { type: "delete-comment"; commentId: string }
   | { type: "resolve"; threadId: string; resolved: boolean }
   | { type: "viewed"; path: string; viewed: boolean }
   | { type: "submit-review"; event: ReviewEvent; body: string }
   | { type: "discard-review" };
+
+/** Closing or reopening a pull request, or changing whether it is a draft. */
+export type PullStateAction = Extract<PullAction, { type: "closed" | "draft" }>;
 
 export interface ApiError {
   error: string;

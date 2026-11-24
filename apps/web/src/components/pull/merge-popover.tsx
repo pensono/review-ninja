@@ -81,6 +81,18 @@ function MergeForm({
       ? { type: "blocked", reason: "The repository allows no merge method for this branch." }
       : mergeReadiness(options.status, pull.isDraft, pull.reviewDecision, options.canBypass);
   const allowed = readiness.type === "ready" || (readiness.type === "needs-bypass" && bypass);
+  // Conflicts block it too, and are named first; readying it would not make it mergeable.
+  const readying = pull.isDraft && options.status !== "DIRTY" && pull.viewerCanUpdate;
+
+  const ready = async () => {
+    setBusy(true);
+    try {
+      await actions.setDraft(false);
+    } catch {
+      // The failure is reported by the caller.
+    }
+    setBusy(false);
+  };
 
   const merge = async () => {
     if (!method || !allowed || busy) return;
@@ -145,14 +157,20 @@ function MergeForm({
         <Button variant="ghost" onClick={onClose} disabled={busy}>
           Cancel
         </Button>
-        <Button
-          variant={bypass ? "bypass" : "merge"}
-          disabled={!allowed || !method}
-          busy={busy}
-          onClick={() => void merge()}
-        >
-          {method ? MERGE_METHOD_ACTION[method] : "Merge"}
-        </Button>
+        {readying ? (
+          <Button variant="primary" busy={busy} onClick={() => void ready()}>
+            Ready for Review
+          </Button>
+        ) : (
+          <Button
+            variant={bypass ? "bypass" : "merge"}
+            disabled={!allowed || !method}
+            busy={busy}
+            onClick={() => void merge()}
+          >
+            {method ? MERGE_METHOD_ACTION[method] : "Merge"}
+          </Button>
+        )}
       </div>
     </>
   );

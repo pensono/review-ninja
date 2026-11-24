@@ -70,6 +70,19 @@ extension PullDetail {
     }
 }
 
+extension PullSummary {
+    /// What the viewer can turn the pull request into: a draft or not, and closed or not. Nil where they can't,
+    /// because they may not change it or because it has merged.
+    public var stateChanges: (draft: Bool?, closed: Bool?) {
+        guard viewerCanUpdate == true else { return (nil, nil) }
+        switch state {
+        case .open: return (!isDraft, true)
+        case .closed: return (nil, false)
+        case .merged: return (nil, nil)
+        }
+    }
+}
+
 public enum MergeReadiness: Equatable, Sendable {
     /// `note` mentions anything worth knowing that does not stop the merge.
     case ready(note: String?)

@@ -18,11 +18,19 @@ import {
   type CommitRange,
 } from "@/lib/commits";
 import { runLines, type RunLines } from "@/lib/diff/line-map";
-import { headerAction } from "@/lib/github/merge";
+import { headerAction, stateActions } from "@/lib/github/merge";
 import type { ChangedFile, PullDetail, PullRef, ReviewThread } from "@/lib/github/types";
 import { useProvidePaletteFiles } from "@/lib/palette";
 import { setPrefs, usePrefs } from "@/lib/prefs";
-import { prefetchFile, pullRevision, useCompare, useMergeOptions, usePull, usePullActions } from "@/lib/pull-hooks";
+import {
+  prefetchFile,
+  pullRevision,
+  useCompare,
+  useMergeOptions,
+  usePull,
+  usePullActions,
+  usePullStateChange,
+} from "@/lib/pull-hooks";
 import { pullPlace, rememberPlace } from "@/lib/pull-places";
 import { togglePin, usePinned, visitPull } from "@/lib/saved-pulls";
 import type { SearchQuery } from "@/lib/search";
@@ -383,6 +391,23 @@ function PullWorkspace({
 
   const showingFile = tab === "changes";
 
+  const changeState = usePullStateChange();
+  const stateCommands = useMemo<Command[]>(
+    () =>
+      stateActions(pull).map(({ label, action }) => ({
+        id: `pull.${action.type}`,
+        title: label,
+        group: "Pull request",
+        run: () => changeState(pullRef, action).catch(() => {}),
+      })),
+    [pull, pullRef, changeState],
+  );
+  useCommands(stateCommands);
+  const stateMenu = useMemo(
+    () => stateCommands.map(({ title, run }) => ({ label: title, onSelect: run })),
+    [stateCommands],
+  );
+
   const commands = useMemo<Command[]>(
     () => [
       {
@@ -588,6 +613,7 @@ function PullWorkspace({
           />
         }
         conflicted={mergeOptions.data?.status === "DIRTY"}
+        more={stateMenu}
         merge={<MergePopover pullRef={pullRef} pull={pull} actions={actions} onClose={() => setReviewing(false)} />}
       />
       <div className="flex min-h-0 flex-1">
@@ -682,6 +708,7 @@ function PullWorkspace({
               onOpenThread={openThread}
               onOpenCommits={openCommits}
               onComment={actions.comment}
+              stateMenu={stateMenu}
             />
           )}
         </div>

@@ -66,6 +66,7 @@ private struct OverviewColumns: Layout {
 
 /// The pull request's description, status and discussion: what to read before the code.
 struct OverviewView: View {
+    let app: AppModel
     let model: PullModel
     let detail: PullDetail
     @State private var viewportHeight: CGFloat = 0
@@ -78,20 +79,42 @@ struct OverviewView: View {
         }
     }
 
+    /// `changeable` when it opens what can change the state, which a chevron says.
+    private func stateBadge(changeable: Bool) -> some View {
+        HStack(spacing: 5) {
+            PullStateIcon(state: detail.summary.state, isDraft: detail.summary.isDraft)
+            Text(stateLabel)
+            if changeable {
+                Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold)).foregroundStyle(.secondary)
+            }
+        }
+        .font(.system(size: 12, weight: .medium))
+        .padding(.horizontal, 8)
+        .frame(height: 24)
+        .overlay { Capsule().strokeBorder(Color(nsColor: .separatorColor)) }
+        .contentShape(Capsule())
+    }
+
     var body: some View {
         let summary = detail.summary
 
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 8) {
-                    HStack(spacing: 5) {
-                        PullStateIcon(state: summary.state, isDraft: summary.isDraft)
-                        Text(stateLabel)
+                    if PullStateButtons.available(summary) {
+                        Menu {
+                            PullStateButtons(app: app, pull: summary)
+                        } label: {
+                            stateBadge(changeable: true)
+                        }
+                        .menuStyle(.button)
+                        .buttonStyle(.plain)
+                        .menuIndicator(.hidden)
+                        .fixedSize()
+                        .help("Change the pull request's state")
+                    } else {
+                        stateBadge(changeable: false)
                     }
-                    .font(.system(size: 12, weight: .medium))
-                    .padding(.horizontal, 8)
-                    .frame(height: 24)
-                    .overlay { Capsule().strokeBorder(Color(nsColor: .separatorColor)) }
                     Text("\(summary.ref.owner)/\(summary.ref.repo) #\(String(summary.ref.number))")
                         .foregroundStyle(.secondary)
                         .textSelection(.enabled)

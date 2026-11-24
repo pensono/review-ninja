@@ -21,10 +21,11 @@ import { useCallback, useMemo, useState } from "react";
 import { showSettings } from "@/components/settings-dialog";
 import { Avatar, ContextMenu, IconButton, PullStateIcon, Spinner, type MenuItem } from "@/components/ui";
 import { api, keys, type Session } from "@/lib/api";
+import { stateActions } from "@/lib/github/merge";
 import type { CheckState, PullSummary, ReviewDecision } from "@/lib/github/types";
 import { useInbox } from "@/lib/inbox";
 import { setPrefs, usePrefs } from "@/lib/prefs";
-import { pullQueryOptions } from "@/lib/pull-hooks";
+import { pullQueryOptions, usePullStateChange } from "@/lib/pull-hooks";
 import { forgetPlaces } from "@/lib/pull-places";
 import { forgetSavedPulls, shownRecents, togglePin, useSavedPulls, withoutPinned } from "@/lib/saved-pulls";
 import { moveSection, orderSections } from "@/lib/sections";
@@ -74,8 +75,23 @@ function ChecksBadge({ state, active }: { state: CheckState; active: boolean }) 
 
 function PullRow({ pull, active, pinned }: { pull: PullSummary; active: boolean; pinned: boolean }) {
   const client = useQueryClient();
+  const changeState = usePullStateChange();
+  const [menuAt, setMenuAt] = useState<{ x: number; y: number } | null>(null);
+  const closeMenu = useCallback(() => setMenuAt(null), []);
+  const menu: MenuItem[] = stateActions(pull).map(({ label, action }) => ({
+    label,
+    onSelect: () => void changeState(pull, action).catch(() => {}),
+  }));
   return (
-    <div className="group relative">
+    <div
+      className="group relative"
+      onContextMenu={(event) => {
+        if (menu.length === 0) return;
+        event.preventDefault();
+        setMenuAt({ x: event.clientX, y: event.clientY });
+      }}
+    >
+      {menuAt && <ContextMenu at={menuAt} items={menu} label={`${pull.title} options`} onClose={closeMenu} />}
       <Link
         href={pullHref(pull)}
         // Route data is fetched by the client; warm that cache rather than the router's.

@@ -37,6 +37,23 @@ private func rule(_ type: String, methods: [String]? = nil, ruleset: Int? = nil)
         #expect(detail(author: true, pending: true).headerAction == .review(update: false))
     }
 
+    @Test func offersTheStateChangesTheViewerMayMake() {
+        func changes(_ state: PullState, draft: Bool = false, canUpdate: Bool = true) -> [Bool?] {
+            var pull = detail(state: state).summary
+            pull.isDraft = draft
+            pull.viewerCanUpdate = canUpdate
+            return [pull.stateChanges.draft, pull.stateChanges.closed]
+        }
+        #expect(changes(.open) == [true, true])
+        #expect(changes(.open, draft: true) == [false, true])
+        #expect(changes(.closed) == [nil, false])
+        #expect(changes(.merged) == [nil, nil])
+        #expect(changes(.open, canUpdate: false) == [nil, nil])
+        var kept = detail().summary
+        kept.viewerCanUpdate = nil
+        #expect(kept.stateChanges.draft == nil && kept.stateChanges.closed == nil)
+    }
+
     @Test func mergesNowOnlyWhenGitHubWould() {
         #expect(mergeReadiness(status: .clean, isDraft: false, decision: .approved) == .ready(note: nil))
         guard case .ready(let note?) = mergeReadiness(status: .unstable, isDraft: false, decision: nil) else {

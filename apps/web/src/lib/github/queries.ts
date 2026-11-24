@@ -13,6 +13,7 @@ const PULL_SUMMARY = /* GraphQL */ `
     url
     state
     isDraft
+    viewerCanUpdate
     createdAt
     updatedAt
     reviewDecision
@@ -372,6 +373,38 @@ export const MERGE_OPTIONS = /* GraphQL */ `
 export const MERGE_PULL = /* GraphQL */ `
   mutation MergePull($input: MergePullRequestInput!) {
     mergePullRequest(input: $input) {
+      clientMutationId
+    }
+  }
+`;
+
+export const CLOSE_PULL = /* GraphQL */ `
+  mutation ClosePull($input: ClosePullRequestInput!) {
+    closePullRequest(input: $input) {
+      clientMutationId
+    }
+  }
+`;
+
+export const REOPEN_PULL = /* GraphQL */ `
+  mutation ReopenPull($input: ReopenPullRequestInput!) {
+    reopenPullRequest(input: $input) {
+      clientMutationId
+    }
+  }
+`;
+
+export const CONVERT_TO_DRAFT = /* GraphQL */ `
+  mutation ConvertToDraft($input: ConvertPullRequestToDraftInput!) {
+    convertPullRequestToDraft(input: $input) {
+      clientMutationId
+    }
+  }
+`;
+
+export const MARK_READY = /* GraphQL */ `
+  mutation MarkReady($input: MarkPullRequestReadyForReviewInput!) {
+    markPullRequestReadyForReview(input: $input) {
       clientMutationId
     }
   }

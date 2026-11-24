@@ -106,6 +106,9 @@ public struct PullSummary: Identifiable, Hashable, Codable, Sendable {
     public var updatedAt: Date
     public var reviewDecision: ReviewDecision?
     public var checkState: CheckState?
+    /// Whether the viewer may close, reopen, or change whether it is a draft; nil in summaries kept from before
+    /// it was asked for.
+    public var viewerCanUpdate: Bool?
 }
 
 /// The inbox's own searches; custom sections are searched by their rules instead.

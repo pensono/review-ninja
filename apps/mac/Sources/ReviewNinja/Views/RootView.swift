@@ -182,7 +182,7 @@ private struct PullView: View {
                 BottomPane(isOpen: model.searchOpen) {
                     switch model.selection {
                     case .overview:
-                        OverviewView(model: model, detail: detail)
+                        OverviewView(app: app, model: model, detail: detail)
                     case .file(let path):
                         SidePane {
                             FileTreeView(model: model)
@@ -292,6 +292,17 @@ private struct PullView: View {
             }
             .disabled(model.detail == nil)
             .help(pinned ? "Unpin (⇧P)" : "Pin (⇧P)")
+        }
+        ToolbarItem(placement: .primaryAction) {
+            if let summary = model.detail?.summary, PullStateButtons.available(summary) {
+                Menu {
+                    PullStateButtons(app: app, pull: summary)
+                } label: {
+                    Label("More Actions", systemImage: "ellipsis")
+                }
+                .menuIndicator(.hidden)
+                .help("More actions")
+            }
         }
         ToolbarItem(placement: .primaryAction) {
             HeaderActionButton(app: app, model: model)

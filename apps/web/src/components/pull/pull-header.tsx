@@ -4,6 +4,7 @@ import {
   ArrowRight,
   Check,
   Columns2,
+  Ellipsis,
   FoldVertical,
   GitMerge,
   PanelLeft,
@@ -16,7 +17,17 @@ import {
 import { useEffect, useRef } from "react";
 
 import { BOT_LOGOS } from "@/components/logos";
-import { Avatar, Button, IconButton, PullStateIcon, reviewDecisionLabel, Spinner } from "@/components/ui";
+import {
+  Avatar,
+  Button,
+  ContextMenu,
+  IconButton,
+  type MenuItem,
+  PullStateIcon,
+  reviewDecisionLabel,
+  Spinner,
+  useAnchoredMenu,
+} from "@/components/ui";
 import { headerAction } from "@/lib/github/merge";
 import type { PullDetail } from "@/lib/github/types";
 import { setPrefs, type Prefs } from "@/lib/prefs";
@@ -48,6 +59,8 @@ interface PullHeaderProps {
   merge: React.ReactNode;
   /** The branch has conflicts with its base, so the merge button says so. */
   conflicted: boolean;
+  /** Changes to the pull request itself, such as closing it; no menu without any. */
+  more: MenuItem[];
 }
 
 /** Closes a popover on Escape or a click outside `root`. */
@@ -262,12 +275,14 @@ export function PullHeader({
   review,
   merge,
   conflicted,
+  more,
 }: PullHeaderProps) {
   const pending = pendingCommentCount(pull);
   const action = headerAction(pull);
   const syncing = useDelayed(refreshing);
   const reviewRoot = useRef<HTMLDivElement>(null);
   useDismiss(reviewOpen, reviewRoot, () => onReviewOpenChange(false));
+  const moreMenu = useAnchoredMenu("right");
 
   return (
     <header className="flex h-[52px] shrink-0 items-center gap-3 border-b border-line bg-panel pr-3 pl-2">
@@ -399,6 +414,19 @@ export function PullHeader({
         <StatusItems pull={pull} open={statusOpen} onOpenChange={onStatusOpenChange} />
 
         <div className="mx-1.5 h-4 w-px bg-line" />
+
+        {more.length > 0 && (
+          <IconButton
+            label="More actions"
+            aria-haspopup="menu"
+            aria-expanded={moreMenu.at !== null}
+            active={moreMenu.at !== null}
+            onClick={(event) => moreMenu.open(event.currentTarget)}
+          >
+            <Ellipsis size={15} />
+          </IconButton>
+        )}
+        {moreMenu.at && <ContextMenu at={moreMenu.at} items={more} label="More actions" onClose={moreMenu.close} />}
 
         <div ref={reviewRoot} className="relative">
           {action.type === "review" && (

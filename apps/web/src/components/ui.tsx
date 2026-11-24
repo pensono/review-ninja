@@ -12,7 +12,15 @@ import {
   MessageSquare,
   X,
 } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ButtonHTMLAttributes,
+  type ReactNode,
+} from "react";
 import { createPortal } from "react-dom";
 
 import type { CheckState, PullState, ReviewDecision, ReviewState } from "@/lib/github/types";
@@ -279,6 +287,27 @@ export function Dialog({
 }
 
 export type MenuItem = { label: string; onSelect: () => void } | "separator";
+
+/** Where a `ContextMenu` opened from a button goes: under it, lined up with its `edge`. */
+export function useAnchoredMenu(edge: "left" | "right") {
+  const [at, setAt] = useState<{ x: number; y: number } | null>(null);
+  // Pressing the button closes its open menu before the click lands, which must not open it again.
+  const closedAt = useRef(0);
+  const close = useCallback(() => {
+    closedAt.current = performance.now();
+    setAt(null);
+  }, []);
+  const open = useCallback(
+    (button: HTMLElement) => {
+      if (performance.now() - closedAt.current < 300) return;
+      const box = button.getBoundingClientRect();
+      // At the right edge, the menu flips left so it ends under the button.
+      setAt({ x: edge === "right" ? box.right : box.left, y: box.bottom + 4 });
+    },
+    [edge],
+  );
+  return { at, open, close };
+}
 
 /**
  * A menu opened at the pointer, as on a right click. Closes on Escape, a click

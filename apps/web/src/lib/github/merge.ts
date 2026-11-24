@@ -1,4 +1,12 @@
-import type { MergeMethod, MergeOptions, MergeStatus, PullDetail, ReviewDecision } from "./types";
+import type {
+  MergeMethod,
+  MergeOptions,
+  MergeStatus,
+  PullDetail,
+  PullStateAction,
+  PullSummary,
+  ReviewDecision,
+} from "./types";
 
 export const MERGE_METHODS: readonly MergeMethod[] = ["MERGE", "SQUASH", "REBASE"];
 
@@ -28,6 +36,29 @@ export function headerAction(pull: PullDetail): HeaderAction {
   if (pull.viewerDidAuthor && pull.state === "OPEN") return { type: "merge" };
   if (pull.viewerLatestReview === "APPROVED") return { type: "approved" };
   return review;
+}
+
+/**
+ * What the viewer can turn the pull request into: a draft or not, and closed or not. Null where they can't,
+ * because they may not change it or because it has merged.
+ */
+export function stateChanges(pull: PullSummary): { draft: boolean | null; closed: boolean | null } {
+  if (!pull.viewerCanUpdate || pull.state === "MERGED") return { draft: null, closed: null };
+  if (pull.state === "CLOSED") return { draft: null, closed: false };
+  return { draft: !pull.isDraft, closed: true };
+}
+
+/** The state changes the viewer can make, named for a menu. */
+export function stateActions(pull: PullSummary): { label: string; action: PullStateAction }[] {
+  const { draft, closed } = stateChanges(pull);
+  const actions: { label: string; action: PullStateAction }[] = [];
+  if (draft !== null) {
+    actions.push({ label: draft ? "Convert to draft" : "Mark ready for review", action: { type: "draft", draft } });
+  }
+  if (closed !== null) {
+    actions.push({ label: closed ? "Close pull request" : "Reopen pull request", action: { type: "closed", closed } });
+  }
+  return actions;
 }
 
 export type MergeReadiness =

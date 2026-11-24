@@ -68,6 +68,30 @@ struct HeaderActionButton: View {
     }
 }
 
+/// Closing or reopening a pull request, and making it a draft or ready for review, as far as the viewer may.
+struct PullStateButtons: View {
+    let app: AppModel
+    let pull: PullSummary
+
+    var body: some View {
+        let changes = pull.stateChanges
+        Group {
+            if let draft = changes.draft {
+                Button(draft ? "Convert to Draft" : "Mark Ready for Review") { app.setDraft(pull, draft) }
+            }
+            if let closed = changes.closed {
+                Button(closed ? "Close Pull Request" : "Reopen Pull Request") { app.setClosed(pull, closed) }
+            }
+        }
+        .disabled(app.pull?.ref == pull.ref && app.pull?.isBusy("state") == true)
+    }
+
+    static func available(_ pull: PullSummary?) -> Bool {
+        guard let changes = pull?.stateChanges else { return false }
+        return changes.draft != nil || changes.closed != nil
+    }
+}
+
 /// Merging the viewer's own pull request: whether GitHub would merge it now, how, and, for those allowed,
 /// merging past the base branch's rules.
 struct MergePopover: View {
@@ -160,16 +184,24 @@ struct MergePopover: View {
                 case .needsBypass: bypass
                 case .blocked: false
                 }
-            Button(chosen?.action ?? "Merge") {
-                guard let chosen else { return }
-                Task {
-                    if await model.merge(chosen) { onClose() }
+            // Conflicts block it too, and are named first; readying it would not make it mergeable.
+            if detail.summary.isDraft, options.status != .dirty, detail.summary.viewerCanUpdate == true {
+                Button("Ready for Review") { model.setDraft(false) }
+                    .keyboardShortcut(.return, modifiers: .command)
+                    .buttonStyle(.borderedProminent)
+                    .disabled(model.isBusy("state"))
+            } else {
+                Button(chosen?.action ?? "Merge") {
+                    guard let chosen else { return }
+                    Task {
+                        if await model.merge(chosen) { onClose() }
+                    }
                 }
+                .keyboardShortcut(.return, modifiers: .command)
+                .buttonStyle(.borderedProminent)
+                .tint(bypass ? .red : .merge)
+                .disabled(!allowed || chosen == nil || busy)
             }
-            .keyboardShortcut(.return, modifiers: .command)
-            .buttonStyle(.borderedProminent)
-            .tint(bypass ? .red : .merge)
-            .disabled(!allowed || chosen == nil || busy)
         }
         .controlSize(.small)
     }

@@ -54,6 +54,7 @@ private struct WireSummary: Decodable, Sendable {
     var url: URL?
     var state: String
     var isDraft: Bool
+    var viewerCanUpdate: Bool
     var createdAt: Date
     var updatedAt: Date
     var reviewDecision: String?
@@ -73,7 +74,8 @@ private struct WireSummary: Decodable, Sendable {
             createdAt: createdAt,
             updatedAt: updatedAt,
             reviewDecision: reviewDecision.flatMap(ReviewDecision.init),
-            checkState: commits.nodes.first?.commit.statusCheckRollup.flatMap { CheckState(rawValue: $0.state) }
+            checkState: commits.nodes.first?.commit.statusCheckRollup.flatMap { CheckState(rawValue: $0.state) },
+            viewerCanUpdate: viewerCanUpdate
         )
     }
 }
