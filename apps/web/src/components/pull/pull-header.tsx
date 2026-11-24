@@ -322,57 +322,61 @@ export function PullHeader({
 
         <div className="mx-1.5 h-4 w-px bg-line" />
 
-        <StatusItems pull={pull} open={statusOpen} onOpenChange={onStatusOpenChange} />
+        {tab === "changes" && (
+          <div className="flex items-center gap-1 transition-opacity duration-150 starting:opacity-0">
+            <div className="flex rounded-md bg-active p-0.5" role="group" aria-label="Diff layout">
+              {(
+                [
+                  { mode: "unified", label: "Unified", icon: Rows2 },
+                  { mode: "split", label: "Split", icon: Columns2 },
+                ] as const
+              ).map(({ mode, label, icon: Icon }) => (
+                <button
+                  key={mode}
+                  type="button"
+                  aria-pressed={prefs.viewMode === mode}
+                  title={`${label} view (S)`}
+                  onClick={() => setPrefs({ viewMode: mode })}
+                  className={cn(
+                    "flex h-6 items-center gap-1 rounded px-2 text-xs font-medium",
+                    prefs.viewMode === mode
+                      ? "bg-raised text-fg shadow-[0_1px_2px_rgb(0_0_0/0.12)]"
+                      : "text-fg-2 hover:text-fg",
+                  )}
+                >
+                  <Icon size={13} />
+                  {label}
+                </button>
+              ))}
+            </div>
 
-        <div className="mx-1.5 h-4 w-px bg-line" />
-
-        <div className="flex rounded-md bg-active p-0.5" role="group" aria-label="Diff layout">
-          {(
-            [
-              { mode: "unified", label: "Unified", icon: Rows2 },
-              { mode: "split", label: "Split", icon: Columns2 },
-            ] as const
-          ).map(({ mode, label, icon: Icon }) => (
-            <button
-              key={mode}
-              type="button"
-              aria-pressed={prefs.viewMode === mode}
-              title={`${label} view (S)`}
-              onClick={() => setPrefs({ viewMode: mode })}
-              className={cn(
-                "flex h-6 items-center gap-1 rounded px-2 text-xs font-medium",
-                prefs.viewMode === mode
-                  ? "bg-raised text-fg shadow-[0_1px_2px_rgb(0_0_0/0.12)]"
-                  : "text-fg-2 hover:text-fg",
-              )}
+            <IconButton
+              label={prefs.collapseUnchanged ? "Show whole files (E)" : "Show changes only (E)"}
+              active={prefs.collapseUnchanged}
+              onClick={() => setPrefs({ collapseUnchanged: !prefs.collapseUnchanged })}
             >
-              <Icon size={13} />
-              {label}
-            </button>
-          ))}
-        </div>
+              <FoldVertical size={15} />
+            </IconButton>
+            <IconButton
+              label={
+                prefs.viewMode === "split"
+                  ? "Lines always wrap in split view"
+                  : prefs.wrapLines
+                    ? "Stop wrapping lines (W)"
+                    : "Wrap long lines (W)"
+              }
+              active={prefs.wrapLines || prefs.viewMode === "split"}
+              disabled={prefs.viewMode === "split"}
+              onClick={() => setPrefs({ wrapLines: !prefs.wrapLines })}
+            >
+              <WrapText size={15} />
+            </IconButton>
 
-        <IconButton
-          label={prefs.collapseUnchanged ? "Show whole files (E)" : "Show changes only (E)"}
-          active={prefs.collapseUnchanged}
-          onClick={() => setPrefs({ collapseUnchanged: !prefs.collapseUnchanged })}
-        >
-          <FoldVertical size={15} />
-        </IconButton>
-        <IconButton
-          label={
-            prefs.viewMode === "split"
-              ? "Lines always wrap in split view"
-              : prefs.wrapLines
-                ? "Stop wrapping lines (W)"
-                : "Wrap long lines (W)"
-          }
-          active={prefs.wrapLines || prefs.viewMode === "split"}
-          disabled={prefs.viewMode === "split"}
-          onClick={() => setPrefs({ wrapLines: !prefs.wrapLines })}
-        >
-          <WrapText size={15} />
-        </IconButton>
+            <div className="mx-1.5 h-4 w-px bg-line" />
+          </div>
+        )}
+
+        <StatusItems pull={pull} open={statusOpen} onOpenChange={onStatusOpenChange} />
 
         <div className="mx-1.5 h-4 w-px bg-line" />
 

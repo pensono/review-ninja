@@ -173,6 +173,10 @@ private struct BottomPane<Main: View, Bottom: View>: View {
 private struct PullView: View {
     let app: AppModel
     let model: PullModel
+    /// Follows the tab in its own animated change, so the toolbar animates without the page it shows.
+    @State private var changeControlsShown: Bool?
+
+    private var showsChangeControls: Bool { changeControlsShown ?? (model.tab == .changes) }
 
     var body: some View {
         Group {
@@ -227,6 +231,9 @@ private struct PullView: View {
         .navigationTitle(model.detail?.summary.title ?? app.summary(for: model.ref)?.title ?? model.ref.description)
         .navigationSubtitle("\(model.ref.owner)/\(model.ref.repo) #\(String(model.ref.number))")
         .toolbar { toolbar }
+        .onChange(of: model.tab) { _, tab in
+            withAnimation(.snappy(duration: 0.2)) { changeControlsShown = tab == .changes }
+        }
     }
 
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
@@ -242,31 +249,36 @@ private struct PullView: View {
             .disabled(model.orderedFiles.isEmpty)
             .help("Overview, changes, or the deployment (G, B)")
         }
+        if showsChangeControls {
+            ToolbarItem {
+                Picker("Layout", selection: Binding(get: { app.viewMode }, set: { app.setViewMode($0) })) {
+                    // The segments show only their symbols, so each is named for assistive apps.
+                    Image(systemName: "rectangle").accessibilityLabel("Unified").tag(ViewMode.unified)
+                    Image(systemName: "rectangle.split.2x1").accessibilityLabel("Split").tag(ViewMode.split)
+                }
+                .pickerStyle(.segmented)
+                .help("Unified or split view (S)")
+            }
+            ToolbarItem {
+                Toggle(isOn: Binding(get: { app.collapseUnchanged }, set: { app.setCollapseUnchanged($0) })) {
+                    Label("Collapse Unchanged", systemImage: "arrow.down.and.line.horizontal.and.arrow.up")
+                }
+                .help("Collapse unchanged lines (E)")
+            }
+            ToolbarItem {
+                Toggle(isOn: Binding(get: { app.wrapLines }, set: { app.setWrapLines($0) })) {
+                    Label("Wrap Lines", systemImage: "arrow.turn.down.left")
+                }
+                .help("Wrap long lines (W)")
+            }
+            if #available(macOS 26, *) {
+                ToolbarSpacer(.fixed)
+            }
+        }
         ToolbarItem {
             if let detail = model.detail {
                 StatusItems(model: model, detail: detail)
             }
-        }
-        ToolbarItem {
-            Picker("Layout", selection: Binding(get: { app.viewMode }, set: { app.setViewMode($0) })) {
-                // The segments show only their symbols, so each is named for assistive apps.
-                Image(systemName: "rectangle").accessibilityLabel("Unified").tag(ViewMode.unified)
-                Image(systemName: "rectangle.split.2x1").accessibilityLabel("Split").tag(ViewMode.split)
-            }
-            .pickerStyle(.segmented)
-            .help("Unified or split view (S)")
-        }
-        ToolbarItem {
-            Toggle(isOn: Binding(get: { app.collapseUnchanged }, set: { app.setCollapseUnchanged($0) })) {
-                Label("Collapse Unchanged", systemImage: "arrow.down.and.line.horizontal.and.arrow.up")
-            }
-            .help("Collapse unchanged lines (E)")
-        }
-        ToolbarItem {
-            Toggle(isOn: Binding(get: { app.wrapLines }, set: { app.setWrapLines($0) })) {
-                Label("Wrap Lines", systemImage: "arrow.turn.down.left")
-            }
-            .help("Wrap long lines (W)")
         }
         if #available(macOS 26, *) {
             ToolbarSpacer(.fixed)
