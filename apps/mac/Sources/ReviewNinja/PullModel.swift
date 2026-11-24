@@ -1,6 +1,7 @@
 import AppKit
 import Observation
 import ReviewCore
+import os
 
 enum PullSelection: Hashable {
     case overview
@@ -229,10 +230,18 @@ final class PullModel {
 
     /// Shows what was kept from last time at once, then what GitHub says now.
     private func load() async {
-        if detail == nil, let kept = try? await app.keptClient.pull(ref), detail == nil { apply(kept) }
+        if detail == nil, let kept = try? await app.keptClient.pull(ref), detail == nil {
+            Logger.pull.debug("Showing \(self.ref) as it was kept")
+            apply(kept)
+        }
         guard let client = app.client else { return }
+        let started = ContinuousClock.now
         do {
-            apply(try await client.pull(ref))
+            let fresh = try await client.pull(ref)
+            let size = "\(fresh.files.count) files, \(fresh.threads.count) threads"
+            let elapsed = started.duration(to: .now).milliseconds
+            Logger.pull.info("Loaded \(self.ref) in \(elapsed, privacy: .public) ms: \(size, privacy: .public)")
+            apply(fresh)
             loadError = nil
             if !unkeptDiffs.isEmpty {
                 for path in unkeptDiffs { diffStates[path] = nil }
@@ -240,6 +249,7 @@ final class PullModel {
                 listFiles()
             }
         } catch {
+            Logger.pull.error("Could not load \(self.ref): \(error)")
             app.handleAuthFailure(error)
             if detail == nil {
                 loadError = error.localizedDescription
@@ -474,6 +484,7 @@ final class PullModel {
                 listFiles()
             } catch {
                 guard commitRange == next, self.revision == revision else { return }
+                Logger.pull.error("Could not compare the commits on show in \(ref): \(error)")
                 app.handleAuthFailure(error)
                 rangeError = error.localizedDescription
             }
@@ -655,6 +666,7 @@ final class PullModel {
             unkeptDiffs.insert(file.path)
             return
         }
+        if case .failed(let message) = state { Logger.pull.error("Could not show \(file.path): \(message)") }
         diffStates[file.path] = state
         if case .ready(let diff, _) = state { diffDidLoad(path: file.path, diff: diff) }
     }
@@ -912,6 +924,7 @@ final class PullModel {
             searchError = nil
         } catch {
             guard !Task.isCancelled else { return }
+            Logger.pull.error("Search failed: \(error)")
             app.handleAuthFailure(error)
             searchResults = nil
             searchError = error.localizedDescription
@@ -1066,10 +1079,12 @@ final class PullModel {
         do {
             try await action()
         } catch {
+            Logger.pull.error("\(id, privacy: .public) failed: \(error)")
             app.handleAuthFailure(error)
             app.showToast(error.localizedDescription)
             return false
         }
+        Logger.pull.info("\(id, privacy: .public) done")
         await load()
         return true
     }
@@ -1159,6 +1174,7 @@ final class PullModel {
             do {
                 try await action()
             } catch {
+                Logger.pull.error("\(id, privacy: .public) failed: \(error)")
                 change(false)
                 app.handleAuthFailure(error)
                 app.showToast(error.localizedDescription)

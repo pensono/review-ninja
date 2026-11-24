@@ -9,4 +9,6 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 ./scripts/bundle.sh debug
+# Copies the app's unified log messages (info and above) to stderr, unredacted.
+export OS_ACTIVITY_DT_MODE=YES
 exec "dist/dev/Review Ninja.app/Contents/MacOS/Review Ninja" "$@"

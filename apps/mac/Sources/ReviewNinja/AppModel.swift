@@ -1,6 +1,7 @@
 import AppKit
 import Observation
 import ReviewCore
+import os
 
 /// Everything the window shows: who is signed in, the inbox, and the open pull request.
 @MainActor
@@ -69,6 +70,9 @@ final class AppModel {
     private var toastTask: Task<Void, Never>?
 
     init() {
+        let info = Bundle.main.infoDictionary
+        let version = "\(info?["CFBundleShortVersionString"] ?? "?") (\(info?["CFBundleVersion"] ?? "?"))"
+        Logger.session.notice("Review Ninja \(version, privacy: .public) launched")
         viewMode = ViewMode(rawValue: defaults.string(forKey: "viewMode") ?? "") ?? .unified
         collapseUnchanged = defaults.bool(forKey: "collapseUnchanged")
         wrapLines = defaults.bool(forKey: "wrapLines")
@@ -113,6 +117,7 @@ final class AppModel {
         guard let lastSource else { return }
         let kept = keptClient
         guard let viewer = waitForKept({ try await kept.viewer() }) else { return }
+        Logger.session.info("Showing what was kept for \(viewer.login)")
         session = .signedIn(viewer, lastSource)
 
         let builtIn = InboxSectionID.allCases.filter { !hiddenSections.contains($0.rawValue) }
@@ -341,6 +346,8 @@ final class AppModel {
             await signInWithCLI()
         } else if let token = Credentials.keychainToken() {
             await signIn(token: token, source: .keychain)
+        } else {
+            Logger.session.info("No sign-in to resume")
         }
         if case .starting = session { session = .signedOut }
     }
@@ -353,6 +360,7 @@ final class AppModel {
         var token = await asked?.value
         if token == nil { token = await Credentials.cliToken() }
         guard let token else {
+            Logger.session.notice("The GitHub CLI gave no token")
             signInError = "The GitHub CLI is not signed in. Run “gh auth login” in a terminal, then try again."
             session = .signedOut
             return
@@ -376,12 +384,15 @@ final class AppModel {
         }
         do {
             let viewer = try await client.viewer()
+            Logger.session.notice("Signed in as \(viewer.login) with the \(source.rawValue, privacy: .public) token")
             if source == .keychain, !Credentials.saveToKeychain(token) {
+                Logger.session.error("Could not save the token to the Keychain")
                 showToast("Signed in, but the token could not be saved to the Keychain.")
             }
             defaults.set(source.rawValue, forKey: "tokenSource")
             if let shown = self.viewer, shown.login != viewer.login {
                 // The token is now someone else's: what was kept was not theirs to see.
+                Logger.session.notice("The token is \(viewer.login)'s, not \(shown.login)'s; dropping what was kept")
                 await cache.removeAll()
                 inbox = [:]
                 inboxErrors = [:]
@@ -395,6 +406,11 @@ final class AppModel {
             if let pull { pull.reload() } else { restoreLastPull() }
         } catch {
             let rejected = (error as? GitHubError)?.status == 401
+            if rejected {
+                Logger.session.notice("GitHub rejected the \(source.rawValue, privacy: .public) token")
+            } else {
+                Logger.session.error("Could not check the \(source.rawValue, privacy: .public) token: \(error)")
+            }
             if !rejected, case .signedIn = session {
                 // GitHub could not be reached: keep showing what was kept, and try again on the next refresh.
                 self.client = client
@@ -416,7 +432,11 @@ final class AppModel {
         if let pull { pull.reload() } else { restoreLastPull() }
         do {
             let viewer = try await client.viewer()
-            guard viewer.login != shown.login else { return }
+            guard viewer.login != shown.login else {
+                Logger.session.notice("Resumed as \(viewer.login)")
+                return
+            }
+            Logger.session.notice("The token is \(viewer.login)'s, not \(shown.login)'s; dropping what was kept")
             await cache.removeAll()
             inbox = [:]
             inboxErrors = [:]
@@ -428,12 +448,14 @@ final class AppModel {
             if (error as? GitHubError)?.status == 401 {
                 handleAuthFailure(error)
             } else {
+                Logger.session.error("Could not check the token: \(error)")
                 showToast(error.localizedDescription)
             }
         }
     }
 
     func signOut() {
+        Logger.session.notice("Signed out")
         Credentials.deleteFromKeychain()
         defaults.removeObject(forKey: "tokenSource")
         defaults.removeObject(forKey: "lastPull")
@@ -504,6 +526,7 @@ final class AppModel {
             inbox[id] = section
             inboxErrors[id] = nil
         } catch {
+            Logger.session.error("Could not load the inbox section \(id, privacy: .public): \(error)")
             inboxErrors[id] = error.localizedDescription
             handleAuthFailure(error)
         }
@@ -534,6 +557,7 @@ final class AppModel {
                 let fresh = try await client.summaries(ids)
                 setSaved(saved.refreshed(with: fresh))
             } catch {
+                Logger.session.error("Could not refresh pinned and recent pull requests: \(error)")
                 handleAuthFailure(error)
             }
         }
@@ -573,6 +597,7 @@ final class AppModel {
     // MARK: Feedback
 
     func showToast(_ message: String) {
+        Logger.session.info("Told the user: \(message)")
         let toast = Toast(message: message)
         self.toast = toast
         toastTask?.cancel()
@@ -585,6 +610,7 @@ final class AppModel {
     /// A rejected token means the session is over, whatever the user was doing.
     func handleAuthFailure(_ error: Error) {
         guard (error as? GitHubError)?.status == 401, client != nil else { return }
+        Logger.session.notice("GitHub rejected the token; the session has ended")
         forgetSession()
         signInError = "Your GitHub session has ended. Sign in again."
         session = .signedOut

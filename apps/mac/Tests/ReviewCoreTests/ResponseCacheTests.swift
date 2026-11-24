@@ -42,6 +42,13 @@ struct ResponseCacheTests {
                 == #"{"query":"query","variables":{"nested":{"a":false,"b":true},"number":1,"owner":"o","repo":"r"}}"#)
     }
 
+    @Test func namesGraphQLOperationsForTheLog() {
+        #expect(GitHubClient.operationName("\n  query PullDetail($owner: String!) { a }") == "query PullDetail")
+        #expect(GitHubClient.operationName("mutation AddComment($input: AddCommentInput!) {") == "mutation AddComment")
+        #expect(GitHubClient.operationName("query { viewer { login } }") == "query")
+        #expect(GitHubClient.operationName("query($q: String!) { a }") == "query")
+    }
+
     @Test func answersWithWhatWasStoredUntilCleared() async throws {
         let cache = ResponseCache(directory: directory)
         await cache.store(Data("hello".utf8), headers: ["Content-Type": "text/plain"], for: "key")

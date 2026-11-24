@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 public struct GitHubError: Error, LocalizedError, Equatable, Sendable {
     public var message: String
@@ -117,17 +118,23 @@ public struct GitHubClient: Sendable {
     }
 
     /// `keep` is false for requests that change something, or whose answers are not worth keeping.
-    private func send(_ request: URLRequest, keep: Bool) async throws -> (Data, HTTPURLResponse) {
+    /// `operation` names a GraphQL request in the log; REST requests go by their method and path.
+    private func send(_ request: URLRequest, keep: Bool, operation: String? = nil) async throws -> (
+        Data, HTTPURLResponse
+    ) {
+        let name = operation ?? request.httpMethod ?? "GET"
+        let path = operation == nil ? request.url?.path(percentEncoded: false) ?? "" : ""
         guard let cache, keep else {
             if policy == .cacheOnly { throw NotKept() }
-            return try await fetch(request)
+            return try await fetch(request, name: name, path: path)
         }
         let key = ResponseCache.key(for: request)
         if policy != .network, let url = request.url, let kept = await cache.response(for: key, url: url) {
+            Logger.cache.debug("\(name, privacy: .public) \(path) answered from the cache")
             return kept
         }
         if policy == .cacheOnly { throw NotKept() }
-        let (data, response) = try await fetch(request)
+        let (data, response) = try await fetch(request, name: name, path: path)
         let headers = response.allHeaderFields.reduce(into: [String: String]()) { headers, field in
             if let name = field.key as? String, let value = field.value as? String { headers[name] = value }
         }
@@ -135,23 +142,32 @@ public struct GitHubClient: Sendable {
         return (data, response)
     }
 
-    private func fetch(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+    private func fetch(_ request: URLRequest, name: String, path: String) async throws -> (Data, HTTPURLResponse) {
+        let started = ContinuousClock.now
         let data: Data
         let response: URLResponse
         do {
             (data, response) = try await session.data(for: request)
         } catch let error as URLError where error.code != .cancelled {
-            throw GitHubError("Could not reach GitHub: \(error.localizedDescription)", status: 0)
+            let reason = error.localizedDescription
+            Logger.network.error("\(name, privacy: .public) \(path) did not reach GitHub: \(reason, privacy: .public)")
+            throw GitHubError("Could not reach GitHub: \(reason)", status: 0)
         }
+        let elapsed = started.duration(to: .now).milliseconds
         guard let http = response as? HTTPURLResponse else {
+            Logger.network.error("\(name, privacy: .public) \(path) got a response that is not HTTP")
             throw GitHubError("Unexpected response from GitHub", status: 0)
         }
         guard (200..<300).contains(http.statusCode) else {
             struct Failure: Decodable { var message: String? }
             let message = (try? JSONDecoder().decode(Failure.self, from: data))?.message
+            let outcome = "\(http.statusCode) in \(elapsed) ms"
+            Logger.network.error("\(name, privacy: .public) \(path) \(outcome, privacy: .public): \(message ?? "")")
             throw GitHubError(
                 message ?? "GitHub request failed (\(http.statusCode))", status: http.statusCode)
         }
+        let outcome = "\(http.statusCode) in \(elapsed) ms, \(data.count) bytes"
+        Logger.network.info("\(name, privacy: .public) \(path) \(outcome, privacy: .public)")
         return (data, http)
     }
 
@@ -167,7 +183,12 @@ public struct GitHubClient: Sendable {
 
     func rest<T: Decodable>(_ path: String, as type: T.Type = T.self) async throws -> T {
         let (data, _) = try await restRaw(path)
-        return try Self.decoder.decode(T.self, from: data)
+        do {
+            return try Self.decoder.decode(T.self, from: data)
+        } catch {
+            Logger.network.error("Could not read GitHub's answer to GET \(path): \(error)")
+            throw error
+        }
     }
 
     /// `allowMissing` returns what GitHub found when the only errors are nodes it could not find.
@@ -180,22 +201,33 @@ public struct GitHubClient: Sendable {
         request.httpBody = try Self.graphqlBody(query, variables: variables)
 
         let isMutation = query.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("mutation")
-        let (data, _) = try await send(request, keep: !isMutation)
+        let operation = Self.operationName(query)
+        let (data, _) = try await send(request, keep: !isMutation, operation: operation)
         let envelope: GraphQLEnvelope<T>
         do {
             envelope = try Self.decoder.decode(GraphQLEnvelope<T>.self, from: data)
         } catch {
             // A failed request can carry partial data that does not fit the expected shape.
             if let failure = (try? JSONDecoder().decode(GraphQLFailures.self, from: data))?.errors?.first {
-                throw Self.error(failure.message, type: failure.type)
+                throw Self.error(failure, in: operation)
             }
+            Logger.network.error("Could not read GitHub's answer to \(operation, privacy: .public): \(error)")
             throw error
         }
         // Any other error is treated as failure: partial data would silently show an incomplete pull request.
         let missingOnly = allowMissing && envelope.data != nil && envelope.errors?.allSatisfy { $0.type == "NOT_FOUND" } == true
-        if !missingOnly, let failure = envelope.errors?.first { throw Self.error(failure.message, type: failure.type) }
-        guard let result = envelope.data else { throw GitHubError("GitHub returned no data", status: 502) }
+        if !missingOnly, let failure = envelope.errors?.first { throw Self.error(failure, in: operation) }
+        guard let result = envelope.data else {
+            Logger.network.error("\(operation, privacy: .public) returned no data")
+            throw GitHubError("GitHub returned no data", status: 502)
+        }
         return result
+    }
+
+    /// "query PullDetail" for `query PullDetail($owner: String!) { … }`, or just "query" for an unnamed one.
+    static func operationName(_ query: String) -> String {
+        let head = query.trimmingCharacters(in: .whitespacesAndNewlines).prefix { $0 != "(" && $0 != "{" }
+        return head.split(whereSeparator: \.isWhitespace).joined(separator: " ")
     }
 
     /// Keys are sorted because the body is part of the cache key, and dictionary order changes with every launch.
@@ -205,14 +237,16 @@ public struct GitHubClient: Sendable {
         return try encoder.encode(GraphQLBody(query: query, variables: variables))
     }
 
-    private static func error(_ message: String, type: String?) -> GitHubError {
+    private static func error(_ failure: GraphQLFailure, in operation: String) -> GitHubError {
+        let type = failure.type ?? "an error"
+        Logger.network.error("\(operation, privacy: .public) returned \(type, privacy: .public): \(failure.message)")
         let status =
-            switch type {
+            switch failure.type {
             case "NOT_FOUND": 404
             case "FORBIDDEN": 403
             default: 422
             }
-        return GitHubError(message, status: status)
+        return GitHubError(failure.message, status: status)
     }
 
     /// Percent-encodes a repository path, keeping its slashes.

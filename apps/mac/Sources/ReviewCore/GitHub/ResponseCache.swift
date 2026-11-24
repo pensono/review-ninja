@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import os
 
 /// GitHub's answers kept on disk, so the app can show what it saw last time before GitHub answers again.
 /// Entries are files named for a hash of the request, whose modification date is when they were last used.
@@ -61,6 +62,7 @@ public actor ResponseCache {
         let encoder = PropertyListEncoder()
         encoder.outputFormat = .binary
         guard let data = try? encoder.encode(Entry(headers: headers, body: body)), data.count < limit / 4 else {
+            Logger.cache.debug("Not keeping an answer of \(body.count, privacy: .public) bytes")
             return
         }
         do {
@@ -68,6 +70,7 @@ public actor ResponseCache {
             try data.write(to: file(key), options: .atomic)
         } catch {
             // A full disk only means this answer is fetched again next time.
+            Logger.cache.error("Could not keep an answer: \(error.localizedDescription, privacy: .public)")
             return
         }
         schedulePrune()
@@ -75,6 +78,7 @@ public actor ResponseCache {
 
     public func removeAll() {
         try? FileManager.default.removeItem(at: directory)
+        Logger.cache.notice("Removed everything kept")
     }
 
     private func schedulePrune() {
@@ -96,8 +100,13 @@ public actor ResponseCache {
             else { return nil }
             return CacheFile(name: file.lastPathComponent, size: values.totalFileAllocatedSize ?? 0, usedAt: used)
         }
-        for name in Self.overLimit(entries, now: .now, limit: limit, maxAge: maxAge) {
+        let dropped = Self.overLimit(entries, now: .now, limit: limit, maxAge: maxAge)
+        for name in dropped {
             try? FileManager.default.removeItem(at: file(name))
+        }
+        if !dropped.isEmpty {
+            let counts = "\(dropped.count) of \(entries.count)"
+            Logger.cache.info("Dropped \(counts, privacy: .public) kept answers")
         }
     }
 
