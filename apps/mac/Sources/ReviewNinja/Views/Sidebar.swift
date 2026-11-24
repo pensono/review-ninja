@@ -111,19 +111,21 @@ private struct PullRow: View {
                     .font(.system(size: 11, weight: .medium))
                     .frame(width: 14)
                 Text(pull.title).lineLimit(1)
-            }
-            HStack(spacing: 5) {
-                Text("\(pull.ref.repo) #\(String(pull.ref.number))").lineLimit(1)
-                if let author = pull.author {
-                    Text("·").accessibilityHidden(true)
-                    Text(author.login).lineLimit(1)
-                }
-                Spacer(minLength: 4)
+                Spacer(minLength: 0)
                 ReviewBadge(decision: pull.reviewDecision)
                 ChecksBadge(state: pull.checkState)
+                    .font(.system(size: 11))
+            }
+            HStack(spacing: 5) {
+                Text(pull.ref.repo).lineLimit(1)
+                Text("#\(String(pull.ref.number))").fixedSize()
+                Spacer(minLength: 8)
+                if let author = pull.author {
+                    Text(author.login).lineLimit(1)
+                }
                 Text(timeAgo(pull.updatedAt))
                     .monospacedDigit()
-                    // A fixed width keeps the badges of every row in line.
+                    // A fixed width keeps the authors of every row in line.
                     .frame(width: 26, alignment: .trailing)
             }
             .font(.system(size: 11))

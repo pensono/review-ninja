@@ -90,19 +90,17 @@ function PullRow({ pull, active, pinned }: { pull: PullSummary; active: boolean;
         <span className="flex items-center gap-1.5">
           {!active && <PullStateIcon state={pull.state} isDraft={pull.isDraft} size={12} />}
           <span className="truncate font-medium">{pull.title}</span>
-        </span>
-        <span className={cn("flex items-center gap-1.5 text-[11px]", active ? "text-accent-fg/80" : "text-fg-2")}>
-          <span className="truncate">
-            {pull.repo} #{pull.number}
-          </span>
-          <span className={active ? "text-accent-fg/60" : "text-fg-3"}>·</span>
-          <span className="truncate">{pull.author?.login ?? "ghost"}</span>
-          <span className="ml-auto flex shrink-0 items-center gap-1.5">
+          <span className="ml-auto flex shrink-0 items-center gap-1.5 text-[11px]">
             <ReviewBadge decision={pull.reviewDecision} active={active} />
             <ChecksBadge state={pull.checkState} active={active} />
-            {/* A fixed width keeps the badges of every row in line. */}
-            <span className="w-7 text-right tabular-nums">{timeAgo(pull.updatedAt)}</span>
           </span>
+        </span>
+        <span className={cn("flex items-center gap-1.5 text-[11px]", active ? "text-accent-fg/80" : "text-fg-2")}>
+          <span className="truncate">{pull.repo}</span>
+          <span className="-ml-0.5 shrink-0">#{pull.number}</span>
+          <span className="ml-auto min-w-0 truncate pl-2">{pull.author?.login ?? "ghost"}</span>
+          {/* A fixed width keeps the authors of every row in line. */}
+          <span className="w-7 shrink-0 text-right tabular-nums">{timeAgo(pull.updatedAt)}</span>
         </span>
       </Link>
       <button
