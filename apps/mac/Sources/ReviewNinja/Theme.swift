@@ -86,6 +86,32 @@ extension Color {
     static let merge = Color(nsColor: Theme.merge)
 }
 
+extension View {
+    /// Liquid Glass behind something floating over the window; before macOS 26, a material with an edge and a shadow.
+    @ViewBuilder
+    func floatingGlass(cornerRadius: CGFloat, shadowRadius: CGFloat) -> some View {
+        if #available(macOS 26, *) {
+            glassEffect(.regular, in: .rect(cornerRadius: cornerRadius))
+        } else {
+            background(.regularMaterial, in: RoundedRectangle(cornerRadius: cornerRadius))
+                .overlay { RoundedRectangle(cornerRadius: cornerRadius).strokeBorder(Color(nsColor: .separatorColor)) }
+                .shadow(color: .black.opacity(0.2), radius: shadowRadius, y: shadowRadius / 3)
+        }
+    }
+
+    /// A bar along the bottom of a scroll view. On macOS 26 the content fades out beneath it, as under the toolbar.
+    @ViewBuilder
+    func bottomBar(@ViewBuilder _ content: () -> some View) -> some View {
+        if #available(macOS 26, *) {
+            safeAreaBar(edge: .bottom, spacing: 0, content: content)
+        } else {
+            safeAreaInset(edge: .bottom, spacing: 0) {
+                content().background(.bar).overlay(alignment: .top) { Divider() }
+            }
+        }
+    }
+}
+
 /// "3h", "2d": how long ago something happened, as briefly as possible.
 func timeAgo(_ date: Date, now: Date = .now) -> String {
     let seconds = max(0, now.timeIntervalSince(date))

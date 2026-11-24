@@ -87,6 +87,12 @@ export const api = {
   /** Candidates for a custom section's rule; `query` narrows people, `repos` scopes people and labels. */
   suggestions: (kind: SuggestionKind, query: string, repos: readonly string[]) =>
     request<string[]>(`/api/suggestions/${kind}?${new URLSearchParams({ q: query, repos: repos.join(",") })}`),
+  /** Pull requests matching a number or a few words in `repos`, those in `current` first. */
+  goto: (text: string, repos: readonly string[], current: string | null) => {
+    const params = new URLSearchParams([["q", text], ...repos.map((repo) => ["repo", repo])]);
+    if (current) params.set("current", current);
+    return request<PullSummary[]>(`/api/goto?${params}`);
+  },
 };
 
 export const keys = {
@@ -104,4 +110,5 @@ export const keys = {
     ["search", ref.owner, ref.repo, sha, query, context] as const,
   suggestions: (kind: SuggestionKind, query: string, repos: readonly string[]) =>
     ["suggestions", kind, query, repos] as const,
+  goto: (text: string, repos: readonly string[], current: string | null) => ["goto", text, repos, current] as const,
 };

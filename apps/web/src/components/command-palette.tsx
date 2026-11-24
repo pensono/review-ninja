@@ -1,18 +1,24 @@
 "use client";
 
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { CornerDownLeft, GitPullRequest, Search, Terminal } from "lucide-react";
-import { useRouter } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { StatusBadge } from "@/components/pull/file-tree";
-import { Dialog, Kbd, PullStateIcon } from "@/components/ui";
+import { Dialog, Kbd, PullStateIcon, Spinner } from "@/components/ui";
+import { api, keys } from "@/lib/api";
 import { shortcutKeys, useCommandList } from "@/lib/commands";
+import { gotoRepos, matchKnownPulls, repoAtPath, sortGotoResults } from "@/lib/github/goto";
+import type { PullSummary } from "@/lib/github/types";
 import { useInbox } from "@/lib/inbox";
 import { usePaletteFiles, type PaletteMode } from "@/lib/palette";
-import { basename, cn, dirname, fuzzyScore, parsePullRef, pullHref } from "@/lib/util";
+import { useSavedPulls } from "@/lib/saved-pulls";
+import { basename, cn, dirname, fuzzyScore, parsePullRef, pullHref, timeAgo } from "@/lib/util";
 
 interface Entry {
   id: string;
+  kind: "pull" | "file" | "command";
   group: string;
   icon: ReactNode;
   title: string;
@@ -24,6 +30,67 @@ interface Entry {
 }
 
 const MAX_RESULTS = 60;
+/** How many inbox pull requests show before anything is typed, leaving room for the files. */
+const IDLE_PULLS = 8;
+/** How long typing pauses before the palette searches GitHub for pull requests. */
+const GOTO_DELAY = 250;
+/** The order of kinds of result: pull requests first, then files, then commands. */
+const KIND_ORDER: Record<Entry["kind"], number> = { pull: 0, file: 1, command: 2 };
+
+/**
+ * Pull requests matching `text`. Those already at hand, in the inbox, pinned, recent or found by an earlier search,
+ * match straight away. GitHub is searched too, once typing pauses, in every repository of those pull requests, and
+ * what it finds joins them.
+ */
+function usePullSearch(text: string, enabled: boolean) {
+  const inbox = useInbox();
+  const saved = useSavedPulls();
+  const queryClient = useQueryClient();
+  const current = repoAtPath(usePathname());
+  const inboxPulls = useMemo(() => inbox.sections.flatMap((section) => section.data?.pulls ?? []), [inbox.sections]);
+  const repos = useMemo(
+    () => gotoRepos(current, [...saved.pinned, ...saved.recent, ...inboxPulls]),
+    [current, saved, inboxPulls],
+  );
+  const [settled, setSettled] = useState(text);
+  useEffect(() => {
+    const timer = setTimeout(() => setSettled(text), GOTO_DELAY);
+    return () => clearTimeout(timer);
+  }, [text]);
+  const search = useQuery({
+    queryKey: keys.goto(settled, repos, current),
+    queryFn: () => api.goto(settled, repos, current),
+    enabled: enabled && settled !== "" && repos.length > 0,
+    staleTime: 30_000,
+    meta: { persist: false },
+  });
+  /** Whether GitHub's results for `text` are still on their way. */
+  const behind = enabled && (settled !== text || (search.isFetching && !search.data));
+  const found = enabled && !behind ? search.data : undefined;
+  const pulls = useMemo(() => {
+    if (!enabled) return [];
+    const searched = queryClient
+      .getQueriesData<PullSummary[]>({ queryKey: ["goto"] })
+      .flatMap(([, data]) => data ?? []);
+    const known = [...saved.pinned, ...saved.recent, ...inboxPulls, ...searched];
+    // GitHub's copies come first, being the freshest.
+    return sortGotoResults([...(found ?? []), ...matchKnownPulls(text, known, current)], current, text);
+  }, [enabled, text, found, saved, inboxPulls, current, queryClient]);
+  return { pulls, search, behind };
+}
+
+function pullEntry(pull: PullSummary, run: () => void): Entry {
+  return {
+    id: `pull:${pull.id}`,
+    kind: "pull",
+    group: "Pull requests",
+    icon: <PullStateIcon state={pull.state} isDraft={pull.isDraft} size={13} />,
+    title: pull.title,
+    detail: `${pull.owner}/${pull.repo} #${pull.number} · ${timeAgo(pull.updatedAt)}`,
+    search: `${pull.title} ${pull.owner}/${pull.repo}#${pull.number}`,
+    run,
+  };
+}
 
 export function CommandPalette({ mode, onClose }: { mode: PaletteMode; onClose: () => void }) {
   const router = useRouter();
@@ -33,12 +100,32 @@ export function CommandPalette({ mode, onClose }: { mode: PaletteMode; onClose: 
   const [query, setQuery] = useState("");
   const [cursor, setCursor] = useState(0);
   const list = useRef<HTMLDivElement>(null);
+  const text = query.trim();
+  const searchable = mode === "all" && text !== "" && !parsePullRef(text);
+  const { pulls, search: goto, behind } = usePullSearch(text, searchable);
+  /** Return pressed before any pull request matched and GitHub had answered; the first result then is opened. */
+  const [pendingChoice, setPendingChoice] = useState(false);
 
+  /** A few pull requests from the inbox, shown before anything is typed. */
+  const idlePulls = useMemo<Entry[]>(() => {
+    if (mode !== "all") return [];
+    const seen = new Set<string>();
+    const out: Entry[] = [];
+    for (const pull of inbox.sections.flatMap((section) => section.data?.pulls ?? [])) {
+      if (seen.has(pull.id)) continue;
+      seen.add(pull.id);
+      out.push(pullEntry(pull, () => router.push(pullHref(pull))));
+    }
+    return out.slice(0, IDLE_PULLS);
+  }, [inbox.sections, mode, router]);
+
+  // Files, then commands.
   const entries = useMemo<Entry[]>(() => {
     const out: Entry[] = [];
     for (const file of files?.files ?? []) {
       out.push({
         id: `file:${file.path}`,
+        kind: "file",
         group: "Files",
         icon: <StatusBadge status={file.status} />,
         title: basename(file.path),
@@ -53,6 +140,7 @@ export function CommandPalette({ mode, onClose }: { mode: PaletteMode; onClose: 
       if (command.hidden) continue;
       out.push({
         id: `command:${command.id}`,
+        kind: "command",
         group: command.group,
         icon: <Terminal size={13} className="text-fg-3" />,
         title: command.title,
@@ -61,31 +149,16 @@ export function CommandPalette({ mode, onClose }: { mode: PaletteMode; onClose: 
         run: command.run,
       });
     }
-
-    const seen = new Set<string>();
-    for (const pull of inbox.sections.flatMap((section) => section.data?.pulls ?? [])) {
-      if (seen.has(pull.id)) continue;
-      seen.add(pull.id);
-      out.push({
-        id: `pull:${pull.id}`,
-        group: "Pull requests",
-        icon: <PullStateIcon state={pull.state} isDraft={pull.isDraft} size={13} />,
-        title: pull.title,
-        detail: `${pull.owner}/${pull.repo} #${pull.number}`,
-        search: `${pull.title} ${pull.owner}/${pull.repo}#${pull.number}`,
-        run: () => router.push(pullHref(pull)),
-      });
-    }
     return out;
-  }, [files, commands, inbox.sections, mode, router]);
+  }, [files, commands, mode]);
 
   const results = useMemo(() => {
-    const text = query.trim();
     const direct = parsePullRef(text);
     const out: Entry[] = [];
     if (direct) {
       out.push({
         id: "direct",
+        kind: "pull",
         group: "Open",
         icon: <GitPullRequest size={13} className="text-add" />,
         title: `Open ${direct.owner}/${direct.repo} #${direct.number}`,
@@ -93,15 +166,16 @@ export function CommandPalette({ mode, onClose }: { mode: PaletteMode; onClose: 
         run: () => router.push(pullHref(direct)),
       });
     }
-    if (!text) return [...out, ...entries.slice(0, MAX_RESULTS)];
+    if (!text) return [...out, ...idlePulls, ...entries].slice(0, MAX_RESULTS);
+    const found = pulls.slice(0, MAX_RESULTS).map((pull) => pullEntry(pull, () => router.push(pullHref(pull))));
     const scored = entries
-      .map((entry) => ({ entry, score: fuzzyScore(text, entry.search) }))
-      .filter((item): item is { entry: Entry; score: number } => item.score !== null)
-      .sort((a, b) => b.score - a.score)
+      .map((entry, index) => ({ entry, index, score: fuzzyScore(text, entry.search) }))
+      .filter((item): item is { entry: Entry; index: number; score: number } => item.score !== null)
+      .sort((a, b) => KIND_ORDER[a.entry.kind] - KIND_ORDER[b.entry.kind] || b.score - a.score || a.index - b.index)
       .slice(0, MAX_RESULTS)
       .map((item) => item.entry);
-    return [...out, ...scored];
-  }, [query, entries, router]);
+    return [...out, ...found, ...scored];
+  }, [text, idlePulls, entries, router, pulls]);
 
   const active = Math.min(cursor, results.length - 1);
 
@@ -115,20 +189,35 @@ export function CommandPalette({ mode, onClose }: { mode: PaletteMode; onClose: 
     entry.run();
   };
 
+  // Choosing closes the palette, so this runs once; with no results, it does nothing.
+  useEffect(() => {
+    if (pendingChoice && !behind && !goto.isError) choose(results[active]);
+  });
+
   // With no query the list is in its natural order, where group headings help.
   // Once ranked by relevance, headings would break the list into fragments.
-  const showGroups = query.trim() === "";
+  const showGroups = text === "";
+  const searching = searchable && (behind || goto.isFetching);
+
+  let empty = "No results";
+  if (searching) empty = "Searching…";
+  else if (searchable && goto.isError) empty = goto.error instanceof Error ? goto.error.message : "Could not search";
 
   return (
     <Dialog onClose={onClose} label="Command palette" align="top" className="max-w-[620px]">
       <label className="flex h-12 shrink-0 items-center gap-2.5 border-b border-line-soft px-4">
-        <Search size={15} className="shrink-0 text-fg-3" />
+        {searching ? (
+          <Spinner size={15} className="shrink-0" />
+        ) : (
+          <Search size={15} className="shrink-0 text-fg-3" />
+        )}
         <input
           autoFocus
           value={query}
           onChange={(event) => {
             setQuery(event.target.value);
             setCursor(0);
+            setPendingChoice(false);
           }}
           onKeyDown={(event) => {
             if (event.key === "ArrowDown") {
@@ -139,13 +228,14 @@ export function CommandPalette({ mode, onClose }: { mode: PaletteMode; onClose: 
               setCursor(Math.max(active - 1, 0));
             } else if (event.key === "Enter") {
               event.preventDefault();
-              choose(results[active]);
+              if (searchable && behind && active === 0 && pulls.length === 0) setPendingChoice(true);
+              else choose(results[active]);
             }
           }}
           placeholder={
             mode === "files"
               ? "Go to file…"
-              : "Search files, pull requests and commands, or paste a pull request URL"
+              : "Search pull requests by number or title, then files and commands"
           }
           className="selectable min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-fg-3"
         />
@@ -187,7 +277,7 @@ export function CommandPalette({ mode, onClose }: { mode: PaletteMode; onClose: 
             </div>
           </div>
         ))}
-        {results.length === 0 && <div className="px-3 py-6 text-center text-fg-3">No results</div>}
+        {results.length === 0 && <div className="px-3 py-6 text-center text-fg-3">{empty}</div>}
       </div>
     </Dialog>
   );

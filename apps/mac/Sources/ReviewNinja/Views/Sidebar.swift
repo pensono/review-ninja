@@ -296,7 +296,7 @@ struct Sidebar: View {
         }
         .listStyle(.sidebar)
         .searchable(text: $app.inboxFilter, placement: .sidebar, prompt: "Filter")
-        .safeAreaInset(edge: .bottom, spacing: 0) {
+        .bottomBar {
             if let viewer = app.viewer {
                 HStack(spacing: 8) {
                     Avatar(actor: Actor(login: viewer.login, avatarURL: viewer.avatarURL), size: 18)
@@ -308,8 +308,6 @@ struct Sidebar: View {
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 12)
                 .frame(height: 34)
-                .background(.bar)
-                .overlay(alignment: .top) { Divider() }
             }
         }
     }

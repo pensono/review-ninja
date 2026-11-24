@@ -81,10 +81,12 @@ public enum MergeReadiness: Equatable, Sendable {
 public func mergeReadiness(
     status: MergeStatus?, isDraft: Bool, decision: ReviewDecision?, canBypass: Bool = false
 ) -> MergeReadiness {
+    // Conflicts still come first: they need resolving whether or not it stays a draft.
+    let status = isDraft && status != .dirty ? .draft : status
     switch status {
     case .dirty:
         return .blocked("This branch has conflicts to resolve first.")
-    case .draft, _ where isDraft:
+    case .draft:
         return .blocked("Drafts can't be merged. Mark it ready for review first.")
     case .clean, .hasHooks:
         return .ready(note: nil)

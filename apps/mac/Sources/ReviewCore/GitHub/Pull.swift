@@ -417,7 +417,7 @@ extension GitHubClient {
         return response.nodes.compactMap { $0.value?.summary }
     }
 
-    private func searchPulls(_ query: String) async throws -> (total: Int, pulls: [PullSummary]) {
+    func searchPulls(_ query: String) async throws -> (total: Int, pulls: [PullSummary]) {
         struct Response: Decodable, Sendable {
             struct Search: Decodable, Sendable {
                 var issueCount: Int

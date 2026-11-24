@@ -41,9 +41,7 @@ struct RootView: View {
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
-                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
-                .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(Color(nsColor: .separatorColor)) }
-                .shadow(color: .black.opacity(0.2), radius: 12, y: 4)
+                .floatingGlass(cornerRadius: 12, shadowRadius: 12)
                 .frame(maxWidth: 520)
                 .padding(.bottom, 20)
                 .transition(.move(edge: .bottom).combined(with: .opacity))

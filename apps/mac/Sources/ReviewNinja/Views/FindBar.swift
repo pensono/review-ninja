@@ -102,9 +102,7 @@ struct FindBar: View {
         .buttonStyle(.borderless)
         .disabled(model.find == nil)
         .padding(6)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
-        .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(Color(nsColor: .separatorColor)) }
-        .shadow(color: .black.opacity(0.15), radius: 6, y: 2)
+        .floatingGlass(cornerRadius: 10, shadowRadius: 6)
         .onExitCommand { model.closeFind() }
         .onAppear { if model.takeFindFocus() { focused = true } }
         .onChange(of: model.findFocus) { if model.takeFindFocus() { focused = true } }

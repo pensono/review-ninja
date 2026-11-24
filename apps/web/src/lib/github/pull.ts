@@ -2,6 +2,7 @@ import { DEFAULT_PRIORITY, mergeSearches, priorityQueries, type PriorityRules } 
 
 import { buildActivity, hiddenReason, type TimelineCommit, withoutStatusReports } from "./activity";
 import { CODEX_LOGIN, isSummarizedBot, summarizeBots } from "./bots";
+import { gotoQueries, sortGotoResults } from "./goto";
 import { previewPages } from "./previews";
 import { encodePath, GitHubError, graphql, rest, restRaw } from "./client";
 import {
@@ -407,6 +408,21 @@ async function searchPulls(token: string, query: string): Promise<{ total: numbe
     // Search can return non-pull-request nodes as empty objects; drop them.
     pulls: data.search.nodes.filter((n): n is GqlPullSummary => "id" in n).map(summary),
   };
+}
+
+/** Pull requests in `repos` matching a number or a few words, to go to one. */
+export async function searchGoto(
+  token: string,
+  text: string,
+  repos: readonly string[],
+  current: string | null,
+): Promise<PullSummary[]> {
+  const results = await Promise.all(gotoQueries(text, repos).map((query) => searchPulls(token, query)));
+  return sortGotoResults(
+    results.flatMap((result) => result.pulls),
+    current,
+    text,
+  ).slice(0, SEARCH_LIMIT);
 }
 
 /** Up to 100 pull requests by node id, leaving out any GitHub cannot find. */
