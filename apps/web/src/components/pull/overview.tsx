@@ -13,6 +13,7 @@ import {
   useAnchoredMenu,
 } from "@/components/ui";
 import { collapsedByDefault } from "@/lib/github/activity";
+import { CODEX_LOGIN } from "@/lib/github/bots";
 import type { ActivityEntry, ActivityKind, PullDetail, ReviewState, ReviewThread } from "@/lib/github/types";
 import { cn, timeAgoPhrase } from "@/lib/util";
 
@@ -100,7 +101,7 @@ function ActivityItem({
         aria-hidden
         className={cn("-ml-1 shrink-0 text-fg-3", open && "rotate-90", !expandable && "invisible")}
       />
-      <Avatar src={entry.author?.avatarUrl} name={author} size={16} />
+      <Avatar src={entry.author?.avatarUrl} name={author} size={16} invertInDark={author === CODEX_LOGIN} />
       <span className="shrink-0 font-medium text-fg">{author}</span>
       <span className="shrink-0">{activityVerb(kind)}</span>
       {kind.type === "force-push" && (

@@ -107,7 +107,8 @@ struct BotList: View {
 
     private func row(_ bot: BotSummary) -> some View {
         let identity = HStack(spacing: 6) {
-            Avatar(actor: Actor(login: bot.name, avatarURL: bot.avatarURL), size: 16)
+            Avatar(
+                actor: Actor(login: bot.name, avatarURL: bot.avatarURL), size: 16, invertsInDark: bot.name == "Codex")
             Text(bot.name).fontWeight(.medium)
             BotStatusIcon(status: bot.status).font(.system(size: 10, weight: .bold))
         }
@@ -169,26 +170,31 @@ struct BotDetail: View {
     var body: some View {
         // Dated links carry their own times, so the comment's time is shown only without them.
         let linksDated = bot.links.contains { $0.date != nil }
+        let logo = BrandLogo.bots[bot.name]
+        // The status and links line up with the name, past the logo.
+        let indent: CGFloat = logo == nil ? 0 : 22
         VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                if let logo = BrandLogo.bots[bot.name] {
-                    logo.fill(.primary).frame(width: 14, height: 14)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 8) {
+                    if let logo { logo.fill(.primary).frame(width: 14, height: 14) }
+                    Text(bot.name).fontWeight(.medium)
+                    Spacer(minLength: 8)
+                    if !linksDated {
+                        Text(timeAgoPhrase(bot.date)).foregroundStyle(.tertiary)
+                    }
+                    if let url = bot.url {
+                        Link(destination: url) { Image(systemName: "arrow.up.right.square") }
+                            .foregroundStyle(.secondary)
+                            .focusEffectDisabled()
+                            .help("Open the full comment on GitHub")
+                            .handCursor()
+                    }
                 }
-                Text(bot.name).fontWeight(.medium)
                 Text(bot.text)
                     .foregroundStyle(.secondary)
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 8)
-                if !linksDated {
-                    Text(timeAgoPhrase(bot.date)).foregroundStyle(.tertiary)
-                }
-                if let url = bot.url {
-                    Link(destination: url) { Image(systemName: "arrow.up.right.square") }
-                        .foregroundStyle(.secondary)
-                        .help("Open the full comment on GitHub")
-                        .handCursor()
-                }
+                    .padding(.leading, indent)
             }
             if !bot.links.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
@@ -205,6 +211,7 @@ struct BotDetail: View {
                         }
                     }
                 }
+                .padding(.leading, indent)
             }
         }
         .font(.system(size: 13))

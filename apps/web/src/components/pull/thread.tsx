@@ -5,6 +5,7 @@ import { Check, ChevronRight, MessageSquare, Trash2 } from "lucide-react";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { Avatar, Button, IconButton, Kbd } from "@/components/ui";
+import { CODEX_LOGIN } from "@/lib/github/bots";
 import type { ReviewComment, ReviewThread } from "@/lib/github/types";
 import { usePrefs } from "@/lib/prefs";
 import type { PullActions } from "@/lib/pull-hooks";
@@ -274,7 +275,7 @@ function CommentView({
   const login = comment.author?.login ?? "ghost";
   return (
     <div className="group/comment flex gap-2.5 px-3 py-2.5">
-      <Avatar src={comment.author?.avatarUrl} name={login} size={20} />
+      <Avatar src={comment.author?.avatarUrl} name={login} size={20} invertInDark={login === CODEX_LOGIN} />
       <div className="min-w-0 flex-1">
         <div className="flex h-5 items-center gap-2">
           <span className="truncate font-semibold">{login}</span>

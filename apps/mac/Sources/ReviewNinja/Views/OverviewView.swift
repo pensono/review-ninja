@@ -355,7 +355,7 @@ struct ActivityRow: View {
                 .foregroundStyle(.tertiary)
                 .rotationEffect(.degrees(open ? 90 : 0))
                 .opacity(expandable ? 1 : 0)
-            Avatar(actor: entry.author, size: 16)
+            Avatar(actor: entry.author, size: 16, invertsInDark: entry.author?.login == codexLogin)
             Text(entry.author?.login ?? "ghost").fontWeight(.medium).fixedSize()
             Text(verb).foregroundStyle(.secondary).fixedSize()
             if case .forcePush(let before, let after) = entry.kind {

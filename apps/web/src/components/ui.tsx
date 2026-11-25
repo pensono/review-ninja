@@ -124,10 +124,13 @@ export function Avatar({
   src,
   name,
   size = 18,
+  invertInDark = false,
 }: {
   src: string | null | undefined;
   name: string;
   size?: number;
+  /** For a dark mark on a clear ground, which would vanish against dark mode's backgrounds. */
+  invertInDark?: boolean;
 }) {
   const style = { width: size, height: size };
   if (!src) {
@@ -144,7 +147,13 @@ export function Avatar({
   return (
     // Avatars come from GitHub's CDN at a fixed small size; the image optimizer adds nothing.
     // eslint-disable-next-line @next/next/no-img-element
-    <img src={src} alt="" title={name} style={style} className="shrink-0 rounded-full bg-active" />
+    <img
+      src={src}
+      alt=""
+      title={name}
+      style={style}
+      className={cn("shrink-0 rounded-full bg-active", invertInDark && "dark:bg-transparent dark:invert")}
+    />
   );
 }
 

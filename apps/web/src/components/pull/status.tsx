@@ -64,30 +64,34 @@ function TimeAgo({ at, className }: { at: string; className?: string }) {
 /** One automation's summary, as its header button shows it. */
 export function BotDetail({ bot }: { bot: BotSummary }) {
   const Logo = BOT_LOGOS[bot.name];
+  // The status and links line up with the name, past the logo.
+  const indent = Logo ? "pl-[22px]" : "";
   return (
     <div className="flex w-[340px] flex-col gap-2.5">
-      <div className="flex items-center gap-2">
-        {Logo && <Logo className="shrink-0 text-fg" />}
-        <span className="shrink-0 font-medium">{bot.name}</span>
-        <span className="selectable min-w-0 text-fg-2">{bot.text}</span>
-        <span className="ml-auto flex shrink-0 items-center gap-2 pl-2">
-          {/* Dated links carry their own times, so the comment's time is shown only without them. */}
-          {!bot.links.some((link) => link.at) && <TimeAgo at={bot.at} />}
-          {bot.url && (
-            <a
-              href={bot.url}
-              target="_blank"
-              rel="noopener noreferrer"
-              title="Open the full comment on GitHub"
-              className="text-fg-3 hover:text-fg"
-            >
-              <ExternalLink size={12} />
-            </a>
-          )}
-        </span>
+      <div className="flex flex-col gap-0.5">
+        <div className="flex items-center gap-2">
+          {Logo && <Logo className="shrink-0 text-fg" />}
+          <span className="min-w-0 truncate font-medium">{bot.name}</span>
+          <span className="ml-auto flex shrink-0 items-center gap-2 pl-2">
+            {/* Dated links carry their own times, so the comment's time is shown only without them. */}
+            {!bot.links.some((link) => link.at) && <TimeAgo at={bot.at} />}
+            {bot.url && (
+              <a
+                href={bot.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                title="Open the full comment on GitHub"
+                className="text-fg-3 hover:text-fg"
+              >
+                <ExternalLink size={12} />
+              </a>
+            )}
+          </span>
+        </div>
+        <span className={cn("selectable text-fg-2", indent)}>{bot.text}</span>
       </div>
       {bot.links.length > 0 && (
-        <div className="flex flex-col gap-1.5">
+        <div className={cn("flex flex-col gap-1.5", indent)}>
           {bot.links.map((link) => (
             <div key={link.url} className="flex items-center gap-3">
               <a
@@ -211,7 +215,7 @@ export function BotList({ bots }: { bots: readonly BotSummary[] }) {
     <div className="divide-y divide-line-soft overflow-hidden rounded-lg border border-line">
       {bots.map((bot) => (
         <div key={bot.id} className="flex min-h-8 flex-wrap items-center gap-x-2 gap-y-0.5 px-3 py-1.5">
-          <Avatar src={bot.avatarUrl} name={bot.name} size={16} />
+          <Avatar src={bot.avatarUrl} name={bot.name} size={16} invertInDark={bot.name === "Codex"} />
           <span className="shrink-0 font-medium">{bot.name}</span>
           <BotStatusIcon status={bot.status} />
           <span className="selectable text-fg-2">{bot.text}</span>

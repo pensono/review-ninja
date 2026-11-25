@@ -4,10 +4,17 @@ import SwiftUI
 struct Avatar: View {
     let actor: Actor?
     var size: CGFloat = 20
+    /// For a dark mark on a clear ground, which would vanish against dark mode's backgrounds.
+    var invertsInDark = false
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         AsyncImage(url: actor?.avatarURL) { image in
-            image.resizable().interpolation(.high)
+            if invertsInDark && colorScheme == .dark {
+                image.resizable().interpolation(.high).colorInvert()
+            } else {
+                image.resizable().interpolation(.high)
+            }
         } placeholder: {
             Circle().fill(.quaternary)
         }
@@ -164,7 +171,7 @@ private struct CommentView: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
-            Avatar(actor: comment.author)
+            Avatar(actor: comment.author, invertsInDark: comment.author?.login == codexLogin)
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
                     Text(comment.author?.login ?? "ghost").fontWeight(.semibold)
