@@ -155,6 +155,12 @@ final class KeyCommands {
         }
 
         let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        // ⌘W closes a preview tab before it closes the window, as in a browser.
+        if modifiers == [.command], event.charactersIgnoringModifiers?.lowercased() == "w",
+            app.pull?.closePreviewTab() == true
+        {
+            return true
+        }
         // Selected text in a comment is still not typing.
         let typing = (window.firstResponder as? NSText)?.isEditable == true
         if let pull = app.pull, modifiers == [.control] || modifiers == [.control, .shift],
@@ -215,6 +221,9 @@ struct AppCommands: Commands {
                 .keyboardShortcut("k")
             Button("Refresh") { app.refresh() }
                 .keyboardShortcut("r")
+            Button("New Preview Tab") { app.pull?.newPreviewTab() }
+                .keyboardShortcut("t")
+                .disabled(app.pull?.detail?.previewPages.isEmpty != false)
         }
         CommandGroup(after: .textEditing) {
             Divider()

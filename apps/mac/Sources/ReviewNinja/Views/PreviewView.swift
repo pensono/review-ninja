@@ -2,21 +2,27 @@ import ReviewCore
 import SwiftUI
 import WebKit
 
-/// The web view of a pull request's Preview tab, with what its toolbar shows.
+/// The web view of one of a pull request's preview tabs, with what its toolbar shows.
 @MainActor
 @Observable
 final class PreviewBrowser: NSObject, WKNavigationDelegate, WKUIDelegate {
     let webView: WKWebView
     /// The page showing, or the one asked for until it starts to load.
     private(set) var url: URL?
+    private(set) var title: String?
     private(set) var canGoBack = false
     private(set) var canGoForward = false
     private(set) var isLoading = false
     private(set) var progress = 0.0
     private(set) var failure: (url: URL, message: String)?
     @ObservationIgnored private var observations: [NSKeyValueObservation] = []
+    @ObservationIgnored private var started = false
+    /// Called when the page showing changes.
+    @ObservationIgnored var onNavigate: (() -> Void)?
 
+    /// Loads nothing until `start`, so that tabs in the background cost nothing until they are shown.
     init(url: URL) {
+        self.url = url
         let configuration = WKWebViewConfiguration()
         // Persistent, so that signing in to Vercel once lasts.
         configuration.websiteDataStore = .default()
@@ -28,7 +34,14 @@ final class PreviewBrowser: NSObject, WKNavigationDelegate, WKUIDelegate {
         webView.isInspectable = true
         observations = [
             webView.observe(\.url) { [weak self] webView, _ in
-                MainActor.assumeIsolated { if let url = webView.url { self?.url = url } }
+                MainActor.assumeIsolated {
+                    guard let self, let url = webView.url, url != self.url else { return }
+                    self.url = url
+                    self.onNavigate?()
+                }
+            },
+            webView.observe(\.title) { [weak self] webView, _ in
+                MainActor.assumeIsolated { self?.title = webView.title.flatMap { $0.isEmpty ? nil : $0 } }
             },
             webView.observe(\.canGoBack) { [weak self] webView, _ in
                 MainActor.assumeIsolated { self?.canGoBack = webView.canGoBack }
@@ -43,13 +56,20 @@ final class PreviewBrowser: NSObject, WKNavigationDelegate, WKUIDelegate {
                 MainActor.assumeIsolated { self?.progress = webView.estimatedProgress }
             },
         ]
+    }
+
+    func start() {
+        guard !started, let url else { return }
         load(url)
     }
 
     func load(_ url: URL) {
+        started = true
+        let moved = url != self.url
         self.url = url
         failure = nil
         webView.load(URLRequest(url: url))
+        if moved { onNavigate?() }
     }
 
     func reload() {
@@ -86,10 +106,65 @@ final class PreviewBrowser: NSObject, WKNavigationDelegate, WKUIDelegate {
     }
 }
 
-/// The URL typed in the address bar, with `https://` assumed; nil if it isn't one.
-private func addressURL(_ text: String) -> URL? {
+/// The Preview tab's own tabs, each a browser of its own.
+@MainActor
+@Observable
+final class PreviewTabs {
+    private(set) var browsers: [PreviewBrowser] = []
+    private(set) var active = 0
+    /// Counts the new tabs, whose address is selected, ready to type over.
+    private(set) var added = 0
+    /// Where new tabs open: the pull request's first deployment.
+    @ObservationIgnored let home: URL
+    /// Called with what to restore next time, whenever a tab is opened, closed, chosen, or moves to another page.
+    @ObservationIgnored var onChange: ((AppModel.PullPlace.Preview) -> Void)?
+
+    init(urls: [URL], active: Int, home: URL) {
+        self.home = home
+        browsers = (urls.isEmpty ? [home] : urls).map(makeBrowser)
+        self.active = min(max(active, 0), browsers.count - 1)
+        current.start()
+    }
+
+    var current: PreviewBrowser { browsers[active] }
+
+    func add() {
+        browsers.append(makeBrowser(home))
+        added += 1
+        select(browsers.count - 1)
+    }
+
+    func select(_ index: Int) {
+        active = index
+        current.start()
+        changed()
+    }
+
+    func close(_ index: Int) {
+        guard browsers.count > 1, browsers.indices.contains(index) else { return }
+        browsers.remove(at: index)
+        if index < active || active == browsers.count { active -= 1 }
+        current.start()
+        changed()
+    }
+
+    private func makeBrowser(_ url: URL) -> PreviewBrowser {
+        let browser = PreviewBrowser(url: url)
+        browser.onNavigate = { [weak self] in self?.changed() }
+        return browser
+    }
+
+    private func changed() {
+        onChange?(.init(urls: browsers.compactMap(\.url), active: active))
+    }
+}
+
+/// The URL typed in the address bar, with `https://` assumed and a path taken as one on the page showing; nil if
+/// it isn't one.
+private func addressURL(_ text: String, base: URL?) -> URL? {
     let trimmed = text.trimmingCharacters(in: .whitespaces)
     guard !trimmed.isEmpty else { return nil }
+    if trimmed.hasPrefix("/"), let base { return URL(string: trimmed, relativeTo: base)?.absoluteURL }
     guard let url = URL(string: trimmed.contains("://") ? trimmed : "https://\(trimmed)"), url.host() != nil else {
         return nil
     }
@@ -110,6 +185,8 @@ private struct WebViewHost: NSViewRepresentable {
 
     func updateNSView(_ container: NSView, context: Context) {
         guard webView.superview !== container else { return }
+        // Another tab's web view, which stays alive with its tab.
+        for view in container.subviews { view.removeFromSuperview() }
         webView.removeFromSuperview()
         webView.frame = container.bounds
         webView.autoresizingMask = [.width, .height]
@@ -117,15 +194,77 @@ private struct WebViewHost: NSViewRepresentable {
     }
 }
 
-/// A deployment of the pull request in a web view, with an address bar and the pages worth visiting.
-struct PreviewView: View {
+/// A tab's title: the page's own, or its path, or its host at the root.
+@MainActor
+private func tabTitle(_ browser: PreviewBrowser) -> String {
+    if let title = browser.title { return title }
+    guard let url = browser.url else { return "New Tab" }
+    let path = url.path(percentEncoded: false)
+    return path.isEmpty || path == "/" ? url.host() ?? url.absoluteString : path
+}
+
+private struct PreviewTabButton: View {
     let browser: PreviewBrowser
+    let active: Bool
+    let select: () -> Void
+    let close: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Text(tabTitle(browser))
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button(action: close) {
+                Image(systemName: "xmark").font(.system(size: 8, weight: .bold)).frame(width: 14, height: 14)
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.secondary)
+            .opacity(active || hovering ? 1 : 0)
+            .help("Close Tab (⌘W)")
+            .accessibilityLabel("Close Tab")
+        }
+        .font(.system(size: 11.5))
+        .foregroundStyle(active ? .primary : .secondary)
+        .padding(.leading, 9)
+        .padding(.trailing, 4)
+        .frame(minWidth: 60, maxWidth: 200)
+        .frame(height: 22)
+        .background(
+            Color.primary.opacity(active ? 0.1 : hovering ? 0.05 : 0), in: RoundedRectangle(cornerRadius: 5))
+        .contentShape(Rectangle())
+        .onTapGesture(perform: select)
+        .onHover { hovering = $0 }
+        .help(browser.url?.absoluteString ?? "")
+        .accessibilityElement(children: .contain)
+        .accessibilityAddTraits(active ? [.isButton, .isSelected] : .isButton)
+        .accessibilityAction(.default, select)
+    }
+}
+
+/// The pull request's deployments in web views, one per tab, with an address bar and the pages worth visiting.
+struct PreviewView: View {
+    let tabs: PreviewTabs
     let pages: [PreviewPage]
     @State private var address = ""
     @FocusState private var addressFocused: Bool
 
+    private var browser: PreviewBrowser { tabs.current }
+
     var body: some View {
         VStack(spacing: 0) {
+            if tabs.browsers.count > 1 {
+                HStack(spacing: 4) {
+                    ForEach(Array(tabs.browsers.enumerated()), id: \.element) { index, tab in
+                        PreviewTabButton(
+                            browser: tab, active: index == tabs.active, select: { tabs.select(index) },
+                            close: { tabs.close(index) })
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 10)
+                .padding(.top, 6)
+            }
             toolbar
             Divider()
             if pages.count > 1 {
@@ -144,6 +283,11 @@ struct PreviewView: View {
         .onAppear { address = browser.url?.absoluteString ?? "" }
         .onChange(of: browser.url) { _, url in
             if !addressFocused { address = url?.absoluteString ?? "" }
+        }
+        .onChange(of: ObjectIdentifier(browser)) { address = browser.url?.absoluteString ?? "" }
+        .onChange(of: tabs.added) {
+            address = browser.url?.absoluteString ?? ""
+            addressFocused = true
         }
     }
 
@@ -178,7 +322,7 @@ struct PreviewView: View {
                 .font(.system(size: 12, design: .monospaced))
                 .focused($addressFocused)
                 .onSubmit {
-                    guard let url = addressURL(address) else { return NSSound.beep() }
+                    guard let url = addressURL(address, base: browser.url) else { return NSSound.beep() }
                     addressFocused = false
                     browser.load(url)
                 }
@@ -197,6 +341,13 @@ struct PreviewView: View {
             }
             .help("Open in Browser")
             .accessibilityLabel("Open in Browser")
+            Button {
+                tabs.add()
+            } label: {
+                Image(systemName: "plus")
+            }
+            .help("New Tab (⌘T)")
+            .accessibilityLabel("New Tab")
         }
         .buttonStyle(.borderless)
         .padding(.horizontal, 10)

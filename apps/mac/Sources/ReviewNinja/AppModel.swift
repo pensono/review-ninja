@@ -187,6 +187,12 @@ final class AppModel {
     struct PullPlace: Codable, Equatable {
         enum Tab: String, Codable { case overview, changes, preview }
 
+        /// The Preview tab's own tabs: the page each shows, and which is in front.
+        struct Preview: Codable, Equatable {
+            var urls: [URL]
+            var active: Int
+        }
+
         var tab: Tab
         /// The file the changes were showing, or last showed.
         var file: String?
@@ -194,6 +200,7 @@ final class AppModel {
         var commits: [String]?
         /// How far `file` was scrolled when the app quit.
         var offset: CGFloat?
+        var preview: Preview?
         var date = Date()
     }
 
@@ -209,6 +216,7 @@ final class AppModel {
         guard
             all[ref.description].map({
                 $0.tab != place.tab || $0.file != place.file || $0.commits != place.commits || $0.offset != place.offset
+                    || $0.preview != place.preview
             }) ?? true
         else { return }
         all[ref.description] = place

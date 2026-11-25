@@ -340,7 +340,8 @@ final class PullModel {
             case .preview: .preview
             }
         let commits = commitRange.map { [detail.commits[$0.from].oid, detail.commits[$0.to].oid] }
-        app.remember(.init(tab: tab, file: lastFile, commits: commits), for: ref)
+        app.remember(
+            .init(tab: tab, file: lastFile, commits: commits, preview: app.place(for: ref)?.preview), for: ref)
     }
 
     /// Rebuilds the file list from the files on show, and loads the open file's diff.
@@ -570,22 +571,44 @@ final class PullModel {
     func showTab(_ new: PullTab) {
         switch new {
         case .overview: select(.overview)
-        case .preview: if previewBrowser != nil { select(.preview) }
+        case .preview: if previewTabs != nil { select(.preview) }
         case .changes:
             guard tab != .changes, let path = lastFile ?? orderedFiles.first?.path else { return }
             select(.file(path))
         }
     }
 
-    /// The browser of the Preview tab, made on first need and kept so the page survives a look at the code.
-    var previewBrowser: PreviewBrowser? {
-        if let storedBrowser { return storedBrowser }
-        guard let first = detail?.previewPages.first else { return nil }
-        let browser = PreviewBrowser(url: first.url)
-        storedBrowser = browser
-        return browser
+    /// The Preview tab's browsers, made on first need, at the pages they showed last time, and kept so the pages
+    /// survive a look at the code.
+    var previewTabs: PreviewTabs? {
+        if let storedTabs { return storedTabs }
+        guard let home = detail?.previewPages.first?.url else { return nil }
+        let saved = app.place(for: ref)?.preview
+        let tabs = PreviewTabs(urls: saved?.urls ?? [], active: saved?.active ?? 0, home: home)
+        tabs.onChange = { [weak self] preview in self?.rememberPreview(preview) }
+        storedTabs = tabs
+        return tabs
     }
-    @ObservationIgnored private var storedBrowser: PreviewBrowser?
+    @ObservationIgnored private var storedTabs: PreviewTabs?
+
+    func newPreviewTab() {
+        guard let previewTabs else { return }
+        select(.preview)
+        previewTabs.add()
+    }
+
+    /// Closes the preview tab in front, if the preview is showing and has another. Returns whether it did.
+    func closePreviewTab() -> Bool {
+        guard selection == .preview, let storedTabs, storedTabs.browsers.count > 1 else { return false }
+        storedTabs.close(storedTabs.active)
+        return true
+    }
+
+    private func rememberPreview(_ preview: AppModel.PullPlace.Preview) {
+        var place = app.place(for: ref) ?? .init(tab: .preview, file: lastFile)
+        place.preview = preview
+        app.remember(place, for: ref)
+    }
 
     /// Moves to the next or previous file. Returns false at either end.
     @discardableResult

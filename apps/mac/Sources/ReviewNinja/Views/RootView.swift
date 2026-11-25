@@ -206,8 +206,8 @@ private struct PullView: View {
                             }
                         }
                     case .preview:
-                        if let browser = model.previewBrowser {
-                            PreviewView(browser: browser, pages: detail.previewPages)
+                        if let tabs = model.previewTabs {
+                            PreviewView(tabs: tabs, pages: detail.previewPages)
                         }
                     }
                 } bottom: {

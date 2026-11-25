@@ -31,7 +31,7 @@ import {
   usePullActions,
   usePullStateChange,
 } from "@/lib/pull-hooks";
-import { pullPlace, rememberPlace } from "@/lib/pull-places";
+import { previewTabs, pullPlace, rememberPlace, rememberPreviewTabs, type PreviewTabs } from "@/lib/pull-places";
 import { togglePin, usePinned, visitPull } from "@/lib/saved-pulls";
 import type { SearchQuery } from "@/lib/search";
 import { showToast } from "@/lib/toast";
@@ -294,6 +294,12 @@ function PullWorkspace({
   // The preview stays loaded once opened, so a look at the code doesn't reload the page.
   const [previewOpened, setPreviewOpened] = useState(tab === "preview");
   if (tab === "preview" && !previewOpened) setPreviewOpened(true);
+  const [rememberedPreview] = useState(() => previewTabs({ owner, repo, number }));
+  const rememberPreview = useCallback(
+    (tabs: PreviewTabs) => rememberPreviewTabs({ owner, repo, number }, tabs),
+    [owner, repo, number],
+  );
+  const [newPreviewTab, setNewPreviewTab] = useState(0);
 
   // Load the files the reviewer is most likely to open next.
   useEffect(() => {
@@ -471,6 +477,16 @@ function PullWorkspace({
               group: "Navigate",
               shortcut: key("b"),
               run: () => showTab(tab === "preview" ? "changes" : "preview"),
+            },
+            {
+              id: "preview.new-tab",
+              title: "New preview tab",
+              group: "Navigate",
+              shortcut: mod("t"),
+              run: () => {
+                showTab("preview");
+                setNewPreviewTab((count) => count + 1);
+              },
             },
           ]
         : []),
@@ -653,7 +669,13 @@ function PullWorkspace({
         <div className="relative min-w-0 flex-1">
           {previewOpened && hasPreview && (
             <div className={cn("absolute inset-0", tab !== "preview" && "hidden")}>
-              <PreviewPane pages={pull.previewPages} />
+              <PreviewPane
+                pages={pull.previewPages}
+                initial={rememberedPreview}
+                onChange={rememberPreview}
+                newTab={newPreviewTab}
+                visible={tab === "preview"}
+              />
             </div>
           )}
           {tab === "preview" ? null : tab === "changes" && compare.error ? (

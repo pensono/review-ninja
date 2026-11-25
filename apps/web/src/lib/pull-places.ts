@@ -9,8 +9,15 @@ export interface PullPlace {
   commits: string | null;
 }
 
+/** The Preview tab's own tabs: the address each was sent to, and which is in front. */
+export interface PreviewTabs {
+  urls: string[];
+  active: number;
+}
+
 interface Stored extends PullPlace {
   at: number;
+  preview?: PreviewTabs;
 }
 
 const STORAGE_KEY = "review-ninja:pull-places";
@@ -38,7 +45,25 @@ export function rememberPlace(ref: PullRef, place: PullPlace) {
   const key = placeKey(ref);
   const old = all[key];
   if (old && old.tab === place.tab && old.file === place.file && old.commits === place.commits) return;
-  all[key] = { ...place, at: Date.now() };
+  all[key] = { ...place, preview: old?.preview, at: Date.now() };
+  save(all);
+}
+
+export function previewTabs(ref: PullRef): PreviewTabs | null {
+  const preview = load()[placeKey(ref)]?.preview;
+  return preview?.urls.length ? preview : null;
+}
+
+export function rememberPreviewTabs(ref: PullRef, preview: PreviewTabs) {
+  const all = load();
+  const key = placeKey(ref);
+  const old = all[key] ?? { tab: "preview", file: null, commits: null, at: 0 };
+  if (JSON.stringify(old.preview) === JSON.stringify(preview)) return;
+  all[key] = { ...old, preview, at: Date.now() };
+  save(all);
+}
+
+function save(all: Record<string, Stored>) {
   const kept = Object.entries(all)
     .sort(([, a], [, b]) => b.at - a.at)
     .slice(0, KEPT);
