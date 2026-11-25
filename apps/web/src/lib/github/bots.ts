@@ -142,6 +142,32 @@ function readSupabase(body: string): Reading | null {
   return { status: "success", text: "Preview branch ready", links };
 }
 
+/** TesterArmy keeps one comment up to date, with the run's verdict leading its results table. */
+function readTesterArmy(body: string): Reading | null {
+  if (!/<!-- ta:\S+ -->/.test(body)) return null;
+  if (/run out of test runs/.test(body)) return { status: "warning", text: "Skipped: out of test runs this month" };
+  const row = body.match(/^\|\s*([^|]*?)\s*\|\s*\[Open\]\((https:\/\/tester\.army\/[^)\s]+)\)/m);
+  const links: BotLink[] = row ? [{ label: "Results", url: row[2] }] : [];
+  const recording = body.match(/\]\((https:\/\/tester\.army\/api\/shared-runs\/[^)\s]+)\)/)?.[1];
+  if (recording) links.push({ label: "Recording", url: recording });
+  const verdict = row?.[1] ?? "";
+  if (verdict.includes("⏭") || /skipped tests/.test(body)) {
+    const reason = firstLine(body.match(/^### Why tests were skipped\n+([^\n]+)/m)?.[1] ?? "").replace(/\.$/, "");
+    return { status: "neutral", text: reason ? `Skipped: ${reason}` : "Tests skipped", links };
+  }
+  if (verdict.includes("🚧")) return { status: "warning", text: "Blocked by the environment", links };
+  const total = body.match(/^### Planned Steps \(\d+\/(\d+) completed\)/m)?.[1];
+  if (verdict.includes("❌")) {
+    const step = body.match(/^\*\*Step (\d+): (.+?)\*\*$/m);
+    const text = step && total ? `Failed at step ${step[1]} of ${total}: ${step[2]}` : "Tests failed";
+    return { status: "failure", text, links };
+  }
+  if (verdict.includes("✅")) {
+    return { status: "success", text: total ? `Passed all ${total} steps` : "Tests passed", links };
+  }
+  return { status: "pending", text: "Tests running", links };
+}
+
 interface CodexReview {
   status: string | null;
   has_any_findings: boolean | null;
@@ -197,6 +223,7 @@ function readCodex(body: string, { openCodexFindings }: { openCodexFindings: num
 const BOTS: Bot[] = [
   { login: "vercel", name: "Vercel", read: readVercel },
   { login: "supabase", name: "Supabase", read: readSupabase },
+  { login: "testerarmy", name: "TesterArmy", read: readTesterArmy },
   { login: CODEX_LOGIN, name: "Codex", read: readCodex },
 ];
 

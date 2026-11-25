@@ -126,6 +126,81 @@ private func one(_ posts: [BotPost], openFindings: Int = 0) throws -> BotSummary
     }
 }
 
+@Suite struct TesterArmyTests {
+    private let marker = "<!-- ta:6ab618a3:exploration -->"
+    private let dashboard = URL(string: "https://tester.army/dashboard/92f5/projects/6ab6/results?run=0f72")!
+    private let recording = URL(string: "https://tester.army/api/shared-runs/74zd/recording")!
+
+    private func run(_ verdict: String, _ rest: String) -> String {
+        """
+        [TesterArmy](https://tester.army/) is running exploration tests on this Pull Request.
+
+        | Result | Dashboard | Duration | Commit | Updated (UTC) |
+        | --- | --- | --- | --- | --- |
+        | \(verdict) | [Open](\(dashboard)) | 48s | a839fb8 | Nov 12, 2026 4:41am |
+
+        \(rest)
+
+        <details>
+        <summary><strong>Recording (1)</strong></summary>
+
+        [![Test Recording](https://tester.army/recording-poster.png)](\(recording))
+
+        </details>
+
+        \(marker)
+        """
+    }
+
+    @Test func countsTheStepsOfAPassingRun() throws {
+        let bot = try one([
+            post("testerarmy", run("✅", "### Summary\nAll 4 steps passed.\n\n### Planned Steps (4/4 completed)"))
+        ])
+        #expect(bot.status == .success)
+        #expect(bot.text == "Passed all 4 steps")
+        #expect(bot.links == [BotLink(label: "Results", url: dashboard), BotLink(label: "Recording", url: recording)])
+    }
+
+    @Test func namesTheStepAFailingRunStoppedAt() throws {
+        let rest = "### Summary\nNavigation failed.\n\n### Planned Steps (2/4 completed)\n\n**Step 2: Navigate to /pipes**"
+        let bot = try one([post("testerarmy", run("❌", rest))])
+        #expect(bot.status == .failure)
+        #expect(bot.text == "Failed at step 2 of 4: Navigate to /pipes")
+    }
+
+    @Test func warnsOfBlockedRunsAndAnExhaustedQuota() throws {
+        let blocked = try one([post("testerarmy", run("🚧", "### 🚧 Blocked by environment\nNot a product failure."))])
+        #expect(blocked.status == .warning)
+        #expect(blocked.text == "Blocked by the environment")
+        let quota = try one([post("testerarmy", "Your team has run out of test runs for this month.\n\n\(marker)")])
+        #expect(quota.status == .warning)
+        #expect(quota.text == "Skipped: out of test runs this month")
+    }
+
+    @Test func givesTheReasonForSkipping() throws {
+        let body = """
+            [TesterArmy](https://tester.army/) skipped tests on this Pull Request.
+
+            | Result | Dashboard | Commit | Updated (UTC) |
+            | --- | --- | --- | --- |
+            | ⏭️ Skipped | [Open](\(dashboard)) | 30ee309 | Nov 11, 2026 5:09pm |
+
+            ### Why tests were skipped
+            The change to `validation.yml` does not affect the deployed web app.
+
+            \(marker)
+            """
+        let bot = try one([post("testerarmy", body)])
+        #expect(bot.status == .neutral)
+        #expect(bot.text == "Skipped: The change to validation.yml does not affect the deployed web app")
+        #expect(bot.links == [BotLink(label: "Results", url: dashboard)])
+    }
+
+    @Test func treatsARunWithoutAVerdictAsInProgress() throws {
+        #expect(try one([post("testerarmy", run("⏳", ""))]).status == .pending)
+    }
+}
+
 @Suite struct CodexTests {
     private func summary(_ code: String, security: String = #"{"status":null}"#) -> String {
         """

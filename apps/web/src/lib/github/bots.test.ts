@@ -146,6 +146,85 @@ describe("Supabase", () => {
   });
 });
 
+describe("TesterArmy", () => {
+  const MARKER = "<!-- ta:6ab618a3:exploration -->";
+  const DASHBOARD = "https://tester.army/dashboard/92f5/projects/6ab6/results?run=0f72";
+  const RECORDING = "https://tester.army/api/shared-runs/74zd/recording";
+  const run = (verdict: string, rest: string) => `[TesterArmy](https://tester.army/) is running exploration tests on this Pull Request.
+
+| Result | Dashboard | Duration | Commit | Updated (UTC) |
+| --- | --- | --- | --- | --- |
+| ${verdict} | [Open](${DASHBOARD}) | 48s | a839fb8 | Nov 12, 2026 4:41am |
+
+${rest}
+
+<details>
+<summary><strong>Recording (1)</strong></summary>
+
+[![Test Recording](https://tester.army/recording-poster.png)](${RECORDING})
+
+</details>
+
+${MARKER}`;
+  const links = [
+    { label: "Results", url: DASHBOARD },
+    { label: "Recording", url: RECORDING },
+  ];
+
+  it("counts the steps of a passing run", () => {
+    const body = run("✅", "### Summary\nAll 4 steps passed.\n\n### Planned Steps (4/4 completed)");
+    expect(one([post("testerarmy", body)])).toEqual({ status: "success", text: "Passed all 4 steps", links });
+  });
+
+  it("names the step a failing run stopped at", () => {
+    const body = run(
+      "❌",
+      "### Summary\nNavigation failed.\n\n### Planned Steps (2/4 completed)\n\n**Step 2: Navigate to /pipes**\n> 404",
+    );
+    expect(one([post("testerarmy", body)])).toEqual({
+      status: "failure",
+      text: "Failed at step 2 of 4: Navigate to /pipes",
+      links,
+    });
+  });
+
+  it("warns of runs blocked by the environment, and of an exhausted quota", () => {
+    expect(one([post("testerarmy", run("🚧", "### 🚧 Blocked by environment\nNot a product failure."))])).toEqual({
+      status: "warning",
+      text: "Blocked by the environment",
+      links,
+    });
+    const quota = `Your team has run out of test runs for this month (250/250).\n\n${MARKER}`;
+    expect(one([post("testerarmy", quota)])).toEqual({
+      status: "warning",
+      text: "Skipped: out of test runs this month",
+      links: [],
+    });
+  });
+
+  it("gives the reason for skipping", () => {
+    const body = `[TesterArmy](https://tester.army/) skipped tests on this Pull Request.
+
+| Result | Dashboard | Commit | Updated (UTC) |
+| --- | --- | --- | --- |
+| ⏭️ Skipped | [Open](${DASHBOARD}) | 30ee309 | Nov 11, 2026 5:09pm |
+
+### Why tests were skipped
+The change to \`validation.yml\` does not affect the deployed web app.
+
+${MARKER}`;
+    expect(one([post("testerarmy", body)])).toEqual({
+      status: "neutral",
+      text: "Skipped: The change to validation.yml does not affect the deployed web app",
+      links: [{ label: "Results", url: DASHBOARD }],
+    });
+  });
+
+  it("treats a run without a verdict as in progress", () => {
+    expect(one([post("testerarmy", run("⏳", ""))]).status).toBe("pending");
+  });
+});
+
 describe("Codex", () => {
   const summary = (codeReview: object, securityReview: object = { status: null }) =>
     `<!-- codex-pull-request-review-summary -->\n<!-- codex-review-state:v1 ${JSON.stringify({

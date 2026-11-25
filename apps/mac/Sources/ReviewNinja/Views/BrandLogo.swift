@@ -33,7 +33,16 @@ struct BrandLogo: Shape {
     }
 
     /// The automations' logos, keyed by `BotSummary.name`.
-    static let bots: [String: BrandLogo] = ["Vercel": vercel, "Supabase": supabase, "Codex": openAI]
+    static let bots: [String: BrandLogo] = [
+        "Vercel": vercel, "Supabase": supabase, "TesterArmy": testerArmy, "Codex": openAI,
+    ]
+
+    private static func pixels(_ rects: [(x: CGFloat, y: CGFloat, width: CGFloat, height: CGFloat)]) -> BrandLogo {
+        BrandLogo(
+            rects.flatMap { r in
+                [.m(r.x, r.y), .l(r.x + r.width, r.y), .l(r.x + r.width, r.y + r.height), .l(r.x, r.y + r.height), .z]
+            })
+    }
 
     static let vercel = BrandLogo([
         .m(12, 1.608), .l(24, 22.392), .l(0, 22.392), .z,
@@ -42,6 +51,11 @@ struct BrandLogo: Shape {
         .m(11.9, 1.036), .c(11.885, 0.05, 10.64, -0.374, 10.026, 0.399), .l(0.764, 12.05), .c(-0.33, 13.427, 0.65, 15.455, 2.409, 15.455),
         .l(11.988, 15.455), .l(12.101, 22.965), .c(12.115, 23.95, 13.36, 24.373, 13.974, 23.601), .l(23.236, 11.948),
         .c(24.329, 10.573, 23.349, 8.545, 21.591, 8.545), .l(11.949, 8.545), .z,
+    ])
+    static let testerArmy = pixels([
+        (7.5, 2.25, 9, 1.5), (4.5, 3.75, 15, 1.5), (3, 5.25, 18, 1.5), (1.5, 6.75, 21, 3), (0, 9.75, 24, 1.5),
+        (3, 12.75, 18, 1.5), (3, 14.25, 4.5, 3), (10.5, 14.25, 3, 3), (16.5, 14.25, 4.5, 3), (3, 17.25, 18, 1.5),
+        (4.5, 18.75, 15, 1.5), (7.5, 20.25, 9, 1.5),
     ])
     static let openAI = BrandLogo([
         .m(22.282, 9.821), .c(22.825, 8.186, 22.637, 6.397, 21.766, 4.91), .c(20.457, 2.632, 17.826, 1.46, 15.256, 2.01), .c(13.808, 0.4, 11.611, -0.317, 9.492, 0.131),

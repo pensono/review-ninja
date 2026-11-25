@@ -173,6 +173,43 @@ private func readSupabase(_ body: String, _: Int) -> Reading? {
     return Reading(status: .success, text: "Preview branch ready", links: links)
 }
 
+// MARK: TesterArmy
+
+/// TesterArmy keeps one comment up to date, with the run's verdict leading its results table.
+private func readTesterArmy(_ body: String, _: Int) -> Reading? {
+    guard body.contains(#/<!-- ta:\S+ -->/#) else { return nil }
+    if body.contains("run out of test runs") {
+        return Reading(status: .warning, text: "Skipped: out of test runs this month")
+    }
+    let row = body.firstMatch(
+        of: #/^\|\s*([^|]*?)\s*\|\s*\[Open\]\((https://tester\.army/[^)\s]+)\)/#.anchorsMatchLineEndings())
+    var links: [BotLink] = []
+    if let row, let url = URL(string: String(row.output.2)) { links.append(BotLink(label: "Results", url: url)) }
+    if let recording = body.firstMatch(of: #/\]\((https://tester\.army/api/shared-runs/[^)\s]+)\)/#),
+        let url = URL(string: String(recording.output.1))
+    {
+        links.append(BotLink(label: "Recording", url: url))
+    }
+    let verdict = row.map { String($0.output.1) } ?? ""
+    if verdict.contains("⏭") || body.contains("skipped tests") {
+        let why = body.firstMatch(of: #/^### Why tests were skipped\n+([^\n]+)/#.anchorsMatchLineEndings())
+        var reason = firstLine(why.map { String($0.output.1) } ?? "")
+        if reason.hasSuffix(".") { reason.removeLast() }
+        return Reading(status: .neutral, text: reason.isEmpty ? "Tests skipped" : "Skipped: \(reason)", links: links)
+    }
+    if verdict.contains("🚧") { return Reading(status: .warning, text: "Blocked by the environment", links: links) }
+    let total = body.firstMatch(of: #/^### Planned Steps \(\d+/(\d+) completed\)/#.anchorsMatchLineEndings())?.output.1
+    if verdict.contains("❌") {
+        let step = body.firstMatch(of: #/^\*\*Step (\d+): (.+?)\*\*$/#.anchorsMatchLineEndings())
+        let text = step.flatMap { step in total.map { "Failed at step \(step.output.1) of \($0): \(step.output.2)" } }
+        return Reading(status: .failure, text: text ?? "Tests failed", links: links)
+    }
+    if verdict.contains("✅") {
+        return Reading(status: .success, text: total.map { "Passed all \($0) steps" } ?? "Tests passed", links: links)
+    }
+    return Reading(status: .pending, text: "Tests running", links: links)
+}
+
 // MARK: Codex
 
 private struct CodexReview: Decodable {
@@ -228,6 +265,7 @@ private func readCodex(_ body: String, _ openFindings: Int) -> Reading? {
 private let bots: [Bot] = [
     Bot(login: "vercel", name: "Vercel", read: readVercel),
     Bot(login: "supabase", name: "Supabase", read: readSupabase),
+    Bot(login: "testerarmy", name: "TesterArmy", read: readTesterArmy),
     Bot(login: codexLogin, name: "Codex", read: readCodex),
 ]
 
