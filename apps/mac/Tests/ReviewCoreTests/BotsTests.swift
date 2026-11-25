@@ -46,6 +46,13 @@ private func one(_ posts: [BotPost], openFindings: Int = 0) throws -> BotSummary
             ])
     }
 
+    @Test func offersADeploymentStillBuildingAsAPreviewButDoesNotLinkIt() throws {
+        let body = try vercel([["name": "web", "nextCommitStatus": "BUILDING", "previewUrl": "web-git-x.vercel.app"]])
+        let result = summarizeBots([post("vercel", body)], openCodexFindings: 0)
+        #expect(result.bots.first?.links == [])
+        #expect(result.previews == [Preview(name: "web", url: URL(string: "https://web-git-x.vercel.app")!)])
+    }
+
     @Test func countsReadyDeploymentsRatherThanNamingThem() throws {
         let ready = { (name: String) in ["name": name, "nextCommitStatus": "DEPLOYED"] }
         #expect(try one([post("vercel", vercel([ready("a"), ready("b"), ready("c")]))]).text == "3 deployments ready")

@@ -50,8 +50,18 @@ describe("Vercel", () => {
       ],
     });
     expect(summarizeBots([post("vercel", body)], 0).previews).toEqual([
+      { name: "web", url: "https://web.vercel.app" },
       { name: "docs", url: "https://docs.vercel.app" },
     ]);
+  });
+
+  it("offers a deployment still building as a preview, but doesn't link it yet", () => {
+    const { bots, previews } = summarizeBots(
+      [post("vercel", vercel([{ name: "web", nextCommitStatus: "BUILDING", previewUrl: "web-git-x.vercel.app" }]))],
+      0,
+    );
+    expect(bots[0].links).toEqual([]);
+    expect(previews).toEqual([{ name: "web", url: "https://web-git-x.vercel.app" }]);
   });
 
   it("counts ready deployments rather than naming them all", () => {

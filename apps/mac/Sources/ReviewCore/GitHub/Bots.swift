@@ -105,11 +105,13 @@ private func readVercel(_ body: String, _: Int) -> Reading? {
             }
         statuses.append(status)
         if status == .success { ready.append(project.name) } else { parts.append("\(project.name) \(word)") }
-        if status == .success, let preview = project.previewUrl, !preview.isEmpty,
-            let url = URL(string: preview.hasPrefix("http") ? preview : "https://\(preview)")
-        {
-            links.append(BotLink(label: named ? project.name : "Preview", url: url, date: date))
-            previews.append(Preview(name: project.name, url: url))
+        let previewURL = project.previewUrl.flatMap { preview in
+            preview.isEmpty ? nil : URL(string: preview.hasPrefix("http") ? preview : "https://\(preview)")
+        }
+        // A deployment still building shows Vercel's progress page, and then the deployment, in the Preview tab.
+        if let previewURL { previews.append(Preview(name: project.name, url: previewURL)) }
+        if status == .success, let previewURL {
+            links.append(BotLink(label: named ? project.name : "Preview", url: previewURL, date: date))
         } else if status == .failure, let inspector = project.inspectorUrl, let url = URL(string: inspector) {
             links.append(BotLink(label: named ? "\(project.name) logs" : "Build logs", url: url, date: date))
         }

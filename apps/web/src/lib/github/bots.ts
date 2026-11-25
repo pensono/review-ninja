@@ -93,10 +93,15 @@ function readVercel(body: string): Reading | null {
     else parts.push(`${project.name} ${word}`);
     const at = updated.get(project.name);
     const link = (label: string, url: string): BotLink => (at ? { label, url, at } : { label, url });
-    if (status === "success" && project.previewUrl) {
-      const url = /^https?:/.test(project.previewUrl) ? project.previewUrl : `https://${project.previewUrl}`;
+    const url = project.previewUrl
+      ? /^https?:/.test(project.previewUrl)
+        ? project.previewUrl
+        : `https://${project.previewUrl}`
+      : null;
+    // A deployment still building shows Vercel's progress page, and then the deployment, in the Preview tab.
+    if (url) previews.push({ name: project.name, url });
+    if (status === "success" && url) {
       links.push(link(named ? project.name : "Preview", url));
-      previews.push({ name: project.name, url });
     } else if (status === "failure" && project.inspectorUrl) {
       links.push(link(named ? `${project.name} logs` : "Build logs", project.inspectorUrl));
     }
