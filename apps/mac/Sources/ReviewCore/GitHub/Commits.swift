@@ -99,6 +99,16 @@ public func rangeLabel(_ commits: [PullCommit], _ range: CommitRange) -> String 
     return "\(count) \(count == 1 ? "commit" : "commits"), \(changes)"
 }
 
+/// What a checkout of a pull request's branch has on top of its `head`: the commits not pushed yet, then the
+/// stand-ins for what is staged and what is not. `local` is the checkout's commits, as a session lists them. Nil
+/// when the checkout lacks the head, so its changes are not on top of the pull request's.
+public func pendingCommits(head: String, local: [PullCommit]) -> [PullCommit]? {
+    guard let stage = local.firstIndex(where: \.isLocalChange) else { return nil }
+    if local[stage].parentOid == head { return Array(local[stage...]) }
+    guard let at = local.firstIndex(where: { $0.oid == head }), at < stage else { return nil }
+    return Array(local[(at + 1)...])
+}
+
 /// Nil for a run that is every commit of the pull request, which is just its
 /// whole diff. `total` is the pull request's commit count, which the list
 /// falls short of when it holds only the latest commits.

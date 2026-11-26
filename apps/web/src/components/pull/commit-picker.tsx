@@ -48,6 +48,10 @@ interface CommitPickerProps<Preset extends string> {
   total: number;
   range: CommitRange | null;
   onChange: (range: CommitRange) => void;
+  /** Where a pull request's commits end and the changes pending on this computer begin, when there are any. */
+  pendingFrom?: number;
+  /** Said at the end of the list. */
+  note?: string | null;
 }
 
 /** Chooses which changes are shown: a preset, one commit's, or a run of commits'. */
@@ -59,6 +63,8 @@ export function CommitPicker<Preset extends string>({
   total,
   range,
   onChange,
+  pendingFrom,
+  note,
 }: CommitPickerProps<Preset>) {
   const [open, setOpen] = useState(false);
   const [anchor, setAnchor] = useState<number | null>(range?.from ?? null);
@@ -76,6 +82,7 @@ export function CommitPicker<Preset extends string>({
 
   const local = commits.filter((commit) => isLocalChange(commit.oid)).length;
   const firstLocal = commits.length - local;
+  const divideAt = pendingFrom ?? firstLocal;
   const shown = presets.find((option) => option.id === preset);
   let summary = "";
   if (range) {
@@ -140,8 +147,11 @@ export function CommitPicker<Preset extends string>({
               const isLocal = isLocalChange(commit.oid);
               return (
                 <Fragment key={commit.oid}>
-                  {isLocal && index === firstLocal && firstLocal > 0 && (
+                  {index === divideAt && divideAt > 0 && (
                     <div role="separator" className="mx-2 my-1 h-px bg-line-soft" />
+                  )}
+                  {index === pendingFrom && (
+                    <div className="px-2 pt-0.5 pb-1 text-[11px] font-medium text-fg-3">Not on GitHub yet</div>
                   )}
                   <button
                     type="button"
@@ -173,6 +183,7 @@ export function CommitPicker<Preset extends string>({
                 </Fragment>
               );
             })}
+            {note && <div className="px-2 py-1.5 text-[11px] text-fg-3">{note}</div>}
           </div>
           {commits.length > 0 && (
             <div className="border-t border-line-soft px-3 py-1.5 text-[11px] text-fg-3">

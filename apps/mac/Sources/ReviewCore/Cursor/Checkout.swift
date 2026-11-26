@@ -332,6 +332,21 @@ public enum Checkout {
         return content(data)
     }
 
+    /// Whether a folder has `branch` checked out, in a checkout with a remote on GitHub for one of `repos`, given
+    /// as "owner/repo" in lower case.
+    public static func isCheckout(_ folder: String, of repos: [String], on branch: String) async -> Bool {
+        await Task.detached(priority: .utility) { isCheckoutNow(folder, of: repos, on: branch) }.value
+    }
+
+    static func isCheckoutNow(_ folder: String, of repos: [String], on branch: String) -> Bool {
+        guard maybe(folder, ["symbolic-ref", "--quiet", "--short", "HEAD"]) == branch else { return false }
+        let urls = maybe(folder, ["config", "--get-regexp", #"^remote\..*\.url$"#]) ?? ""
+        return urls.split(separator: "\n").contains { line in
+            guard let space = line.firstIndex(of: " ") else { return false }
+            return githubRepo(ofRemote: String(line[line.index(after: space)...])).map(repos.contains) ?? false
+        }
+    }
+
     /// Stages files, or takes them out of the index again, as `git add` and `git restore --staged` do.
     public static func stage(in folder: String, paths: [String], staged: Bool) async throws {
         try await Task.detached(priority: .userInitiated) { try stageNow(in: folder, paths: paths, staged: staged) }
@@ -348,6 +363,20 @@ public enum Checkout {
         } else {
             _ = try run(root, ["--literal-pathspecs", "rm", "--cached", "-r", "--quiet", "--"] + paths)
         }
+    }
+}
+
+extension PullDetail {
+    /// The pull request's branch, without the owner of the fork it may come from.
+    public var headBranch: String {
+        headLabel.split(separator: ":", maxSplits: 1).last.map(String.init) ?? headLabel
+    }
+
+    /// The repositories a checkout of the branch may have as a remote, as "owner/repo" in lower case: the base
+    /// repository, and a fork the pull request comes from, which is taken to keep the name.
+    public var headRepos: [String] {
+        let fork = headLabel.firstIndex(of: ":").map { String(headLabel[..<$0]) }
+        return [ref.owner, fork].compactMap { $0 }.map { "\($0)/\(ref.repo)".lowercased() }
     }
 }
 

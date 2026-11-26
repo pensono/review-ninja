@@ -206,6 +206,16 @@ private final class Repository {
         #expect(!isSafePath(""))
     }
 
+    @Test func tellsACheckoutOfAPullRequestsBranch() throws {
+        let repo = try Repository()
+        try repo.git("remote", "add", "origin", "git@github.com:Octo/Widgets.git")
+        #expect(Checkout.isCheckoutNow(repo.root, of: ["octo/widgets"], on: "main"))
+        #expect(!Checkout.isCheckoutNow(repo.root, of: ["octo/widgets"], on: "feature"))
+        #expect(!Checkout.isCheckoutNow(repo.root, of: ["someone/widgets"], on: "main"))
+        #expect(githubRepo(ofRemote: "https://github.com/octo/widgets/") == "octo/widgets")
+        #expect(githubRepo(ofRemote: "https://gitlab.com/octo/widgets.git") == nil)
+    }
+
     @Test func standsInForASessionWithARefNoPullRequestHas() {
         #expect(PullRef.session("abc").sessionID == "abc")
         #expect(PullRef(owner: "octo", repo: "abc", number: 1).sessionID == nil)

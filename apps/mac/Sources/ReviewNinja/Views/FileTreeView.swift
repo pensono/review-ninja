@@ -160,7 +160,9 @@ struct FileTreeView: View {
 
     private var truncationNote: String? {
         if model.showsCommits {
-            return model.rangeTruncated ? "GitHub lists only the first \(model.files.count) files of these commits." : nil
+            guard model.rangeTruncated else { return nil }
+            if model.readsCheckout { return "Only the first \(model.files.count) files are listed." }
+            return "GitHub lists only the first \(model.files.count) files of these commits."
         }
         guard let detail = model.detail, detail.filesTruncated else { return nil }
         if model.isSession { return "Only the first \(detail.files.count) files are listed." }
@@ -169,8 +171,8 @@ struct FileTreeView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if let detail = model.detail {
-                CommitPicker(model: model, detail: detail)
+            if model.detail != nil {
+                CommitPicker(model: model)
                     .padding(.horizontal, 8)
                     .padding(.top, 8)
             }

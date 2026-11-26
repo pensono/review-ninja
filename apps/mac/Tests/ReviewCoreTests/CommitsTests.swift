@@ -50,6 +50,22 @@ private let commits = ["a", "b", "c", "d"].enumerated().map { index, name in
         #expect(narrowed(nil, commits: commits, total: 4) == nil)
     }
 
+    @Test func listsWhatACheckoutHasOnTopOfThePullRequest() {
+        func local(_ oid: String, after parent: String) -> PullCommit {
+            PullCommit(oid: oid, shortOid: oid, headline: oid, date: .distantPast, parentOid: parent)
+        }
+        let unstaged = local(PullCommit.unstaged, after: PullCommit.staged)
+        let atHead = [local(PullCommit.staged, after: "d-oid"), unstaged]
+        #expect(pendingCommits(head: "d-oid", local: commits + atHead) == atHead)
+        #expect(pendingCommits(head: "d-oid", local: atHead) == atHead)
+
+        let unpushed = local("e-oid", after: "d-oid")
+        let ahead = [unpushed, local(PullCommit.staged, after: "e-oid"), unstaged]
+        #expect(pendingCommits(head: "d-oid", local: commits + ahead) == ahead)
+        #expect(pendingCommits(head: "e-oid", local: commits + atHead) == nil)
+        #expect(pendingCommits(head: "d-oid", local: []) == nil)
+    }
+
     @Test func findsWhatWasPushedAfterAReview() {
         #expect(pushedSince(commits, reviewed: "b-oid") == .commits(CommitRange(from: 2, to: 3)))
         #expect(pushedSince(commits, reviewed: "d-oid") == .nothing)

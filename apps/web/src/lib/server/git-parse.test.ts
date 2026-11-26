@@ -7,6 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import {
   countLines,
+  githubRepoOf,
   isSafePath,
   parseLog,
   parseNumstat,
@@ -120,6 +121,15 @@ describe("parseLog", () => {
       }),
       expect.objectContaining({ oid: "b2", headline: "Merge c", parentOid: "a1", at: "2026-01-02T00:00:00Z" }),
     ]);
+  });
+});
+
+describe("githubRepoOf", () => {
+  it("reads the repository from a remote's URL", () => {
+    expect(githubRepoOf("git@github.com:Regbase/regbase-research.git")).toBe("regbase/regbase-research");
+    expect(githubRepoOf("https://github.com/octo/app")).toBe("octo/app");
+    expect(githubRepoOf("ssh://git@github.com/octo/app.git/")).toBe("octo/app");
+    expect(githubRepoOf("https://gitlab.com/octo/app.git")).toBeNull();
   });
 });
 

@@ -2,11 +2,12 @@
 
 import { useQueryClient } from "@tanstack/react-query";
 import {
-  Bot,
   ChevronDown,
   ChevronRight,
   CircleDot,
+  Cloud,
   LogOut,
+  Monitor,
   PanelLeftClose,
   Pin,
   PinOff,
@@ -145,11 +146,13 @@ function PullRow({ pull, active, pinned }: { pull: PullSummary; active: boolean;
 }
 
 function SessionRow({ session, active }: { session: CursorSession; active: boolean }) {
+  const cloud = session.id.startsWith("bc-");
   const where = session.project
     ? [session.project, session.branch].filter(Boolean).join(" · ")
-    : session.id.startsWith("bc-")
+    : cloud
       ? "Runs in the cloud"
       : "No folder";
+  const Icon = cloud ? Cloud : Monitor;
   return (
     <Link
       href={sessionHref(session.id)}
@@ -161,7 +164,7 @@ function SessionRow({ session, active }: { session: CursorSession; active: boole
       )}
     >
       <span className="flex items-center gap-1.5">
-        {!active && <Bot size={12} className="shrink-0 text-fg-3" aria-hidden />}
+        {!active && <Icon size={12} className="shrink-0 text-fg-3" aria-hidden />}
         <span className="truncate font-medium">{session.name}</span>
       </span>
       <span className={cn("flex items-center gap-1.5 text-[11px]", active ? "text-accent-fg/80" : "text-fg-2")}>

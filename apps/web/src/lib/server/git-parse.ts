@@ -131,6 +131,12 @@ export function parseLog(output: string): PullCommit[] {
   return commits.reverse();
 }
 
+/** The GitHub repository a remote's URL names, as "owner/repo" in lower case; null for any other host. */
+export function githubRepoOf(url: string): string | null {
+  const match = /github\.com[:/]([^/\s]+)\/([^/\s]+?)(?:\.git)?\/?$/i.exec(url.trim());
+  return match ? `${match[1]}/${match[2]}`.toLowerCase() : null;
+}
+
 /** Git's own heuristic: a NUL byte in the first 8000 bytes means binary. */
 export function isBinary(bytes: Uint8Array): boolean {
   const end = Math.min(bytes.length, 8000);

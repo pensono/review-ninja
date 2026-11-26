@@ -2,7 +2,7 @@ import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-quer
 import { useCallback } from "react";
 
 import { ApiFailure, api, keys } from "@/lib/api";
-import type { FileContent } from "@/lib/github/types";
+import type { FileContent, PullDetail } from "@/lib/github/types";
 import { useDiffOfSides, type FileDiffState } from "@/lib/pull-hooks";
 import type { FileSide, SessionChanges, SessionFile, SessionShown } from "@/lib/sessions";
 import { showToast } from "@/lib/toast";
@@ -12,11 +12,33 @@ export function useSessions() {
   return useQuery({ queryKey: keys.sessions, queryFn: api.sessions, staleTime: 10_000, refetchInterval: 30_000 });
 }
 
+/**
+ * The pinned session working on a pull request, if one is, whose pending changes can be shown with the pull
+ * request's. Undefined until that is known.
+ */
+export function useSessionForPull(pull: PullDetail): string | null | undefined {
+  const repos = [`${pull.owner}/${pull.repo}`.toLowerCase()];
+  const fork = pull.headLabel.includes(":") ? pull.headLabel.split(":")[0] : null;
+  if (fork) repos.push(`${fork}/${pull.repo}`.toLowerCase());
+  const query = useQuery({
+    queryKey: keys.sessionForPull(pull.headRefName, repos),
+    queryFn: () => api.sessionForPull(pull.headRefName, repos),
+    staleTime: 30_000,
+    refetchInterval: 60_000,
+    meta: { persist: false },
+    enabled: pull.state === "OPEN",
+    retry: false,
+  });
+  if (pull.state !== "OPEN" || query.error) return null;
+  return query.data ? query.data.id : undefined;
+}
+
 /** An agent may be at work, so its changes are looked at again every few seconds while they are in view. */
 const CHANGES_INTERVAL = 4_000;
 
-export function useSessionChanges(id: string, shown: SessionShown) {
+export function useSessionChanges(id: string, shown: SessionShown, enabled = true) {
   return useQuery({
+    enabled,
     queryKey: keys.sessionChangesIn(id, shown),
     queryFn: () => api.sessionChanges(id, shown),
     staleTime: 0,

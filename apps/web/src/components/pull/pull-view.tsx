@@ -11,6 +11,8 @@ import { key, mod, useCommands, type Command } from "@/lib/commands";
 import {
   narrowed,
   parseRange,
+  pendingCommits,
+  pendingRun,
   rangeLabel,
   rangeOf,
   rangeParam,
@@ -20,7 +22,7 @@ import {
 } from "@/lib/commits";
 import { runLines, type RunLines } from "@/lib/diff/line-map";
 import { headerAction, stateActions } from "@/lib/github/merge";
-import type { ChangedFile, PullDetail, PullRef, ReviewThread } from "@/lib/github/types";
+import type { ChangedFile, PullCommit, PullDetail, PullRef, ReviewThread } from "@/lib/github/types";
 import { useProvidePaletteFiles } from "@/lib/palette";
 import { setPrefs, usePrefs } from "@/lib/prefs";
 import {
@@ -35,9 +37,13 @@ import {
 import { previewTabs, pullPlace, rememberPlace, rememberPreviewTabs, type PreviewTabs } from "@/lib/pull-places";
 import { togglePin, usePinned, visitPull } from "@/lib/saved-pulls";
 import type { SearchQuery } from "@/lib/search";
+import { useSessionChanges, useSessionForPull } from "@/lib/session-hooks";
+import { STAGED, isLocalChange, type SessionFile, type SessionShown } from "@/lib/sessions";
 import { showToast } from "@/lib/toast";
 import { buildTree, filesInTreeOrder } from "@/lib/tree";
 import { cn, selectedText } from "@/lib/util";
+
+import { LocalFilePane } from "../session/session-view";
 
 import { CommitPicker, pullPresets, type PullPreset } from "./commit-picker";
 import type { DiffViewHandle, InitialPosition, RevealTarget } from "./diff-view";
@@ -167,28 +173,56 @@ function PullWorkspace({
 
   // The run of commits whose changes are shown, as its URL parameter; null for the whole pull request.
   const [commitsParam, setCommitsParam] = useState(initial.commits);
+
+  // A Cursor session at work on the branch may have changes on this computer that GitHub doesn't have yet. They
+  // are listed after the pull request's commits, and a run reaching into them is read from the session's checkout.
+  const sessionId = useSessionForPull(pull);
+  const pendingShown = sessionId === null ? null : pendingRun(commitsParam, pull.commits);
+  const local = useSessionChanges(sessionId ?? "", pendingShown ?? UNREVIEWED, Boolean(sessionId));
+  const pending = useMemo(
+    () => (sessionId && local.data ? pendingCommits(pull.headRefOid, local.data.commits) : null),
+    [sessionId, local.data, pull.headRefOid],
+  );
+  const commits = useMemo(() => (pending ? [...pull.commits, ...pending] : pull.commits), [pull.commits, pending]);
+  const pendingLoading =
+    pendingShown !== null && !local.error && (sessionId === undefined || !local.data || local.isPlaceholderData);
+
   const range = useMemo(() => {
-    const parsed = narrowed(parseRange(commitsParam, pull.commits), pull.commits, pull.commitCount);
-    return parsed && rangeRevision(pull.commits, parsed) ? parsed : null;
-  }, [commitsParam, pull.commits, pull.commitCount]);
-  const rangeRev = useMemo(() => (range ? rangeRevision(pull.commits, range) : null), [range, pull.commits]);
+    const parsed = parseRange(commitsParam, commits);
+    if (parsed && parsed.to >= pull.commits.length) return parsed;
+    const shown = narrowed(parsed, pull.commits, pull.commitCount);
+    return shown && rangeRevision(pull.commits, shown) ? shown : null;
+  }, [commitsParam, commits, pull.commits, pull.commitCount]);
+  const isPending = range !== null && range.to >= pull.commits.length;
+  const pullRange = isPending ? null : range;
+  const rangeRev = useMemo(
+    () => (pullRange ? rangeRevision(pull.commits, pullRange) : null),
+    [pullRange, pull.commits],
+  );
   const revision = useMemo(() => rangeRev ?? pullRevision(pull), [rangeRev, pull]);
   const compare = useCompare(pullRef, rangeRev);
-  const rangeLoading = range !== null && !compare.data;
+  const rangeLoading = pullRange !== null ? !compare.data : pendingLoading;
   // After the run changes, a file it doesn't touch gives way to its first file once its files are known.
-  const [choosingFile, setChoosingFile] = useState(range !== null);
+  const [choosingFile, setChoosingFile] = useState(range !== null || pendingShown !== null);
+
+  const pendingFiles = useMemo(() => {
+    if (!isPending || !local.data || local.isPlaceholderData) return null;
+    const viewed = new Map(pull.files.map((file) => [file.path, file.viewed]));
+    return local.data.files.map((file): SessionFile => ({ ...file, viewed: viewed.get(file.path) ?? "UNVIEWED" }));
+  }, [isPending, local.data, local.isPlaceholderData, pull.files]);
 
   // While only unreviewed files are listed: those that were when that was chosen, so a file marked viewed on
   // the way stays, checked, and reads as done.
   const [unreviewed, setUnreviewed] = useState<ReadonlySet<string> | null>(null);
-  const files = useMemo(() => {
+  const files = useMemo((): ChangedFile[] => {
+    if (isPending) return pendingFiles ?? [];
     if (!range) {
       if (!unreviewed) return pull.files;
       return pull.files.filter((file) => file.viewed !== "VIEWED" || unreviewed.has(file.path));
     }
     const viewed = new Map(pull.files.map((file) => [file.path, file.viewed]));
     return (compare.data?.files ?? []).map((file) => ({ ...file, viewed: viewed.get(file.path) ?? "UNVIEWED" }));
-  }, [range, unreviewed, pull.files, compare.data]);
+  }, [isPending, pendingFiles, range, unreviewed, pull.files, compare.data]);
 
   const tree = useMemo(() => buildTree(files), [files]);
   const ordered = useMemo(() => filesInTreeOrder(tree), [tree]);
@@ -206,13 +240,13 @@ function PullWorkspace({
   const later = useCompare(pullRef, laterRev);
   const runs = useMemo(() => {
     const map = new Map<string, RunLines>();
-    if (!range || (laterRev && !later.data)) return map;
+    if (!pullRange || (laterRev && !later.data)) return map;
     for (const file of files) {
       const lines = runLines(file.path, pull.files, later.data?.files ?? null, later.data?.truncated !== true);
       if (lines) map.set(file.path, lines);
     }
     return map;
-  }, [range, laterRev, later.data, files, pull.files]);
+  }, [pullRange, laterRev, later.data, files, pull.files]);
 
   const threadsByPath = useMemo(() => {
     const map = new Map<string, ReviewThread[]>();
@@ -268,12 +302,15 @@ function PullWorkspace({
 
   const showCommits = useCallback(
     (next: CommitRange | null) => {
-      const shown = narrowed(next, pull.commits, pull.commitCount);
-      setCommitsParam(shown ? rangeParam(pull.commits, shown) : null);
+      if (next && next.to >= pull.commits.length) setCommitsParam(rangeParam(commits, next));
+      else {
+        const shown = narrowed(next, pull.commits, pull.commitCount);
+        setCommitsParam(shown ? rangeParam(pull.commits, shown) : null);
+      }
       setUnreviewed(null);
       setChoosingFile(true);
     },
-    [pull.commits, pull.commitCount],
+    [commits, pull.commits, pull.commitCount],
   );
 
   const sinceReview = useMemo(
@@ -331,10 +368,11 @@ function PullWorkspace({
 
   // Load the files the reviewer is most likely to open next.
   useEffect(() => {
+    if (isPending) return;
     for (const file of ordered.slice(selectedIndex + 1, selectedIndex + 3)) {
       prefetchFile(client, pullRef, revision, file);
     }
-  }, [client, pullRef, revision, ordered, selectedIndex]);
+  }, [client, pullRef, revision, ordered, selectedIndex, isPending]);
 
   const stepFile = useCallback(
     (direction: 1 | -1, position: Position = null): boolean => {
@@ -366,6 +404,10 @@ function PullWorkspace({
 
   const toggleViewed = useCallback(
     (file: ChangedFile, advance = true) => {
+      if (!pull.files.some((other) => other.path === file.path)) {
+        showToast("This file isn't in the pull request on GitHub yet, so it can't be marked as viewed.");
+        return;
+      }
       const viewed = file.viewed !== "VIEWED";
       actions.setViewed(file.path, viewed).catch(() => {});
       // Marking the open file as viewed means "done here": move to the next one still to read.
@@ -374,7 +416,7 @@ function PullWorkspace({
         if (next) open(next.path);
       }
     },
-    [actions, target.path, ordered, selectedIndex, open],
+    [actions, pull.files, target.path, ordered, selectedIndex, open],
   );
 
   const openSearch = useCallback(() => {
@@ -618,11 +660,15 @@ function PullWorkspace({
   useCommands(commands);
 
   const shownCommits = useMemo<ShownCommits | null>(
-    () => (range ? { label: rangeLabel(pull.commits, range), onShowAll: () => showCommits(null) } : null),
-    [range, pull.commits, showCommits],
+    () => (range ? { label: rangeLabel(commits, range), onShowAll: () => showCommits(null) } : null),
+    [range, commits, showCommits],
   );
+  const pendingSelected =
+    isPending && selectedFile ? pendingFiles?.find((file) => file.path === selectedFile.path) : null;
   let treeNote: string | null = null;
-  if (range && compare.data?.truncated) {
+  if (isPending && local.data?.truncated) {
+    treeNote = `Showing the first ${files.length} files.`;
+  } else if (pullRange && compare.data?.truncated) {
     treeNote = `Showing the first ${files.length} files. GitHub lists no more for a run of commits.`;
   } else if (!range && pull.filesTruncated) {
     treeNote = `Showing the first ${files.length} of ${pull.changedFiles} files. GitHub does not list more.`;
@@ -677,10 +723,17 @@ function PullWorkspace({
                     presets={presets}
                     preset={preset}
                     onPreset={choosePreset}
-                    commits={pull.commits}
-                    total={pull.commitCount}
+                    commits={commits}
+                    total={pull.commitCount + (pending?.length ?? 0)}
                     range={range}
                     onChange={showCommits}
+                    pendingFrom={pending?.length ? pull.commits.length : undefined}
+                    note={
+                      sessionId && local.data && !pending
+                        ? "A Cursor session works on this branch, but its checkout doesn't have the latest " +
+                          "commits, so its changes aren't listed."
+                        : null
+                    }
                   />
                 }
                 tree={tree}
@@ -689,7 +742,7 @@ function PullWorkspace({
                 filterRef={filter}
                 onSelect={(path) => open(path)}
                 onToggleViewed={toggleViewed}
-                onHover={(file) => prefetchFile(client, pullRef, revision, file)}
+                onHover={(file) => !isPending && prefetchFile(client, pullRef, revision, file)}
               />
             </div>
             <Resizer
@@ -716,18 +769,44 @@ function PullWorkspace({
             <div className="flex h-full items-center justify-center p-8 text-center text-fg-2">
               Could not load these commits: {compare.error.message}
             </div>
+          ) : tab === "changes" && pendingShown && local.error ? (
+            <div className="flex h-full items-center justify-center p-8 text-center text-fg-2">
+              Could not read the changes on this computer: {local.error.message}
+            </div>
           ) : tab === "changes" && (rangeLoading || choosingFile) ? (
             <div className="flex h-full items-center justify-center">
               <Spinner size={18} />
             </div>
           ) : tab === "changes" && range && files.length === 0 ? (
             <div className="flex h-full items-center justify-center p-8 text-center text-fg-2">
-              {range.from === range.to ? "This commit changes" : "These commits change"} no files.
+              {nothingIn(commits, range)}
             </div>
           ) : tab === "changes" && unreviewed && files.length === 0 ? (
             <div className="flex h-full items-center justify-center p-8 text-center text-fg-2">
               Nothing left to review. Every file is marked as viewed.
             </div>
+          ) : pendingSelected && local.data ? (
+            <LocalFilePane
+              key={`${commitsParam}:${pendingSelected.path}`}
+              id={sessionId ?? ""}
+              changes={local.data}
+              file={pendingSelected}
+              commits={shownCommits && { ...shownCommits, note: "It isn't on GitHub yet, so it takes no comments." }}
+              viewMode={prefs.viewMode}
+              wrap={prefs.wrapLines}
+              collapseUnchanged={prefs.collapseUnchanged}
+              diffRef={diffView}
+              initialPosition={target.position}
+              scrollMemory={scrollMemory}
+              doneLabel="Viewed"
+              doneTitle="Mark as viewed (V)"
+              onToggleDone={
+                pull.files.some((file) => file.path === pendingSelected.path)
+                  ? () => toggleViewed(pendingSelected)
+                  : undefined
+              }
+              onNavigateChange={stepChange}
+            />
           ) : selectedFile ? (
             <FilePane
               // Each file gets a fresh pane: selection and scroll must not leak between files.
@@ -802,3 +881,12 @@ function PullWorkspace({
 }
 
 const NO_THREADS: readonly ReviewThread[] = [];
+
+const UNREVIEWED: SessionShown = { preset: "unreviewed" };
+
+function nothingIn(commits: readonly PullCommit[], range: CommitRange): string {
+  if (range.from === range.to && isLocalChange(commits[range.from].oid)) {
+    return commits[range.from].oid === STAGED ? "Nothing is staged." : "Nothing is left unstaged.";
+  }
+  return `${range.from === range.to ? "This commit changes" : "These commits change"} no files.`;
+}

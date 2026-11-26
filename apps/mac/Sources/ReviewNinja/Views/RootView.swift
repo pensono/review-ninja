@@ -246,12 +246,14 @@ private struct PullView: View {
         .onChange(of: model.tab) { _, tab in
             withAnimation(.snappy(duration: 0.2)) { changeControlsShown = tab == .changes }
         }
-        // A session's agent may still be writing, so its changes are read again while the app is in front.
+        // A session's agent may still be writing, so its changes are read again while the app is in front, as is
+        // the checkout of one on a pull request's branch.
         .task(id: model.ref) {
-            guard model.session?.folder != nil else { return }
+            guard !model.isSession || model.session?.folder != nil else { return }
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(4))
-                if NSApp.isActive { model.reload() }
+                guard NSApp.isActive else { continue }
+                if model.isSession { model.reload() } else { model.reloadCheckout() }
             }
         }
     }
@@ -297,7 +299,7 @@ private struct PullView: View {
             return model.isSession ? ("checkmark.circle", "No changes on this branch", nil, nil) : nil
         }
         let title: String
-        switch model.sessionShown {
+        switch model.checkoutShown {
         case .commits(PullCommit.unstaged, _): title = "Nothing is left unstaged"
         case .commits(PullCommit.staged, PullCommit.staged): title = "Nothing is staged"
         default:

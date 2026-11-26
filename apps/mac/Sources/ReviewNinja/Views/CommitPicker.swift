@@ -3,16 +3,17 @@ import ReviewCore
 import SwiftUI
 
 /// Chooses which changes are shown: a preset, one commit's, or a run of commits'. A session's commits end with
-/// what is staged and what is not.
+/// what is staged and what is not, as do a pull request's when a session works on its branch.
 struct CommitPicker: View {
     let model: PullModel
-    let detail: PullDetail
     @State private var open = false
     @State private var anchor: Int?
 
-    private var commits: [PullCommit] { detail.commits }
+    private var commits: [PullCommit] { model.pickableCommits }
     private var localCount: Int { commits.filter(\.isLocalChange).count }
     private var firstLocal: Int { commits.count - localCount }
+    /// Where a divider goes: before what is not on GitHub yet, or before what is staged and what is not.
+    private var divideAt: Int { model.pendingFrom ?? firstLocal }
 
     var body: some View {
         let range = model.pickedRange
@@ -51,7 +52,7 @@ struct CommitPicker: View {
     private func summary(_ range: CommitRange?) -> String? {
         guard let range else { return nil }
         let picked = commits[range.from...range.to].filter { !$0.isLocalChange }.count
-        return picked > 0 ? "\(picked) of \(detail.commitCount - localCount)" : nil
+        return picked > 0 ? "\(picked) of \(model.pickableTotal - localCount)" : nil
     }
 
     private func list(_ range: CommitRange?, preset: ChangePreset?) -> some View {
@@ -75,17 +76,16 @@ struct CommitPicker: View {
                     if !commits.isEmpty {
                         Divider().padding(.horizontal, 8).padding(.vertical, 4)
                     }
-                    if firstLocal > 0, firstLocal < detail.commitCount - localCount {
-                        Text("Only the latest \(firstLocal) commits can be chosen.")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
+                    if firstLocal > 0, firstLocal < model.pickableTotal - localCount {
+                        caption("Only the latest \(firstLocal) commits can be chosen.")
                     }
                     ForEach(Array(commits.enumerated()), id: \.element.oid) { index, commit in
                         let selected = range.map { index >= $0.from && index <= $0.to } ?? false
-                        if commit.isLocalChange, index == firstLocal, firstLocal > 0 {
+                        if index == divideAt, index > 0 {
                             Divider().padding(.horizontal, 8).padding(.vertical, 4)
+                            if index == model.pendingFrom {
+                                caption("Not on GitHub yet")
+                            }
                         }
                         row(selected: selected, top: index == range?.from, bottom: index == range?.to) {
                             pick(index, extend: NSEvent.modifierFlags.contains(.shift))
@@ -110,6 +110,10 @@ struct CommitPicker: View {
                             }
                         }
                     }
+                    if let note = model.pendingNote {
+                        Divider().padding(.horizontal, 8).padding(.vertical, 4)
+                        caption(note).fixedSize(horizontal: false, vertical: true)
+                    }
                 }
                 .padding(4)
             }
@@ -126,6 +130,14 @@ struct CommitPicker: View {
         .font(.system(size: 13))
         .frame(width: 440)
         .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func caption(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 11))
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
     }
 
     /// A run of selected rows reads as one block, rounded only at its ends.

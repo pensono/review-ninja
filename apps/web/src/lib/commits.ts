@@ -26,16 +26,46 @@ export function rangeParam(commits: readonly PullCommit[], range: CommitRange): 
   return range.from === range.to ? from : `${from}..${commits[range.to].shortOid}`;
 }
 
-/** Reads `rangeParam`'s format, matching each end by the start of its SHA. */
+/** Reads `rangeParam`'s format, matching each end by the start of its SHA, or as a stand-in for local changes. */
 export function parseRange(param: string | null, commits: readonly PullCommit[]): CommitRange | null {
   if (!param) return null;
   const [first, last = first] = param.split("..");
-  const find = (prefix: string) =>
-    /^[0-9a-f]{4,40}$/.test(prefix) ? commits.findIndex((commit) => commit.oid.startsWith(prefix)) : -1;
+  const find = (prefix: string) => {
+    if (isLocalChange(prefix)) return commits.findIndex((commit) => commit.oid === prefix);
+    return /^[0-9a-f]{4,40}$/.test(prefix) ? commits.findIndex((commit) => commit.oid.startsWith(prefix)) : -1;
+  };
   const from = find(first);
   const to = find(last);
   if (from === -1 || to === -1) return null;
   return { from: Math.min(from, to), to: Math.max(from, to) };
+}
+
+/**
+ * The run in a `rangeParam` that reaches past a pull request's commits into a session's pending changes, as the
+ * session's changes take it: each end the full SHA where the pull request has it. Null for a run on GitHub alone.
+ */
+export function pendingRun(param: string | null, commits: readonly PullCommit[]): { from: string; to: string } | null {
+  if (!param) return null;
+  const [first, last = first] = param.split("..");
+  const valid = (end: string) => isLocalChange(end) || /^[0-9a-f]{7,40}$/.test(end);
+  if (!valid(first) || !valid(last)) return null;
+  const resolve = (end: string) => commits.find((commit) => commit.oid.startsWith(end))?.oid;
+  const to = isLocalChange(last) ? undefined : resolve(last);
+  if (to) return null;
+  return { from: (isLocalChange(first) ? undefined : resolve(first)) ?? first, to: last };
+}
+
+/**
+ * A session's commits that a pull request does not have yet, then the stand-ins for what is staged and what is
+ * not. Null when the session's checkout does not have the pull request's head, so its changes are not pending
+ * on top of the pull request's.
+ */
+export function pendingCommits(headOid: string, local: readonly PullCommit[]): PullCommit[] | null {
+  const stage = local.findIndex((commit) => isLocalChange(commit.oid));
+  if (stage === -1) return null;
+  if (local[stage].parentOid === headOid) return local.slice(stage);
+  const at = local.findIndex((commit) => commit.oid === headOid);
+  return at === -1 || at > stage ? null : local.slice(at + 1);
 }
 
 /** Null when the commit before the run is unknown, as for a pull request's root commit. */

@@ -242,10 +242,9 @@ final class PullModel {
         reload()
     }
 
-    /// The run of the session's commits on show, as indices into its commits; nil for a preset.
-    private var sessionRange: CommitRange? {
-        guard case .commits(let from, let to) = sessionShown, let commits = detail?.commits,
-            let start = commits.firstIndex(where: { $0.oid == from }),
+    /// A run of commits shown from a checkout, as indices into `commits`; nil for a preset.
+    private func run(of shown: SessionShown?, in commits: [PullCommit]) -> CommitRange? {
+        guard case .commits(let from, let to) = shown, let start = commits.firstIndex(where: { $0.oid == from }),
             let end = commits.firstIndex(where: { $0.oid == to })
         else { return nil }
         return CommitRange(from: start, to: end)
@@ -308,6 +307,125 @@ final class PullModel {
         }
     }
 
+    // MARK: A session on the pull request's branch
+
+    /// A session pinned in Cursor whose checkout has the pull request's branch out. What it has that GitHub
+    /// doesn't yet is listed after the pull request's commits.
+    private(set) var branchSession: CursorSession?
+    /// The session's changes: those of `pendingShown` once read, otherwise only what is not staged.
+    private(set) var localChanges: SessionChanges?
+    /// A run on show that reaches past the pull request's commits, which only the checkout can show.
+    private(set) var pendingShown: SessionShown?
+    /// What `localChanges` are of.
+    @ObservationIgnored private var localShown: SessionShown?
+    @ObservationIgnored private var readingCheckout = false
+    @ObservationIgnored private var readCheckoutAgain = false
+
+    /// What the session's checkout has on top of the pull request's head; nil when there is no session on the
+    /// branch or its checkout lacks the head.
+    var pending: [PullCommit]? {
+        guard let detail, let localChanges else { return nil }
+        return pendingCommits(head: detail.headOid, local: localChanges.commits)
+    }
+
+    /// The commits to choose from: the pull request's, then what a session on its branch has on top of them.
+    var pickableCommits: [PullCommit] { (detail?.commits ?? []) + (pending ?? []) }
+    /// The length `pickableCommits` would have with every commit of the pull request.
+    var pickableTotal: Int { (detail?.commitCount ?? 0) + (pending?.count ?? 0) }
+    /// Where what is not on GitHub yet starts in `pickableCommits`.
+    var pendingFrom: Int? { pending == nil ? nil : detail?.commits.count }
+
+    var pendingNote: String? {
+        guard branchSession != nil, localChanges != nil, pending == nil else { return nil }
+        return "A Cursor session works on this branch, but its checkout doesn't have the latest commits, "
+            + "so its changes aren't listed."
+    }
+
+    /// What is on show from a checkout: a session's changes, or those of a pull request not on GitHub yet.
+    var checkoutShown: SessionShown? { isSession ? sessionShown : pendingShown }
+
+    /// Reads the checkout of a session on the branch again, finding the session first. Diffs of what it has that
+    /// GitHub doesn't stay current with it.
+    func reloadCheckout() {
+        guard !isSession else { return }
+        guard !readingCheckout else {
+            readCheckoutAgain = true
+            return
+        }
+        readingCheckout = true
+        Task {
+            repeat {
+                readCheckoutAgain = false
+                await readCheckout()
+            } while readCheckoutAgain
+            readingCheckout = false
+        }
+    }
+
+    private func readCheckout() async {
+        guard let detail else { return }
+        let found = await branchSession(of: detail)
+        if found?.id != branchSession?.id {
+            branchSession = found
+            localChanges = nil
+            localShown = nil
+            versions = [:]
+        }
+        guard let folder = found?.folder else {
+            if pendingShown != nil { showCommits(nil) }
+            return
+        }
+        let shown = pendingShown ?? .unreviewed
+        do {
+            let changes = try await Checkout.changes(in: folder, shown: shown)
+            guard shown == pendingShown ?? .unreviewed, branchSession?.id == found?.id else { return }
+            showLocal(changes, of: shown)
+        } catch {
+            guard shown == pendingShown else { return }
+            Logger.pull.error("Could not read the changes of the Cursor session on \(self.ref): \(error)")
+            rangeError = error.localizedDescription
+        }
+    }
+
+    /// Only an open pull request's branch is still being worked on.
+    private func branchSession(of detail: PullDetail) async -> CursorSession? {
+        guard detail.summary.state == .open else { return nil }
+        let branch = detail.headBranch
+        for session in app.sessions ?? [] where session.branch == branch {
+            guard let folder = session.folder else { continue }
+            if await Checkout.isCheckout(folder, of: detail.headRepos, on: branch) { return session }
+        }
+        return nil
+    }
+
+    private func showLocal(_ changes: SessionChanges, of shown: SessionShown) {
+        if pendingShown != nil {
+            for file in changes.files where versions[file.file.path].map({ $0 != file.version }) ?? false {
+                diffStates[file.file.path] = nil
+                highlights[file.file.path] = nil
+                highlightKeys[file.file.path] = nil
+            }
+            versions = Dictionary(changes.files.map { ($0.file.path, $0.version) }, uniquingKeysWith: { $1 })
+            rangeError = nil
+            rangeTruncated = changes.truncated
+        }
+        localChanges = changes
+        localShown = shown
+        if pendingShown != nil { listFiles() }
+    }
+
+    private func showPending(_ shown: SessionShown) {
+        guard shown != pendingShown else { return }
+        unreviewedPaths = nil
+        clearCommits()
+        pendingShown = shown
+        composer = nil
+        lineSelection = nil
+        find = nil
+        listFiles()
+        reloadCheckout()
+    }
+
     private func makeID() -> Int {
         nextID += 1
         return nextID
@@ -335,6 +453,7 @@ final class PullModel {
                 await load()
             } while reloadAgain
             isLoading = false
+            reloadCheckout()
         }
     }
 
@@ -384,7 +503,7 @@ final class PullModel {
                 clearCommits()
             }
         }
-        if commitRange == nil {
+        if commitRange == nil, pendingShown == nil {
             // A diff is only valid for the commit and patch it was built from.
             if detail?.headOid != new.headOid { resetDiffs() }
             for file in new.files where patches[file.path] != .some(file.patch) {
@@ -472,7 +591,9 @@ final class PullModel {
             treeID += 1
         }
         guard !isLoadingCommits, case .file(let path) = selection else { return }
-        if commitRange != nil || unreviewedPaths != nil, file(at: path) == nil, let first = orderedFiles.first {
+        if commitRange != nil || pendingShown != nil || unreviewedPaths != nil, file(at: path) == nil,
+            let first = orderedFiles.first
+        {
             select(.file(first.path))
         } else if let file = displayedFile(at: path) {
             loadDiff(file)
@@ -487,6 +608,7 @@ final class PullModel {
 
     /// The files the changes list: the pull request's, only those not yet viewed, or those of the commits on show.
     var files: [ChangedFile] {
+        if pendingShown != nil { return localShown == pendingShown ? localChanges?.files.map(\.file) ?? [] : [] }
         guard commitRange == nil else { return rangeFiles ?? [] }
         let all = detail?.files ?? []
         guard let unreviewedPaths else { return all }
@@ -533,7 +655,7 @@ final class PullModel {
 
     /// Whether the diffs are of some commits only. Their lines are not the
     /// pull request's, which conversations and comments are on.
-    var showsCommits: Bool { commitRange != nil }
+    var showsCommits: Bool { commitRange != nil || pendingShown != nil }
 
     /// How the commits on show line up with the pull request's head, for a file
     /// they change. Nil when that is unknown, and the file takes no comments.
@@ -568,11 +690,18 @@ final class PullModel {
         }
     }
 
-    var isLoadingCommits: Bool { commitRange != nil && rangeFiles == nil && rangeError == nil }
+    var isLoadingCommits: Bool {
+        guard rangeError == nil else { return false }
+        return pendingShown != nil ? localShown != pendingShown : commitRange != nil && rangeFiles == nil
+    }
 
     /// The commits the diffs are between.
     var revision: Revision? {
         guard let detail else { return nil }
+        if pendingShown != nil {
+            guard localShown == pendingShown, let localChanges else { return nil }
+            return Revision(base: localChanges.base.name, head: localChanges.head.name)
+        }
         if let commitRange { return rangeRevision(detail.commits, commitRange) }
         return Revision(base: detail.baseOid, head: detail.headOid)
     }
@@ -584,7 +713,7 @@ final class PullModel {
         let next = narrowed(
             range.flatMap { rangeRevision(detail.commits, $0) != nil ? $0 : nil }, commits: detail.commits,
             total: detail.commitCount)
-        guard next != commitRange else { return }
+        guard next != commitRange || pendingShown != nil else { return }
         clearCommits()
         commitRange = next
         composer = nil
@@ -632,6 +761,7 @@ final class PullModel {
             case .commits: return nil
             }
         }
+        if pendingShown != nil { return nil }
         guard let commitRange else { return unreviewedPaths == nil ? .all : .unreviewed }
         if case .commits(let since) = pushedSinceReview, since == commitRange { return .sinceReview }
         return nil
@@ -685,13 +815,22 @@ final class PullModel {
         listFiles()
     }
 
-    /// The run of commits on show, of a pull request or a session; nil for a preset or all the changes.
-    var pickedRange: CommitRange? { isSession ? sessionRange : commitRange }
+    /// The run of commits on show, as indices into `pickableCommits`; nil for a preset or all the changes.
+    var pickedRange: CommitRange? {
+        if isSession { return run(of: sessionShown, in: detail?.commits ?? []) }
+        return pendingShown == nil ? commitRange : run(of: pendingShown, in: pickableCommits)
+    }
 
-    /// Shows the changes of a run of commits, which for a session may end with what is staged and what is not.
+    /// Shows the changes of a run of commits, which may end with what is staged and what is not.
     func pickRange(_ range: CommitRange) {
-        guard isSession else { return showCommits(range) }
         guard let detail else { return }
+        guard isSession else {
+            let commits = pickableCommits
+            guard range.to >= detail.commits.count, commits.indices.contains(range.to) else {
+                return showCommits(range)
+            }
+            return showPending(.commits(from: commits[range.from].oid, to: commits[range.to].oid))
+        }
         guard narrowed(range, commits: detail.commits, total: detail.commitCount) != nil else {
             return setSessionShown(.all)
         }
@@ -699,6 +838,10 @@ final class PullModel {
     }
 
     func retryCommits() {
+        if pendingShown != nil {
+            rangeError = nil
+            return reloadCheckout()
+        }
         let range = commitRange
         clearCommits()
         showCommits(range)
@@ -706,6 +849,7 @@ final class PullModel {
 
     private func clearCommits() {
         commitRange = nil
+        pendingShown = nil
         rangeFiles = nil
         rangeError = nil
         rangeTruncated = false
@@ -877,7 +1021,8 @@ final class PullModel {
     /// Where the two sides of a file come from: GitHub, or the session's checkout.
     private func contentSources(_ file: ChangedFile, _ revision: Revision) -> (head: LoadContent, base: LoadContent) {
         let basePath = file.previousPath ?? file.path
-        if let folder = session?.folder, let changes = sessionChanges {
+        if let source = checkoutSource {
+            let (folder, changes) = source
             return (
                 { try await Checkout.fileContent(in: folder, path: file.path, side: changes.head) },
                 { try await Checkout.fileContent(in: folder, path: basePath, side: changes.base) }
@@ -894,10 +1039,20 @@ final class PullModel {
         )
     }
 
+    /// The checkout the changes on show are read from, if they aren't GitHub's.
+    private var checkoutSource: (folder: String, changes: SessionChanges)? {
+        if let folder = session?.folder, let sessionChanges { return (folder, sessionChanges) }
+        guard pendingShown != nil, let folder = branchSession?.folder, let localChanges else { return nil }
+        return (folder, localChanges)
+    }
+
+    /// Whether the changes on show come from a checkout on this Mac rather than from GitHub.
+    var readsCheckout: Bool { isSession || pendingShown != nil }
+
     private func loadDiff(_ file: ChangedFile) {
         guard !isLoadingCommits, let revision, diffStates[file.path] == nil else { return }
         let sources = contentSources(file, revision)
-        let cacheOnly = !isSession && fixedClient.policy == .cacheOnly
+        let cacheOnly = !readsCheckout && fixedClient.policy == .cacheOnly
         let id = makeID()
         let build = { @Sendable in
             await Self.buildDiff(file, id: id, head: sources.head, base: sources.base)
@@ -1483,7 +1638,13 @@ final class PullModel {
 
     /// Marks the current file viewed and, with `advance`, moves on to the next one still to review.
     func toggleViewed(advance: Bool = true) {
-        guard let file = selectedFile, isInPull(file.path) else { return }
+        guard let file = selectedFile else { return }
+        guard isInPull(file.path) else {
+            if pendingShown != nil {
+                app.showToast("This file isn't in the pull request on GitHub yet, so it can't be marked as viewed.")
+            }
+            return
+        }
         let wasViewed = isViewed(file.path)
         setViewed(file.path, !wasViewed)
         guard advance, !wasViewed, let index = orderedFiles.firstIndex(where: { $0.path == file.path }) else { return }

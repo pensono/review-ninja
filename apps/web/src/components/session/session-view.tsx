@@ -372,7 +372,7 @@ function SessionWorkspace({ session, folder }: { session: CursorSession; folder:
     );
   } else if (selectedFile) {
     pane = (
-      <SessionFilePane
+      <LocalFilePane
         // Each file gets a fresh pane: selection and scroll must not leak between files.
         key={`${preset ?? `${range?.from}..${range?.to}`}:${selectedFile.path}`}
         id={session.id}
@@ -385,7 +385,9 @@ function SessionWorkspace({ session, folder }: { session: CursorSession; folder:
         diffRef={diffView}
         initialPosition={target.position}
         scrollMemory={scrollMemory}
-        onToggleStaged={() => toggleStaged(selectedFile)}
+        doneLabel="Staged"
+        doneTitle="Stage (V)"
+        onToggleDone={() => toggleStaged(selectedFile)}
         onNavigateChange={stepChange}
       />
     );
@@ -450,7 +452,8 @@ function sessionPresets(changes: SessionChanges | null): ChangePreset<SessionPre
   ];
 }
 
-function SessionFilePane({
+/** A file of a session's changes, read from its checkout. Its lines take no comments. */
+export function LocalFilePane({
   id,
   changes,
   file,
@@ -461,21 +464,25 @@ function SessionFilePane({
   diffRef,
   initialPosition,
   scrollMemory,
-  onToggleStaged,
+  doneLabel,
+  doneTitle,
+  onToggleDone,
   onNavigateChange,
 }: {
   id: string;
   changes: SessionChanges;
   file: SessionFile;
   /** Null for a preset. */
-  commits: ShownCommits | null;
+  commits: (ShownCommits & { note?: string }) | null;
   viewMode: ViewMode;
   wrap: boolean;
   collapseUnchanged: boolean;
   diffRef: Ref<DiffViewHandle>;
   initialPosition: InitialPosition;
   scrollMemory: Map<string, number>;
-  onToggleStaged: () => void;
+  doneLabel: string;
+  doneTitle: string;
+  onToggleDone?: () => void;
   onNavigateChange: (direction: 1 | -1) => void;
 }) {
   const state = useSessionFileDiff(id, changes, file);
@@ -483,9 +490,9 @@ function SessionFilePane({
     <FileFrame
       file={file}
       state={state}
-      doneLabel="Staged"
-      doneTitle="Stage (V)"
-      onToggleDone={onToggleStaged}
+      doneLabel={doneLabel}
+      doneTitle={doneTitle}
+      onToggleDone={onToggleDone}
       commits={commits}
       onNavigateChange={onNavigateChange}
     >

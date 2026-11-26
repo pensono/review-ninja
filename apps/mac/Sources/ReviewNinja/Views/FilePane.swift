@@ -188,7 +188,7 @@ struct FilePane: View {
         case .unavailable(let reason):
             Notice(
                 symbol: "doc", title: reason,
-                detail: model.isSession ? nil : "Open the pull request on GitHub to see this file.")
+                detail: model.readsCheckout ? nil : "Open the pull request on GitHub to see this file.")
         case .failed(let message):
             Notice(
                 symbol: "exclamationmark.triangle", title: "Could not load this file", detail: message,
@@ -245,7 +245,7 @@ struct FilePane: View {
         switch source {
         case .patch: nil
         case .computed:
-            model.isSession
+            model.readsCheckout
                 ? nil
                 : "GitHub sent no diff for this file, so it was compared here. "
                     + "Comments are limited to lines near changes."

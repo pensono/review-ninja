@@ -189,7 +189,8 @@ interface FileFrameProps {
   /** What marking the file done is called, such as "Viewed". */
   doneLabel: string;
   doneTitle: string;
-  onToggleDone: () => void;
+  /** Absent when the file can't be marked done. */
+  onToggleDone?: () => void;
   /** Null for all the changes. */
   commits: (ShownCommits & { note?: string }) | null;
   /** A warning to show when the loaded diff has none of its own. */
@@ -249,23 +250,25 @@ export function FileFrame({
             </>
           )}
           {tools}
-          <Button
-            size="sm"
-            className={cn("ml-1", isDone && "border-transparent bg-accent-soft text-accent")}
-            onClick={onToggleDone}
-            title={doneTitle}
-            aria-pressed={isDone}
-          >
-            <span
-              className={cn(
-                "flex size-3 items-center justify-center rounded-[3px] border",
-                isDone ? "border-accent bg-accent text-accent-fg" : "border-fg-3",
-              )}
+          {onToggleDone && (
+            <Button
+              size="sm"
+              className={cn("ml-1", isDone && "border-transparent bg-accent-soft text-accent")}
+              onClick={onToggleDone}
+              title={doneTitle}
+              aria-pressed={isDone}
             >
-              {isDone && <Check size={9} strokeWidth={3.5} />}
-            </span>
-            {doneLabel}
-          </Button>
+              <span
+                className={cn(
+                  "flex size-3 items-center justify-center rounded-[3px] border",
+                  isDone ? "border-accent bg-accent text-accent-fg" : "border-fg-3",
+                )}
+              >
+                {isDone && <Check size={9} strokeWidth={3.5} />}
+              </span>
+              {doneLabel}
+            </Button>
+          )}
         </div>
       </div>
 

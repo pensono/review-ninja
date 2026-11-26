@@ -103,6 +103,9 @@ export const api = {
   },
   /** The sessions pinned in Cursor on this computer. */
   sessions: () => request<CursorSession[]>("/api/sessions"),
+  /** The pinned session working on a branch, in a checkout with a remote for one of `repos`. */
+  sessionForPull: (branch: string, repos: string[]) =>
+    request<{ id: string | null }>(`/api/sessions/for-pull?${new URLSearchParams({ branch, repos: repos.join(",") })}`),
   sessionChanges: (id: string, shown: SessionShown) =>
     request<SessionChanges>(`/api/sessions/${id}/changes?${new URLSearchParams(shownParams(shown))}`),
   sessionFile: (id: string, path: string, side: FileSide) => {
@@ -129,7 +132,8 @@ export const keys = {
     ["suggestions", kind, query, repos] as const,
   goto: (text: string, repos: readonly string[], current: string | null) => ["goto", text, repos, current] as const,
   sessions: ["sessions"] as const,
-  /** Prefix shared by both modes of a session's changes, for updating them together. */
+  sessionForPull: (branch: string, repos: string[]) => ["sessions", "for-pull", branch, ...repos] as const,
+  /** Prefix shared by everything shown of a session's changes, for updating them together. */
   sessionChanges: (id: string) => ["sessions", id, "changes"] as const,
   sessionChangesIn: (id: string, shown: SessionShown) => ["sessions", id, "changes", shownParams(shown)] as const,
   sessionFile: (id: string, path: string, side: string, version: string) =>

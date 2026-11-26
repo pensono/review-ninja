@@ -19,6 +19,7 @@ import {
 import {
   LOG_FORMAT,
   countLines,
+  githubRepoOf,
   isBinary,
   isStaged,
   parseLog,
@@ -78,6 +79,17 @@ export async function checkoutRoot(folder: string): Promise<string> {
     throw new GitError("This session's folder no longer exists.");
   }
   return (await gitText(folder, ["rev-parse", "--show-toplevel"])).trim();
+}
+
+/** Whether a checkout has a branch out and a remote on GitHub for one of `repos`, given as "owner/repo". */
+export async function isCheckoutOf(folder: string, branch: string, repos: readonly string[]): Promise<boolean> {
+  const current = await maybe(folder, ["symbolic-ref", "--quiet", "--short", "HEAD"]);
+  if (current !== branch) return false;
+  const urls = await maybe(folder, ["config", "--get-regexp", "^remote\\..*\\.url$"]);
+  return (urls ?? "").split("\n").some((line) => {
+    const repo = githubRepoOf(line.slice(line.indexOf(" ") + 1));
+    return repo !== null && repos.includes(repo);
+  });
 }
 
 /** The branch the work is compared with, and where the work left it. */

@@ -153,8 +153,11 @@ private struct SessionRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 6) {
-                Image(systemName: "sparkles")
-                    .font(.system(size: 11, weight: .medium))
+                Image(systemName: session.isCloud ? "cloud" : "display")
+                    // A sidebar list would otherwise shade the screen in, outweighing the pull requests' icons.
+                    .symbolVariant(.none)
+                    .symbolRenderingMode(.monochrome)
+                    .font(.system(size: 11, weight: .light))
                     .foregroundStyle(.secondary)
                     .frame(width: 14)
                     .accessibilityHidden(true)

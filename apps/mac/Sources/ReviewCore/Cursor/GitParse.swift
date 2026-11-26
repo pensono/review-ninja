@@ -137,6 +137,13 @@ func countLines(_ data: Data) -> Int {
     return data.last == 10 ? newlines : newlines + 1
 }
 
+/// The GitHub repository a remote's URL names, as "owner/repo" in lower case; nil for a remote elsewhere.
+func githubRepo(ofRemote url: String) -> String? {
+    let pattern = /github\.com[:\/]([^\/\s]+)\/([^\/\s]+?)(?:\.git)?\/?$/.ignoresCase()
+    guard let match = url.trimmingCharacters(in: .whitespaces).firstMatch(of: pattern) else { return nil }
+    return "\(match.1)/\(match.2)".lowercased()
+}
+
 /// A path relative to the checkout that stays inside it. Pathspec magic is turned off where paths are used.
 public func isSafePath(_ path: String) -> Bool {
     guard !path.isEmpty, !path.contains("\0"), !path.hasPrefix("/"), path.firstMatch(of: /^[A-Za-z]:/) == nil else {
