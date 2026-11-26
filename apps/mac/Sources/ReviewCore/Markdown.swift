@@ -75,8 +75,10 @@ public enum Markdown {
         return blocks
     }
 
-    /// The first line of a comment as plain text, for one-line summaries.
+    /// The first line of a comment as plain text, for one-line summaries. Images are left out, not described, as
+    /// they are on GitHub: bots lead with badges.
     public static func excerpt(_ source: String) -> String {
+        let source = replacing(#"!\[[^\]]*\]\([^)]*\)|<img\b[^>]*>"#, in: source, with: "")
         for block in blocks(source) {
             let line = plainText(block).split(separator: "\n")
                 .map { $0.trimmingCharacters(in: .whitespaces) }

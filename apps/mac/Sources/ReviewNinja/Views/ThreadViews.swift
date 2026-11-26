@@ -209,8 +209,10 @@ struct ThreadCard: View {
     let model: PullModel
     /// Shows where the thread belongs, for threads listed away from their code.
     var location: String?
+    /// Always shows its comments, with no header: whoever shows it says where and what it is.
+    var alwaysExpanded = false
 
-    private var expanded: Bool { model.isExpanded(thread) }
+    private var expanded: Bool { alwaysExpanded || model.isExpanded(thread) }
     private var draftKey: String { "reply:\(thread.id)" }
 
     var body: some View {
@@ -254,26 +256,10 @@ struct ThreadCard: View {
 
     private var full: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 6) {
-                if let location { Text(location).font(.system(size: 11, design: .monospaced)).lineLimit(1) }
-                if thread.isOutdated { Badge(text: "Outdated") }
-                Spacer()
-                Button {
-                    model.threadExpanded[thread.id] = false
-                } label: {
-                    if thread.isResolved {
-                        Label("Resolved · Hide", systemImage: "checkmark")
-                    } else {
-                        Text("Hide")
-                    }
-                }
-                .buttonStyle(.plain)
+            if !alwaysExpanded {
+                header
+                Divider()
             }
-            .font(.system(size: 11))
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 12)
-            .frame(height: 28)
-            Divider()
 
             ForEach(thread.comments) { comment in
                 CommentView(comment: comment, model: model)
@@ -284,6 +270,28 @@ struct ThreadCard: View {
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
         }
+    }
+
+    private var header: some View {
+        HStack(spacing: 6) {
+            if let location { Text(location).font(.system(size: 11, design: .monospaced)).lineLimit(1) }
+            if thread.isOutdated { Badge(text: "Outdated") }
+            Spacer()
+            Button {
+                model.threadExpanded[thread.id] = false
+            } label: {
+                if thread.isResolved {
+                    Label("Resolved · Hide", systemImage: "checkmark")
+                } else {
+                    Text("Hide")
+                }
+            }
+            .buttonStyle(.plain)
+        }
+        .font(.system(size: 11))
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 12)
+        .frame(height: 28)
     }
 
     @ViewBuilder private var footer: some View {

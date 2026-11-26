@@ -83,6 +83,8 @@ const THREAD = /* GraphQL */ `
     path
     line
     startLine
+    originalLine
+    originalStartLine
     diffSide
     startDiffSide
     subjectType
@@ -91,6 +93,20 @@ const THREAD = /* GraphQL */ `
     viewerCanReply
     viewerCanResolve
     viewerCanUnresolve
+    first: comments(first: 1) {
+      nodes {
+        diffHunk
+        originalCommit {
+          oid
+        }
+        pullRequestReview {
+          submittedAt
+          commit {
+            oid
+          }
+        }
+      }
+    }
     comments(first: 100) {
       nodes {
         id

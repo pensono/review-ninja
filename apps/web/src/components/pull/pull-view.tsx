@@ -45,6 +45,7 @@ import { cn, selectedText } from "@/lib/util";
 
 import { LocalFilePane } from "../session/session-view";
 
+import { CommentsView, type CommentsHandle, type CommentsPlace } from "./comments";
 import { CommitPicker, pullPresets, type PullPreset } from "./commit-picker";
 import type { DiffViewHandle, InitialPosition, RevealTarget } from "./diff-view";
 import { FilePane, UnchangedFilePane, type ShownCommits } from "./file-pane";
@@ -118,9 +119,16 @@ export function PullView({ pullRef }: { pullRef: PullRef }) {
 /** What the viewer pane should scroll to when it opens a file. */
 type Position = InitialPosition;
 
-/** Stand in for a path while the overview or the preview is showing. */
+/** Stand in for a path while the overview, the comments or the preview is showing. */
 const OVERVIEW = "::overview";
+const COMMENTS = "::comments";
 const PREVIEW = "::preview";
+
+function tabOf(path: string): PullTab {
+  if (path === OVERVIEW) return "overview";
+  if (path === COMMENTS) return "comments";
+  return path === PREVIEW ? "preview" : "changes";
+}
 
 interface Target {
   /** A changed file, any other file of the repository, the overview, or the preview. */
@@ -134,13 +142,17 @@ function initialPlace(pullRef: PullRef, pull: PullDetail): { path: string; lastF
   const hasPreview = pull.previewPages.length > 0;
   if (params.has("file") || params.has("view") || params.has("commits")) {
     const file = params.get("file") || null;
-    const path = params.get("view") === "preview" && hasPreview ? PREVIEW : (file ?? OVERVIEW);
+    const view = params.get("view");
+    const path = view === "preview" && hasPreview ? PREVIEW : view === "comments" ? COMMENTS : (file ?? OVERVIEW);
     return { path, lastFile: file, commits: params.get("commits") };
   }
   const place = pullPlace(pullRef);
   if (!place) return { path: OVERVIEW, lastFile: null, commits: null };
   const file = place.file && (place.commits || pull.files.some((f) => f.path === place.file)) ? place.file : null;
-  const path = place.tab === "preview" && hasPreview ? PREVIEW : place.tab === "changes" && file ? file : OVERVIEW;
+  let path = OVERVIEW;
+  if (place.tab === "preview" && hasPreview) path = PREVIEW;
+  else if (place.tab === "comments") path = COMMENTS;
+  else if (place.tab === "changes" && file) path = file;
   return { path, lastFile: file, commits: place.commits };
 }
 
@@ -168,6 +180,8 @@ function PullWorkspace({
   const [searchFocus, setSearchFocus] = useState(0);
   const [statusOpen, setStatusOpen] = useState<string | null>(null);
   const diffView = useRef<DiffViewHandle>(null);
+  const commentsView = useRef<CommentsHandle>(null);
+  const [commentsPlace, setCommentsPlace] = useState<CommentsPlace>({ filter: null, selected: null });
   const filter = useRef<HTMLInputElement>(null);
   const [scrollMemory] = useState(() => new Map<string, number>());
 
@@ -289,14 +303,14 @@ function PullWorkspace({
     url.searchParams.delete("file");
     url.searchParams.delete("view");
     url.searchParams.delete("commits");
-    if (target.path === PREVIEW) url.searchParams.set("view", "preview");
-    else if (target.path !== OVERVIEW) {
+    const tab = tabOf(target.path);
+    if (tab === "preview" || tab === "comments") url.searchParams.set("view", tab);
+    else if (tab === "changes") {
       lastFile.current = target.path;
       url.searchParams.set("file", target.path);
     }
     if (commitsParam) url.searchParams.set("commits", commitsParam);
     window.history.replaceState(null, "", url);
-    const tab = target.path === OVERVIEW ? "overview" : target.path === PREVIEW ? "preview" : "changes";
     rememberPlace({ owner, repo, number }, { tab, file: lastFile.current, commits: rememberedCommits });
   }, [target.path, commitsParam, rememberedCommits, owner, repo, number]);
 
@@ -335,17 +349,18 @@ function PullWorkspace({
 
   if (choosingFile && !rangeLoading) {
     setChoosingFile(false);
-    const showing = target.path !== OVERVIEW && target.path !== PREVIEW;
+    const showing = tabOf(target.path) === "changes";
     if (showing && ordered.length > 0 && !ordered.some((file) => file.path === target.path)) {
       setTarget({ path: ordered[0].path, position: null });
     }
   }
 
-  const tab: PullTab = target.path === OVERVIEW ? "overview" : target.path === PREVIEW ? "preview" : "changes";
+  const tab = tabOf(target.path);
   const hasPreview = pull.previewPages.length > 0;
   const showTab = useCallback(
     (next: PullTab) => {
       if (next === "overview") open(OVERVIEW);
+      else if (next === "comments") open(COMMENTS);
       else if (next === "preview") {
         if (hasPreview) open(PREVIEW);
       } else if (tab !== "changes") {
@@ -533,8 +548,20 @@ function PullWorkspace({
             },
           ]
         : []),
-      { id: "file.next", title: "Next file", group: "Navigate", shortcut: key("j"), run: () => stepFile(1) },
-      { id: "file.previous", title: "Previous file", group: "Navigate", shortcut: key("k"), run: () => stepFile(-1) },
+      {
+        id: "file.next",
+        title: tab === "comments" ? "Next conversation" : "Next file",
+        group: "Navigate",
+        shortcut: key("j"),
+        run: () => (tab === "comments" ? commentsView.current?.step(1) : stepFile(1)),
+      },
+      {
+        id: "file.previous",
+        title: tab === "comments" ? "Previous conversation" : "Previous file",
+        group: "Navigate",
+        shortcut: key("k"),
+        run: () => (tab === "comments" ? commentsView.current?.step(-1) : stepFile(-1)),
+      },
       { id: "change.next", title: "Next change", group: "Navigate", shortcut: key("n"), run: () => stepChange(1) },
       { id: "change.previous", title: "Previous change", group: "Navigate", shortcut: key("p"), run: () => stepChange(-1) },
       {
@@ -543,6 +570,13 @@ function PullWorkspace({
         group: "Navigate",
         shortcut: key("g"),
         run: () => showTab(tab === "overview" ? "changes" : "overview"),
+      },
+      {
+        id: "comments",
+        title: tab === "comments" ? "Show changes" : "Show comments",
+        group: "Navigate",
+        shortcut: key("m"),
+        run: () => showTab(tab === "comments" ? "changes" : "comments"),
       },
       ...(hasPreview
         ? [
@@ -840,6 +874,20 @@ function PullWorkspace({
               diffRef={diffView}
               initialPosition={target.position}
               scrollMemory={scrollMemory}
+            />
+          ) : tab === "comments" ? (
+            <CommentsView
+              pull={pull}
+              actions={actions}
+              place={commentsPlace}
+              onPlaceChange={setCommentsPlace}
+              handleRef={commentsView}
+              onOpenThread={openThread}
+              onOpenFile={(path) => {
+                if (range && !changedByPath.has(path)) showCommits(null);
+                else if (unreviewed && !changedByPath.has(path)) setUnreviewed(null);
+                open(path);
+              }}
             />
           ) : (
             <Overview

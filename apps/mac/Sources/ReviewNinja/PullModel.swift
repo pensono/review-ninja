@@ -7,11 +7,40 @@ enum PullSelection: Hashable {
     case overview
     /// A changed file, or any other file of the repository opened from search.
     case file(String)
+    case comments
     case preview
 }
 
 enum PullTab: Hashable {
-    case overview, changes, preview
+    case overview, changes, comments, preview
+}
+
+/// A review pass with the conversations in it the Comments tab lists.
+struct ListedPass: Identifiable {
+    var pass: ReviewPass
+    var threads: [ReviewThread]
+
+    var id: String { pass.id }
+}
+
+enum CommentsFilter: CaseIterable, Hashable {
+    case open, resolved, all
+
+    var label: String {
+        switch self {
+        case .open: "Open"
+        case .resolved: "Resolved"
+        case .all: "All"
+        }
+    }
+
+    func shows(_ thread: ReviewThread) -> Bool {
+        switch self {
+        case .open: !thread.isResolved
+        case .resolved: thread.isResolved
+        case .all: true
+        }
+    }
 }
 
 /// Which changes are listed. A Cursor session has no review, so only the first two.
@@ -186,6 +215,48 @@ final class PullModel {
 
     func isExpanded(_ thread: ReviewThread) -> Bool {
         threadExpanded[thread.id] ?? false
+    }
+
+    /// Which conversations the Comments tab lists; nil for open ones if there are any, otherwise all.
+    var commentsFilter: CommentsFilter?
+    /// The conversation the Comments tab shows; nil for the first listed.
+    var selectedThreadID: String?
+
+    var shownCommentsFilter: CommentsFilter {
+        commentsFilter ?? (detail?.threads.contains { !$0.isResolved } == true ? .open : .all)
+    }
+
+    /// The Comments tab's list. The chosen conversation stays listed after it stops matching, such as once it is
+    /// resolved.
+    var listedPasses: [ListedPass] {
+        guard let detail else { return [] }
+        let filter = shownCommentsFilter
+        let order = filesInTreeOrder(buildTree(detail.files)).map(\.path)
+        return threadsByPass(detail.threads, order: order).compactMap { pass in
+            let threads = pass.threads.filter { filter.shows($0) || $0.id == selectedThreadID }
+            return threads.isEmpty ? nil : ListedPass(pass: pass, threads: threads)
+        }
+    }
+
+    var selectedThread: ReviewThread? {
+        let listed = listedPasses.flatMap(\.threads)
+        return listed.first { $0.id == selectedThreadID } ?? listed.first
+    }
+
+    func setCommentsFilter(_ filter: CommentsFilter) {
+        if let selected = selectedThread, !filter.shows(selected) { selectedThreadID = nil }
+        commentsFilter = filter
+    }
+
+    /// Selects the next or previous conversation on the Comments tab. Returns false at either end.
+    @discardableResult
+    func selectAdjacentThread(_ direction: Int) -> Bool {
+        let listed = listedPasses.flatMap(\.threads)
+        let current = selectedThread.flatMap { selected in listed.firstIndex { $0.id == selected.id } }
+        let index = (current ?? -1) + direction
+        guard listed.indices.contains(index) else { return false }
+        selectedThreadID = listed[index].id
+        return true
     }
     var replyingTo: Set<String> = []
     /// Actions in flight, by an id naming what is being acted on.
@@ -541,6 +612,7 @@ final class PullModel {
         switch place.tab {
         case .overview: break
         case .changes: if let path = lastFile { select(.file(path)) }
+        case .comments: select(.comments)
         case .preview: showTab(.preview)
         }
     }
@@ -560,6 +632,7 @@ final class PullModel {
             switch selection {
             case .overview: .overview
             case .file: .changes
+            case .comments: .comments
             case .preview: .preview
             }
         let commits = commitRange.map { [detail.commits[$0.from].oid, detail.commits[$0.to].oid] }
@@ -911,16 +984,18 @@ final class PullModel {
         switch selection {
         case .overview: .overview
         case .file: .changes
+        case .comments: .comments
         case .preview: .preview
         }
     }
 
-    /// Shows the overview, the preview, or the changes at the file last open there.
+    /// Shows the overview, the comments, the preview, or the changes at the file last open there.
     func showTab(_ new: PullTab) {
         // A session has only its changes.
         if isSession, new != .changes { return }
         switch new {
         case .overview: select(.overview)
+        case .comments: select(.comments)
         case .preview: if previewTabs != nil { select(.preview) }
         case .changes:
             guard tab != .changes, let path = lastFile ?? orderedFiles.first?.path else { return }
@@ -966,7 +1041,7 @@ final class PullModel {
         guard !orderedFiles.isEmpty else { return false }
         let index: Int
         switch selection {
-        case .overview, .preview:
+        case .overview, .comments, .preview:
             // Forward goes back to the changes; backward goes nowhere.
             guard direction > 0 else { return false }
             if position == .automatic {
@@ -989,7 +1064,7 @@ final class PullModel {
         // Skip files with nothing to stop at, such as pure renames.
         var index: Int
         switch selection {
-        case .overview, .preview: index = direction > 0 ? 0 : -1
+        case .overview, .comments, .preview: index = direction > 0 ? 0 : -1
         case .file(let path):
             index = (orderedFiles.firstIndex { $0.path == path } ?? -1) + direction
         }

@@ -55,7 +55,7 @@ const KIND: Record<FileKind, { icon: LucideIcon; label: string; className: strin
   other: { icon: File, label: "File", className: "text-fg-3" },
 };
 
-function FileIcon({ path }: { path: string }) {
+export function FileIcon({ path }: { path: string }) {
   const { icon: Icon, label, className } = KIND[fileKind(path)];
   return <Icon size={13} aria-label={label} className={cn("shrink-0", className)} />;
 }

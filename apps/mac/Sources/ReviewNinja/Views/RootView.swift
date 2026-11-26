@@ -217,6 +217,8 @@ private struct PullView: View {
                     switch model.selection {
                     case .overview where !model.isSession:
                         OverviewView(app: app, model: model, detail: detail)
+                    case .comments where !model.isSession:
+                        CommentsView(model: model, detail: detail)
                     case .preview where !model.isSession:
                         if let tabs = model.previewTabs {
                             PreviewView(tabs: tabs, pages: detail.previewPages)
@@ -320,13 +322,14 @@ private struct PullView: View {
             Picker("Show", selection: Binding(get: { model.tab }, set: { model.showTab($0) })) {
                 Text("Overview").tag(PullTab.overview)
                 Text("Changes").tag(PullTab.changes)
+                Text("Comments").tag(PullTab.comments)
                 if model.detail?.previewPages.isEmpty == false {
                     Text("Preview").tag(PullTab.preview)
                 }
             }
             .pickerStyle(.segmented)
             .disabled(model.orderedFiles.isEmpty)
-            .help("Overview, changes, or the deployment (G, B)")
+            .help("Overview, changes, comments on the code, or the deployment (G, M, B)")
         }
         if showsChangeControls {
             DiffToolbarItems(app: app)

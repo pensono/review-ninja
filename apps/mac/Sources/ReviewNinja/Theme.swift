@@ -101,6 +101,18 @@ extension View {
         }
     }
 
+    /// A bar along the top of a scroll view. On macOS 26 the content fades out beneath it, as under the toolbar.
+    @ViewBuilder
+    func topBar(@ViewBuilder _ content: () -> some View) -> some View {
+        if #available(macOS 26, *) {
+            safeAreaBar(edge: .top, spacing: 0, content: content)
+        } else {
+            safeAreaInset(edge: .top, spacing: 0) {
+                content().background(.bar).overlay(alignment: .bottom) { Divider() }
+            }
+        }
+    }
+
     /// A bar along the bottom of a scroll view. On macOS 26 the content fades out beneath it, as under the toolbar.
     @ViewBuilder
     func bottomBar(@ViewBuilder _ content: () -> some View) -> some View {

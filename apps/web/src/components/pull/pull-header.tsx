@@ -39,7 +39,7 @@ import { cn } from "@/lib/util";
 
 import { BotDetail, BotFace, ChecksList, passingChecks, REVIEWING_BOTS, ReviewsDetail } from "./status";
 
-export type PullTab = "overview" | "changes" | "preview";
+export type PullTab = "overview" | "changes" | "comments" | "preview";
 
 interface PullHeaderProps {
   pull: PullDetail;
@@ -411,6 +411,7 @@ export function PullHeader({
           [
             { id: "overview", label: "Overview", count: null, title: "Overview (G)" },
             { id: "changes", label: "Changes", count: pull.changedFiles, title: "Changes (G)" },
+            { id: "comments", label: "Comments", count: null, title: "Comments on the code (M)" },
             ...(pull.previewPages.length > 0
               ? [{ id: "preview", label: "Preview", count: null, title: "Browse the deployment (B)" } as const]
               : []),

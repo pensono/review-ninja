@@ -87,4 +87,10 @@ private func fail(_ message: Comment) {
         #expect(Markdown.excerpt("<!-- x -->\n\n## Summary\n\nBody") == "Summary")
         #expect(Markdown.excerpt("- first item\n- second") == "first item")
     }
+
+    @Test func leavesImagesOutOfExcerpts() {
+        let codex = "**<sub><sub>![P2 Badge](https://img.shields.io/badge/P2-yellow)</sub></sub>  Pass the URL**"
+        #expect(Markdown.excerpt(codex) == "Pass the URL")
+        #expect(Markdown.excerpt("<img alt=\"logo\" src=\"x.png\"> Hello") == "Hello")
+    }
 }

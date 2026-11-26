@@ -311,8 +311,9 @@ interface ThreadCardProps {
   actions: PullActions;
   /** Shows the file and line, for threads listed away from their code. */
   location?: string;
-  expanded: boolean;
-  onExpandedChange: (threadId: string, expanded: boolean) => void;
+  /** Null for one that always shows its comments, with no header: whoever shows it says where and what it is. */
+  expanded: boolean | null;
+  onExpandedChange?: (threadId: string, expanded: boolean) => void;
 }
 
 export const ThreadCard = memo(function ThreadCard({
@@ -323,7 +324,7 @@ export const ThreadCard = memo(function ThreadCard({
   expanded,
   onExpandedChange,
 }: ThreadCardProps) {
-  const setExpanded = (value: boolean) => onExpandedChange(thread.id, value);
+  const setExpanded = (value: boolean) => onExpandedChange?.(thread.id, value);
   const draftKey = `reply:${thread.id}`;
   const [replying, setReplying] = useState(() => hasDraft(draftKey));
   const [resolving, setResolving] = useState(false);
@@ -343,7 +344,7 @@ export const ThreadCard = memo(function ThreadCard({
       .finally(() => setResolving(false));
   };
 
-  if (!expanded) {
+  if (expanded === false) {
     return (
       <button
         type="button"
@@ -373,25 +374,27 @@ export const ThreadCard = memo(function ThreadCard({
 
   return (
     <div className="overflow-hidden rounded-lg border border-line bg-raised font-sans shadow-[0_1px_2px_rgb(0_0_0/0.04)]">
-      <div className="flex h-7 items-center gap-2 border-b border-line-soft bg-panel px-3 text-[11px] text-fg-2">
-        {location && <span className="truncate font-mono">{location}</span>}
-        {thread.isOutdated && (
-          <span className="rounded bg-active px-1.5 font-medium">Outdated</span>
-        )}
-        <button
-          type="button"
-          className="ml-auto flex items-center gap-1 hover:text-fg"
-          onClick={() => setExpanded(false)}
-        >
-          {thread.isResolved ? (
-            <>
-              <Check size={12} className="text-add" /> Resolved · Hide
-            </>
-          ) : (
-            "Hide"
+      {expanded !== null && (
+        <div className="flex h-7 items-center gap-2 border-b border-line-soft bg-panel px-3 text-[11px] text-fg-2">
+          {location && <span className="truncate font-mono">{location}</span>}
+          {thread.isOutdated && (
+            <span className="rounded bg-active px-1.5 font-medium">Outdated</span>
           )}
-        </button>
-      </div>
+          <button
+            type="button"
+            className="ml-auto flex items-center gap-1 hover:text-fg"
+            onClick={() => setExpanded(false)}
+          >
+            {thread.isResolved ? (
+              <>
+                <Check size={12} className="text-add" /> Resolved · Hide
+              </>
+            ) : (
+              "Hide"
+            )}
+          </button>
+        </div>
+      )}
       <div className="divide-y divide-line-soft">
         {thread.comments.map((comment) => (
           <CommentView

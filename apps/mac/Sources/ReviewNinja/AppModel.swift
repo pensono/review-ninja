@@ -185,7 +185,7 @@ final class AppModel {
 
     /// Where the user was in a pull request, to return there when it opens again.
     struct PullPlace: Codable, Equatable {
-        enum Tab: String, Codable { case overview, changes, preview }
+        enum Tab: String, Codable { case overview, changes, comments, preview }
 
         /// The Preview tab's own tabs: the page each shows, and which is in front.
         struct Preview: Codable, Equatable {

@@ -5,6 +5,7 @@ import { CODEX_LOGIN, isSummarizedBot, summarizeBots } from "./bots";
 import { gotoQueries, sortGotoResults } from "./goto";
 import { previewPages } from "./previews";
 import { encodePath, GitHubError, graphql, rest, restRaw } from "./client";
+import { threadExcerpt } from "./excerpt";
 import {
   INBOX_SECTION_QUERY,
   PULL_SUMMARIES_QUERY,
@@ -98,6 +99,8 @@ interface GqlThread {
   path: string;
   line: number | null;
   startLine: number | null;
+  originalLine: number | null;
+  originalStartLine: number | null;
   diffSide: "LEFT" | "RIGHT";
   startDiffSide: "LEFT" | "RIGHT" | null;
   subjectType: "LINE" | "FILE";
@@ -106,6 +109,13 @@ interface GqlThread {
   viewerCanReply: boolean;
   viewerCanResolve: boolean;
   viewerCanUnresolve: boolean;
+  first: {
+    nodes: {
+      diffHunk: string;
+      originalCommit: { oid: string } | null;
+      pullRequestReview: { submittedAt: string | null; commit: { oid: string } | null } | null;
+    }[];
+  };
   comments: {
     nodes: {
       id: string;
@@ -235,6 +245,8 @@ function summary(p: GqlPullSummary): PullSummary {
 }
 
 function thread(t: GqlThread): ReviewThread {
+  const first = t.first.nodes[0];
+  const hunk = t.subjectType === "LINE" ? (first?.diffHunk ?? "") : "";
   return {
     id: t.id,
     path: t.path,
@@ -257,6 +269,11 @@ function thread(t: GqlThread): ReviewThread {
       viewerCanDelete: c.viewerCanDelete,
       url: c.url,
     })),
+    excerpt: hunk
+      ? threadExcerpt(hunk, t.diffSide, t.startDiffSide, t.originalLine, t.originalStartLine)
+      : [],
+    reviewedOid: first?.pullRequestReview?.commit?.oid ?? first?.originalCommit?.oid ?? null,
+    reviewedAt: first?.pullRequestReview?.submittedAt ?? null,
   };
 }
 

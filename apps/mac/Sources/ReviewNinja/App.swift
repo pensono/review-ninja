@@ -47,6 +47,7 @@ enum KeyCommand: String, CaseIterable {
     case nextChange = "n"
     case previousChange = "p"
     case toggleTab = "g"
+    case toggleComments = "m"
     case filterFiles = "f"
     case toggleViewed = "v"
     case markViewed = " "
@@ -68,6 +69,7 @@ enum KeyCommand: String, CaseIterable {
         case .nextChange: "Next Change"
         case .previousChange: "Previous Change"
         case .toggleTab: "Switch Between Overview and Changes"
+        case .toggleComments: "Switch Between Comments and Changes"
         case .filterFiles: "Filter Files"
         case .toggleViewed: "Mark as Viewed and Continue"
         case .markViewed: "Mark as Viewed"
@@ -113,16 +115,18 @@ final class KeyCommands {
             case .toggleTab:
                 pull.choosePreset(pull.preset == .all ? .unreviewed : .all)
                 return
-            case .comment, .review, .openOnGitHub, .toggleStatus, .togglePreview, .togglePin: return
+            case .comment, .review, .openOnGitHub, .toggleStatus, .toggleComments, .togglePreview, .togglePin: return
             default: break
             }
         }
         switch command {
-        case .nextFile: pull.selectAdjacentFile(1)
-        case .previousFile: pull.selectAdjacentFile(-1)
+        case .nextFile: if pull.tab == .comments { pull.selectAdjacentThread(1) } else { pull.selectAdjacentFile(1) }
+        case .previousFile:
+            if pull.tab == .comments { pull.selectAdjacentThread(-1) } else { pull.selectAdjacentFile(-1) }
         case .nextChange: pull.goToChange(1)
         case .previousChange: pull.goToChange(-1)
         case .toggleTab: pull.showTab(pull.tab == .overview ? .changes : .overview)
+        case .toggleComments: pull.showTab(pull.tab == .comments ? .changes : .comments)
         case .filterFiles:
             pull.showTab(.changes)
             pull.focusFileFilter += 1
@@ -263,6 +267,7 @@ struct AppCommands: Commands {
             item(.previousChange)
             Divider()
             item(.toggleTab)
+            item(.toggleComments)
             item(.togglePreview)
             item(.filterFiles)
             item(.openQuickly)

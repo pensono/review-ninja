@@ -2,7 +2,7 @@ import type { PullRef } from "@/lib/github/types";
 
 /** Where the viewer was in a pull request, to return there when it opens again. */
 export interface PullPlace {
-  tab: "overview" | "changes" | "preview";
+  tab: "overview" | "changes" | "comments" | "preview";
   /** The file the changes were showing, or last showed. */
   file: string | null;
   /** The commits on show, as their URL parameter; null for the whole pull request. */

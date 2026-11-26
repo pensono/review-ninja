@@ -100,10 +100,24 @@ private struct WireThread: Decodable, Sendable {
         var author: WireActor?
     }
 
+    struct Hunk: Decodable, Sendable {
+        struct Commit: Decodable, Sendable { var oid: String }
+        struct Review: Decodable, Sendable {
+            var submittedAt: Date?
+            var commit: Commit?
+        }
+
+        var diffHunk: String
+        var originalCommit: Commit?
+        var pullRequestReview: Review?
+    }
+
     var id: String
     var path: String
     var line: Int?
     var startLine: Int?
+    var originalLine: Int?
+    var originalStartLine: Int?
     var diffSide: String
     var startDiffSide: String?
     var subjectType: String
@@ -112,16 +126,21 @@ private struct WireThread: Decodable, Sendable {
     var viewerCanReply: Bool
     var viewerCanResolve: Bool
     var viewerCanUnresolve: Bool
+    var first: Nodes<Hunk>
     var comments: Nodes<Comment>
 
     var thread: ReviewThread {
-        ReviewThread(
+        let side = DiffSide(rawValue: diffSide) ?? .right
+        let startSide = startDiffSide.flatMap(DiffSide.init)
+        let firstComment = first.nodes.first
+        let hunk = subjectType == "FILE" ? nil : firstComment?.diffHunk
+        return ReviewThread(
             id: id,
             path: path,
             line: line,
             startLine: startLine,
-            side: DiffSide(rawValue: diffSide) ?? .right,
-            startSide: startDiffSide.flatMap(DiffSide.init),
+            side: side,
+            startSide: startSide,
             isFileLevel: subjectType == "FILE",
             isResolved: isResolved,
             isOutdated: isOutdated,
@@ -132,7 +151,13 @@ private struct WireThread: Decodable, Sendable {
                 ReviewComment(
                     id: $0.id, author: $0.author?.actor, body: $0.body, createdAt: $0.createdAt,
                     isPending: $0.state == "PENDING", viewerCanDelete: $0.viewerCanDelete, url: $0.url)
-            }
+            },
+            excerpt: hunk.map {
+                threadExcerpt(
+                    hunk: $0, side: side, startSide: startSide, line: originalLine, startLine: originalStartLine)
+            } ?? [],
+            reviewedOid: firstComment?.pullRequestReview?.commit?.oid ?? firstComment?.originalCommit?.oid,
+            reviewedAt: firstComment?.pullRequestReview?.submittedAt
         )
     }
 }

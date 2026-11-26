@@ -109,6 +109,20 @@ export interface ReviewThread {
   viewerCanResolve: boolean;
   viewerCanUnresolve: boolean;
   comments: ReviewComment[];
+  /** The code it was left on. Empty for a whole file; absent from pull requests kept by older versions. */
+  excerpt?: ExcerptLine[];
+  /** The commit the review it was started in was of, and when that review was submitted (null while pending). */
+  reviewedOid?: string | null;
+  reviewedAt?: string | null;
+}
+
+export interface ExcerptLine {
+  kind: "add" | "del" | "context";
+  /** On the base for a removed line, on the head for an added one, and on the thread's side otherwise. */
+  number: number | null;
+  text: string;
+  /** Whether the thread is about this line, or only shows it as context. */
+  commented: boolean;
 }
 
 export type ReviewState = "APPROVED" | "CHANGES_REQUESTED" | "COMMENTED" | "DISMISSED" | "PENDING";

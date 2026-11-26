@@ -209,12 +209,19 @@ public struct ReviewThread: Identifiable, Hashable, Sendable {
     public var viewerCanResolve: Bool
     public var viewerCanUnresolve: Bool
     public var comments: [ReviewComment]
+    /// The code it was left on; empty for a whole file.
+    public var excerpt: [ExcerptLine]
+    /// The commit its first comment's review looked at, when GitHub says.
+    public var reviewedOid: String?
+    /// When that review was submitted; nil while it is pending.
+    public var reviewedAt: Date?
 
     public init(
         id: String, path: String, line: Int?, startLine: Int? = nil, side: DiffSide = .right,
         startSide: DiffSide? = nil, isFileLevel: Bool = false, isResolved: Bool = false,
         isOutdated: Bool = false, viewerCanReply: Bool = true, viewerCanResolve: Bool = true,
-        viewerCanUnresolve: Bool = false, comments: [ReviewComment] = []
+        viewerCanUnresolve: Bool = false, comments: [ReviewComment] = [], excerpt: [ExcerptLine] = [],
+        reviewedOid: String? = nil, reviewedAt: Date? = nil
     ) {
         self.id = id
         self.path = path
@@ -229,6 +236,9 @@ public struct ReviewThread: Identifiable, Hashable, Sendable {
         self.viewerCanResolve = viewerCanResolve
         self.viewerCanUnresolve = viewerCanUnresolve
         self.comments = comments
+        self.excerpt = excerpt
+        self.reviewedOid = reviewedOid
+        self.reviewedAt = reviewedAt
     }
 }
 

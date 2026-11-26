@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { BotSummary, PullDetail, ReviewComment, ReviewerState, ReviewThread } from "./github/types";
-import { featuredReviewers, pendingComments, threadPlace } from "./review";
+import { featuredReviewers, pendingComments, threadPlace, threadsByPass } from "./review";
 
 const comment = (id: string, options: Partial<ReviewComment> = {}): ReviewComment => ({
   id,
@@ -61,6 +61,29 @@ describe("pendingComments", () => {
     expect(items.map((item) => [item.comment.id, item.replyTo])).toEqual([
       ["mine", "alice"],
       ["new", null],
+    ]);
+  });
+});
+
+describe("threadsByPass", () => {
+  const by = (login: string) => [comment(login, { author: { login, avatarUrl: "" } })];
+
+  it("groups by reviewer and reviewed commit, the latest pass first, open before resolved", () => {
+    const passes = threadsByPass(
+      [
+        thread("a-old-1", "b.ts", 9, by("alice"), { reviewedOid: "c1", reviewedAt: "2026-01-01" }),
+        thread("bob", "a.ts", 1, by("bob"), { reviewedOid: "c1", reviewedAt: "2026-01-02" }),
+        thread("a-done", "a.ts", 2, by("alice"), { reviewedOid: "c2", reviewedAt: "2026-01-03", isResolved: true }),
+        thread("a-new-b", "b.ts", 5, by("alice"), { reviewedOid: "c2", reviewedAt: "2026-01-03" }),
+        thread("a-new-a", "a.ts", 7, by("alice"), { reviewedOid: "c2", reviewedAt: "2026-01-04" }),
+        thread("a-old-2", "a.ts", 3, by("alice"), { reviewedOid: "c1", reviewedAt: "2026-01-01" }),
+      ],
+      ["a.ts", "b.ts"],
+    );
+    expect(passes.map((pass) => [pass.key, pass.at, pass.threads.map((t) => t.id)])).toEqual([
+      ["alice@c2", "2026-01-04", ["a-new-a", "a-new-b", "a-done"]],
+      ["bob@c1", "2026-01-02", ["bob"]],
+      ["alice@c1", "2026-01-01", ["a-old-2", "a-old-1"]],
     ]);
   });
 });

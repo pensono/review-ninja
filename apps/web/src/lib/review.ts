@@ -1,4 +1,4 @@
-import type { BotSummary, PullDetail, ReviewComment, ReviewerState, ReviewThread } from "@/lib/github/types";
+import type { Actor, BotSummary, PullDetail, ReviewComment, ReviewerState, ReviewThread } from "@/lib/github/types";
 
 /** Who started each unresolved conversation. A pending comment is not open to anyone yet. */
 export function openThreadStarters(threads: readonly ReviewThread[]): Set<string> {
@@ -60,16 +60,68 @@ export function pendingComments(threads: readonly ReviewThread[], order: readonl
     }
   }
 
-  const rank = new Map(order.map((path, index) => [path, index]));
-  const fileRank = (path: string) => rank.get(path) ?? Infinity;
-  const lineOf = (thread: ReviewThread) => (thread.subjectType === "FILE" ? -1 : (thread.line ?? Infinity));
+  const byFile = fileOrder(order);
   return items.sort(
     (a, b) =>
-      fileRank(a.thread.path) - fileRank(b.thread.path) ||
-      a.thread.path.localeCompare(b.thread.path) ||
+      byFile(a.thread.path, b.thread.path) ||
       lineOf(a.thread) - lineOf(b.thread) ||
       a.comment.createdAt.localeCompare(b.comment.createdAt),
   );
+}
+
+/** One reviewer's look at one commit: the conversations they started in their reviews of it. */
+export interface ReviewPass {
+  key: string;
+  reviewer: Actor | null;
+  /** Null when GitHub doesn't say which commit was reviewed. */
+  oid: string | null;
+  /** When its latest review was submitted, or its first comment left while the review is pending. */
+  at: string;
+  threads: ReviewThread[];
+}
+
+/**
+ * Conversations by who started them and the commit they reviewed, the latest pass first. In a pass the open ones
+ * come before the resolved ones, each by file in `order` and then by line.
+ */
+export function threadsByPass(threads: readonly ReviewThread[], order: readonly string[]): ReviewPass[] {
+  const passes = new Map<string, ReviewPass>();
+  for (const thread of threads) {
+    const first = thread.comments[0];
+    const reviewer = first?.author ?? null;
+    const oid = thread.reviewedOid ?? null;
+    const key = `${reviewer?.login ?? ""}@${oid ?? ""}`;
+    const at = thread.reviewedAt ?? first?.createdAt ?? "";
+    let pass = passes.get(key);
+    if (!pass) {
+      pass = { key, reviewer, oid, at, threads: [] };
+      passes.set(key, pass);
+    }
+    pass.threads.push(thread);
+    if (at > pass.at) pass.at = at;
+  }
+  const byFile = fileOrder(order);
+  const started = (thread: ReviewThread) => thread.comments[0]?.createdAt ?? "";
+  for (const pass of passes.values()) {
+    pass.threads.sort(
+      (a, b) =>
+        Number(a.isResolved) - Number(b.isResolved) ||
+        byFile(a.path, b.path) ||
+        lineOf(a) - lineOf(b) ||
+        started(a).localeCompare(started(b)),
+    );
+  }
+  return [...passes.values()].sort((a, b) => b.at.localeCompare(a.at) || a.key.localeCompare(b.key));
+}
+
+function fileOrder(order: readonly string[]): (a: string, b: string) => number {
+  const rank = new Map(order.map((path, index) => [path, index]));
+  const fileRank = (path: string) => rank.get(path) ?? Infinity;
+  return (a, b) => fileRank(a) - fileRank(b) || a.localeCompare(b);
+}
+
+function lineOf(thread: ReviewThread): number {
+  return thread.subjectType === "FILE" ? -1 : (thread.line ?? Infinity);
 }
 
 /** Where a thread sits in its file, in a few words. */

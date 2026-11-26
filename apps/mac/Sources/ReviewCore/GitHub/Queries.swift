@@ -33,6 +33,8 @@ enum Queries {
           path
           line
           startLine
+          originalLine
+          originalStartLine
           diffSide
           startDiffSide
           subjectType
@@ -41,6 +43,13 @@ enum Queries {
           viewerCanReply
           viewerCanResolve
           viewerCanUnresolve
+          first: comments(first: 1) {
+            nodes {
+              diffHunk
+              originalCommit { oid }
+              pullRequestReview { submittedAt commit { oid } }
+            }
+          }
           comments(first: 100) {
             nodes {
               id
