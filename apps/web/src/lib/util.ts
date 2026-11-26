@@ -23,6 +23,19 @@ export function timeAgo(iso: string, now = Date.now()): string {
   return "";
 }
 
+/** When `timeAgo(iso)` next reads differently, as a timestamp after `now`. */
+export function nextTimeAgoChange(iso: string, now = Date.now()): number {
+  const at = new Date(iso).getTime();
+  const seconds = Math.max(0, Math.round((now - at) / 1000));
+  let next = 10;
+  if (seconds >= 10) {
+    const [limit, size] = UNITS.find(([limit]) => seconds < limit) ?? UNITS[UNITS.length - 1];
+    next = Math.min((Math.floor(seconds / size) + 1) * size, limit);
+  }
+  // `timeAgo` rounds to the nearest second, so the count goes up half a second early.
+  return at + (next - 0.5) * 1000;
+}
+
 /** Relative time as a phrase: `3h ago`, `just now`. */
 export function timeAgoPhrase(iso: string, now = Date.now()): string {
   const short = timeAgo(iso, now);

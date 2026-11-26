@@ -4,6 +4,7 @@ import { ArrowRight, Check, ChevronDown, ChevronRight, ExternalLink } from "luci
 import { useState } from "react";
 
 import {
+  Ago,
   Avatar,
   ContextMenu,
   DiffStat,
@@ -15,7 +16,7 @@ import {
 import { collapsedByDefault } from "@/lib/github/activity";
 import { CODEX_LOGIN } from "@/lib/github/bots";
 import type { ActivityEntry, ActivityKind, PullDetail, ReviewState, ReviewThread } from "@/lib/github/types";
-import { cn, timeAgoPhrase } from "@/lib/util";
+import { cn } from "@/lib/util";
 
 import { BotList, ChecksList } from "./status";
 import { CommentBox, excerpt, Markdown } from "./thread";
@@ -110,7 +111,7 @@ function ActivityItem({
         </span>
       )}
       <span className="shrink-0 text-fg-3" title={new Date(entry.at).toLocaleString()}>
-        {timeAgoPhrase(entry.at)}
+        <Ago at={entry.at} phrase />
       </span>
       <span className="min-w-0 flex-1 truncate text-fg-3">{collapsedText}</span>
       {kind.type === "review" && kind.inlineComments > 0 && (
@@ -198,7 +199,7 @@ function ActivityItem({
                 <code className="shrink-0 font-mono text-[11px] text-fg-3">{commit.shortOid}</code>
                 <span className="truncate">{commit.headline}</span>
                 <span className="ml-auto shrink-0 text-fg-3" title={new Date(commit.at).toLocaleString()}>
-                  {timeAgoPhrase(commit.at)}
+                  <Ago at={commit.at} phrase />
                 </span>
               </button>
               <a
@@ -299,7 +300,7 @@ export function Overview({ pull, onOpenThread, onOpenCommits, onComment, stateMe
           </span>
           <DiffStat additions={pull.additions} deletions={pull.deletions} />
           <span className="text-fg-3">·</span>
-          <span title={new Date(pull.updatedAt).toLocaleString()}>updated {timeAgoPhrase(pull.updatedAt)}</span>
+          <span title={new Date(pull.updatedAt).toLocaleString()}>updated <Ago at={pull.updatedAt} phrase /></span>
         </div>
 
         <div className="mt-6 rounded-lg border border-line p-4">

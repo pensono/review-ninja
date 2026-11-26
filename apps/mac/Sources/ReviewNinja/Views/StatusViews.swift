@@ -120,7 +120,7 @@ struct BotList: View {
             Link(link.label, destination: link.url).lineLimit(1).handCursor()
         }
         let meta = Group {
-            Text(timeAgoPhrase(bot.date)).foregroundStyle(.tertiary)
+            Ago(bot.date, phrase: true).foregroundStyle(.tertiary)
             if let url = bot.url {
                 Link(destination: url) { Image(systemName: "arrow.up.right.square") }
                     .foregroundStyle(.tertiary)
@@ -180,7 +180,7 @@ struct BotDetail: View {
                     Text(bot.name).fontWeight(.medium)
                     Spacer(minLength: 8)
                     if !linksDated {
-                        Text(timeAgoPhrase(bot.date)).foregroundStyle(.tertiary)
+                        Ago(bot.date, phrase: true).foregroundStyle(.tertiary)
                     }
                     if let url = bot.url {
                         Link(destination: url) { Image(systemName: "arrow.up.right.square") }
@@ -206,7 +206,7 @@ struct BotDetail: View {
                                 .handCursor()
                             Spacer(minLength: 0)
                             if let date = link.date {
-                                Text(timeAgoPhrase(date)).foregroundStyle(.tertiary)
+                                Ago(date, phrase: true).foregroundStyle(.tertiary)
                             }
                         }
                     }

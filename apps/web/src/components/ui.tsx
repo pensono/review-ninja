@@ -16,6 +16,7 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useReducer,
   useRef,
   useState,
   type ButtonHTMLAttributes,
@@ -24,7 +25,39 @@ import {
 import { createPortal } from "react-dom";
 
 import type { CheckState, PullState, ReviewDecision, ReviewState } from "@/lib/github/types";
-import { cn } from "@/lib/util";
+import { cn, nextTimeAgoChange, timeAgo, timeAgoPhrase } from "@/lib/util";
+
+// The longest delay `setTimeout` takes; longer ones fire at once.
+const LONGEST_TIMEOUT = 2 ** 31 - 1;
+
+/** How long ago `at` was, as `timeAgo` or `timeAgoPhrase` puts it, rendered again whenever the text changes. */
+export function Ago({ at, phrase = false }: { at: string; phrase?: boolean }) {
+  const [, rerender] = useReducer((count: number) => count + 1, 0);
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const schedule = () => {
+      clearTimeout(timer);
+      const delay = Math.min(nextTimeAgoChange(at) - Date.now(), LONGEST_TIMEOUT);
+      timer = setTimeout(() => {
+        rerender();
+        schedule();
+      }, delay);
+    };
+    // A hidden tab's timers are throttled, and a sleeping computer's are late.
+    const shown = () => {
+      if (document.visibilityState !== "visible") return;
+      rerender();
+      schedule();
+    };
+    schedule();
+    document.addEventListener("visibilitychange", shown);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", shown);
+    };
+  }, [at]);
+  return phrase ? timeAgoPhrase(at) : timeAgo(at);
+}
 
 export function Spinner({ size = 14, className }: { size?: number; className?: string }) {
   return <LoaderCircle size={size} className={cn("spin text-fg-3", className)} aria-label="Loading" />;

@@ -71,7 +71,7 @@ struct CommitPicker: View {
                             Text(commit.headline).lineLimit(1)
                             Spacer(minLength: 8)
                             Avatar(actor: commit.author, size: 14)
-                            Text(timeAgoPhrase(commit.date)).font(.system(size: 11)).foregroundStyle(.secondary).fixedSize()
+                            Ago(commit.date, phrase: true).font(.system(size: 11)).foregroundStyle(.secondary).fixedSize()
                         }
                     }
                 }

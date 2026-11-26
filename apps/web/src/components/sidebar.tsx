@@ -19,7 +19,7 @@ import { usePathname } from "next/navigation";
 import { useCallback, useMemo, useState } from "react";
 
 import { showSettings } from "@/components/settings-dialog";
-import { Avatar, ContextMenu, IconButton, PullStateIcon, Spinner, type MenuItem } from "@/components/ui";
+import { Ago, Avatar, ContextMenu, IconButton, PullStateIcon, Spinner, type MenuItem } from "@/components/ui";
 import { api, keys, type Session } from "@/lib/api";
 import { stateActions } from "@/lib/github/merge";
 import type { CheckState, PullSummary, ReviewDecision } from "@/lib/github/types";
@@ -31,7 +31,7 @@ import { forgetSavedPulls, shownRecents, togglePin, useSavedPulls, withoutPinned
 import { moveSection, orderSections } from "@/lib/sections";
 import { forgetEverything } from "@/lib/sync";
 import { useDelayed } from "@/lib/use-delayed";
-import { cn, pullHref, timeAgo } from "@/lib/util";
+import { cn, pullHref } from "@/lib/util";
 
 function matches(pull: PullSummary, query: string): boolean {
   const haystack = `${pull.title} ${pull.owner}/${pull.repo}#${pull.number} ${pull.author?.login ?? ""}`;
@@ -116,7 +116,7 @@ function PullRow({ pull, active, pinned }: { pull: PullSummary; active: boolean;
           <span className="-ml-0.5 shrink-0">#{pull.number}</span>
           <span className="ml-auto min-w-0 truncate pl-2">{pull.author?.login ?? "ghost"}</span>
           {/* A fixed width keeps the authors of every row in line. */}
-          <span className="w-7 shrink-0 text-right tabular-nums">{timeAgo(pull.updatedAt)}</span>
+          <span className="w-7 shrink-0 text-right tabular-nums"><Ago at={pull.updatedAt} /></span>
         </span>
       </Link>
       <button

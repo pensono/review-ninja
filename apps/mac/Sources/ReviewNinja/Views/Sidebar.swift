@@ -123,7 +123,7 @@ private struct PullRow: View {
                 if let author = pull.author {
                     Text(author.login).lineLimit(1)
                 }
-                Text(timeAgo(pull.updatedAt))
+                Ago(pull.updatedAt)
                     .monospacedDigit()
                     // A fixed width keeps the authors of every row in line.
                     .frame(width: 26, alignment: .trailing)

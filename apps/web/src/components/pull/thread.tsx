@@ -4,12 +4,12 @@ import DOMPurify from "dompurify";
 import { Check, ChevronRight, MessageSquare, Trash2 } from "lucide-react";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
-import { Avatar, Button, IconButton, Kbd } from "@/components/ui";
+import { Ago, Avatar, Button, IconButton, Kbd } from "@/components/ui";
 import { CODEX_LOGIN } from "@/lib/github/bots";
 import type { ReviewComment, ReviewThread } from "@/lib/github/types";
 import { usePrefs } from "@/lib/prefs";
 import type { PullActions } from "@/lib/pull-hooks";
-import { cn, timeAgo } from "@/lib/util";
+import { cn } from "@/lib/util";
 
 let hooked = false;
 
@@ -280,7 +280,7 @@ function CommentView({
         <div className="flex h-5 items-center gap-2">
           <span className="truncate font-semibold">{login}</span>
           <span className="text-fg-3" title={new Date(comment.createdAt).toLocaleString()}>
-            {timeAgo(comment.createdAt)}
+            <Ago at={comment.createdAt} />
           </span>
           {comment.isPending && (
             <span className="rounded bg-warn-bg px-1.5 text-[11px] font-medium text-warn">Pending</span>

@@ -175,7 +175,7 @@ private struct CommentView: View {
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
                     Text(comment.author?.login ?? "ghost").fontWeight(.semibold)
-                    Text(timeAgo(comment.createdAt))
+                    Ago(comment.createdAt)
                         .foregroundStyle(.tertiary)
                         .help(comment.createdAt.formatted(date: .abbreviated, time: .shortened))
                     if comment.isPending { Badge(text: "Pending", color: .warning) }

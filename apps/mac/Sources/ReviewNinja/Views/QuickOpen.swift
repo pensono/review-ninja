@@ -225,7 +225,7 @@ struct QuickOpen: View {
             case .pull(let pull):
                 PullStateIcon(state: pull.state, isDraft: pull.isDraft).font(.system(size: 11)).frame(width: 16)
                 Text(pull.title).lineLimit(1)
-                Text("\(pull.ref.description) · \(timeAgo(pull.updatedAt))")
+                Ago(pull.updatedAt) { Text("\(pull.ref.description) · \($0)") }
                     .foregroundStyle(selected ? AnyShapeStyle(.white.opacity(0.75)) : AnyShapeStyle(.secondary))
                     .lineLimit(1)
                     .layoutPriority(1)

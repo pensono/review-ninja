@@ -3,10 +3,10 @@
 import { ChevronDown, GitCommitHorizontal } from "lucide-react";
 import { useRef, useState } from "react";
 
-import { Avatar } from "@/components/ui";
+import { Ago, Avatar } from "@/components/ui";
 import { rangeLabel, type CommitRange } from "@/lib/commits";
 import type { PullCommit } from "@/lib/github/types";
-import { cn, timeAgoPhrase } from "@/lib/util";
+import { cn } from "@/lib/util";
 
 import { useDismiss } from "./pull-header";
 
@@ -99,7 +99,7 @@ export function CommitPicker({ commits, total, range, onChange }: CommitPickerPr
                   <code className="shrink-0 font-mono text-[11px] text-fg-3">{commit.shortOid}</code>
                   <span className="min-w-0 flex-1 truncate">{commit.headline}</span>
                   <Avatar src={commit.author?.avatarUrl} name={commit.author?.login ?? "ghost"} size={14} />
-                  <span className="shrink-0 text-[11px] text-fg-3">{timeAgoPhrase(commit.at)}</span>
+                  <span className="shrink-0 text-[11px] text-fg-3"><Ago at={commit.at} phrase /></span>
                 </button>
               );
             })}

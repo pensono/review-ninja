@@ -4,9 +4,9 @@ import { Check, CircleDot, ExternalLink, Minus, TriangleAlert, X } from "lucide-
 import { useMemo } from "react";
 
 import { BOT_LOGOS } from "@/components/logos";
-import { Avatar, CheckIcon, ReviewStateIcon, reviewDecisionLabel } from "@/components/ui";
+import { Ago, Avatar, CheckIcon, ReviewStateIcon, reviewDecisionLabel } from "@/components/ui";
 import type { BotStatus, BotSummary, PullDetail, ReviewState } from "@/lib/github/types";
-import { cn, timeAgoPhrase } from "@/lib/util";
+import { cn } from "@/lib/util";
 
 export function BotStatusIcon({ status }: { status: BotStatus }) {
   const props = { size: 13, "aria-label": status };
@@ -56,7 +56,7 @@ export function ChecksList({ pull, className }: { pull: PullDetail; className?: 
 function TimeAgo({ at, className }: { at: string; className?: string }) {
   return (
     <span className={cn("text-fg-3", className)} title={new Date(at).toLocaleString()}>
-      {timeAgoPhrase(at)}
+      <Ago at={at} phrase />
     </span>
   );
 }
@@ -232,7 +232,7 @@ export function BotList({ bots }: { bots: readonly BotSummary[] }) {
               </a>
             ))}
             <span className="text-fg-3" title={new Date(bot.at).toLocaleString()}>
-              {timeAgoPhrase(bot.at)}
+              <Ago at={bot.at} phrase />
             </span>
             {bot.url && (
               <a

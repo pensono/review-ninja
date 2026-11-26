@@ -146,7 +146,7 @@ struct OverviewView: View {
                     Text("\(detail.changedFiles) \(detail.changedFiles == 1 ? "file" : "files")")
                     DiffStat(additions: detail.additions, deletions: detail.deletions)
                     Text("·").foregroundStyle(.tertiary)
-                    Text("updated \(timeAgoPhrase(summary.updatedAt))")
+                    Ago(summary.updatedAt, phrase: true) { Text("updated \($0)") }
                 }
                 .foregroundStyle(.secondary)
                 .padding(.top, 6)
@@ -364,7 +364,7 @@ struct ActivityRow: View {
                     .foregroundStyle(.secondary)
                     .fixedSize()
             }
-            Text(timeAgoPhrase(entry.date)).foregroundStyle(.tertiary).fixedSize()
+            Ago(entry.date, phrase: true).foregroundStyle(.tertiary).fixedSize()
             Text(collapsedText).foregroundStyle(.tertiary).lineLimit(1)
             Spacer(minLength: 0)
             if case .review(_, let count, _) = entry.kind, count > 0 {
@@ -429,7 +429,7 @@ private struct CommitRow: View {
                     Text(commit.shortOid).font(.system(size: 11, design: .monospaced)).foregroundStyle(.tertiary)
                     Text(commit.headline).lineLimit(1)
                     Spacer(minLength: 8)
-                    Text(timeAgoPhrase(commit.date)).foregroundStyle(.tertiary).fixedSize()
+                    Ago(commit.date, phrase: true).foregroundStyle(.tertiary).fixedSize()
                 }
                 .contentShape(Rectangle())
             }

@@ -129,3 +129,52 @@ func timeAgoPhrase(_ date: Date) -> String {
     let short = timeAgo(date)
     return short == "now" ? "just now" : "\(short) ago"
 }
+
+/// When `timeAgo(date)` next reads differently, after `now`.
+func nextTimeAgoChange(_ date: Date, after now: Date) -> Date {
+    let seconds = max(0, now.timeIntervalSince(date))
+    let (size, limit): (TimeInterval, TimeInterval) =
+        switch seconds {
+        case ..<60: (60, 60)
+        case ..<3600: (60, 3600)
+        case ..<86_400: (3600, 86_400)
+        case ..<(86_400 * 30): (86_400, 86_400 * 30)
+        case ..<(86_400 * 365): (86_400 * 30, 86_400 * 365)
+        default: (86_400 * 365, .infinity)
+        }
+    return date.addingTimeInterval(min(((seconds / size).rounded(.down) + 1) * size, limit))
+}
+
+/// The moments a relative time changes, so a `TimelineView` redraws it then and only then.
+private struct TimeAgoSchedule: TimelineSchedule {
+    let date: Date
+
+    func entries(from start: Date, mode: Mode) -> UnfoldFirstSequence<Date> {
+        sequence(first: start) { nextTimeAgoChange(date, after: $0) }
+    }
+}
+
+/// How long ago `date` was, as `timeAgo` or `timeAgoPhrase` puts it, drawn again whenever the text changes.
+struct Ago<Content: View>: View {
+    let date: Date
+    let phrase: Bool
+    let content: (String) -> Content
+
+    init(_ date: Date, phrase: Bool = false, @ViewBuilder content: @escaping (String) -> Content) {
+        self.date = date
+        self.phrase = phrase
+        self.content = content
+    }
+
+    var body: some View {
+        TimelineView(TimeAgoSchedule(date: date)) { _ in
+            content(phrase ? timeAgoPhrase(date) : timeAgo(date))
+        }
+    }
+}
+
+extension Ago where Content == Text {
+    init(_ date: Date, phrase: Bool = false) {
+        self.init(date, phrase: phrase) { Text($0) }
+    }
+}
