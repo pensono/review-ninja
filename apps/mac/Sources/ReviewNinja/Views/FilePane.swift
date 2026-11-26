@@ -161,11 +161,11 @@ struct FilePane: View {
                 DiffStat(additions: file.additions, deletions: file.deletions)
                 if model.isInPull(file.path) {
                     Toggle(isOn: Binding(get: { model.isViewed(file.path) }, set: { model.setViewed(file.path, $0) })) {
-                        Text("Viewed")
+                        Text(model.isSession ? "Staged" : "Viewed")
                     }
                     .toggleStyle(.checkbox)
                     .controlSize(.small)
-                    .help("Mark this file as viewed (V)")
+                    .help(model.isSession ? "Stage this file once reviewed (V)" : "Mark this file as viewed (V)")
                 }
             }
         }
@@ -186,7 +186,9 @@ struct FilePane: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Color(nsColor: Theme.background))
         case .unavailable(let reason):
-            Notice(symbol: "doc", title: reason, detail: "Open the pull request on GitHub to see this file.")
+            Notice(
+                symbol: "doc", title: reason,
+                detail: model.isSession ? nil : "Open the pull request on GitHub to see this file.")
         case .failed(let message):
             Notice(
                 symbol: "exclamationmark.triangle", title: "Could not load this file", detail: message,
@@ -242,7 +244,11 @@ struct FilePane: View {
     private func sourceNote(_ source: FileDiff.Source) -> String? {
         switch source {
         case .patch: nil
-        case .computed: "GitHub sent no diff for this file, so it was compared here. Comments are limited to lines near changes."
+        case .computed:
+            model.isSession
+                ? nil
+                : "GitHub sent no diff for this file, so it was compared here. "
+                    + "Comments are limited to lines near changes."
         case .hunks: "The rest of this file could not be loaded. Only the changed regions are shown."
         case .content: "This file changed too much to compare. It is shown without change marks."
         }

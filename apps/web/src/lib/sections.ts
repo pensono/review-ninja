@@ -23,6 +23,9 @@ export const SAVED_SECTIONS = [
   { id: "recents", title: "Recents" },
 ] as const;
 
+/** The sessions pinned in Cursor on the computer the server runs on. */
+export const CURSOR_SECTION = { id: "cursor", title: "Cursor sessions" } as const;
+
 /** Every sidebar section in the order the viewer arranged them. */
 export function sidebarSections(
   custom: readonly CustomSection[],
@@ -30,6 +33,7 @@ export function sidebarSections(
 ): { id: string; title: string; custom: boolean }[] {
   const all = [
     ...SAVED_SECTIONS.map((section) => ({ ...section, custom: false })),
+    { ...CURSOR_SECTION, custom: false },
     ...custom.map((section) => ({ id: section.id, title: section.name, custom: true })),
     ...INBOX_SECTIONS.map((section) => ({ ...section, custom: false })),
   ];

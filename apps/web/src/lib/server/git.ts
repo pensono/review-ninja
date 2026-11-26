@@ -1,0 +1,294 @@
+import "server-only";
+
+import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
+import { readFile, realpath, stat } from "node:fs/promises";
+import path from "node:path";
+
+import type { FileContent } from "@/lib/github/types";
+import {
+  STAGED,
+  UNSTAGED,
+  isLocalChange,
+  localCommits,
+  type FileSide,
+  type SessionChanges,
+  type SessionFile,
+  type SessionShown,
+} from "@/lib/sessions";
+import {
+  LOG_FORMAT,
+  countLines,
+  isBinary,
+  isStaged,
+  parseLog,
+  parseNumstat,
+  parseStatus,
+  splitPatch,
+  stagedState,
+  type StatusEntry,
+} from "./git-parse";
+
+export class GitError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "GitError";
+  }
+}
+
+const MAX_OUTPUT = 128 * 1024 * 1024;
+const MAX_TEXT_BYTES = 2 * 1024 * 1024;
+/** More than a review can take in; the rest is left out. */
+const MAX_FILES = 3000;
+/** The tree git hashes an empty directory to, to compare with in a repository with no commits. */
+const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+
+function git(cwd: string, args: string[]): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    execFile(
+      "git",
+      ["-c", "core.quotepath=off", ...args],
+      // Reading the status would otherwise refresh the index, taking its lock from under an agent at work.
+      { cwd, encoding: "buffer", maxBuffer: MAX_OUTPUT, env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" } },
+      (error, stdout, stderr) => {
+        if (error) reject(new GitError(stderr.toString("utf8").trim() || error.message));
+        else resolve(stdout);
+      },
+    );
+  });
+}
+
+async function gitText(cwd: string, args: string[]): Promise<string> {
+  return (await git(cwd, args)).toString("utf8");
+}
+
+async function maybe(cwd: string, args: string[]): Promise<string | null> {
+  try {
+    return (await gitText(cwd, args)).trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+/** The root of the checkout a folder is in. */
+export async function checkoutRoot(folder: string): Promise<string> {
+  try {
+    await stat(folder);
+  } catch {
+    throw new GitError("This session's folder no longer exists.");
+  }
+  return (await gitText(folder, ["rev-parse", "--show-toplevel"])).trim();
+}
+
+/** The branch the work is compared with, and where the work left it. */
+async function branchBase(root: string): Promise<{ name: string | null; oid: string }> {
+  const head = await maybe(root, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]);
+  if (!head) return { name: null, oid: EMPTY_TREE };
+  const remoteHead = await maybe(root, ["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"]);
+  for (const candidate of [remoteHead, "origin/main", "origin/master", "main", "master"]) {
+    if (!candidate || !(await maybe(root, ["rev-parse", "--verify", "--quiet", `${candidate}^{commit}`]))) continue;
+    const oid = await maybe(root, ["merge-base", "HEAD", candidate]);
+    if (oid) return { name: candidate.replace(/^origin\//, ""), oid };
+  }
+  return { name: null, oid: head };
+}
+
+function versionOf(...parts: (string | number | null)[]): string {
+  return createHash("sha1").update(parts.join("\0")).digest("hex").slice(0, 16);
+}
+
+async function fileStamp(root: string, file: string): Promise<string> {
+  try {
+    const info = await stat(path.join(root, file));
+    return `${info.size}:${info.mtimeMs}`;
+  } catch {
+    return "gone";
+  }
+}
+
+async function untrackedFile(root: string, file: string, entry: StatusEntry): Promise<SessionFile | null> {
+  try {
+    const full = path.join(root, file);
+    const info = await stat(full);
+    if (!info.isFile()) return null;
+    let additions = 0;
+    if (info.size <= MAX_TEXT_BYTES) {
+      const bytes = await readFile(full);
+      if (!isBinary(bytes)) additions = countLines(bytes.toString("utf8"));
+    }
+    return {
+      path: file,
+      previousPath: null,
+      status: "added",
+      additions,
+      deletions: 0,
+      patch: null,
+      viewed: stagedState(entry),
+      staged: false,
+      version: versionOf(info.size, info.mtimeMs),
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** As many of a branch's commits as are listed to choose from: the latest. */
+const MAX_COMMITS = 100;
+
+/** The branch's commits since `base`, following each merge's first parent so they form one line. */
+async function branchCommits(root: string, base: string, head: string | null) {
+  if (!head || head === base) return { commits: [], count: 0 };
+  const run = base === EMPTY_TREE ? head : `${base}..${head}`;
+  const [log, count] = await Promise.all([
+    gitText(root, ["log", "--first-parent", `-n${MAX_COMMITS}`, LOG_FORMAT, run, "--"]),
+    gitText(root, ["rev-list", "--first-parent", "--count", run, "--"]),
+  ]);
+  return { commits: parseLog(log), count: Number(count.trim()) || 0 };
+}
+
+const OID = /^[0-9a-f]{7,64}$/;
+const rank = (point: string) => (point === UNSTAGED ? 2 : point === STAGED ? 1 : 0);
+
+/** What the changes are between, and the `git diff` arguments that compare them. */
+async function sides(
+  root: string,
+  shown: SessionShown,
+  branchStart: string,
+  head: string | null,
+): Promise<{ base: FileSide; head: FileSide; args: string[] }> {
+  let from: FileSide;
+  let to: FileSide;
+  if ("preset" in shown) {
+    from = shown.preset === "all" ? { oid: branchStart } : STAGED;
+    to = UNSTAGED;
+  } else {
+    for (const point of [shown.from, shown.to]) {
+      if (!OID.test(point) && !isLocalChange(point)) throw new GitError(`"${point}" names no commit.`);
+    }
+    if (rank(shown.from) > rank(shown.to)) throw new GitError("The run of commits ends before it starts.");
+    if (shown.from === UNSTAGED) from = STAGED;
+    else if (shown.from === STAGED) from = { oid: head ?? EMPTY_TREE };
+    else from = { oid: (await maybe(root, ["rev-parse", "--verify", "--quiet", `${shown.from}^`])) ?? EMPTY_TREE };
+    to = isLocalChange(shown.to) ? shown.to : { oid: shown.to };
+  }
+  const name = (side: FileSide) => (typeof side === "object" ? side.oid : side);
+  let args: string[];
+  if (from === STAGED) args = [];
+  else if (to === STAGED) args = ["--cached", name(from)];
+  else if (to === UNSTAGED) args = [name(from)];
+  else args = [name(from), name(to)];
+  return { base: from, head: to, args };
+}
+
+/**
+ * A session's changes: everything since its branch left the base branch, staged or not; only what is not staged
+ * yet; or a run of its commits, which may end with what is staged and what is not. New files git does not track
+ * yet count wherever the working tree does.
+ */
+export async function sessionChanges(folder: string, shown: SessionShown): Promise<SessionChanges> {
+  const root = await checkoutRoot(folder);
+  const [branch, base, head, statusOutput] = await Promise.all([
+    maybe(root, ["symbolic-ref", "--quiet", "--short", "HEAD"]),
+    branchBase(root),
+    maybe(root, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]),
+    gitText(root, ["status", "--porcelain=v1", "-z", "--untracked-files=all"]),
+  ]);
+  const status = parseStatus(statusOutput);
+  const byPath = new Map(status.map((entry) => [entry.path, entry]));
+  const [compared, listed] = await Promise.all([
+    sides(root, shown, base.oid, head),
+    branchCommits(root, base.oid, head),
+  ]);
+
+  const diff = ["diff", "--no-color", "--no-ext-diff", "--find-renames", ...compared.args];
+  const [numstat, patches] = await Promise.all([
+    gitText(root, [...diff, "--numstat", "-z"]),
+    gitText(root, [...diff, "--src-prefix=a/", "--dst-prefix=b/"]),
+  ]);
+  const counts = parseNumstat(numstat);
+  const sections = splitPatch(patches);
+  // Both list the files in the same order; should they ever not, each diff is worked out from the files instead.
+  const matched = sections.length === counts.length;
+
+  const tracked = await Promise.all(
+    counts.slice(0, MAX_FILES).map(async (count, index): Promise<SessionFile> => {
+      const section = matched ? sections[index] : null;
+      const entry = byPath.get(count.path);
+      const patch = section?.patch ?? null;
+      return {
+        path: count.path,
+        previousPath: count.previousPath,
+        status: section?.status ?? (count.previousPath ? "renamed" : "modified"),
+        additions: count.additions,
+        deletions: count.deletions,
+        patch,
+        viewed: stagedState(entry),
+        staged: entry ? isStaged(entry) : false,
+        version: versionOf(patch, count.additions, count.deletions, await fileStamp(root, count.path)),
+      };
+    }),
+  );
+
+  const inDiff = new Set(tracked.map((file) => file.path));
+  const untracked =
+    compared.head === UNSTAGED ? status.filter((entry) => entry.worktree === "?" && !inDiff.has(entry.path)) : [];
+  const room = Math.max(0, MAX_FILES - tracked.length);
+  const added = await Promise.all(untracked.slice(0, room).map((entry) => untrackedFile(root, entry.path, entry)));
+
+  return {
+    folder: root,
+    branch,
+    baseName: base.name,
+    baseOid: base.oid,
+    commits: localCommits(listed.commits, head, EMPTY_TREE),
+    commitCount: listed.count + 2,
+    base: compared.base,
+    head: compared.head,
+    files: [...tracked, ...added.filter((file): file is SessionFile => file !== null)],
+    truncated: counts.length + untracked.length > MAX_FILES,
+  };
+}
+
+function content(bytes: Buffer): FileContent {
+  if (bytes.byteLength > MAX_TEXT_BYTES) return { text: null, reason: "too-large" };
+  if (isBinary(bytes)) return { text: null, reason: "binary" };
+  return { text: bytes.toString("utf8"), reason: null };
+}
+
+/** A file's text in the working tree, in the index, or at a commit. */
+export async function fileText(folder: string, file: string, side: FileSide): Promise<FileContent> {
+  const root = await checkoutRoot(folder);
+  if (side === "worktree") {
+    let real: string;
+    try {
+      real = await realpath(path.join(root, file));
+    } catch {
+      return { text: null, reason: "missing" };
+    }
+    // A link may lead out of the checkout, which is not the session's to show.
+    const realRoot = await realpath(root);
+    if (!real.startsWith(realRoot + path.sep)) return { text: null, reason: "missing" };
+    const info = await stat(real);
+    if (!info.isFile()) return { text: null, reason: "missing" };
+    if (info.size > MAX_TEXT_BYTES) return { text: null, reason: "too-large" };
+    return content(await readFile(real));
+  }
+  const object = side === "index" ? `:${file}` : `${side.oid}:${file}`;
+  try {
+    return content(await git(root, ["cat-file", "blob", object]));
+  } catch {
+    return { text: null, reason: "missing" };
+  }
+}
+
+/** Stages files, or takes them out of the index again, as `git add` and `git restore --staged` do. */
+export async function stageFiles(folder: string, paths: string[], staged: boolean): Promise<void> {
+  const root = await checkoutRoot(folder);
+  if (staged) {
+    await git(root, ["--literal-pathspecs", "add", "--all", "--", ...paths]);
+  } else if (await maybe(root, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])) {
+    await git(root, ["--literal-pathspecs", "restore", "--staged", "--", ...paths]);
+  } else {
+    await git(root, ["--literal-pathspecs", "rm", "--cached", "-r", "--quiet", "--", ...paths]);
+  }
+}

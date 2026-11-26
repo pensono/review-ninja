@@ -14,6 +14,19 @@ enum PullTab: Hashable {
     case overview, changes, preview
 }
 
+/// Which changes are listed. A Cursor session has no review, so only the first two.
+enum ChangePreset: CaseIterable, Hashable {
+    case all, unreviewed, sinceReview
+
+    var label: String {
+        switch self {
+        case .all: "All Commits"
+        case .unreviewed: "Unreviewed"
+        case .sinceReview: "Since my Last Review"
+        }
+    }
+}
+
 enum FileDiffState {
     case loading
     case ready(FileDiff, id: Int)
@@ -196,6 +209,103 @@ final class PullModel {
     init(ref: PullRef, app: AppModel) {
         self.ref = ref
         self.app = app
+        session = nil
+    }
+
+    /// Shows a Cursor session's changes rather than a pull request's. Viewing a file stages it; nothing goes to
+    /// GitHub, so conversations, search and everything else of a pull request's are left out.
+    init(session: CursorSession, app: AppModel) {
+        ref = .session(session.id)
+        self.app = app
+        self.session = session
+    }
+
+    // MARK: Cursor sessions
+
+    let session: CursorSession?
+    /// Which of the session's changes are on show.
+    private(set) var sessionShown: SessionShown = .unreviewed
+    private(set) var sessionChanges: SessionChanges?
+    /// Files staged on this visit. They stay listed, as done, once they leave what is not staged yet.
+    @ObservationIgnored private var stagedHere: [String: ChangedFile] = [:]
+    @ObservationIgnored private var versions: [String: String] = [:]
+    /// Where the open file was in the list, for opening the one that takes its place when it leaves.
+    @ObservationIgnored private var lastIndex = 0
+
+    var isSession: Bool { session != nil }
+
+    private func setSessionShown(_ shown: SessionShown) {
+        guard shown != sessionShown else { return }
+        sessionShown = shown
+        lineSelection = nil
+        find = nil
+        reload()
+    }
+
+    /// The run of the session's commits on show, as indices into its commits; nil for a preset.
+    private var sessionRange: CommitRange? {
+        guard case .commits(let from, let to) = sessionShown, let commits = detail?.commits,
+            let start = commits.firstIndex(where: { $0.oid == from }),
+            let end = commits.firstIndex(where: { $0.oid == to })
+        else { return nil }
+        return CommitRange(from: start, to: end)
+    }
+
+    private func loadSession(_ session: CursorSession) async {
+        guard let folder = session.folder else { return }
+        let shown = sessionShown
+        do {
+            let changes = try await Checkout.changes(in: folder, shown: shown)
+            guard shown == sessionShown else { return }
+            loadError = nil
+            showSession(session, changes)
+        } catch {
+            guard shown == sessionShown else { return }
+            Logger.pull.error("Could not read the changes of a Cursor session: \(error)")
+            // The changes are read again every few seconds; one toast is enough until they can be.
+            if detail != nil, loadError == nil { app.showToast(error.localizedDescription) }
+            loadError = error.localizedDescription
+        }
+    }
+
+    private func showSession(_ session: CursorSession, _ changes: SessionChanges) {
+        sessionChanges = changes
+        var files = changes.files.map(\.file)
+        if sessionShown == .unreviewed {
+            let listed = Set(files.map(\.path))
+            files += stagedHere.values.filter { !listed.contains($0.path) }
+        }
+        // A file's text can change while its patch does not, as a new file's does.
+        for file in changes.files where versions[file.file.path].map({ $0 != file.version }) ?? false {
+            diffStates[file.file.path] = nil
+            highlights[file.file.path] = nil
+            highlightKeys[file.file.path] = nil
+        }
+        versions = Dictionary(changes.files.map { ($0.file.path, $0.version) }, uniquingKeysWith: { $1 })
+        apply(.session(session, changes: changes, files: files))
+        if case .file(let path) = selection, let index = orderedFiles.firstIndex(where: { $0.path == path }) {
+            lastIndex = index
+        } else if !orderedFiles.isEmpty {
+            select(.file(orderedFiles[min(lastIndex, orderedFiles.count - 1)].path))
+        }
+    }
+
+    private func setStaged(_ file: ChangedFile, _ staged: Bool, folder: String) {
+        let path = file.path
+        // A rename stages the path it came from too, so the index has the move rather than a copy.
+        let paths = [path] + (file.previousPath.map { [$0] } ?? [])
+        let before = stagedHere[path]
+        var kept = file
+        kept.viewed = true
+        let after = staged && sessionShown == .unreviewed ? kept : nil
+        optimistic("viewed:\(path)") { [weak self] applying in
+            guard let self else { return }
+            stagedHere[path] = applying ? after : before
+            if applying == staged { viewedPaths.insert(path) } else { viewedPaths.remove(path) }
+        } action: { [weak self] in
+            try await Checkout.stage(in: folder, paths: paths, staged: staged)
+            self?.reload()
+        }
     }
 
     private func makeID() -> Int {
@@ -230,6 +340,10 @@ final class PullModel {
 
     /// Shows what was kept from last time at once, then what GitHub says now.
     private func load() async {
+        if let session {
+            await loadSession(session)
+            return
+        }
         if detail == nil, let kept = try? await app.keptClient.pull(ref), detail == nil {
             Logger.pull.debug("Showing \(self.ref) as it was kept")
             apply(kept)
@@ -288,7 +402,7 @@ final class PullModel {
         detail = new
         runLinesCache = [:]
         loadLaterFiles()
-        app.visit(new.summary)
+        if !isSession { app.visit(new.summary) }
         // A viewed toggle still on its way to GitHub is newer than what GitHub just reported.
         var viewed = Set(new.files.filter(\.viewed).map(\.path))
         for path in new.files.map(\.path) where busy.contains("viewed:\(path)") {
@@ -305,7 +419,7 @@ final class PullModel {
     @ObservationIgnored private var restoredPlace = false
 
     private func restorePlace() {
-        guard !restoredPlace, let detail else { return }
+        guard !isSession, !restoredPlace, let detail else { return }
         restoredPlace = true
         guard selection == .overview, commitRange == nil, let place = app.place(for: ref) else { return }
         if let oids = place.commits, oids.allSatisfy({ oid in detail.commits.contains { $0.oid == oid } }),
@@ -326,13 +440,15 @@ final class PullModel {
 
     /// Records how far the open file is scrolled, for when the app opens again.
     func rememberScroll() {
-        guard restoredPlace, case .file(let path) = selection, var place = app.place(for: ref) else { return }
+        guard !isSession, restoredPlace, case .file(let path) = selection, var place = app.place(for: ref) else {
+            return
+        }
         place.offset = scrollMemory[path]
         app.remember(place, for: ref)
     }
 
     private func rememberPlace() {
-        guard restoredPlace, let detail else { return }
+        guard !isSession, restoredPlace, let detail else { return }
         let tab: AppModel.PullPlace.Tab =
             switch selection {
             case .overview: .overview
@@ -356,7 +472,7 @@ final class PullModel {
             treeID += 1
         }
         guard !isLoadingCommits, case .file(let path) = selection else { return }
-        if commitRange != nil, file(at: path) == nil, let first = orderedFiles.first {
+        if commitRange != nil || unreviewedPaths != nil, file(at: path) == nil, let first = orderedFiles.first {
             select(.file(first.path))
         } else if let file = displayedFile(at: path) {
             loadDiff(file)
@@ -369,9 +485,12 @@ final class PullModel {
         highlightKeys = [:]
     }
 
-    /// The files the changes list: the pull request's, or those of the commits on show.
+    /// The files the changes list: the pull request's, only those not yet viewed, or those of the commits on show.
     var files: [ChangedFile] {
-        commitRange == nil ? detail?.files ?? [] : rangeFiles ?? []
+        guard commitRange == nil else { return rangeFiles ?? [] }
+        let all = detail?.files ?? []
+        guard let unreviewedPaths else { return all }
+        return all.filter { !viewedPaths.contains($0.path) || unreviewedPaths.contains($0.path) }
     }
 
     func file(at path: String) -> ChangedFile? {
@@ -461,6 +580,7 @@ final class PullModel {
     /// Shows the changes of a run of commits, or of the whole pull request for nil.
     func showCommits(_ range: CommitRange?) {
         guard let detail else { return }
+        unreviewedPaths = nil
         let next = narrowed(
             range.flatMap { rangeRevision(detail.commits, $0) != nil ? $0 : nil }, commits: detail.commits,
             total: detail.commitCount)
@@ -490,6 +610,92 @@ final class PullModel {
                 rangeError = error.localizedDescription
             }
         }
+    }
+
+    // MARK: Presets
+
+    /// While only unreviewed files are listed: those that were when that was chosen, so a file viewed on the way
+    /// stays, checked, and reads as done.
+    private(set) var unreviewedPaths: Set<String>?
+
+    private var pushedSinceReview: PushedSince? {
+        guard let detail, let reviewed = detail.viewerReviewedOid else { return nil }
+        return pushedSince(detail.commits, reviewed: reviewed)
+    }
+
+    /// The preset matching what is on show; nil for a run of commits chosen some other way.
+    var preset: ChangePreset? {
+        if isSession {
+            switch sessionShown {
+            case .all: return .all
+            case .unreviewed: return .unreviewed
+            case .commits: return nil
+            }
+        }
+        guard let commitRange else { return unreviewedPaths == nil ? .all : .unreviewed }
+        if case .commits(let since) = pushedSinceReview, since == commitRange { return .sinceReview }
+        return nil
+    }
+
+    var presets: [ChangePreset] { isSession ? [.all, .unreviewed] : ChangePreset.allCases }
+
+    func help(for preset: ChangePreset) -> String {
+        if let reason = unavailability(of: preset) { return reason }
+        switch (preset, isSession) {
+        case (.all, true):
+            let since = sessionChanges?.baseName.map { "since it left \($0)" } ?? "since its first commit"
+            return "Everything on the branch \(since)"
+        case (.unreviewed, true): return "Changes not staged yet"
+        case (.all, false): return "Every change in the pull request"
+        case (.unreviewed, false): return "Files you haven't marked as viewed"
+        case (.sinceReview, _): return "Commits pushed since your last review"
+        }
+    }
+
+    /// Why a preset can't be chosen, if it can't.
+    func unavailability(of preset: ChangePreset) -> String? {
+        guard preset == .sinceReview else { return nil }
+        switch pushedSinceReview {
+        case nil: return "You haven't reviewed this pull request yet"
+        case .nothing: return "Nothing has been pushed since your last review"
+        case .unknown: return "The commit you last reviewed is no longer among this pull request's commits"
+        case .commits: return nil
+        }
+    }
+
+    func choosePreset(_ preset: ChangePreset) {
+        if isSession {
+            setSessionShown(preset == .all ? .all : .unreviewed)
+            return
+        }
+        if let reason = unavailability(of: preset) {
+            app.showToast(reason)
+            return
+        }
+        guard let detail else { return }
+        switch preset {
+        case .all:
+            showCommits(nil)
+        case .unreviewed:
+            showCommits(nil)
+            unreviewedPaths = Set(detail.files.map(\.path).filter { !viewedPaths.contains($0) })
+        case .sinceReview:
+            if case .commits(let range) = pushedSinceReview { showCommits(range) }
+        }
+        listFiles()
+    }
+
+    /// The run of commits on show, of a pull request or a session; nil for a preset or all the changes.
+    var pickedRange: CommitRange? { isSession ? sessionRange : commitRange }
+
+    /// Shows the changes of a run of commits, which for a session may end with what is staged and what is not.
+    func pickRange(_ range: CommitRange) {
+        guard isSession else { return showCommits(range) }
+        guard let detail else { return }
+        guard narrowed(range, commits: detail.commits, total: detail.commitCount) != nil else {
+            return setSessionShown(.all)
+        }
+        setSessionShown(.commits(from: detail.commits[range.from].oid, to: detail.commits[range.to].oid))
     }
 
     func retryCommits() {
@@ -541,6 +747,11 @@ final class PullModel {
             if position != .automatic { diffNavigator?.show(position) }
             return
         }
+        // A file already viewed is listed again, rather than shown as one the pull request doesn't change.
+        if case .file(let path) = new, unreviewedPaths != nil, file(at: path) == nil, isInPull(path) {
+            unreviewedPaths = nil
+            listFiles()
+        }
         selection = new
         composer = nil
         lineSelection = nil
@@ -569,6 +780,8 @@ final class PullModel {
 
     /// Shows the overview, the preview, or the changes at the file last open there.
     func showTab(_ new: PullTab) {
+        // A session has only its changes.
+        if isSession, new != .changes { return }
         switch new {
         case .overview: select(.overview)
         case .preview: if previewTabs != nil { select(.preview) }
@@ -659,18 +872,38 @@ final class PullModel {
         diffStates[path] ?? .loading
     }
 
-    private func loadDiff(_ file: ChangedFile) {
-        guard !isLoadingCommits, let revision, diffStates[file.path] == nil else { return }
+    private typealias LoadContent = @Sendable () async throws -> FileContent
+
+    /// Where the two sides of a file come from: GitHub, or the session's checkout.
+    private func contentSources(_ file: ChangedFile, _ revision: Revision) -> (head: LoadContent, base: LoadContent) {
+        let basePath = file.previousPath ?? file.path
+        if let folder = session?.folder, let changes = sessionChanges {
+            return (
+                { try await Checkout.fileContent(in: folder, path: file.path, side: changes.head) },
+                { try await Checkout.fileContent(in: folder, path: basePath, side: changes.base) }
+            )
+        }
         let ref = ref
         let client = fixedClient
-        let head = revision.head
-        let base = revision.base
+        return (
+            { try await client.fileContent(ref, path: file.path, sha: revision.head) },
+            {
+                let mergeBase = try await client.mergeBase(ref, base: revision.base, head: revision.head)
+                return try await client.fileContent(ref, path: basePath, sha: mergeBase)
+            }
+        )
+    }
+
+    private func loadDiff(_ file: ChangedFile) {
+        guard !isLoadingCommits, let revision, diffStates[file.path] == nil else { return }
+        let sources = contentSources(file, revision)
+        let cacheOnly = !isSession && fixedClient.policy == .cacheOnly
         let id = makeID()
         let build = { @Sendable in
-            await Self.buildDiff(file, ref: ref, client: client, head: head, base: base, id: id)
+            await Self.buildDiff(file, id: id, head: sources.head, base: sources.base)
         }
         if restoring, let state = waitForKept(build) {
-            finishDiff(state, of: file, from: client)
+            finishDiff(state, of: file, cacheOnly: cacheOnly)
             return
         }
         diffStates[file.path] = .loading
@@ -678,12 +911,12 @@ final class PullModel {
             let state = await build()
             // A reload, or other commits put on show, may have replaced the file while this was running.
             guard self.revision == revision, patches[file.path] ?? nil == file.patch else { return }
-            finishDiff(state, of: file, from: client)
+            finishDiff(state, of: file, cacheOnly: cacheOnly)
         }
     }
 
-    private func finishDiff(_ state: FileDiffState, of file: ChangedFile, from client: GitHubClient) {
-        if case .failed = state, client.policy == .cacheOnly {
+    private func finishDiff(_ state: FileDiffState, of file: ChangedFile, cacheOnly: Bool) {
+        if case .failed = state, cacheOnly {
             // Not everything needed was kept; it is built again once GitHub can be asked.
             diffStates[file.path] = .loading
             unkeptDiffs.insert(file.path)
@@ -705,13 +938,13 @@ final class PullModel {
     /// file is fetched only when that fails: GitHub sent no patch, or the file
     /// was deleted without one.
     private nonisolated static func buildDiff(
-        _ file: ChangedFile, ref: PullRef, client: GitHubClient, head: String, base: String, id: Int
+        _ file: ChangedFile, id: Int, head: LoadContent, base: LoadContent
     ) async -> FileDiffState {
         var headContent: FileContent?
         var failure: Error?
         if file.status != "removed" {
             do {
-                headContent = try await client.fileContent(ref, path: file.path, sha: head)
+                headContent = try await head()
             } catch {
                 failure = error
             }
@@ -726,8 +959,7 @@ final class PullModel {
         let hasLineChanges = file.additions + file.deletions > 0
         if incomplete, hasLineChanges, !headUnreadable, file.status != "added" {
             do {
-                let mergeBase = try await client.mergeBase(ref, base: base, head: head)
-                baseContent = try await client.fileContent(ref, path: file.previousPath ?? file.path, sha: mergeBase)
+                baseContent = try await base()
                 if let baseText = baseContent?.text {
                     diff =
                         buildFileDiff(status: file.status, patch: file.patch, headText: headText, baseText: baseText)
@@ -898,6 +1130,10 @@ final class PullModel {
     private(set) var isSearching = false
 
     func openSearch() {
+        guard !isSession else {
+            NSSound.beep()
+            return
+        }
         if let seed = selectedText { searchQuery.text = seed }
         searchOpen = true
         searchFocus += 1
@@ -992,13 +1228,14 @@ final class PullModel {
     /// Whether a line of the open file takes comments. Of the commits on show,
     /// only new lines that are still at the pull request's head do.
     func isCommentable(_ row: DiffRow, side: DiffSide) -> Bool {
+        if isSession { return false }
         guard showsCommits else { return row.commentable }
         guard side == .right, let line = row.newLine, case .file(let path) = selection else { return false }
         return runLines(for: path)?.headLine(line) != nil
     }
 
     var canCommentOnFile: Bool {
-        guard let file = selectedFile else { return false }
+        guard !isSession, let file = selectedFile else { return false }
         return !showsCommits || runLines(for: file.path) != nil
     }
 
@@ -1052,7 +1289,9 @@ final class PullModel {
 
     /// Opens the comment box for the selected lines, or for the whole file when none are selected.
     func comment() {
-        guard case .file = selection, case .ready = selectedFile.map({ diffState(for: $0.path) }) else { return }
+        guard !isSession, case .file = selection, case .ready = selectedFile.map({ diffState(for: $0.path) }) else {
+            return
+        }
         if let current = lineSelection {
             composer = .line(ComposerAnchor(rowIndex: current.end, startRowIndex: current.start, side: current.side))
         } else {
@@ -1225,6 +1464,10 @@ final class PullModel {
     }
 
     func setViewed(_ path: String, _ viewed: Bool) {
+        if let folder = session?.folder {
+            if let file = file(at: path) { setStaged(file, viewed, folder: folder) }
+            return
+        }
         let client = client
         let ref = ref
         optimistic("viewed:\(path)") { [weak self] applying in

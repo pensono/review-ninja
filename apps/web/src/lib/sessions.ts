@@ -1,0 +1,95 @@
+import type { ChangedFile, PullCommit } from "@/lib/github/types";
+
+/** A session pinned in Cursor's agents window. */
+export interface CursorSession {
+  id: string;
+  name: string;
+  /** The folder the agent works in; null for cloud agents and chats without one. */
+  folder: string | null;
+  /** The repository the folder is a checkout of, to tell sessions in different ones apart. */
+  project: string | null;
+  /** The branch it last worked on, as Cursor recorded it. */
+  branch: string | null;
+  /** Null when Cursor keeps nothing about the session on this computer, as for cloud agents. */
+  updatedAt: string | null;
+}
+
+/** Everything on the session's branch, or only what is not staged yet. Staging a file marks it reviewed. */
+export type SessionPreset = "all" | "unreviewed";
+
+/** Stand-ins, in a session's list of commits, for what is staged and what is not, which come after its commits. */
+export const STAGED = "index";
+export const UNSTAGED = "worktree";
+
+/** Which changes of a session are shown: a preset, or a run of its commits, `from` and `to` included. */
+export type SessionShown = { preset: SessionPreset } | { from: string; to: string };
+
+/** The query parameters of `GET /api/sessions/:id/changes`. */
+export function shownParams(shown: SessionShown): Record<string, string> {
+  return "preset" in shown ? { preset: shown.preset } : { from: shown.from, to: shown.to };
+}
+
+/** A session's commits, then the stand-ins for staged and unstaged changes. */
+export function localCommits(commits: PullCommit[], headOid: string | null, emptyTree: string): PullCommit[] {
+  const local = (oid: string, headline: string, parentOid: string): PullCommit => ({
+    oid,
+    shortOid: oid,
+    headline,
+    url: "",
+    at: "",
+    author: null,
+    parentOid,
+  });
+  return [
+    ...commits,
+    local(STAGED, "Staged changes", headOid ?? emptyTree),
+    local(UNSTAGED, "Unstaged changes", STAGED),
+  ];
+}
+
+export function isLocalChange(oid: string): oid is typeof STAGED | typeof UNSTAGED {
+  return oid === STAGED || oid === UNSTAGED;
+}
+
+/** A file a session changed. `viewed` says how much of it is staged: all of it, some, or none. */
+export interface SessionFile extends ChangedFile {
+  /** Whether the index has changes to it, which unstaging would take back. */
+  staged: boolean;
+  /** Differs whenever the file's changes do, for knowing when its text must load again. */
+  version: string;
+}
+
+export interface SessionChanges {
+  /** The root of the checkout. */
+  folder: string;
+  /** Null when no branch is checked out. */
+  branch: string | null;
+  /** The branch the session's work is compared with, such as "main". */
+  baseName: string | null;
+  /** Where the branch left `baseName`, which its changes start from. */
+  baseOid: string;
+  /** The commits on the branch since it left `baseName`, oldest first, then stand-ins for staged and unstaged. */
+  commits: PullCommit[];
+  /** The length `commits` would have with every commit of the branch, more when it holds only the latest. */
+  commitCount: number;
+  /** What the files' changes are between. */
+  base: FileSide;
+  head: FileSide;
+  files: SessionFile[];
+  /** True when there were more files than are listed. */
+  truncated: boolean;
+}
+
+/** Where a file's text is read from: the working tree, the index, or a commit. */
+export type FileSide = "worktree" | "index" | { oid: string };
+
+/** Mutations accepted by `POST /api/sessions/:id/stage`. */
+export interface StageRequest {
+  paths: string[];
+  staged: boolean;
+}
+
+/** Under "-", which no GitHub owner can be named, so it never shadows a pull request's path. */
+export function sessionHref(id: string): string {
+  return `/-/sessions/${id}`;
+}

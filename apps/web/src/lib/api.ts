@@ -12,6 +12,14 @@ import type {
   Viewer,
 } from "@/lib/github/types";
 import type { SearchQuery, SearchResults } from "@/lib/search";
+import {
+  shownParams,
+  type CursorSession,
+  type FileSide,
+  type SessionChanges,
+  type SessionShown,
+  type StageRequest,
+} from "@/lib/sessions";
 import type { SuggestionKind } from "@/lib/suggestions";
 
 /** A failed call to this app's own API. `status` mirrors the HTTP status. */
@@ -93,6 +101,15 @@ export const api = {
     if (current) params.set("current", current);
     return request<PullSummary[]>(`/api/goto?${params}`);
   },
+  /** The sessions pinned in Cursor on this computer. */
+  sessions: () => request<CursorSession[]>("/api/sessions"),
+  sessionChanges: (id: string, shown: SessionShown) =>
+    request<SessionChanges>(`/api/sessions/${id}/changes?${new URLSearchParams(shownParams(shown))}`),
+  sessionFile: (id: string, path: string, side: FileSide) => {
+    const query = new URLSearchParams({ path, side: typeof side === "object" ? side.oid : side });
+    return request<FileContent>(`/api/sessions/${id}/file?${query}`);
+  },
+  stage: (id: string, body: StageRequest) => request<{ ok: true }>(`/api/sessions/${id}/stage`, json("POST", body)),
 };
 
 export const keys = {
@@ -111,4 +128,10 @@ export const keys = {
   suggestions: (kind: SuggestionKind, query: string, repos: readonly string[]) =>
     ["suggestions", kind, query, repos] as const,
   goto: (text: string, repos: readonly string[], current: string | null) => ["goto", text, repos, current] as const,
+  sessions: ["sessions"] as const,
+  /** Prefix shared by both modes of a session's changes, for updating them together. */
+  sessionChanges: (id: string) => ["sessions", id, "changes"] as const,
+  sessionChangesIn: (id: string, shown: SessionShown) => ["sessions", id, "changes", shownParams(shown)] as const,
+  sessionFile: (id: string, path: string, side: string, version: string) =>
+    ["sessions", id, "file", side, path, version] as const,
 };

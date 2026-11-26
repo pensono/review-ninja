@@ -108,6 +108,15 @@ final class KeyCommands {
             return
         }
         guard let pull = app.pull else { return }
+        if pull.isSession {
+            switch command {
+            case .toggleTab:
+                pull.choosePreset(pull.preset == .all ? .unreviewed : .all)
+                return
+            case .comment, .review, .openOnGitHub, .toggleStatus, .togglePreview, .togglePin: return
+            default: break
+            }
+        }
         switch command {
         case .nextFile: pull.selectAdjacentFile(1)
         case .previousFile: pull.selectAdjacentFile(-1)

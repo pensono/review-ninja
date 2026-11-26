@@ -2,6 +2,7 @@
 
 import { useQueryClient } from "@tanstack/react-query";
 import {
+  Bot,
   ChevronDown,
   ChevronRight,
   CircleDot,
@@ -16,7 +17,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useCallback, useMemo, useState } from "react";
+import { Fragment, useCallback, useMemo, useState, type ReactNode } from "react";
 
 import { showSettings } from "@/components/settings-dialog";
 import { Ago, Avatar, ContextMenu, IconButton, PullStateIcon, Spinner, type MenuItem } from "@/components/ui";
@@ -28,17 +29,22 @@ import { setPrefs, usePrefs } from "@/lib/prefs";
 import { pullQueryOptions, usePullStateChange } from "@/lib/pull-hooks";
 import { forgetPlaces } from "@/lib/pull-places";
 import { forgetSavedPulls, shownRecents, togglePin, useSavedPulls, withoutPinned } from "@/lib/saved-pulls";
-import { moveSection, orderSections } from "@/lib/sections";
+import { CURSOR_SECTION, moveSection, orderSections } from "@/lib/sections";
+import { useSessions } from "@/lib/session-hooks";
+import { sessionHref, type CursorSession } from "@/lib/sessions";
 import { forgetEverything } from "@/lib/sync";
 import { useDelayed } from "@/lib/use-delayed";
 import { cn, pullHref } from "@/lib/util";
 
-function matches(pull: PullSummary, query: string): boolean {
-  const haystack = `${pull.title} ${pull.owner}/${pull.repo}#${pull.number} ${pull.author?.login ?? ""}`;
+function matches(haystack: string, query: string): boolean {
   return query
     .toLowerCase()
     .split(/\s+/)
     .every((word) => haystack.toLowerCase().includes(word));
+}
+
+function pullHaystack(pull: PullSummary): string {
+  return `${pull.title} ${pull.owner}/${pull.repo}#${pull.number} ${pull.author?.login ?? ""}`;
 }
 
 /** Approved or changes requested; nothing while a review is still needed. */
@@ -138,7 +144,45 @@ function PullRow({ pull, active, pinned }: { pull: PullSummary; active: boolean;
   );
 }
 
-const NO_PULLS: PullSummary[] = [];
+function SessionRow({ session, active }: { session: CursorSession; active: boolean }) {
+  const where = session.project
+    ? [session.project, session.branch].filter(Boolean).join(" · ")
+    : session.id.startsWith("bc-")
+      ? "Runs in the cloud"
+      : "No folder";
+  return (
+    <Link
+      href={sessionHref(session.id)}
+      prefetch={false}
+      aria-current={active ? "page" : undefined}
+      className={cn(
+        "flex flex-col gap-px rounded-md px-2 py-1.5",
+        active ? "bg-accent text-accent-fg" : "hover:bg-hover",
+      )}
+    >
+      <span className="flex items-center gap-1.5">
+        {!active && <Bot size={12} className="shrink-0 text-fg-3" aria-hidden />}
+        <span className="truncate font-medium">{session.name}</span>
+      </span>
+      <span className={cn("flex items-center gap-1.5 text-[11px]", active ? "text-accent-fg/80" : "text-fg-2")}>
+        <span className="min-w-0 truncate">{where}</span>
+        {session.updatedAt && (
+          <span className="ml-auto w-7 shrink-0 text-right tabular-nums"><Ago at={session.updatedAt} /></span>
+        )}
+      </span>
+    </Link>
+  );
+}
+
+/** Something a section lists. */
+interface SectionRow {
+  key: string;
+  /** What the filter is matched against. */
+  haystack: string;
+  render: () => ReactNode;
+}
+
+const NO_ROWS: SectionRow[] = [];
 
 /** Rows a section lists until asked for more. */
 const SECTION_ROWS = 7;
@@ -147,8 +191,8 @@ interface SectionData {
   id: string;
   title: string;
   /** Undefined until first loaded. */
-  pulls: PullSummary[] | undefined;
-  /** Shown beside the title; how many match, when more than `pulls` holds. */
+  rows: SectionRow[] | undefined;
+  /** Shown beside the title; how many match, when more than `rows` holds. */
   total?: number;
   error?: Error | null;
   /** A custom section before it has rules. */
@@ -160,36 +204,32 @@ interface SectionData {
 }
 
 function Section({
-  section: { id, title, pulls: all, total, error = null, needsSetup = false, hideEmpty = false, actions = [] },
+  section: { id, title, rows: all, total, error = null, needsSetup = false, hideEmpty = false, actions = [] },
   alone,
   onAloneChange,
   filter,
-  activeHref,
-  pinned,
 }: {
   section: SectionData;
   /** Whether this is the only section showing, which lists everything it has. */
   alone: boolean;
   onAloneChange: (alone: boolean) => void;
   filter: string;
-  activeHref: string;
-  pinned: ReadonlySet<string>;
 }) {
   const [open, setOpen] = useState(true);
   const [expanded, setExpanded] = useState(false);
   const [menuAt, setMenuAt] = useState<{ x: number; y: number } | null>(null);
   const closeMenu = useCallback(() => setMenuAt(null), []);
-  const pulls = useMemo(
-    () => (all && filter ? all.filter((pull) => matches(pull, filter)) : (all ?? NO_PULLS)),
+  const rows = useMemo(
+    () => (all && filter ? all.filter((row) => matches(row.haystack, filter)) : (all ?? NO_ROWS)),
     [all, filter],
   );
   // While filtering, sections with no matches only add noise.
-  if (filter && !alone && (pulls.length === 0 || needsSetup)) return null;
+  if (filter && !alone && (rows.length === 0 || needsSetup)) return null;
   if (hideEmpty && !alone && all?.length === 0) return null;
 
   // Filtering already narrows the list, so every match shows.
-  const limited = !alone && !filter && pulls.length > SECTION_ROWS;
-  const shown = limited && !expanded ? pulls.slice(0, SECTION_ROWS) : pulls;
+  const limited = !alone && !filter && rows.length > SECTION_ROWS;
+  const shown = limited && !expanded ? rows.slice(0, SECTION_ROWS) : rows;
 
   const menu: MenuItem[] = [
     { label: open ? "Collapse" : "Expand", onSelect: () => setOpen(!open) },
@@ -238,8 +278,8 @@ function Section({
       )}
       {open && !needsSetup && (
         <div className="mt-0.5 flex flex-col gap-px">
-          {shown.map((pull) => (
-            <PullRow key={pull.id} pull={pull} active={pullHref(pull) === activeHref} pinned={pinned.has(pull.id)} />
+          {shown.map((row) => (
+            <Fragment key={row.key}>{row.render()}</Fragment>
           ))}
           {limited && (
             <button
@@ -247,7 +287,7 @@ function Section({
               onClick={() => setExpanded((value) => !value)}
               className="self-start rounded px-2 py-1 text-[11px] text-fg-3 hover:text-fg-2"
             >
-              {expanded ? "Show fewer" : `Show ${pulls.length - SECTION_ROWS} more`}
+              {expanded ? "Show fewer" : `Show ${rows.length - SECTION_ROWS} more`}
             </button>
           )}
           {!all && !error && (
@@ -256,7 +296,7 @@ function Section({
             </div>
           )}
           {!all && error && <div className="px-2 py-1 text-fg-2">Could not load: {error.message}</div>}
-          {all && pulls.length === 0 && <div className="px-2 py-1 text-fg-3">Nothing here</div>}
+          {all && rows.length === 0 && <div className="px-2 py-1 text-fg-3">Nothing here</div>}
           {!filter && (alone || expanded) && all && total !== undefined && total > all.length && (
             <div className="px-2 py-1 text-[11px] text-fg-3">Showing the {all.length} most recently updated</div>
           )}
@@ -276,16 +316,41 @@ export function Sidebar({ session }: { session: Session }) {
   const client = useQueryClient();
   const pathname = usePathname();
   const [filter, setFilter] = useState("");
+  const sessions = useSessions();
+
+  // Pull request routes may carry a trailing GitHub tab such as /files.
+  const activeHref = pathname.split("/").slice(0, 5).join("/");
+  const pullRows = (pulls: PullSummary[] | undefined) =>
+    pulls?.map(
+      (pull): SectionRow => ({
+        key: pull.id,
+        haystack: pullHaystack(pull),
+        render: () => <PullRow pull={pull} active={pullHref(pull) === activeHref} pinned={pinned.has(pull.id)} />,
+      }),
+    );
 
   const unordered: SectionData[] = [
-    { id: "pinned", title: "Pinned", pulls: saved.pinned, hideEmpty: true },
-    { id: "recents", title: "Recents", pulls: recents, hideEmpty: true },
+    { id: "pinned", title: "Pinned", rows: pullRows(saved.pinned), hideEmpty: true },
+    { id: "recents", title: "Recents", rows: pullRows(recents), hideEmpty: true },
+    {
+      id: CURSOR_SECTION.id,
+      title: CURSOR_SECTION.title,
+      rows: sessions.data?.map((session) => ({
+        key: session.id,
+        haystack: `${session.name} ${session.project ?? ""} ${session.branch ?? ""}`,
+        render: () => <SessionRow session={session} active={sessionHref(session.id) === activeHref} />,
+      })),
+      error: sessions.error,
+      // Only a server on the same computer as Cursor has any.
+      hideEmpty: true,
+      actions: [{ label: "Refresh", onSelect: () => void sessions.refetch() }],
+    },
     ...inbox.sections.map((section) => {
       const data = section.data && withoutPinned(saved, section.data);
       return {
         id: section.id,
         title: section.title,
-        pulls: data?.pulls,
+        rows: pullRows(data?.pulls),
         total: data?.total,
         error: section.error,
         needsSetup: section.needsSetup,
@@ -306,7 +371,7 @@ export function Sidebar({ session }: { session: Session }) {
   // Sections left out while empty are not a step when moving another past them.
   const listed = new Set(
     unordered
-      .filter((section) => order.includes(section.id) && !(section.hideEmpty && section.pulls?.length === 0))
+      .filter((section) => order.includes(section.id) && !(section.hideEmpty && section.rows?.length === 0))
       .map((section) => section.id),
   );
   const sections = order.map((id): SectionData => {
@@ -331,9 +396,6 @@ export function Sidebar({ session }: { session: Session }) {
   });
   const alone = sections.find((section) => section.id === sidebarSection);
   const shownSections = alone ? [alone] : sections;
-
-  // Pull request routes may carry a trailing GitHub tab such as /files.
-  const activeHref = pathname.split("/").slice(0, 5).join("/");
 
   const signOut = async () => {
     await api.signOut();
@@ -382,8 +444,6 @@ export function Sidebar({ session }: { session: Session }) {
             alone={section.id === sidebarSection}
             onAloneChange={(alone) => setPrefs({ sidebarSection: alone ? section.id : null })}
             filter={filter.trim()}
-            activeHref={activeHref}
-            pinned={pinned}
           />
         ))}
       </nav>

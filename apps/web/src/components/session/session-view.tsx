@@ -1,0 +1,507 @@
+"use client";
+
+import { Bot } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
+
+import { CommitPicker, type ChangePreset } from "@/components/pull/commit-picker";
+import { DiffView, type DiffViewHandle, type InitialPosition } from "@/components/pull/diff-view";
+import { FileFrame, Placeholder, type ShownCommits } from "@/components/pull/file-pane";
+import { FileTree, type TreeWords } from "@/components/pull/file-tree";
+import { DiffControls, PageHeader } from "@/components/pull/pull-header";
+import { Resizer } from "@/components/resizer";
+import { Button, Spinner } from "@/components/ui";
+import type { ViewMode } from "@/lib/diff/layout";
+import { key, mod, useCommands, type Command } from "@/lib/commands";
+import { narrowed, rangeLabel, type CommitRange } from "@/lib/commits";
+import type { ChangedFile, ReviewThread } from "@/lib/github/types";
+import { useProvidePaletteFiles } from "@/lib/palette";
+import { setPrefs, usePrefs, type Prefs } from "@/lib/prefs";
+import { useSessionChanges, useSessionFileDiff, useSessions, useStage } from "@/lib/session-hooks";
+import {
+  STAGED,
+  UNSTAGED,
+  type CursorSession,
+  type SessionChanges,
+  type SessionFile,
+  type SessionPreset,
+  type SessionShown,
+} from "@/lib/sessions";
+import { buildTree, filesInTreeOrder } from "@/lib/tree";
+import { useDelayed } from "@/lib/use-delayed";
+import { selectedText } from "@/lib/util";
+
+const STAGED_WORDS: TreeWords = {
+  done: "Staged",
+  mark: "Stage",
+  unmark: "Unstage",
+  changedSince: "Changed since you staged it",
+};
+
+const NO_THREADS: readonly ReviewThread[] = [];
+const NO_COUNTS: ReadonlyMap<string, number> = new Map();
+
+export function SessionView({ id }: { id: string }) {
+  const sessions = useSessions();
+  const prefs = usePrefs();
+  const session = sessions.data?.find((other) => other.id === id);
+
+  useEffect(() => {
+    if (session) document.title = `${session.name} · Cursor`;
+    return () => {
+      document.title = "Review Ninja";
+    };
+  }, [session]);
+
+  if (session?.folder) return <SessionWorkspace key={session.id} session={session} folder={session.folder} />;
+
+  let message: ReactNode;
+  if (sessions.error) {
+    message = (
+      <>
+        <div className="text-[15px] font-semibold">Could not read Cursor&apos;s sessions</div>
+        <div className="max-w-md text-fg-2">{sessions.error.message}</div>
+        <Button onClick={() => void sessions.refetch()}>Try again</Button>
+      </>
+    );
+  } else if (!sessions.data) {
+    message = <Spinner size={20} />;
+  } else if (!session) {
+    message = (
+      <>
+        <div className="text-[15px] font-semibold">This session is not pinned</div>
+        <div className="max-w-md text-fg-2">Pin it in Cursor&apos;s agents window to review its changes here.</div>
+      </>
+    );
+  } else {
+    message = (
+      <div className="max-w-md text-fg-2">
+        {session.id.startsWith("bc-")
+          ? "This agent runs in the cloud, so its changes are not on this computer."
+          : "This session has no folder, so it has no changes to review."}
+      </div>
+    );
+  }
+  return (
+    <div className="flex h-full min-w-0 flex-col">
+      <SessionHeader session={session ?? null} prefs={prefs} refreshing={false} folder={null} />
+      <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">{message}</div>
+    </div>
+  );
+}
+
+function SessionHeader({
+  session,
+  prefs,
+  refreshing,
+  folder,
+  children,
+}: {
+  session: CursorSession | null;
+  prefs: Prefs;
+  refreshing: boolean;
+  /** The checkout's root, once known. */
+  folder: string | null;
+  children?: ReactNode;
+}) {
+  const syncing = useDelayed(refreshing);
+  const where = [session?.project, session?.branch].filter(Boolean).join(" · ");
+  return (
+    <PageHeader
+      prefs={prefs}
+      title={
+        <>
+          <Bot size={14} className="shrink-0 text-fg-2" />
+          <h1 className="selectable truncate text-sm font-semibold">{session?.name ?? "Cursor session"}</h1>
+          {syncing && <Spinner size={12} className="shrink-0" />}
+        </>
+      }
+      subtitle={
+        <>
+          {where && <span className="shrink-0">{where}</span>}
+          {where && folder && <span className="text-fg-3">·</span>}
+          {folder && (
+            <span className="selectable truncate font-mono" title={folder}>
+              {folder}
+            </span>
+          )}
+        </>
+      }
+    >
+      {children}
+    </PageHeader>
+  );
+}
+
+interface Target {
+  path: string | null;
+  position: InitialPosition;
+}
+
+function shownFromUrl(): SessionShown {
+  const params = new URLSearchParams(window.location.search);
+  const from = params.get("from");
+  const to = params.get("to");
+  if (from && to) return { from, to };
+  return { preset: params.get("preset") === "all" ? "all" : "unreviewed" };
+}
+
+function SessionWorkspace({ session, folder }: { session: CursorSession; folder: string }) {
+  const prefs = usePrefs();
+  const [shown, setShown] = useState<SessionShown>(shownFromUrl);
+  const preset = "preset" in shown ? shown.preset : null;
+  const changes = useSessionChanges(session.id, shown);
+  const stage = useStage(session.id);
+  const data = changes.data;
+  const commits = useMemo(() => data?.commits ?? [], [data]);
+  const range = useMemo<CommitRange | null>(() => {
+    if ("preset" in shown) return null;
+    const at = (oid: string) => commits.findIndex((commit) => commit.oid === oid);
+    const from = at(shown.from);
+    const to = at(shown.to);
+    return from === -1 || to === -1 ? null : { from, to };
+  }, [shown, commits]);
+  const diffView = useRef<DiffViewHandle>(null);
+  const filter = useRef<HTMLInputElement>(null);
+  const [scrollMemory] = useState(() => new Map<string, number>());
+
+  // Staging a file takes it off the unreviewed list; files staged on this visit stay, checked, so it reads as done.
+  const [kept, setKept] = useState<ReadonlyMap<string, SessionFile>>(() => new Map());
+  const files = useMemo(() => {
+    if (!data) return [];
+    if (preset !== "unreviewed" || kept.size === 0) return data.files;
+    const listed = new Set(data.files.map((file) => file.path));
+    return [...data.files, ...[...kept.values()].filter((file) => !listed.has(file.path))];
+  }, [data, preset, kept]);
+  const byPath = useMemo(() => new Map(files.map((file) => [file.path, file])), [files]);
+  const tree = useMemo(() => buildTree(files), [files]);
+  const ordered = useMemo(() => filesInTreeOrder(tree), [tree]);
+
+  const [target, setTarget] = useState<Target>(() => ({
+    path: new URLSearchParams(window.location.search).get("file"),
+    position: null,
+  }));
+  const selectedIndex = ordered.findIndex((file) => file.path === target.path);
+  const selectedFile = selectedIndex === -1 ? undefined : byPath.get(ordered[selectedIndex].path);
+
+  // When the open file drops off the list, the one that takes its place opens.
+  const [lastIndex, setLastIndex] = useState(0);
+  if (selectedIndex !== -1 && selectedIndex !== lastIndex) setLastIndex(selectedIndex);
+  if (data && selectedIndex === -1 && ordered.length > 0) {
+    setTarget({ path: ordered[Math.min(lastIndex, ordered.length - 1)].path, position: null });
+  }
+
+  const open = useCallback((path: string, position: InitialPosition = null) => setTarget({ path, position }), []);
+
+  useEffect(() => {
+    const url = new URL(window.location.href);
+    for (const name of ["file", "preset", "from", "to"]) url.searchParams.delete(name);
+    if (!("preset" in shown)) {
+      url.searchParams.set("from", shown.from);
+      url.searchParams.set("to", shown.to);
+    } else if (shown.preset === "all") url.searchParams.set("preset", "all");
+    if (target.path) url.searchParams.set("file", target.path);
+    window.history.replaceState(null, "", url);
+  }, [shown, target.path]);
+
+  const choosePreset = useCallback((next: SessionPreset) => setShown({ preset: next }), []);
+  const showRange = useCallback(
+    (next: CommitRange) =>
+      setShown(
+        narrowed(next, commits, data?.commitCount ?? 0)
+          ? { from: commits[next.from].oid, to: commits[next.to].oid }
+          : { preset: "all" },
+      ),
+    [commits, data?.commitCount],
+  );
+  const switchMode = useCallback(() => setShown({ preset: preset === "all" ? "unreviewed" : "all" }), [preset]);
+
+  const stepFile = useCallback(
+    (direction: 1 | -1, position: InitialPosition = null): boolean => {
+      const next = selectedIndex === -1 ? (direction === 1 ? 0 : -1) : selectedIndex + direction;
+      if (next < 0 || next >= ordered.length) return false;
+      open(ordered[next].path, position);
+      return true;
+    },
+    [selectedIndex, ordered, open],
+  );
+
+  const stepChange = useCallback(
+    (direction: 1 | -1) => {
+      if (diffView.current?.goToChange(direction)) return;
+      stepFile(direction, direction === 1 ? "first-change" : "last-change");
+    },
+    [stepFile],
+  );
+
+  const toggleStaged = useCallback(
+    (file: SessionFile, advance = true) => {
+      const staging = file.viewed !== "VIEWED";
+      const keep = (entry: SessionFile) => setKept((current) => new Map(current).set(file.path, entry));
+      if (preset === "unreviewed") keep({ ...file, viewed: staging ? "VIEWED" : "UNVIEWED", staged: staging });
+      stage([file], staging).catch(() => {
+        if (preset === "unreviewed") keep(file);
+      });
+      // Staging the open file means "done here": move to the next one still to review.
+      if (advance && staging && file.path === target.path) {
+        const next = ordered.slice(selectedIndex + 1).find((other) => other.viewed !== "VIEWED");
+        if (next) open(next.path);
+      }
+    },
+    [preset, stage, target.path, ordered, selectedIndex, open],
+  );
+
+  const commands = useMemo<Command[]>(
+    () => [
+      {
+        id: "find",
+        title: "Find in file",
+        group: "Navigate",
+        shortcut: mod("f"),
+        run: () => diffView.current?.openFind(selectedText()),
+      },
+      {
+        id: "find.next",
+        title: "Next match",
+        group: "Navigate",
+        shortcut: mod("g"),
+        hidden: true,
+        run: () => diffView.current?.findNext(1),
+      },
+      {
+        id: "find.previous",
+        title: "Previous match",
+        group: "Navigate",
+        shortcut: mod("g", true),
+        hidden: true,
+        run: () => diffView.current?.findNext(-1),
+      },
+      { id: "file.next", title: "Next file", group: "Navigate", shortcut: key("j"), run: () => stepFile(1) },
+      { id: "file.previous", title: "Previous file", group: "Navigate", shortcut: key("k"), run: () => stepFile(-1) },
+      { id: "change.next", title: "Next change", group: "Navigate", shortcut: key("n"), run: () => stepChange(1) },
+      {
+        id: "change.previous",
+        title: "Previous change",
+        group: "Navigate",
+        shortcut: key("p"),
+        run: () => stepChange(-1),
+      },
+      {
+        id: "session.mode",
+        title: preset === "all" ? "Show unreviewed changes" : "Show the whole branch",
+        group: "Navigate",
+        shortcut: key("g"),
+        run: switchMode,
+      },
+      {
+        id: "file.filter",
+        title: "Filter files",
+        group: "Navigate",
+        shortcut: key("f"),
+        run: () => filter.current?.focus(),
+      },
+      {
+        id: "file.stage",
+        title: "Toggle staged, then go to the next unstaged file",
+        group: "Review",
+        shortcut: key("v"),
+        run: () => selectedFile && toggleStaged(selectedFile),
+      },
+      {
+        id: "file.stage.stay",
+        title: "Toggle staged",
+        group: "Review",
+        shortcut: key(" "),
+        run: () => selectedFile && toggleStaged(selectedFile, false),
+      },
+      {
+        id: "view.split",
+        title: prefs.viewMode === "split" ? "Switch to unified view" : "Switch to split view",
+        group: "View",
+        shortcut: key("s"),
+        run: () => setPrefs({ viewMode: prefs.viewMode === "split" ? "unified" : "split" }),
+      },
+      {
+        id: "view.collapse",
+        title: prefs.collapseUnchanged ? "Show whole files" : "Show changes only",
+        group: "View",
+        shortcut: key("e"),
+        run: () => setPrefs({ collapseUnchanged: !prefs.collapseUnchanged }),
+      },
+      {
+        id: "view.wrap",
+        title: prefs.wrapLines ? "Stop wrapping lines" : "Wrap long lines",
+        group: "View",
+        shortcut: key("w"),
+        run: () => setPrefs({ wrapLines: !prefs.wrapLines }),
+      },
+      {
+        id: "escape",
+        title: "Clear selection",
+        group: "Review",
+        shortcut: { key: "escape" },
+        hidden: true,
+        run: () => diffView.current?.clearSelection(),
+      },
+    ],
+    [stepFile, stepChange, preset, switchMode, selectedFile, toggleStaged, prefs],
+  );
+  useCommands(commands);
+
+  const paletteFiles = useMemo(() => ({ files: ordered, open: (path: string) => open(path) }), [ordered, open]);
+  useProvidePaletteFiles(paletteFiles);
+
+  const note = data?.truncated ? `Showing the first ${data.files.length} files.` : null;
+
+  let pane: ReactNode;
+  if (!data && changes.error) {
+    pane = (
+      <div className="flex h-full flex-col items-center justify-center gap-3 p-8 text-center text-fg-2">
+        <div>{changes.error.message}</div>
+        <Button onClick={() => void changes.refetch()}>Try again</Button>
+      </div>
+    );
+  } else if (!data) {
+    pane = (
+      <div className="flex h-full items-center justify-center">
+        <Spinner size={18} />
+      </div>
+    );
+  } else if (files.length === 0) {
+    pane = (
+      <Placeholder>{nothingShown(shown, data)}</Placeholder>
+    );
+  } else if (selectedFile) {
+    pane = (
+      <SessionFilePane
+        // Each file gets a fresh pane: selection and scroll must not leak between files.
+        key={`${preset ?? `${range?.from}..${range?.to}`}:${selectedFile.path}`}
+        id={session.id}
+        changes={data}
+        commits={range && { label: rangeLabel(commits, range), onShowAll: () => choosePreset("all") }}
+        file={selectedFile}
+        viewMode={prefs.viewMode}
+        wrap={prefs.wrapLines}
+        collapseUnchanged={prefs.collapseUnchanged}
+        diffRef={diffView}
+        initialPosition={target.position}
+        scrollMemory={scrollMemory}
+        onToggleStaged={() => toggleStaged(selectedFile)}
+        onNavigateChange={stepChange}
+      />
+    );
+  }
+
+  return (
+    <div className="flex h-full min-w-0 flex-col">
+      <SessionHeader session={session} prefs={prefs} refreshing={changes.isFetching} folder={data?.folder ?? folder}>
+        <DiffControls prefs={prefs} />
+      </SessionHeader>
+      <div className="flex min-h-0 flex-1">
+        <div style={{ width: prefs.treeWidth }} className="shrink-0">
+          <FileTree
+            files={files}
+            words={STAGED_WORDS}
+            note={note}
+            header={
+              <CommitPicker
+                presets={sessionPresets(data ?? null)}
+                preset={preset}
+                onPreset={choosePreset}
+                commits={commits}
+                total={data?.commitCount ?? 0}
+                range={range}
+                onChange={showRange}
+              />
+            }
+            tree={tree}
+            selected={target.path ?? ""}
+            openThreads={NO_COUNTS}
+            filterRef={filter}
+            onSelect={(path) => open(path)}
+            onToggleViewed={(file: ChangedFile) => {
+              const found = byPath.get(file.path);
+              if (found) toggleStaged(found, false);
+            }}
+            onHover={() => {}}
+          />
+        </div>
+        <Resizer width={prefs.treeWidth} min={180} max={520} onResize={(treeWidth) => setPrefs({ treeWidth })} />
+        <div className="relative min-w-0 flex-1">{pane}</div>
+      </div>
+    </div>
+  );
+}
+
+function nothingShown(shown: SessionShown, changes: SessionChanges): string {
+  if ("preset" in shown) {
+    if (shown.preset === "unreviewed") return "Nothing to review. Every change is staged.";
+    return `Nothing has changed${changes.baseName ? ` since this branch left ${changes.baseName}` : ""}.`;
+  }
+  if (shown.from === UNSTAGED) return "Nothing is left unstaged.";
+  if (shown.from === STAGED && shown.to === STAGED) return "Nothing is staged.";
+  return "Nothing changed in these commits.";
+}
+
+function sessionPresets(changes: SessionChanges | null): ChangePreset<SessionPreset>[] {
+  const since = changes?.baseName ? `since it left ${changes.baseName}` : "since its first commit";
+  return [
+    { id: "all", label: "All Commits", title: `Everything on the branch ${since}` },
+    { id: "unreviewed", label: "Unreviewed", title: "Changes not staged yet" },
+  ];
+}
+
+function SessionFilePane({
+  id,
+  changes,
+  file,
+  commits,
+  viewMode,
+  wrap,
+  collapseUnchanged,
+  diffRef,
+  initialPosition,
+  scrollMemory,
+  onToggleStaged,
+  onNavigateChange,
+}: {
+  id: string;
+  changes: SessionChanges;
+  file: SessionFile;
+  /** Null for a preset. */
+  commits: ShownCommits | null;
+  viewMode: ViewMode;
+  wrap: boolean;
+  collapseUnchanged: boolean;
+  diffRef: Ref<DiffViewHandle>;
+  initialPosition: InitialPosition;
+  scrollMemory: Map<string, number>;
+  onToggleStaged: () => void;
+  onNavigateChange: (direction: 1 | -1) => void;
+}) {
+  const state = useSessionFileDiff(id, changes, file);
+  return (
+    <FileFrame
+      file={file}
+      state={state}
+      doneLabel="Staged"
+      doneTitle="Stage (V)"
+      onToggleDone={onToggleStaged}
+      commits={commits}
+      onNavigateChange={onNavigateChange}
+    >
+      {state.status === "ready" && (
+        <DiffView
+          ref={diffRef}
+          path={file.path}
+          diff={state.diff}
+          threads={NO_THREADS}
+          mode={viewMode}
+          wrap={wrap}
+          collapseUnchanged={collapseUnchanged}
+          initialPosition={initialPosition}
+          scrollMemory={scrollMemory}
+        />
+      )}
+    </FileFrame>
+  );
+}

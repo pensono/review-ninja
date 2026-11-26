@@ -60,8 +60,24 @@ function FileIcon({ path }: { path: string }) {
   return <Icon size={13} aria-label={label} className={cn("shrink-0", className)} />;
 }
 
+/** What marking a file done is called: viewing it on GitHub, staging it in a checkout. */
+export interface TreeWords {
+  done: string;
+  mark: string;
+  unmark: string;
+  changedSince: string;
+}
+
+const VIEWED_WORDS: TreeWords = {
+  done: "Viewed",
+  mark: "Mark as viewed",
+  unmark: "Mark as not viewed",
+  changedSince: "Changed since you viewed it",
+};
+
 interface FileTreeProps {
   files: ChangedFile[];
+  words?: TreeWords;
   /** Says why the list is incomplete, if it is. */
   note: string | null;
   /** Shown above the filter. */
@@ -78,6 +94,7 @@ interface FileTreeProps {
 
 export function FileTree({
   files,
+  words = VIEWED_WORDS,
   note,
   header,
   tree,
@@ -149,12 +166,12 @@ export function FileTree({
             </span>
           )}
           {file.viewed === "DISMISSED" && (
-            <span className="size-1.5 rounded-full bg-warn" title="Changed since you viewed it" />
+            <span className="size-1.5 rounded-full bg-warn" title={words.changedSince} />
           )}
           <button
             type="button"
-            aria-label={isViewed ? "Mark as not viewed" : "Mark as viewed"}
-            title={isViewed ? "Viewed" : "Mark as viewed"}
+            aria-label={isViewed ? words.unmark : words.mark}
+            title={isViewed ? words.done : words.mark}
             onClick={(event) => {
               event.stopPropagation();
               onToggleViewed(file);
@@ -206,7 +223,7 @@ export function FileTree({
             />
           </div>
           <span className="tabular-nums">
-            {viewedCount}/{total} viewed
+            {viewedCount}/{total} {words.done.toLowerCase()}
           </span>
         </div>
       </div>

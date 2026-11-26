@@ -68,14 +68,19 @@ final class QuickOpenModel {
             var seen = Set<String>()
             return Array(inbox.filter { seen.insert($0.id).inserted }.prefix(8))
         }
-        let current = app.pull?.ref
-        let open = app.pull?.detail.map { [$0.summary] } ?? []
+        let current = openPull(app)?.ref
+        let open = openPull(app)?.detail.map { [$0.summary] } ?? []
         let known = open + app.saved.pinned + app.saved.recent + inbox + Array(searched.values)
         let fresh = searchable && !searching ? found : []
         // GitHub's copies come first, being the freshest.
         let pulls = sortGotoResults(
             fresh + matchKnownPulls(query, pulls: known, current: current), current: current, text: query)
         return Array(pulls.prefix(60))
+    }
+
+    /// The open pull request; a Cursor session is not one GitHub knows.
+    private func openPull(_ app: AppModel) -> PullModel? {
+        app.pull?.isSession == true ? nil : app.pull
     }
 
     func move(_ delta: Int, _ app: AppModel) {
@@ -114,7 +119,7 @@ final class QuickOpenModel {
             searchError = nil
             return
         }
-        let current = app.pull?.ref
+        let current = openPull(app)?.ref
         let inbox = app.shownSectionIDs.flatMap { app.inbox[$0]?.pulls ?? [] }
         let repos = gotoRepos(current: current, pulls: app.saved.pinned + app.saved.recent + inbox)
         searchTask = Task {

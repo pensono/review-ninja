@@ -140,11 +140,70 @@ private struct PullRow: View {
     }
 }
 
+/// A session pinned in Cursor, read from this Mac's checkout of it.
+private struct SessionRow: View {
+    let session: CursorSession
+
+    private var place: String {
+        if session.isCloud { return "Runs in the cloud" }
+        guard session.folder != nil else { return "No folder" }
+        return [session.project, session.branch].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 6) {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 14)
+                    .accessibilityHidden(true)
+                Text(session.name).lineLimit(1)
+            }
+            HStack(spacing: 5) {
+                Text(place).lineLimit(1).truncationMode(.middle)
+                Spacer(minLength: 8)
+                if let updatedAt = session.updatedAt {
+                    Ago(updatedAt)
+                        .monospacedDigit()
+                        .frame(width: 26, alignment: .trailing)
+                }
+            }
+            .font(.system(size: 11))
+            .foregroundStyle(.secondary)
+            .padding(.leading, 20)
+        }
+        .padding(.vertical, 2)
+        .accessibilityElement(children: .combine)
+        .help(session.folder.map { "\(session.name) — \($0)" } ?? session.name)
+    }
+}
+
+private enum SidebarItem: Identifiable {
+    case pull(PullSummary)
+    case session(CursorSession)
+
+    var id: PullRef {
+        switch self {
+        case .pull(let pull): pull.ref
+        case .session(let session): .session(session.id)
+        }
+    }
+
+    /// What the filter matches against.
+    var haystack: String {
+        switch self {
+        case .pull(let pull): "\(pull.ref.description) \(pull.title) \(pull.author?.login ?? "")"
+        case .session(let session): "\(session.name) \(session.project ?? "") \(session.branch ?? "")"
+        }
+    }
+}
+
 private struct SidebarSection: Identifiable {
     var id: String
     var title: String
     /// Nil until first loaded.
-    var pulls: [PullSummary]?
+    var items: [SidebarItem]?
     var error: String?
     /// One of the viewer's own sections, searched by their rules.
     var custom = false
@@ -168,26 +227,32 @@ struct Sidebar: View {
 
     private var filter: String { app.inboxFilter.trimmingCharacters(in: .whitespaces) }
 
-    private func filtered(_ all: [PullSummary]) -> [PullSummary] {
+    private func filtered(_ all: [SidebarItem]) -> [SidebarItem] {
         guard !filter.isEmpty else { return all }
-        return all.filter { fuzzyScore(filter, "\($0.ref.description) \($0.title) \($0.author?.login ?? "")") != nil }
+        return all.filter { fuzzyScore(filter, $0.haystack) != nil }
     }
 
     private var sections: [SidebarSection] {
-        let inbox = { (id: String) in app.inbox[id].map(app.saved.withoutPinned) }
+        let inbox = { (id: String) in app.inbox[id].map(app.saved.withoutPinned)?.pulls.map(SidebarItem.pull) }
         let all =
             [
-                SidebarSection(id: "pinned", title: "Pinned", pulls: app.saved.pinned, hideEmpty: true),
-                SidebarSection(id: "recents", title: "Recents", pulls: app.saved.shownRecents, hideEmpty: true),
+                SidebarSection(
+                    id: "pinned", title: "Pinned", items: app.saved.pinned.map(SidebarItem.pull), hideEmpty: true),
+                SidebarSection(
+                    id: "recents", title: "Recents", items: app.saved.shownRecents.map(SidebarItem.pull),
+                    hideEmpty: true),
+                SidebarSection(
+                    id: AppModel.cursorSectionID, title: "Cursor Sessions",
+                    items: app.sessions?.map(SidebarItem.session), hideEmpty: true),
             ]
             + app.customSections.map { custom in
                 SidebarSection(
-                    id: custom.id, title: custom.name, pulls: inbox(custom.id)?.pulls,
+                    id: custom.id, title: custom.name, items: inbox(custom.id),
                     error: app.inboxErrors[custom.id], custom: true, needsSetup: custom.rules.isEmpty)
             }
             + InboxSectionID.allCases.map { id in
                 SidebarSection(
-                    id: id.rawValue, title: id.title, pulls: inbox(id.rawValue)?.pulls,
+                    id: id.rawValue, title: id.title, items: inbox(id.rawValue),
                     error: app.inboxErrors[id.rawValue])
             }
         return app.shownSectionIDs.compactMap { id in all.first { $0.id == id } }
@@ -203,6 +268,10 @@ struct Sidebar: View {
     private func headerMenu(_ section: SidebarSection, alone: Bool, listed: Set<String>) -> some View {
         Button(alone ? "Show All Sections" : "Show Only This Section") {
             app.setSidebarSection(alone ? nil : section.id)
+        }
+        if section.id == AppModel.cursorSectionID {
+            Divider()
+            Button("Refresh") { app.refreshSessions() }
         }
         if InboxSectionID(rawValue: section.id) != nil || section.custom {
             Divider()
@@ -221,39 +290,53 @@ struct Sidebar: View {
         Button("Hide Section") { app.setSectionHidden(section.id, true) }
     }
 
-    private func row(_ pull: PullSummary) -> some View {
-        PullRow(pull: pull)
-            .tag(pull.ref)
-            .contextMenu {
-                let pinned = app.saved.isPinned(pull.id)
-                Button(pinned ? "Unpin" : "Pin", systemImage: pinned ? "pin.slash" : "pin") { app.togglePin(pull) }
-                if PullStateButtons.available(pull) {
-                    Divider()
-                    PullStateButtons(app: app, pull: pull)
+    @ViewBuilder
+    private func row(_ item: SidebarItem) -> some View {
+        switch item {
+        case .pull(let pull):
+            PullRow(pull: pull)
+                .tag(pull.ref)
+                .contextMenu {
+                    let pinned = app.saved.isPinned(pull.id)
+                    Button(pinned ? "Unpin" : "Pin", systemImage: pinned ? "pin.slash" : "pin") { app.togglePin(pull) }
+                    if PullStateButtons.available(pull) {
+                        Divider()
+                        PullStateButtons(app: app, pull: pull)
+                    }
                 }
-            }
+        case .session(let session):
+            SessionRow(session: session)
+                .tag(item.id)
+                .contextMenu {
+                    if let folder = session.folder {
+                        Button("Show in Finder", systemImage: "folder") {
+                            NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: folder)
+                        }
+                    }
+                }
+        }
     }
 
     var body: some View {
         let all = sections
         let shownSections = all.first { $0.id == app.sidebarSection }.map { [$0] } ?? all
         // Sections left out while empty are not a step when moving another past them.
-        let listed = Set(all.filter { !($0.hideEmpty && $0.pulls?.isEmpty == true) }.map(\.id))
+        let listed = Set(all.filter { !($0.hideEmpty && $0.items?.isEmpty == true) }.map(\.id))
         List(selection: Binding(get: { app.pull?.ref }, set: { app.open($0) })) {
             ForEach(shownSections) { section in
                 let alone = section.id == app.sidebarSection
-                let pulls = filtered(section.pulls ?? [])
-                let empty = section.hideEmpty && section.pulls?.isEmpty == true
+                let items = filtered(section.items ?? [])
+                let empty = section.hideEmpty && section.items?.isEmpty == true
                 // While filtering, sections with no matches only add noise.
-                let unmatched = !filter.isEmpty && (pulls.isEmpty || section.needsSetup)
+                let unmatched = !filter.isEmpty && (items.isEmpty || section.needsSetup)
                 if alone || !(empty || unmatched) {
                     // Filtering already narrows the list, so every match shows.
-                    let limited = !alone && filter.isEmpty && pulls.count > sectionRows
+                    let limited = !alone && filter.isEmpty && items.count > sectionRows
                     let isExpanded = expanded.contains(section.id)
                     Section {
-                        ForEach(limited && !isExpanded ? Array(pulls.prefix(sectionRows)) : pulls) { row($0) }
+                        ForEach(limited && !isExpanded ? Array(items.prefix(sectionRows)) : items) { row($0) }
                         if limited {
-                            Button(isExpanded ? "Show Fewer" : "Show \(pulls.count - sectionRows) More") {
+                            Button(isExpanded ? "Show Fewer" : "Show \(items.count - sectionRows) More") {
                                 if isExpanded { expanded.remove(section.id) } else { expanded.insert(section.id) }
                             }
                             .buttonStyle(.plain)
@@ -267,8 +350,8 @@ struct Sidebar: View {
                                 .foregroundStyle(.secondary)
                         } else if let error = section.error {
                             Text(error).font(.caption).foregroundStyle(.secondary)
-                        } else if pulls.isEmpty {
-                            Text(section.pulls == nil ? "Loading…" : "Nothing here")
+                        } else if items.isEmpty {
+                            Text(section.items == nil ? "Loading…" : "Nothing here")
                                 .font(.caption)
                                 .foregroundStyle(.tertiary)
                         }
@@ -302,6 +385,13 @@ struct Sidebar: View {
         }
         .listStyle(.sidebar)
         .searchable(text: $app.inboxFilter, placement: .sidebar, prompt: "Filter")
+        // Cursor can't tell anyone when a session is pinned, so look now and then.
+        .task {
+            while !Task.isCancelled {
+                app.refreshSessions()
+                try? await Task.sleep(for: .seconds(30))
+            }
+        }
         .bottomBar {
             if let viewer = app.viewer {
                 HStack(spacing: 8) {

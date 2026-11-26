@@ -63,6 +63,61 @@ interface PullHeaderProps {
   more: MenuItem[];
 }
 
+/** How diffs are laid out: unified or split, whole files or changes only, wrapped or not. */
+export function DiffControls({ prefs }: { prefs: Prefs }) {
+  return (
+    <>
+      <div className="flex rounded-md bg-active p-0.5" role="group" aria-label="Diff layout">
+        {(
+          [
+            { mode: "unified", label: "Unified", icon: Rows2 },
+            { mode: "split", label: "Split", icon: Columns2 },
+          ] as const
+        ).map(({ mode, label, icon: Icon }) => (
+          <button
+            key={mode}
+            type="button"
+            aria-pressed={prefs.viewMode === mode}
+            title={`${label} view (S)`}
+            onClick={() => setPrefs({ viewMode: mode })}
+            className={cn(
+              "flex h-6 items-center gap-1 rounded px-2 text-xs font-medium",
+              prefs.viewMode === mode
+                ? "bg-raised text-fg shadow-[0_1px_2px_rgb(0_0_0/0.12)]"
+                : "text-fg-2 hover:text-fg",
+            )}
+          >
+            <Icon size={13} />
+            {label}
+          </button>
+        ))}
+      </div>
+
+      <IconButton
+        label={prefs.collapseUnchanged ? "Show whole files (E)" : "Show changes only (E)"}
+        active={prefs.collapseUnchanged}
+        onClick={() => setPrefs({ collapseUnchanged: !prefs.collapseUnchanged })}
+      >
+        <FoldVertical size={15} />
+      </IconButton>
+      <IconButton
+        label={
+          prefs.viewMode === "split"
+            ? "Lines always wrap in split view"
+            : prefs.wrapLines
+              ? "Stop wrapping lines (W)"
+              : "Wrap long lines (W)"
+        }
+        active={prefs.wrapLines || prefs.viewMode === "split"}
+        disabled={prefs.viewMode === "split"}
+        onClick={() => setPrefs({ wrapLines: !prefs.wrapLines })}
+      >
+        <WrapText size={15} />
+      </IconButton>
+    </>
+  );
+}
+
 /** Closes a popover on Escape or a click outside `root`. */
 export function useDismiss(open: boolean, root: React.RefObject<HTMLElement | null>, onClose: () => void) {
   useEffect(() => {
@@ -261,6 +316,34 @@ function StatusItems({
   );
 }
 
+/** A page's header: its title, a line about it, and its controls on the right. */
+export function PageHeader({
+  prefs,
+  title,
+  subtitle,
+  children,
+}: {
+  prefs: Prefs;
+  title: React.ReactNode;
+  subtitle: React.ReactNode;
+  children?: React.ReactNode;
+}) {
+  return (
+    <header className="flex h-[52px] shrink-0 items-center gap-3 border-b border-line bg-panel pr-3 pl-2">
+      {!prefs.sidebarOpen && (
+        <IconButton label="Show pull requests ([)" onClick={() => setPrefs({ sidebarOpen: true })}>
+          <PanelLeft size={15} />
+        </IconButton>
+      )}
+      <div className={cn("min-w-0 flex-1", prefs.sidebarOpen && "pl-1.5")}>
+        <div className="flex items-center gap-1.5">{title}</div>
+        <div className="mt-px flex items-center gap-1.5 text-[11px] text-fg-2">{subtitle}</div>
+      </div>
+      <div className="flex shrink-0 items-center gap-1">{children}</div>
+    </header>
+  );
+}
+
 export function PullHeader({
   pull,
   prefs,
@@ -285,15 +368,10 @@ export function PullHeader({
   const moreMenu = useAnchoredMenu("right");
 
   return (
-    <header className="flex h-[52px] shrink-0 items-center gap-3 border-b border-line bg-panel pr-3 pl-2">
-      {!prefs.sidebarOpen && (
-        <IconButton label="Show pull requests ([)" onClick={() => setPrefs({ sidebarOpen: true })}>
-          <PanelLeft size={15} />
-        </IconButton>
-      )}
-
-      <div className={cn("min-w-0 flex-1", prefs.sidebarOpen && "pl-1.5")}>
-        <div className="flex items-center gap-1.5">
+    <PageHeader
+      prefs={prefs}
+      title={
+        <>
           <PullStateIcon state={pull.state} isDraft={pull.isDraft} />
           <h1 className="selectable truncate text-sm font-semibold">{pull.title}</h1>
           <span className="shrink-0 text-sm text-fg-3">#{pull.number}</span>
@@ -311,8 +389,10 @@ export function PullHeader({
             <Pin size={12} fill={pinned ? "currentColor" : "none"} />
           </button>
           {syncing && <Spinner size={12} className="shrink-0" />}
-        </div>
-        <div className="mt-px flex items-center gap-1.5 text-[11px] text-fg-2">
+        </>
+      }
+      subtitle={
+        <>
           <span className="shrink-0">
             {pull.owner}/{pull.repo}
           </span>
@@ -323,178 +403,129 @@ export function PullHeader({
           <span className="truncate font-mono">{pull.headLabel}</span>
           <ArrowRight size={10} className="shrink-0 text-fg-3" />
           <span className="shrink-0 font-mono">{pull.baseRefName}</span>
-        </div>
+        </>
+      }
+    >
+      <div className="flex rounded-md bg-active p-0.5" role="group" aria-label="Show">
+        {(
+          [
+            { id: "overview", label: "Overview", count: null, title: "Overview (G)" },
+            { id: "changes", label: "Changes", count: pull.changedFiles, title: "Changes (G)" },
+            ...(pull.previewPages.length > 0
+              ? [{ id: "preview", label: "Preview", count: null, title: "Browse the deployment (B)" } as const]
+              : []),
+          ] as const
+        ).map(({ id, label, count, title }) => (
+          <button
+            key={id}
+            type="button"
+            aria-pressed={tab === id}
+            title={title}
+            disabled={id === "changes" && pull.files.length === 0}
+            onClick={() => onShowTab(id)}
+            className={cn(
+              "flex h-6 items-center gap-1.5 rounded px-2.5 text-xs font-medium disabled:opacity-50",
+              tab === id ? "bg-raised text-fg shadow-[0_1px_2px_rgb(0_0_0/0.12)]" : "text-fg-2 enabled:hover:text-fg",
+            )}
+          >
+            {label}
+            {count !== null && <span className="text-fg-3 tabular-nums">{count}</span>}
+          </button>
+        ))}
       </div>
 
-      <div className="flex shrink-0 items-center gap-1">
-        <div className="flex rounded-md bg-active p-0.5" role="group" aria-label="Show">
-          {(
-            [
-              { id: "overview", label: "Overview", count: null, title: "Overview (G)" },
-              { id: "changes", label: "Changes", count: pull.changedFiles, title: "Changes (G)" },
-              ...(pull.previewPages.length > 0
-                ? [{ id: "preview", label: "Preview", count: null, title: "Browse the deployment (B)" } as const]
-                : []),
-            ] as const
-          ).map(({ id, label, count, title }) => (
-            <button
-              key={id}
-              type="button"
-              aria-pressed={tab === id}
-              title={title}
-              disabled={id === "changes" && pull.files.length === 0}
-              onClick={() => onShowTab(id)}
-              className={cn(
-                "flex h-6 items-center gap-1.5 rounded px-2.5 text-xs font-medium disabled:opacity-50",
-                tab === id ? "bg-raised text-fg shadow-[0_1px_2px_rgb(0_0_0/0.12)]" : "text-fg-2 enabled:hover:text-fg",
-              )}
-            >
-              {label}
-              {count !== null && <span className="text-fg-3 tabular-nums">{count}</span>}
-            </button>
-          ))}
+      <div className="mx-1.5 h-4 w-px bg-line" />
+
+      {tab === "changes" && (
+        <div className="flex items-center gap-1 transition-opacity duration-150 starting:opacity-0">
+          <DiffControls prefs={prefs} />
+          <div className="mx-1.5 h-4 w-px bg-line" />
         </div>
+      )}
 
-        <div className="mx-1.5 h-4 w-px bg-line" />
+      <StatusItems pull={pull} open={statusOpen} onOpenChange={onStatusOpenChange} />
 
-        {tab === "changes" && (
-          <div className="flex items-center gap-1 transition-opacity duration-150 starting:opacity-0">
-            <div className="flex rounded-md bg-active p-0.5" role="group" aria-label="Diff layout">
-              {(
-                [
-                  { mode: "unified", label: "Unified", icon: Rows2 },
-                  { mode: "split", label: "Split", icon: Columns2 },
-                ] as const
-              ).map(({ mode, label, icon: Icon }) => (
-                <button
-                  key={mode}
-                  type="button"
-                  aria-pressed={prefs.viewMode === mode}
-                  title={`${label} view (S)`}
-                  onClick={() => setPrefs({ viewMode: mode })}
-                  className={cn(
-                    "flex h-6 items-center gap-1 rounded px-2 text-xs font-medium",
-                    prefs.viewMode === mode
-                      ? "bg-raised text-fg shadow-[0_1px_2px_rgb(0_0_0/0.12)]"
-                      : "text-fg-2 hover:text-fg",
-                  )}
-                >
-                  <Icon size={13} />
-                  {label}
-                </button>
-              ))}
-            </div>
+      <div className="mx-1.5 h-4 w-px bg-line" />
 
-            <IconButton
-              label={prefs.collapseUnchanged ? "Show whole files (E)" : "Show changes only (E)"}
-              active={prefs.collapseUnchanged}
-              onClick={() => setPrefs({ collapseUnchanged: !prefs.collapseUnchanged })}
-            >
-              <FoldVertical size={15} />
-            </IconButton>
-            <IconButton
-              label={
-                prefs.viewMode === "split"
-                  ? "Lines always wrap in split view"
-                  : prefs.wrapLines
-                    ? "Stop wrapping lines (W)"
-                    : "Wrap long lines (W)"
-              }
-              active={prefs.wrapLines || prefs.viewMode === "split"}
-              disabled={prefs.viewMode === "split"}
-              onClick={() => setPrefs({ wrapLines: !prefs.wrapLines })}
-            >
-              <WrapText size={15} />
-            </IconButton>
+      {more.length > 0 && (
+        <IconButton
+          label="More actions"
+          aria-haspopup="menu"
+          aria-expanded={moreMenu.at !== null}
+          active={moreMenu.at !== null}
+          onClick={(event) => moreMenu.open(event.currentTarget)}
+        >
+          <Ellipsis size={15} />
+        </IconButton>
+      )}
+      {moreMenu.at && <ContextMenu at={moreMenu.at} items={more} label="More actions" onClose={moreMenu.close} />}
 
-            <div className="mx-1.5 h-4 w-px bg-line" />
+      <div ref={reviewRoot} className="relative">
+        {action.type === "review" && (
+          <Button
+            variant="primary"
+            aria-expanded={reviewOpen}
+            aria-haspopup="dialog"
+            onClick={() => onReviewOpenChange(!reviewOpen)}
+            title={`${action.update ? "Update" : "Submit"} your review (R)`}
+          >
+            {action.update ? "Update Review" : "Submit Review"}
+            {pending > 0 && (
+              <span className="rounded-full bg-white/25 px-1.5 text-[11px] leading-4 tabular-nums">{pending}</span>
+            )}
+          </Button>
+        )}
+        {action.type === "approved" && (
+          <Button
+            aria-expanded={reviewOpen}
+            aria-haspopup="dialog"
+            onClick={() => onReviewOpenChange(!reviewOpen)}
+            title="You approved this. Review it again (R)"
+          >
+            <Check size={13} className="text-add" />
+            Approved
+          </Button>
+        )}
+        {action.type === "merge" && (
+          <Button
+            variant={conflicted ? "warn" : "merge"}
+            aria-expanded={reviewOpen}
+            aria-haspopup="dialog"
+            onClick={() => onReviewOpenChange(!reviewOpen)}
+            title={conflicted ? "This branch has conflicts to resolve first (R)" : "Merge this pull request (R)"}
+          >
+            <GitMerge size={13} />
+            {conflicted ? "Merge Conflicts" : "Merge"}
+          </Button>
+        )}
+        {action.type === "merged" && (
+          <Button
+            variant="merged"
+            aria-expanded={reviewOpen}
+            aria-haspopup="dialog"
+            onClick={() => onReviewOpenChange(!reviewOpen)}
+            title={`This has merged. ${pull.viewerHasReviewed ? "Update" : "Submit"} a review anyway (R)`}
+          >
+            <GitMerge size={13} />
+            Merged
+          </Button>
+        )}
+        {reviewOpen && (
+          <div
+            role="dialog"
+            aria-label={
+              action.type === "merge"
+                ? "Merge pull request"
+                : pull.viewerHasReviewed
+                  ? "Update review"
+                  : "Submit review"
+            }
+            className="absolute top-full right-0 z-30 mt-1.5 overflow-hidden rounded-xl bg-raised text-[13px] shadow-popover"
+          >
+            {action.type === "merge" ? merge : review}
           </div>
         )}
-
-        <StatusItems pull={pull} open={statusOpen} onOpenChange={onStatusOpenChange} />
-
-        <div className="mx-1.5 h-4 w-px bg-line" />
-
-        {more.length > 0 && (
-          <IconButton
-            label="More actions"
-            aria-haspopup="menu"
-            aria-expanded={moreMenu.at !== null}
-            active={moreMenu.at !== null}
-            onClick={(event) => moreMenu.open(event.currentTarget)}
-          >
-            <Ellipsis size={15} />
-          </IconButton>
-        )}
-        {moreMenu.at && <ContextMenu at={moreMenu.at} items={more} label="More actions" onClose={moreMenu.close} />}
-
-        <div ref={reviewRoot} className="relative">
-          {action.type === "review" && (
-            <Button
-              variant="primary"
-              aria-expanded={reviewOpen}
-              aria-haspopup="dialog"
-              onClick={() => onReviewOpenChange(!reviewOpen)}
-              title={`${action.update ? "Update" : "Submit"} your review (R)`}
-            >
-              {action.update ? "Update Review" : "Submit Review"}
-              {pending > 0 && (
-                <span className="rounded-full bg-white/25 px-1.5 text-[11px] leading-4 tabular-nums">{pending}</span>
-              )}
-            </Button>
-          )}
-          {action.type === "approved" && (
-            <Button
-              aria-expanded={reviewOpen}
-              aria-haspopup="dialog"
-              onClick={() => onReviewOpenChange(!reviewOpen)}
-              title="You approved this. Review it again (R)"
-            >
-              <Check size={13} className="text-add" />
-              Approved
-            </Button>
-          )}
-          {action.type === "merge" && (
-            <Button
-              variant={conflicted ? "warn" : "merge"}
-              aria-expanded={reviewOpen}
-              aria-haspopup="dialog"
-              onClick={() => onReviewOpenChange(!reviewOpen)}
-              title={conflicted ? "This branch has conflicts to resolve first (R)" : "Merge this pull request (R)"}
-            >
-              <GitMerge size={13} />
-              {conflicted ? "Merge Conflicts" : "Merge"}
-            </Button>
-          )}
-          {action.type === "merged" && (
-            <Button
-              variant="merged"
-              aria-expanded={reviewOpen}
-              aria-haspopup="dialog"
-              onClick={() => onReviewOpenChange(!reviewOpen)}
-              title={`This has merged. ${pull.viewerHasReviewed ? "Update" : "Submit"} a review anyway (R)`}
-            >
-              <GitMerge size={13} />
-              Merged
-            </Button>
-          )}
-          {reviewOpen && (
-            <div
-              role="dialog"
-              aria-label={
-                action.type === "merge"
-                  ? "Merge pull request"
-                  : pull.viewerHasReviewed
-                    ? "Update review"
-                    : "Submit review"
-              }
-              className="absolute top-full right-0 z-30 mt-1.5 overflow-hidden rounded-xl bg-raised text-[13px] shadow-popover"
-            >
-              {action.type === "merge" ? merge : review}
-            </div>
-          )}
-        </div>
       </div>
-    </header>
+    </PageHeader>
   );
 }

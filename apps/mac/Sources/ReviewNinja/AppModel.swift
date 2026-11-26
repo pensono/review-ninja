@@ -236,11 +236,15 @@ final class AppModel {
     // MARK: Sections
 
     static let savedSectionIDs = ["pinned", "recents"]
+    /// The sessions pinned in Cursor on this Mac.
+    static let cursorSectionID = "cursor"
 
     /// Every sidebar section, in the order the viewer arranged them.
     var sectionIDs: [String] {
         orderSections(
-            sectionOrder, ids: Self.savedSectionIDs + customSections.map(\.id) + InboxSectionID.allCases.map(\.rawValue))
+            sectionOrder,
+            ids: Self.savedSectionIDs + [Self.cursorSectionID] + customSections.map(\.id)
+                + InboxSectionID.allCases.map(\.rawValue))
     }
 
     /// The sections the sidebar lists, in order.
@@ -264,7 +268,8 @@ final class AppModel {
             hiddenSections.remove(id)
         }
         defaults.set(hiddenSections.sorted(), forKey: "hiddenSections")
-        if !hidden { refreshInbox([id]) }
+        guard !hidden else { return }
+        if id == Self.cursorSectionID { refreshSessions() } else { refreshInbox([id]) }
     }
 
     func addCustomSection() {
@@ -606,6 +611,25 @@ final class AppModel {
         return (saved.pinned + saved.recent).first { $0.ref == ref }
     }
 
+    // MARK: Cursor sessions
+
+    /// The sessions pinned in Cursor; nil until first read.
+    private(set) var sessions: [CursorSession]?
+
+    func refreshSessions() {
+        guard !hiddenSections.contains(Self.cursorSectionID) else { return }
+        Task {
+            let found = await Task.detached(priority: .utility) { CursorStore.pinnedSessions() }.value
+            if found != sessions { sessions = found }
+        }
+    }
+
+    private func openSession(_ id: String) {
+        guard let session = sessions?.first(where: { $0.id == id }) else { return }
+        pull = PullModel(session: session, app: self)
+        pull?.reload()
+    }
+
     // MARK: Pull request
 
     func open(_ ref: PullRef?) {
@@ -614,6 +638,10 @@ final class AppModel {
             return
         }
         if pull?.ref == ref { return }
+        if let id = ref.sessionID {
+            openSession(id)
+            return
+        }
         pull = PullModel(ref: ref, app: self)
         defaults.set(ref.description, forKey: "lastPull")
         pull?.reload()
@@ -627,6 +655,7 @@ final class AppModel {
     func refresh() {
         refreshInbox()
         refreshSaved()
+        refreshSessions()
         pull?.reload()
     }
 

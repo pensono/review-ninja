@@ -118,6 +118,8 @@ enum Queries {
                 nodes {
                   id
                   state
+                  viewerDidAuthor
+                  commit { oid }
                   body
                   submittedAt
                   url

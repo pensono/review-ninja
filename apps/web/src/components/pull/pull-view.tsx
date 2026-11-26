@@ -15,6 +15,7 @@ import {
   rangeOf,
   rangeParam,
   rangeRevision,
+  rangeSince,
   type CommitRange,
 } from "@/lib/commits";
 import { runLines, type RunLines } from "@/lib/diff/line-map";
@@ -38,7 +39,7 @@ import { showToast } from "@/lib/toast";
 import { buildTree, filesInTreeOrder } from "@/lib/tree";
 import { cn, selectedText } from "@/lib/util";
 
-import { CommitPicker } from "./commit-picker";
+import { CommitPicker, pullPresets, type PullPreset } from "./commit-picker";
 import type { DiffViewHandle, InitialPosition, RevealTarget } from "./diff-view";
 import { FilePane, UnchangedFilePane, type ShownCommits } from "./file-pane";
 import { FileTree } from "./file-tree";
@@ -177,11 +178,17 @@ function PullWorkspace({
   // After the run changes, a file it doesn't touch gives way to its first file once its files are known.
   const [choosingFile, setChoosingFile] = useState(range !== null);
 
+  // While only unreviewed files are listed: those that were when that was chosen, so a file marked viewed on
+  // the way stays, checked, and reads as done.
+  const [unreviewed, setUnreviewed] = useState<ReadonlySet<string> | null>(null);
   const files = useMemo(() => {
-    if (!range) return pull.files;
+    if (!range) {
+      if (!unreviewed) return pull.files;
+      return pull.files.filter((file) => file.viewed !== "VIEWED" || unreviewed.has(file.path));
+    }
     const viewed = new Map(pull.files.map((file) => [file.path, file.viewed]));
     return (compare.data?.files ?? []).map((file) => ({ ...file, viewed: viewed.get(file.path) ?? "UNVIEWED" }));
-  }, [range, pull.files, compare.data]);
+  }, [range, unreviewed, pull.files, compare.data]);
 
   const tree = useMemo(() => buildTree(files), [files]);
   const ordered = useMemo(() => filesInTreeOrder(tree), [tree]);
@@ -263,9 +270,30 @@ function PullWorkspace({
     (next: CommitRange | null) => {
       const shown = narrowed(next, pull.commits, pull.commitCount);
       setCommitsParam(shown ? rangeParam(pull.commits, shown) : null);
+      setUnreviewed(null);
       setChoosingFile(true);
     },
     [pull.commits, pull.commitCount],
+  );
+
+  const sinceReview = useMemo(
+    () => (pull.viewerReviewedOid ? rangeSince(pull.commits, pull.viewerReviewedOid) : null),
+    [pull.commits, pull.viewerReviewedOid],
+  );
+  let preset: PullPreset | null = unreviewed ? "unreviewed" : "all";
+  if (range) {
+    const since = typeof sinceReview === "object" ? sinceReview : null;
+    preset = since && since.from === range.from && since.to === range.to ? "since-review" : null;
+  }
+  const presets = useMemo(() => pullPresets(pull, sinceReview), [pull, sinceReview]);
+  const choosePreset = useCallback(
+    (next: PullPreset) => {
+      showCommits(next === "since-review" && typeof sinceReview === "object" ? sinceReview : null);
+      if (next === "unreviewed") {
+        setUnreviewed(new Set(pull.files.filter((file) => file.viewed !== "VIEWED").map((file) => file.path)));
+      }
+    },
+    [showCommits, sinceReview, pull.files],
   );
 
   if (choosingFile && !rangeLoading) {
@@ -360,9 +388,13 @@ function PullWorkspace({
     (hit: SearchHit) => {
       const position: RevealTarget = { line: hit.line, find: hit.find };
       if (hit.path === target.path && diffView.current) diffView.current.reveal(position);
-      else open(hit.path, position);
+      else {
+        // A file already viewed is listed again, rather than shown as one the pull request doesn't change.
+        if (unreviewed && !changedByPath.has(hit.path)) setUnreviewed(null);
+        open(hit.path, position);
+      }
     },
-    [target.path, open],
+    [target.path, open, unreviewed, changedByPath],
   );
 
   const openThread = useCallback(
@@ -375,10 +407,11 @@ function PullWorkspace({
         diffView.current.revealThread(thread.id);
       } else {
         if (!shownIn) showCommits(null);
+        else if (unreviewed && !changedByPath.has(shownIn)) setUnreviewed(null);
         open(shownIn ?? thread.path, { threadId: thread.id });
       }
     },
-    [pull.files, threadsByPath, showCommits, target.path, open],
+    [pull.files, threadsByPath, showCommits, target.path, open, unreviewed, changedByPath],
   );
 
   const openCommits = useCallback(
@@ -640,14 +673,15 @@ function PullWorkspace({
                 files={files}
                 note={treeNote}
                 header={
-                  pull.commits.length > 0 && (
-                    <CommitPicker
-                      commits={pull.commits}
-                      total={pull.commitCount}
-                      range={range}
-                      onChange={showCommits}
-                    />
-                  )
+                  <CommitPicker
+                    presets={presets}
+                    preset={preset}
+                    onPreset={choosePreset}
+                    commits={pull.commits}
+                    total={pull.commitCount}
+                    range={range}
+                    onChange={showCommits}
+                  />
                 }
                 tree={tree}
                 selected={target.path}
@@ -689,6 +723,10 @@ function PullWorkspace({
           ) : tab === "changes" && range && files.length === 0 ? (
             <div className="flex h-full items-center justify-center p-8 text-center text-fg-2">
               {range.from === range.to ? "This commit changes" : "These commits change"} no files.
+            </div>
+          ) : tab === "changes" && unreviewed && files.length === 0 ? (
+            <div className="flex h-full items-center justify-center p-8 text-center text-fg-2">
+              Nothing left to review. Every file is marked as viewed.
             </div>
           ) : selectedFile ? (
             <FilePane

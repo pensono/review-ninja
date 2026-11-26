@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 
-import { narrowed, parseRange, rangeLabel, rangeOf, rangeParam, rangeRevision } from "./commits";
+import { localCommits } from "@/lib/sessions";
+
+import { narrowed, parseRange, rangeLabel, rangeOf, rangeParam, rangeRevision, rangeSince } from "./commits";
 import type { PullCommit } from "./github/types";
 
 const commit = (oid: string, parentOid: string | null): PullCommit => ({
@@ -48,9 +50,22 @@ describe("commit ranges", () => {
     expect(rangeLabel(commits, { from: 0, to: 1 })).toBe("2 commits");
   });
 
+  it("names what is staged and what is not in a session's run", () => {
+    const local = localCommits(commits, "ccc3333cccc", "empty");
+    expect(rangeLabel(local, { from: 2, to: 4 })).toBe("1 commit, staged and unstaged changes");
+    expect(rangeLabel(local, { from: 3, to: 4 })).toBe("Staged and unstaged changes");
+    expect(rangeLabel(local, { from: 4, to: 4 })).toBe("Unstaged changes");
+  });
+
   it("treats every commit as the whole pull request, unless some aren't listed", () => {
     expect(narrowed({ from: 0, to: 2 }, commits, 3)).toBeNull();
     expect(narrowed({ from: 0, to: 2 }, commits, 150)).toEqual({ from: 0, to: 2 });
     expect(narrowed({ from: 1, to: 2 }, commits, 3)).toEqual({ from: 1, to: 2 });
+  });
+
+  it("finds what was pushed after a review", () => {
+    expect(rangeSince(commits, "aaa1111aaaa")).toEqual({ from: 1, to: 2 });
+    expect(rangeSince(commits, "ccc3333cccc")).toBe("current");
+    expect(rangeSince(commits, "force-pushed-away")).toBeNull();
   });
 });

@@ -160,6 +160,8 @@ interface GqlPull extends GqlPullSummary {
     nodes: {
       id: string;
       state: ReviewState;
+      viewerDidAuthor: boolean;
+      commit: { oid: string } | null;
       body: string;
       bodyHTML: string;
       submittedAt: string | null;
@@ -586,6 +588,7 @@ export async function fetchPull(token: string, ref: PullRef): Promise<PullDetail
     viewerHasReviewed: !!pull.viewerLatestReview && pull.viewerLatestReview.state !== "PENDING",
     viewerLatestReview:
       pull.viewerLatestReview && pull.viewerLatestReview.state !== "PENDING" ? pull.viewerLatestReview.state : null,
+    viewerReviewedOid: pull.reviews.nodes.findLast((r) => r.viewerDidAuthor && r.commit)?.commit?.oid ?? null,
     files,
     filesTruncated: pull.changedFiles > files.length,
     threads,

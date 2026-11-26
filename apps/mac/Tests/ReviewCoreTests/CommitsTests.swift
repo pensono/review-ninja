@@ -33,10 +33,26 @@ private let commits = ["a", "b", "c", "d"].enumerated().map { index, name in
         #expect(rangeLabel(commits, CommitRange(from: 3, to: 1)) == "3 commits")
     }
 
+    @Test func labelsWhatIsStagedAndWhatIsNotInASessionsRun() {
+        let local = [PullCommit.staged, PullCommit.unstaged].map { oid in
+            PullCommit(oid: oid, shortOid: oid, headline: "\(oid) changes", date: .distantPast, parentOid: nil)
+        }
+        let session = commits + local
+        #expect(rangeLabel(session, CommitRange(from: 3, to: 5)) == "1 commit, staged and unstaged changes")
+        #expect(rangeLabel(session, CommitRange(from: 4, to: 5)) == "Staged and unstaged changes")
+        #expect(rangeLabel(session, CommitRange(from: 2, to: 4)) == "2 commits, staged changes")
+    }
+
     @Test func treatsEveryCommitAsTheWholePullRequest() {
         #expect(narrowed(CommitRange(from: 0, to: 3), commits: commits, total: 4) == nil)
         #expect(narrowed(CommitRange(from: 0, to: 3), commits: commits, total: 9) == CommitRange(from: 0, to: 3))
         #expect(narrowed(CommitRange(from: 1, to: 3), commits: commits, total: 4) == CommitRange(from: 1, to: 3))
         #expect(narrowed(nil, commits: commits, total: 4) == nil)
+    }
+
+    @Test func findsWhatWasPushedAfterAReview() {
+        #expect(pushedSince(commits, reviewed: "b-oid") == .commits(CommitRange(from: 2, to: 3)))
+        #expect(pushedSince(commits, reviewed: "d-oid") == .nothing)
+        #expect(pushedSince(commits, reviewed: "force-pushed-away") == .unknown)
     }
 }

@@ -1,4 +1,5 @@
 import type { PullCommit } from "@/lib/github/types";
+import { STAGED, UNSTAGED, isLocalChange } from "@/lib/sessions";
 
 /** A run of the pull request's commits, as inclusive indices into its commit list. */
 export interface CommitRange {
@@ -44,10 +45,26 @@ export function rangeRevision(commits: readonly PullCommit[], range: CommitRange
   return base && head ? { base, head } : null;
 }
 
+/**
+ * The commits pushed after `reviewed`: "current" when there are none, null when `reviewed` is not among
+ * `commits`, as after a force push.
+ */
+export function rangeSince(commits: readonly PullCommit[], reviewed: string): CommitRange | "current" | null {
+  const index = commits.findIndex((commit) => commit.oid === reviewed);
+  if (index === -1) return null;
+  return index === commits.length - 1 ? "current" : { from: index + 1, to: commits.length - 1 };
+}
+
 /** "Fix the parser" for one commit, "3 commits" for a run. */
 export function rangeLabel(commits: readonly PullCommit[], range: CommitRange): string {
   if (range.from === range.to) return commits[range.from].headline;
-  return `${range.to - range.from + 1} commits`;
+  const picked = commits.slice(range.from, range.to + 1);
+  const count = picked.filter((commit) => !isLocalChange(commit.oid)).length;
+  const local = [STAGED, UNSTAGED].filter((oid) => picked.some((commit) => commit.oid === oid));
+  if (local.length === 0) return `${count} commits`;
+  const changes = `${local.map((oid) => (oid === STAGED ? "staged" : "unstaged")).join(" and ")} changes`;
+  if (count === 0) return changes.charAt(0).toUpperCase() + changes.slice(1);
+  return `${count} ${count === 1 ? "commit" : "commits"}, ${changes}`;
 }
 
 /**

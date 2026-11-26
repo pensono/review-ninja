@@ -1,0 +1,364 @@
+import Foundation
+
+/// Which of a session's changes are shown.
+public enum SessionShown: Hashable, Sendable {
+    /// Everything on the session's branch, staged or not.
+    case all
+    /// Only what is not staged yet. Staging a file marks it reviewed.
+    case unreviewed
+    /// A run of its commits, `from` and `to` included, which may end with what is staged and what is not.
+    case commits(from: String, to: String)
+}
+
+extension PullCommit {
+    /// Stand-ins, in a session's list of commits, for what is staged and what is not, which come after its commits.
+    public static let staged = "index"
+    public static let unstaged = "worktree"
+
+    /// Whether this stands in for what is staged or not, rather than being a commit.
+    public var isLocalChange: Bool { oid == Self.staged || oid == Self.unstaged }
+}
+
+/// A file a session changed. Its `viewed` says whether nothing of it is left to stage.
+public struct SessionFile: Hashable, Sendable {
+    public var file: ChangedFile
+    /// Whether the index has changes to it, which unstaging would take back.
+    public var staged: Bool
+    /// Differs whenever the file's changes do, for knowing when its diff must be built again.
+    public var version: String
+}
+
+public struct SessionChanges: Equatable, Sendable {
+    /// The root of the checkout.
+    public var folder: String
+    /// Nil when no branch is checked out.
+    public var branch: String?
+    /// The branch the session's work is compared with, such as "main".
+    public var baseName: String?
+    /// Where the branch left `baseName`, which its changes start from.
+    public var baseOid: String
+    /// The commits on the branch since it left `baseName`, oldest first, then stand-ins for staged and unstaged.
+    public var commits: [PullCommit]
+    /// The length `commits` would have with every commit of the branch, more when it holds only the latest.
+    public var commitCount: Int
+    /// What the files' changes are between.
+    public var base: FileSide
+    public var head: FileSide
+    public var files: [SessionFile]
+    /// True when there were more files than are listed.
+    public var truncated: Bool
+}
+
+/// Where a file's text is read from.
+public enum FileSide: Hashable, Sendable {
+    case worktree
+    case index
+    case commit(String)
+
+    /// What git calls it in a `git diff`, or the stand-in for it among a session's commits.
+    public var name: String {
+        switch self {
+        case .worktree: PullCommit.unstaged
+        case .index: PullCommit.staged
+        case .commit(let oid): oid
+        }
+    }
+}
+
+public struct GitError: LocalizedError, Sendable {
+    public var message: String
+    public var errorDescription: String? { message }
+}
+
+/// A checkout an agent works in, read and staged with git.
+public enum Checkout {
+    /// The tree git hashes an empty directory to, to compare with in a repository with no commits.
+    static let emptyTree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+    static let maxTextBytes = 2 * 1024 * 1024
+    /// More than a review can take in; the rest is left out.
+    static let maxFiles = 3000
+
+    private static let gitPath: String = {
+        let candidates = ["/opt/homebrew/bin/git", "/usr/local/bin/git", "/usr/bin/git"]
+        return candidates.first { FileManager.default.isExecutableFile(atPath: $0) } ?? "/usr/bin/git"
+    }()
+
+    private final class Output: @unchecked Sendable {
+        var data = Data()
+    }
+
+    static func run(_ directory: String, _ arguments: [String]) throws -> Data {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: gitPath)
+        process.arguments = ["-c", "core.quotepath=off"] + arguments
+        process.currentDirectoryURL = URL(fileURLWithPath: directory)
+        var environment = ProcessInfo.processInfo.environment
+        // Reading the status would otherwise refresh the index, taking its lock from under an agent at work.
+        environment["GIT_OPTIONAL_LOCKS"] = "0"
+        process.environment = environment
+        let output = Pipe()
+        let errors = Pipe()
+        process.standardOutput = output
+        process.standardError = errors
+        process.standardInput = FileHandle.nullDevice
+        try process.run()
+        // Both pipes are drained at once: git stops once either is full.
+        let errorOutput = Output()
+        let group = DispatchGroup()
+        group.enter()
+        DispatchQueue.global().async {
+            errorOutput.data = errors.fileHandleForReading.readDataToEndOfFile()
+            group.leave()
+        }
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        group.wait()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else {
+            let message = String(decoding: errorOutput.data, as: UTF8.self)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            throw GitError(message: message.isEmpty ? "git \(arguments.first ?? "") failed" : message)
+        }
+        return data
+    }
+
+    private static func text(_ directory: String, _ arguments: [String]) throws -> String {
+        String(decoding: try run(directory, arguments), as: UTF8.self)
+    }
+
+    private static func maybe(_ directory: String, _ arguments: [String]) -> String? {
+        let output = (try? text(directory, arguments))?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return output?.isEmpty == false ? output : nil
+    }
+
+    /// The root of the checkout a folder is in.
+    static func root(of folder: String) throws -> String {
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: folder, isDirectory: &isDirectory), isDirectory.boolValue else {
+            throw GitError(message: "This session's folder no longer exists.")
+        }
+        return try text(folder, ["rev-parse", "--show-toplevel"]).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// The branch the work is compared with, and where the work left it.
+    private static func branchBase(_ root: String) -> (name: String?, oid: String) {
+        guard let head = maybe(root, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]) else {
+            return (nil, emptyTree)
+        }
+        let remoteHead = maybe(root, ["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"])
+        for candidate in [remoteHead, "origin/main", "origin/master", "main", "master"].compactMap({ $0 }) {
+            guard maybe(root, ["rev-parse", "--verify", "--quiet", "\(candidate)^{commit}"]) != nil,
+                let oid = maybe(root, ["merge-base", "HEAD", candidate])
+            else { continue }
+            let name = candidate.hasPrefix("origin/") ? String(candidate.dropFirst("origin/".count)) : candidate
+            return (name, oid)
+        }
+        return (nil, head)
+    }
+
+    private static func version(_ parts: AnyHashable...) -> String {
+        var hasher = Hasher()
+        for part in parts { hasher.combine(part) }
+        return String(hasher.finalize(), radix: 36)
+    }
+
+    private static func stamp(_ path: String) -> String {
+        guard let info = try? FileManager.default.attributesOfItem(atPath: path) else { return "gone" }
+        let size = (info[.size] as? Int) ?? 0
+        let modified = (info[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+        return "\(size):\(modified)"
+    }
+
+    private static func untracked(_ root: String, _ entry: StatusEntry) -> SessionFile? {
+        let full = (root as NSString).appendingPathComponent(entry.path)
+        guard let info = try? FileManager.default.attributesOfItem(atPath: full),
+            info[.type] as? FileAttributeType == .typeRegular
+        else { return nil }
+        let size = (info[.size] as? Int) ?? 0
+        var additions = 0
+        if size <= maxTextBytes, let data = FileManager.default.contents(atPath: full), !isBinary(data) {
+            additions = countLines(data)
+        }
+        return SessionFile(
+            file: ChangedFile(path: entry.path, status: "added", additions: additions, viewed: isFullyStaged(entry)),
+            staged: false, version: stamp(full))
+    }
+
+    /// As many of a branch's commits as are listed to choose from: the latest.
+    static let maxCommits = 100
+
+    /// The branch's commits since `base`, following each merge's first parent so they form one line.
+    private static func branchCommits(_ root: String, base: String, head: String?) throws -> ([PullCommit], Int) {
+        guard let head, head != base else { return ([], 0) }
+        let run = base == emptyTree ? head : "\(base)..\(head)"
+        let log = try text(root, ["log", "--first-parent", "-n\(maxCommits)", logFormat, run, "--"])
+        let count = try text(root, ["rev-list", "--first-parent", "--count", run, "--"])
+        return (parseLog(log), Int(count.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0)
+    }
+
+    private static func localCommits(_ commits: [PullCommit], head: String?) -> [PullCommit] {
+        func local(_ oid: String, _ headline: String, parent: String) -> PullCommit {
+            PullCommit(oid: oid, shortOid: oid, headline: headline, date: .distantPast, parentOid: parent)
+        }
+        return commits + [
+            local(PullCommit.staged, "Staged changes", parent: head ?? emptyTree),
+            local(PullCommit.unstaged, "Unstaged changes", parent: PullCommit.staged),
+        ]
+    }
+
+    /// Where a run starts or ends: 0 for a commit, 1 for what is staged, 2 for what is not.
+    private static func rank(_ point: String) -> Int {
+        point == PullCommit.unstaged ? 2 : point == PullCommit.staged ? 1 : 0
+    }
+
+    /// What the changes are between, and the `git diff` arguments that compare them.
+    private static func sides(_ root: String, _ shown: SessionShown, branchStart: String, head: String?) throws
+        -> (base: FileSide, head: FileSide, arguments: [String])
+    {
+        let from: FileSide
+        let to: FileSide
+        switch shown {
+        case .all: (from, to) = (.commit(branchStart), .worktree)
+        case .unreviewed: (from, to) = (.index, .worktree)
+        case .commits(let start, let end):
+            for point in [start, end] where rank(point) == 0 && point.wholeMatch(of: /[0-9a-f]{7,64}/) == nil {
+                throw GitError(message: "\"\(point)\" names no commit.")
+            }
+            guard rank(start) <= rank(end) else { throw GitError(message: "The run of commits ends before it starts.") }
+            switch start {
+            case PullCommit.unstaged: from = .index
+            case PullCommit.staged: from = .commit(head ?? emptyTree)
+            default: from = .commit(maybe(root, ["rev-parse", "--verify", "--quiet", "\(start)^"]) ?? emptyTree)
+            }
+            switch end {
+            case PullCommit.unstaged: to = .worktree
+            case PullCommit.staged: to = .index
+            default: to = .commit(end)
+            }
+        }
+        let arguments: [String]
+        switch (from, to) {
+        case (.index, _): arguments = []
+        case (_, .index): arguments = ["--cached", from.name]
+        case (_, .worktree): arguments = [from.name]
+        default: arguments = [from.name, to.name]
+        }
+        return (from, to, arguments)
+    }
+
+    /// A session's changes: everything since its branch left the base branch, staged or not; only what is not
+    /// staged yet; or a run of its commits, which may end with what is staged and what is not. New files git does
+    /// not track yet count wherever the working tree does.
+    public static func changes(in folder: String, shown: SessionShown) async throws -> SessionChanges {
+        try await Task.detached(priority: .userInitiated) { try changesNow(in: folder, shown: shown) }.value
+    }
+
+    static func changesNow(in folder: String, shown: SessionShown) throws -> SessionChanges {
+        let root = try root(of: folder)
+        let branch = maybe(root, ["symbolic-ref", "--quiet", "--short", "HEAD"])
+        let base = branchBase(root)
+        let head = maybe(root, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])
+        let status = parseStatus(try text(root, ["status", "--porcelain=v1", "-z", "--untracked-files=all"]))
+        let byPath = Dictionary(status.map { ($0.path, $0) }, uniquingKeysWith: { $1 })
+        let compared = try sides(root, shown, branchStart: base.oid, head: head)
+        let (commits, commitCount) = try branchCommits(root, base: base.oid, head: head)
+
+        let diff = ["diff", "--no-color", "--no-ext-diff", "--find-renames"] + compared.arguments
+        let counts = parseNumstat(try text(root, diff + ["--numstat", "-z"]))
+        let sections = splitPatch(try text(root, diff + ["--src-prefix=a/", "--dst-prefix=b/"]))
+        // Both list the files in the same order; should they ever not, each diff is worked out from the files instead.
+        let matched = sections.count == counts.count
+
+        let tracked = counts.prefix(maxFiles).enumerated().map { index, count in
+            let section = matched ? sections[index] : nil
+            let entry = byPath[count.path]
+            let patch = section?.patch
+            let full = (root as NSString).appendingPathComponent(count.path)
+            return SessionFile(
+                file: ChangedFile(
+                    path: count.path, previousPath: count.previousPath,
+                    status: section?.status ?? (count.previousPath != nil ? "renamed" : "modified"),
+                    additions: count.additions, deletions: count.deletions, patch: patch, viewed: isFullyStaged(entry)),
+                staged: entry?.isStaged ?? false,
+                version: version(patch, count.additions, count.deletions, stamp(full)))
+        }
+        let listed = Set(tracked.map(\.file.path))
+        let untracked =
+            compared.head == .worktree ? status.filter { $0.worktree == "?" && !listed.contains($0.path) } : []
+        let added = untracked.prefix(max(0, maxFiles - tracked.count)).compactMap { Self.untracked(root, $0) }
+        return SessionChanges(
+            folder: root, branch: branch, baseName: base.name, baseOid: base.oid,
+            commits: localCommits(commits, head: head), commitCount: commitCount + 2, base: compared.base,
+            head: compared.head, files: tracked + added, truncated: counts.count + untracked.count > maxFiles)
+    }
+
+    private static func content(_ data: Data) -> FileContent {
+        if data.count > maxTextBytes { return FileContent(text: nil, reason: .tooLarge) }
+        if isBinary(data) { return FileContent(text: nil, reason: .binary) }
+        return FileContent(text: String(decoding: data, as: UTF8.self), reason: nil)
+    }
+
+    private static func realPath(_ path: String) -> String? {
+        guard let resolved = realpath(path, nil) else { return nil }
+        defer { free(resolved) }
+        return String(cString: resolved)
+    }
+
+    /// A file's text in the working tree, in the index, or at a commit.
+    public static func fileContent(in folder: String, path: String, side: FileSide) async throws -> FileContent {
+        try await Task.detached(priority: .userInitiated) { try fileContentNow(in: folder, path: path, side: side) }
+            .value
+    }
+
+    static func fileContentNow(in folder: String, path: String, side: FileSide) throws -> FileContent {
+        let missing = FileContent(text: nil, reason: .missing)
+        guard isSafePath(path) else { return missing }
+        let root = try root(of: folder)
+        let object: String
+        switch side {
+        case .worktree:
+            // A link may lead out of the checkout, which is not the session's to show.
+            guard let real = realPath((root as NSString).appendingPathComponent(path)),
+                let realRoot = realPath(root), real.hasPrefix(realRoot + "/"),
+                let info = try? FileManager.default.attributesOfItem(atPath: real),
+                info[.type] as? FileAttributeType == .typeRegular
+            else { return missing }
+            if (info[.size] as? Int ?? 0) > maxTextBytes { return FileContent(text: nil, reason: .tooLarge) }
+            guard let data = FileManager.default.contents(atPath: real) else { return missing }
+            return content(data)
+        case .index: object = ":\(path)"
+        case .commit(let oid): object = "\(oid):\(path)"
+        }
+        guard let data = try? run(root, ["cat-file", "blob", object]) else { return missing }
+        return content(data)
+    }
+
+    /// Stages files, or takes them out of the index again, as `git add` and `git restore --staged` do.
+    public static func stage(in folder: String, paths: [String], staged: Bool) async throws {
+        try await Task.detached(priority: .userInitiated) { try stageNow(in: folder, paths: paths, staged: staged) }
+            .value
+    }
+
+    static func stageNow(in folder: String, paths: [String], staged: Bool) throws {
+        guard !paths.isEmpty, paths.allSatisfy(isSafePath) else { return }
+        let root = try root(of: folder)
+        if staged {
+            _ = try run(root, ["--literal-pathspecs", "add", "--all", "--"] + paths)
+        } else if maybe(root, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]) != nil {
+            _ = try run(root, ["--literal-pathspecs", "restore", "--staged", "--"] + paths)
+        } else {
+            _ = try run(root, ["--literal-pathspecs", "rm", "--cached", "-r", "--quiet", "--"] + paths)
+        }
+    }
+}
+
+extension PullRef {
+    /// Stands in for a Cursor session where a pull request is expected. No GitHub owner can be named "-".
+    public static func session(_ id: String) -> PullRef {
+        PullRef(owner: "-", repo: id, number: 0)
+    }
+
+    /// The Cursor session this stands in for, if it is one.
+    public var sessionID: String? {
+        owner == "-" ? repo : nil
+    }
+}

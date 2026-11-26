@@ -73,9 +73,30 @@ public func rangeRevision(_ commits: [PullCommit], _ range: CommitRange) -> Revi
     return Revision(base: base, head: commits[range.to].oid)
 }
 
-/// "Fix the parser" for one commit, "3 commits" for a run.
+/// What was pushed after a commit: some commits, none, or unknown when the commit is not among those listed,
+/// as after a force push.
+public enum PushedSince: Equatable, Sendable {
+    case commits(CommitRange)
+    case nothing
+    case unknown
+}
+
+public func pushedSince(_ commits: [PullCommit], reviewed: String) -> PushedSince {
+    guard let index = commits.firstIndex(where: { $0.oid == reviewed }) else { return .unknown }
+    return index == commits.count - 1 ? .nothing : .commits(CommitRange(from: index + 1, to: commits.count - 1))
+}
+
+/// "Fix the parser" for one commit, "3 commits" for a run, and "2 commits, staged changes" for a session's run
+/// that ends with what is staged.
 public func rangeLabel(_ commits: [PullCommit], _ range: CommitRange) -> String {
-    range.count == 1 ? commits[range.from].headline : "\(range.count) commits"
+    if range.count == 1 { return commits[range.from].headline }
+    let picked = commits[range.from...range.to]
+    let count = picked.filter { !$0.isLocalChange }.count
+    let local = [PullCommit.staged, PullCommit.unstaged].filter { oid in picked.contains { $0.oid == oid } }
+    guard !local.isEmpty else { return "\(count) commits" }
+    let changes = local.map { $0 == PullCommit.staged ? "staged" : "unstaged" }.joined(separator: " and ") + " changes"
+    if count == 0 { return changes.prefix(1).uppercased() + changes.dropFirst() }
+    return "\(count) \(count == 1 ? "commit" : "commits"), \(changes)"
 }
 
 /// Nil for a run that is every commit of the pull request, which is just its

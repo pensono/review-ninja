@@ -245,6 +245,8 @@ export interface PullDetail extends PullSummary {
   viewerHasReviewed: boolean;
   /** The verdict of the viewer's latest submitted review. */
   viewerLatestReview: ReviewState | null;
+  /** The head commit when the viewer last submitted a review. Absent from pull requests kept by older versions. */
+  viewerReviewedOid?: string | null;
   files: ChangedFile[];
   /** True when the pull request has more files than GitHub will list. */
   filesTruncated: boolean;

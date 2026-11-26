@@ -10,13 +10,19 @@ import {
   GitCommitHorizontal,
   MessageSquarePlus,
 } from "lucide-react";
-import { useMemo, type Ref } from "react";
+import { useMemo, type ReactNode, type Ref } from "react";
 
 import { Button, DiffStat, IconButton, Spinner } from "@/components/ui";
 import type { ViewMode } from "@/lib/diff/layout";
 import { withRunComments, type RunLines } from "@/lib/diff/line-map";
 import type { ChangedFile, PullDetail, PullRef, ReviewThread } from "@/lib/github/types";
-import { useFileDiff, useUnchangedFile, type PullActions, type Revision } from "@/lib/pull-hooks";
+import {
+  useFileDiff,
+  useUnchangedFile,
+  type FileDiffState,
+  type PullActions,
+  type Revision,
+} from "@/lib/pull-hooks";
 import { showToast } from "@/lib/toast";
 import { basename, cn, dirname } from "@/lib/util";
 
@@ -59,11 +65,43 @@ async function githubFileUrl(pull: PullDetail, path: string, range: Revision | n
   return `${pull.url}/files${range ? `/${range.base}..${range.head}` : ""}#diff-${hex}`;
 }
 
-const UNAVAILABLE = {
+export const UNAVAILABLE = {
   binary: "This is a binary file, so there is no text to show.",
   "too-large": "This file is too large to show here.",
   missing: "This file's content could not be loaded.",
 } as const;
+
+/** A changed file's status, path with a copy button, and the path it was renamed from. */
+export function FileTitle({ file }: { file: ChangedFile }) {
+  const directory = dirname(file.path);
+  return (
+    <>
+      <StatusBadge status={file.status} />
+      <div className="group flex min-w-0 items-center gap-1 font-mono text-xs">
+        {/* The directory gives way first, so the file name always stays readable. */}
+        <span className="selectable flex min-w-0" title={file.path}>
+          {directory && <span className="truncate text-fg-3">{directory}/</span>}
+          <span className="shrink-0 font-semibold">{basename(file.path)}</span>
+        </span>
+        <IconButton
+          label="Copy path"
+          className="size-6 opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
+          onClick={() => {
+            void navigator.clipboard.writeText(file.path);
+            showToast("Path copied");
+          }}
+        >
+          <Copy size={12} />
+        </IconButton>
+      </div>
+      {file.previousPath && (
+        <span className="min-w-0 shrink truncate font-mono text-[11px] text-fg-3" title={file.previousPath}>
+          from {file.previousPath}
+        </span>
+      )}
+    </>
+  );
+}
 
 export function FilePane({
   pullRef,
@@ -90,70 +128,23 @@ export function FilePane({
     () => (loaded && run !== undefined ? withRunComments(loaded, run) : loaded),
     [loaded, run],
   );
-  const isViewed = file.viewed === "VIEWED";
-  const directory = dirname(file.path);
-
-  const notice = useMemo(() => {
-    if (state.status !== "ready") return null;
-    const { diff } = state;
-    if (diff.rows.length === 0) {
-      return file.status === "renamed" ? "Renamed without changes." : "This file is empty.";
-    }
-    if (diff.source === "hunks") {
-      return "The rest of this file could not be loaded, so only the changed sections are shown.";
-    }
-    if (diff.source === "content") {
-      return file.additions + file.deletions === 0
-        ? "No lines changed in this file."
-        : "This file changed too much to compare. It is shown without change markers.";
-    }
-    if (diff.source === "computed" && file.patch === null && file.status === "modified") {
-      return "GitHub sent no diff for this file, so it was compared here. Comments can be placed near changes only.";
-    }
-    return null;
-  }, [state, file]);
-
-  const changeCount = state.status === "ready" ? state.diff.changes.length : 0;
+  const fallback =
+    diff?.source === "computed" && file.patch === null && file.status === "modified"
+      ? "GitHub sent no diff for this file, so it was compared here. Comments can be placed near changes only."
+      : null;
 
   return (
-    <div className="flex h-full min-w-0 flex-col">
-      <div className="flex h-10 shrink-0 items-center gap-2 border-b border-line bg-bg pr-2 pl-3">
-        <StatusBadge status={file.status} />
-        <div className="group flex min-w-0 items-center gap-1 font-mono text-xs">
-          {/* The directory gives way first, so the file name always stays readable. */}
-          <span className="selectable flex min-w-0" title={file.path}>
-            {directory && <span className="truncate text-fg-3">{directory}/</span>}
-            <span className="shrink-0 font-semibold">{basename(file.path)}</span>
-          </span>
-          <IconButton
-            label="Copy path"
-            className="size-6 opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
-            onClick={() => {
-              void navigator.clipboard.writeText(file.path);
-              showToast("Path copied");
-            }}
-          >
-            <Copy size={12} />
-          </IconButton>
-        </div>
-        {file.previousPath && (
-          <span className="min-w-0 shrink truncate font-mono text-[11px] text-fg-3" title={file.previousPath}>
-            from {file.previousPath}
-          </span>
-        )}
-
-        <div className="ml-auto flex shrink-0 items-center gap-1">
-          <DiffStat additions={file.additions} deletions={file.deletions} className="mr-1" />
-          {changeCount > 0 && (
-            <>
-              <IconButton label="Previous change (P)" onClick={() => onNavigateChange(-1)}>
-                <ArrowUp size={14} />
-              </IconButton>
-              <IconButton label="Next change (N)" onClick={() => onNavigateChange(1)}>
-                <ArrowDown size={14} />
-              </IconButton>
-            </>
-          )}
+    <FileFrame
+      file={file}
+      state={state}
+      doneLabel="Viewed"
+      doneTitle="Mark as viewed (V)"
+      onToggleDone={onToggleViewed}
+      commits={commits && { ...commits, note: "Comments go on the latest code." }}
+      notice={fallback}
+      onNavigateChange={onNavigateChange}
+      tools={
+        <>
           {run !== null && (
             <IconButton label="Comment on this file" onClick={onCommentOnFile} disabled={state.status !== "ready"}>
               <MessageSquarePlus size={14} />
@@ -169,22 +160,111 @@ export function FilePane({
           >
             <ExternalLink size={14} />
           </IconButton>
+        </>
+      }
+    >
+      {diff && diff.rows.length > 0 && (
+        <DiffView
+          ref={diffRef}
+          path={file.path}
+          diff={diff}
+          threads={threads}
+          pull={pull}
+          actions={actions}
+          mode={mode}
+          wrap={wrap}
+          collapseUnchanged={collapseUnchanged}
+          initialPosition={initialPosition}
+          scrollMemory={scrollMemory}
+          run={run}
+        />
+      )}
+    </FileFrame>
+  );
+}
+
+interface FileFrameProps {
+  file: ChangedFile;
+  state: FileDiffState;
+  /** What marking the file done is called, such as "Viewed". */
+  doneLabel: string;
+  doneTitle: string;
+  onToggleDone: () => void;
+  /** Null for all the changes. */
+  commits: (ShownCommits & { note?: string }) | null;
+  /** A warning to show when the loaded diff has none of its own. */
+  notice?: string | null;
+  onNavigateChange: (direction: 1 | -1) => void;
+  /** Buttons before the done button. */
+  tools?: ReactNode;
+  /** The diff, once it has rows. */
+  children: ReactNode;
+}
+
+/** A changed file's header, banners and loading states around its diff. */
+export function FileFrame({
+  file,
+  state,
+  doneLabel,
+  doneTitle,
+  onToggleDone,
+  commits,
+  notice: fallback,
+  onNavigateChange,
+  tools,
+  children,
+}: FileFrameProps) {
+  const isDone = file.viewed === "VIEWED";
+  const changeCount = state.status === "ready" ? state.diff.changes.length : 0;
+
+  let notice: string | null = null;
+  if (state.status === "ready") {
+    const { diff } = state;
+    if (diff.rows.length === 0) notice = file.status === "renamed" ? "Renamed without changes." : "This file is empty.";
+    else if (diff.source === "hunks") {
+      notice = "The rest of this file could not be loaded, so only the changed sections are shown.";
+    } else if (diff.source === "content") {
+      notice =
+        file.additions + file.deletions === 0
+          ? "No lines changed in this file."
+          : "This file changed too much to compare. It is shown without change markers.";
+    } else notice = fallback ?? null;
+  }
+
+  return (
+    <div className="flex h-full min-w-0 flex-col">
+      <div className="flex h-10 shrink-0 items-center gap-2 border-b border-line bg-bg pr-2 pl-3">
+        <FileTitle file={file} />
+
+        <div className="ml-auto flex shrink-0 items-center gap-1">
+          <DiffStat additions={file.additions} deletions={file.deletions} className="mr-1" />
+          {changeCount > 0 && (
+            <>
+              <IconButton label="Previous change (P)" onClick={() => onNavigateChange(-1)}>
+                <ArrowUp size={14} />
+              </IconButton>
+              <IconButton label="Next change (N)" onClick={() => onNavigateChange(1)}>
+                <ArrowDown size={14} />
+              </IconButton>
+            </>
+          )}
+          {tools}
           <Button
             size="sm"
-            className={cn("ml-1", isViewed && "border-transparent bg-accent-soft text-accent")}
-            onClick={onToggleViewed}
-            title="Mark as viewed (V)"
-            aria-pressed={isViewed}
+            className={cn("ml-1", isDone && "border-transparent bg-accent-soft text-accent")}
+            onClick={onToggleDone}
+            title={doneTitle}
+            aria-pressed={isDone}
           >
             <span
               className={cn(
                 "flex size-3 items-center justify-center rounded-[3px] border",
-                isViewed ? "border-accent bg-accent text-accent-fg" : "border-fg-3",
+                isDone ? "border-accent bg-accent text-accent-fg" : "border-fg-3",
               )}
             >
-              {isViewed && <Check size={9} strokeWidth={3.5} />}
+              {isDone && <Check size={9} strokeWidth={3.5} />}
             </span>
-            Viewed
+            {doneLabel}
           </Button>
         </div>
       </div>
@@ -193,7 +273,7 @@ export function FilePane({
         <div className="flex shrink-0 items-center gap-2 border-b border-line-soft bg-panel px-3 py-1.5 text-xs text-fg-2">
           <GitCommitHorizontal size={13} className="shrink-0 text-fg-3" />
           <span className="min-w-0 truncate">
-            Showing <span className="font-medium text-fg">{commits.label}</span>. Comments go on the latest code.
+            Showing <span className="font-medium text-fg">{commits.label}</span>.{commits.note && ` ${commits.note}`}
           </span>
           <button type="button" onClick={commits.onShowAll} className="shrink-0 font-medium text-accent hover:underline">
             Show all changes
@@ -211,27 +291,9 @@ export function FilePane({
           <Spinner size={18} />
         </div>
       )}
-      {state.status === "unavailable" && (
-        <Placeholder>{UNAVAILABLE[state.reason]}</Placeholder>
-      )}
+      {state.status === "unavailable" && <Placeholder>{UNAVAILABLE[state.reason]}</Placeholder>}
       {state.status === "error" && <Placeholder>Could not load this file: {state.message}</Placeholder>}
-      {diff && diff.rows.length > 0 && (
-        <DiffView
-          ref={diffRef}
-          path={file.path}
-          diff={diff}
-          threads={threads}
-          pull={pull}
-          actions={actions}
-          mode={mode}
-          wrap={wrap}
-          collapseUnchanged={collapseUnchanged}
-          initialPosition={initialPosition}
-          scrollMemory={scrollMemory}
-          run={run}
-        />
-      )}
-      {state.status === "ready" && state.diff.rows.length === 0 && <div className="flex-1" />}
+      {state.status === "ready" && (state.diff.rows.length > 0 ? children : <div className="flex-1" />)}
     </div>
   );
 }
@@ -316,7 +378,7 @@ export function UnchangedFilePane({
 
 const NO_THREADS: readonly ReviewThread[] = [];
 
-function Placeholder({ children }: { children: React.ReactNode }) {
+export function Placeholder({ children }: { children: React.ReactNode }) {
   return (
     <div className="flex flex-1 items-center justify-center p-8 text-center text-fg-2">{children}</div>
   );

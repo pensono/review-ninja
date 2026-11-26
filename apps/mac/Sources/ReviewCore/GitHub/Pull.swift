@@ -196,8 +196,12 @@ private struct WirePull: Decodable, Sendable {
             var totalCount: Int
             var nodes: [ID]
         }
+        struct Commit: Decodable, Sendable { var oid: String }
         var id: String
         var state: String
+        /// Absent from responses kept by older versions.
+        var viewerDidAuthor: Bool?
+        var commit: Commit?
         var body: String
         var submittedAt: Date?
         var url: URL?
@@ -579,6 +583,7 @@ extension GitHubClient {
             viewerHasReviewed: pull.viewerLatestReview.map { $0.state != "PENDING" } ?? false,
             viewerLatestReview: pull.viewerLatestReview.flatMap { ReviewState(rawValue: $0.state) }
                 .flatMap { $0 == .pending ? nil : $0 },
+            viewerReviewedOid: pull.reviews.nodes.last { $0.viewerDidAuthor == true && $0.commit != nil }?.commit?.oid,
             files: files,
             filesTruncated: pull.changedFiles > files.count,
             threads: threads,

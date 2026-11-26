@@ -76,8 +76,37 @@ private struct MainView: View {
     }
 }
 
+/// How diffs are laid out: unified or split, unchanged lines collapsed, long lines wrapped.
+struct DiffToolbarItems: ToolbarContent {
+    let app: AppModel
+
+    var body: some ToolbarContent {
+        ToolbarItem {
+            Picker("Layout", selection: Binding(get: { app.viewMode }, set: { app.setViewMode($0) })) {
+                // The segments show only their symbols, so each is named for assistive apps.
+                Image(systemName: "rectangle").accessibilityLabel("Unified").tag(ViewMode.unified)
+                Image(systemName: "rectangle.split.2x1").accessibilityLabel("Split").tag(ViewMode.split)
+            }
+            .pickerStyle(.segmented)
+            .help("Unified or split view (S)")
+        }
+        ToolbarItem {
+            Toggle(isOn: Binding(get: { app.collapseUnchanged }, set: { app.setCollapseUnchanged($0) })) {
+                Label("Collapse Unchanged", systemImage: "arrow.down.and.line.horizontal.and.arrow.up")
+            }
+            .help("Collapse unchanged lines (E)")
+        }
+        ToolbarItem {
+            Toggle(isOn: Binding(get: { app.wrapLines }, set: { app.setWrapLines($0) })) {
+                Label("Wrap Lines", systemImage: "arrow.turn.down.left")
+            }
+            .help("Wrap long lines (W)")
+        }
+    }
+}
+
 /// A side pane of a width the user chooses, beside a main pane that takes the rest.
-private struct SidePane<Side: View, Main: View>: View {
+struct SidePane<Side: View, Main: View>: View {
     @ViewBuilder let side: Side
     @ViewBuilder let main: Main
 
@@ -167,7 +196,7 @@ private struct BottomPane<Main: View, Bottom: View>: View {
     }
 }
 
-/// The open pull request: its files on the left, the selected one on the right.
+/// The open pull request, or Cursor session: its files on the left, the selected one on the right.
 private struct PullView: View {
     let app: AppModel
     let model: PullModel
@@ -178,63 +207,114 @@ private struct PullView: View {
 
     var body: some View {
         Group {
-            if let detail = model.detail {
+            if let session = model.session, session.folder == nil {
+                Notice(
+                    symbol: session.isCloud ? "cloud" : "folder.badge.questionmark",
+                    title: session.isCloud ? "This session runs in the cloud" : "This session has no folder",
+                    detail: "Only changes in a folder on this Mac can be read.")
+            } else if let detail = model.detail {
                 BottomPane(isOpen: model.searchOpen) {
                     switch model.selection {
-                    case .overview:
+                    case .overview where !model.isSession:
                         OverviewView(app: app, model: model, detail: detail)
-                    case .file(let path):
+                    case .preview where !model.isSession:
+                        if let tabs = model.previewTabs {
+                            PreviewView(tabs: tabs, pages: detail.previewPages)
+                        }
+                    default:
                         SidePane {
                             FileTreeView(model: model)
                         } main: {
-                            if let message = model.rangeError {
-                                Notice(
-                                    symbol: "exclamationmark.triangle", title: "Could not load these commits",
-                                    detail: message, action: ("Try Again", { model.retryCommits() }))
-                            } else if model.isLoadingCommits {
-                                SyncSpinner(active: true)
-                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                    .background(Color(nsColor: Theme.background))
-                            } else if model.showsCommits, model.files.isEmpty {
-                                Notice(
-                                    symbol: "doc",
-                                    title: model.commitRange?.count == 1
-                                        ? "This commit changes no files" : "These commits change no files",
-                                    action: ("Show All Changes", { model.showCommits(nil) }))
-                            } else if let file = model.displayedFile(at: path) {
-                                FilePane(app: app, model: model, file: file)
-                            }
-                        }
-                    case .preview:
-                        if let tabs = model.previewTabs {
-                            PreviewView(tabs: tabs, pages: detail.previewPages)
+                            changes
                         }
                     }
                 } bottom: {
                     SearchPanel(app: app, model: model)
                 }
             } else if let error = model.loadError {
-                VStack(spacing: 10) {
-                    Image(systemName: "exclamationmark.triangle").font(.system(size: 28)).foregroundStyle(.tertiary)
-                    Text("Could not load \(model.ref.description)").font(.headline)
-                    Text(error).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                    Button("Try Again") { model.reload() }
-                }
-                .padding(40)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                Notice(
+                    symbol: "exclamationmark.triangle",
+                    title: model.isSession ? "Could not read the changes" : "Could not load \(model.ref.description)",
+                    detail: error, action: ("Try Again", { model.reload() }))
             } else {
                 SyncSpinner(active: true).frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .navigationTitle(model.detail?.summary.title ?? app.summary(for: model.ref)?.title ?? model.ref.description)
-        .navigationSubtitle("\(model.ref.owner)/\(model.ref.repo) #\(String(model.ref.number))")
+        .navigationTitle(title)
+        .navigationSubtitle(subtitle)
         .toolbar { toolbar }
         .onChange(of: model.tab) { _, tab in
             withAnimation(.snappy(duration: 0.2)) { changeControlsShown = tab == .changes }
         }
+        // A session's agent may still be writing, so its changes are read again while the app is in front.
+        .task(id: model.ref) {
+            guard model.session?.folder != nil else { return }
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(4))
+                if NSApp.isActive { model.reload() }
+            }
+        }
+    }
+
+    private var title: String {
+        if let session = model.session { return session.name }
+        return model.detail?.summary.title ?? app.summary(for: model.ref)?.title ?? model.ref.description
+    }
+
+    private var subtitle: String {
+        if let session = model.session {
+            if session.isCloud { return "Runs in the cloud" }
+            return [session.project, session.branch].compactMap { $0 }.joined(separator: " · ")
+        }
+        return "\(model.ref.owner)/\(model.ref.repo) #\(String(model.ref.number))"
+    }
+
+    @ViewBuilder private var changes: some View {
+        if let message = model.rangeError {
+            Notice(
+                symbol: "exclamationmark.triangle", title: "Could not load these commits",
+                detail: message, action: ("Try Again", { model.retryCommits() }))
+        } else if model.isLoadingCommits {
+            SyncSpinner(active: true)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Color(nsColor: Theme.background))
+        } else if model.files.isEmpty, let empty = emptyNotice {
+            Notice(symbol: empty.symbol, title: empty.title, detail: empty.detail, action: empty.action)
+        } else if case .file(let path) = model.selection, let file = model.displayedFile(at: path) {
+            FilePane(app: app, model: model, file: file)
+        }
+    }
+
+    /// What to say when no files are listed.
+    private var emptyNotice: (symbol: String, title: String, detail: String?, action: (String, () -> Void)?)? {
+        let showAll = ("Show All Commits", { model.choosePreset(.all) })
+        if model.preset == .unreviewed {
+            let detail =
+                model.isSession ? "Everything the session changed is staged." : "Every file is marked as viewed."
+            return ("checkmark.circle", "Nothing left to review", detail, showAll)
+        }
+        if model.preset == .all {
+            return model.isSession ? ("checkmark.circle", "No changes on this branch", nil, nil) : nil
+        }
+        let title: String
+        switch model.sessionShown {
+        case .commits(PullCommit.unstaged, _): title = "Nothing is left unstaged"
+        case .commits(PullCommit.staged, PullCommit.staged): title = "Nothing is staged"
+        default:
+            title = model.pickedRange?.count == 1 ? "This commit changes no files" : "These commits change no files"
+        }
+        return ("doc", title, nil, showAll)
     }
 
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
+        if model.isSession {
+            DiffToolbarItems(app: app)
+        } else {
+            pullToolbar
+        }
+    }
+
+    @ToolbarContentBuilder private var pullToolbar: some ToolbarContent {
         ToolbarItem(placement: .principal) {
             Picker("Show", selection: Binding(get: { model.tab }, set: { model.showTab($0) })) {
                 Text("Overview").tag(PullTab.overview)
@@ -248,27 +328,7 @@ private struct PullView: View {
             .help("Overview, changes, or the deployment (G, B)")
         }
         if showsChangeControls {
-            ToolbarItem {
-                Picker("Layout", selection: Binding(get: { app.viewMode }, set: { app.setViewMode($0) })) {
-                    // The segments show only their symbols, so each is named for assistive apps.
-                    Image(systemName: "rectangle").accessibilityLabel("Unified").tag(ViewMode.unified)
-                    Image(systemName: "rectangle.split.2x1").accessibilityLabel("Split").tag(ViewMode.split)
-                }
-                .pickerStyle(.segmented)
-                .help("Unified or split view (S)")
-            }
-            ToolbarItem {
-                Toggle(isOn: Binding(get: { app.collapseUnchanged }, set: { app.setCollapseUnchanged($0) })) {
-                    Label("Collapse Unchanged", systemImage: "arrow.down.and.line.horizontal.and.arrow.up")
-                }
-                .help("Collapse unchanged lines (E)")
-            }
-            ToolbarItem {
-                Toggle(isOn: Binding(get: { app.wrapLines }, set: { app.setWrapLines($0) })) {
-                    Label("Wrap Lines", systemImage: "arrow.turn.down.left")
-                }
-                .help("Wrap long lines (W)")
-            }
+            DiffToolbarItems(app: app)
             if #available(macOS 26, *) {
                 ToolbarSpacer(.fixed)
             }

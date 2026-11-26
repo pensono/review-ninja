@@ -163,12 +163,13 @@ struct FileTreeView: View {
             return model.rangeTruncated ? "GitHub lists only the first \(model.files.count) files of these commits." : nil
         }
         guard let detail = model.detail, detail.filesTruncated else { return nil }
+        if model.isSession { return "Only the first \(detail.files.count) files are listed." }
         return "GitHub lists only the first \(detail.files.count) files."
     }
 
     var body: some View {
         VStack(spacing: 0) {
-            if let detail = model.detail, !detail.commits.isEmpty {
+            if let detail = model.detail {
                 CommitPicker(model: model, detail: detail)
                     .padding(.horizontal, 8)
                     .padding(.top, 8)
@@ -197,7 +198,7 @@ struct FileTreeView: View {
                     ProgressView(value: Double(model.viewedCount), total: Double(files.count))
                         .progressViewStyle(.linear)
                         .controlSize(.small)
-                    Text("\(model.viewedCount)/\(files.count) viewed")
+                    Text("\(model.viewedCount)/\(files.count) \(model.isSession ? "staged" : "viewed")")
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                         .monospacedDigit()

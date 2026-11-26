@@ -1,4 +1,10 @@
-import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import {
+  useQuery,
+  useQueryClient,
+  type QueryClient,
+  type QueryKey,
+  type UseQueryOptions,
+} from "@tanstack/react-query";
 import { useCallback, useMemo } from "react";
 
 import { ApiFailure, api, keys } from "@/lib/api";
@@ -125,6 +131,14 @@ export type FileDiffState =
   | { status: "unavailable"; reason: "binary" | "too-large" | "missing" }
   | { status: "error"; message: string };
 
+/** Where the two sides of a changed file are loaded from. */
+export interface FileSides {
+  /** Names the two sides, for reusing a diff built from them before. */
+  cacheKey: string;
+  head: { queryKey: QueryKey; queryFn: () => Promise<FileContent> } & Partial<UseQueryOptions<FileContent>>;
+  base: { queryKey: QueryKey; queryFn: () => Promise<FileContent> } & Partial<UseQueryOptions<FileContent>>;
+}
+
 /**
  * Loads what is needed to show a changed file and builds its diff.
  *
@@ -133,15 +147,24 @@ export type FileDiffState =
  * deleted without one.
  */
 export function useFileDiff(ref: PullRef, revision: Revision, file: ChangedFile): FileDiffState {
+  return useDiffOfSides(
+    {
+      cacheKey: `${ref.owner}/${ref.repo}:${revision.base}:${revision.head}:${file.path}`,
+      head: fileQueryOptions(ref, file.path, revision.head),
+      base: fileQueryOptions(ref, file.previousPath ?? file.path, revision.head, revision.base),
+    },
+    file,
+  );
+}
+
+/** Builds a changed file's diff from its patch and its head, and its base only when those are not enough. */
+export function useDiffOfSides(sides: FileSides, file: ChangedFile): FileDiffState {
   const wantsHead = file.status !== "removed";
-  const head = useQuery({
-    ...fileQueryOptions(ref, file.path, revision.head),
-    enabled: wantsHead,
-  });
+  const head = useQuery({ ...sides.head, enabled: wantsHead });
   const headSettled = !wantsHead || head.isSuccess || head.isError;
   const headText = head.data?.text ?? null;
 
-  const cacheKey = `${ref.owner}/${ref.repo}:${revision.base}:${revision.head}:${file.path}`;
+  const { cacheKey } = sides;
 
   const fromHead = useMemo(
     () =>
@@ -162,10 +185,7 @@ export function useFileDiff(ref: PullRef, revision: Revision, file: ChangedFile)
   const hasLineChanges = file.additions + file.deletions > 0;
   const wantsBase =
     headSettled && incomplete && hasLineChanges && !headUnreadable && file.status !== "added";
-  const base = useQuery({
-    ...fileQueryOptions(ref, file.previousPath ?? file.path, revision.head, revision.base),
-    enabled: wantsBase,
-  });
+  const base = useQuery({ ...sides.base, enabled: wantsBase });
   const baseText = base.data?.text ?? null;
 
   const withBase = useMemo(

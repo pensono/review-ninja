@@ -161,6 +161,10 @@ export const PULL_QUERY = /* GraphQL */ `
           nodes {
             id
             state
+            viewerDidAuthor
+            commit {
+              oid
+            }
             body
             bodyHTML
             submittedAt

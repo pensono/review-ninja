@@ -110,8 +110,9 @@ interface DiffViewProps {
   path: string;
   diff: FileDiff;
   threads: readonly ReviewThread[];
-  pull: PullDetail;
-  actions: PullActions;
+  /** The pull request the file is in, which takes its comments; without one the file takes none. */
+  pull?: PullDetail;
+  actions?: PullActions;
   mode: ViewMode;
   wrap: boolean;
   collapseUnchanged: boolean;
@@ -172,7 +173,7 @@ export function DiffView({
   scrollMemory,
   run,
 }: DiffViewProps) {
-  const readOnly = run === null;
+  const readOnly = run === null || !pull || !actions;
   const scroller = useRef<HTMLDivElement>(null);
   const [viewport, setViewport] = useState({ width: 0, height: 0 });
   const [charWidth, setCharWidth] = useState(7.2);
@@ -694,7 +695,7 @@ export function DiffView({
 
   const submitComment = useCallback(
     async (body: string, publish: boolean) => {
-      if (composer === null || run === null) return;
+      if (composer === null || run === null || !actions) return;
       const headPath = run?.headPath ?? path;
       if (composer === "file") {
         await actions.addThread({ path: headPath, body, publish });
@@ -728,7 +729,7 @@ export function DiffView({
     rowIndex <= selection.end &&
     onSide(rows[rowIndex], side);
 
-  const hasPendingReview = pull.pendingReviewId !== null;
+  const hasPendingReview = (pull?.pendingReviewId ?? null) !== null;
 
   // ---- Rendering ----------------------------------------------------------
 
@@ -822,6 +823,7 @@ export function DiffView({
           </span>,
         );
       case "thread":
+        if (!actions) return null;
         return aside(
           item.side,
           item.detached,
@@ -848,7 +850,7 @@ export function DiffView({
           <div className="rounded-lg border border-line bg-raised p-3 shadow-[0_1px_2px_rgb(0_0_0/0.04)]">
             <div className="mb-2 font-sans text-[11px] text-fg-3">{target}</div>
             <Composer
-              draftKey={`new:${pull.id}:${path}`}
+              draftKey={`new:${pull?.id}:${path}`}
               placeholder="Leave a comment"
               hasPendingReview={hasPendingReview}
               onSubmit={submitComment}

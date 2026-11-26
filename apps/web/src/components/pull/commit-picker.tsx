@@ -1,25 +1,65 @@
 "use client";
 
-import { ChevronDown, GitCommitHorizontal } from "lucide-react";
-import { useRef, useState } from "react";
+import { ChevronDown, FilePen, GitCommitHorizontal } from "lucide-react";
+import { Fragment, useRef, useState } from "react";
 
 import { Ago, Avatar } from "@/components/ui";
 import { rangeLabel, type CommitRange } from "@/lib/commits";
-import type { PullCommit } from "@/lib/github/types";
+import type { PullCommit, PullDetail } from "@/lib/github/types";
+import { isLocalChange } from "@/lib/sessions";
 import { cn } from "@/lib/util";
 
 import { useDismiss } from "./pull-header";
 
-interface CommitPickerProps {
-  commits: PullCommit[];
-  /** The pull request's commit count, which `commits` falls short of when it holds only the latest. */
-  total: number;
-  range: CommitRange | null;
-  onChange: (range: CommitRange | null) => void;
+export interface ChangePreset<Id extends string> {
+  id: Id;
+  label: string;
+  title: string;
+  /** Why it can't be chosen, if it can't. */
+  unavailable?: string;
 }
 
-/** Chooses whether the changes are the whole pull request's, one commit's, or a run of commits'. */
-export function CommitPicker({ commits, total, range, onChange }: CommitPickerProps) {
+export type PullPreset = "all" | "unreviewed" | "since-review";
+
+/** `sinceReview` is what `rangeSince` found for the viewer's last review. */
+export function pullPresets(
+  pull: PullDetail,
+  sinceReview: CommitRange | "current" | null,
+): ChangePreset<PullPreset>[] {
+  let unavailable: string | undefined;
+  if (!pull.viewerReviewedOid) unavailable = "You haven't reviewed this pull request yet";
+  else if (sinceReview === "current") unavailable = "Nothing has been pushed since your last review";
+  else if (!sinceReview) unavailable = "The commit you last reviewed is no longer among this pull request's commits";
+  return [
+    { id: "all", label: "All Commits", title: "Every change in the pull request" },
+    { id: "unreviewed", label: "Unreviewed", title: "Files you haven't marked as viewed" },
+    { id: "since-review", label: "Since my Last Review", title: "Commits pushed since your last review", unavailable },
+  ];
+}
+
+interface CommitPickerProps<Preset extends string> {
+  presets: readonly ChangePreset<Preset>[];
+  /** The preset on show; null for a run of commits chosen here. */
+  preset: Preset | null;
+  onPreset: (preset: Preset) => void;
+  /** Oldest first. A session's end with stand-ins for its staged and unstaged changes. */
+  commits: PullCommit[];
+  /** The length `commits` would have with every commit, more when it holds only the latest. */
+  total: number;
+  range: CommitRange | null;
+  onChange: (range: CommitRange) => void;
+}
+
+/** Chooses which changes are shown: a preset, one commit's, or a run of commits'. */
+export function CommitPicker<Preset extends string>({
+  presets,
+  preset,
+  onPreset,
+  commits,
+  total,
+  range,
+  onChange,
+}: CommitPickerProps<Preset>) {
   const [open, setOpen] = useState(false);
   const [anchor, setAnchor] = useState<number | null>(range?.from ?? null);
   const root = useRef<HTMLDivElement>(null);
@@ -34,6 +74,15 @@ export function CommitPicker({ commits, total, range, onChange }: CommitPickerPr
     }
   };
 
+  const local = commits.filter((commit) => isLocalChange(commit.oid)).length;
+  const firstLocal = commits.length - local;
+  const shown = presets.find((option) => option.id === preset);
+  let summary = "";
+  if (range) {
+    const picked = commits.slice(range.from, range.to + 1).filter((commit) => !isLocalChange(commit.oid)).length;
+    if (picked > 0) summary = `${picked} of ${total - local}`;
+  }
+
   return (
     <div ref={root} className="relative">
       <button
@@ -43,70 +92,93 @@ export function CommitPicker({ commits, total, range, onChange }: CommitPickerPr
         onClick={() => setOpen((value) => !value)}
         className={cn(
           "flex h-7 w-full items-center gap-1.5 rounded-md border border-line bg-bg px-2 text-left hover:border-fg-3",
-          range && "border-accent/50 bg-accent-soft",
+          preset !== presets[0]?.id && "border-accent/50 bg-accent-soft",
         )}
       >
         <GitCommitHorizontal size={13} className="shrink-0 text-fg-3" />
-        <span className="min-w-0 flex-1 truncate">{range ? rangeLabel(commits, range) : "All changes"}</span>
-        <span className="shrink-0 text-[11px] text-fg-3 tabular-nums">
-          {range ? `${range.to - range.from + 1} of ${total}` : `${total} ${total === 1 ? "commit" : "commits"}`}
+        <span className="min-w-0 flex-1 truncate">
+          {shown?.label ?? (range ? rangeLabel(commits, range) : presets[0]?.label)}
         </span>
+        {summary && <span className="shrink-0 text-[11px] text-fg-3 tabular-nums">{summary}</span>}
         <ChevronDown size={12} className="shrink-0 text-fg-3" />
       </button>
       {open && (
         <div className="absolute top-full left-0 z-30 mt-1 flex max-h-[60vh] w-[440px] flex-col overflow-hidden rounded-xl bg-raised text-[13px] shadow-popover">
-          <div role="listbox" aria-label="Commits" aria-multiselectable className="min-h-0 overflow-y-auto p-1">
-            <button
-              type="button"
-              role="option"
-              aria-selected={range === null}
-              onClick={() => {
-                onChange(null);
-                setAnchor(null);
-                setOpen(false);
-              }}
-              className={cn(
-                "flex h-8 w-full items-center gap-2 rounded-md px-2 text-left",
-                range === null ? "bg-accent-soft" : "hover:bg-hover",
-              )}
-            >
-              <span className="font-medium">All changes</span>
-              <span className="text-fg-3">
-                {total} {total === 1 ? "commit" : "commits"}
-              </span>
-            </button>
-            {commits.length < total && (
-              <div className="px-2 py-1 text-[11px] text-fg-3">
-                Only the latest {commits.length} commits can be chosen.
-              </div>
+          <div role="listbox" aria-label="Changes to show" aria-multiselectable className="min-h-0 overflow-y-auto p-1">
+            {presets.map((option) => (
+              <button
+                key={option.id}
+                type="button"
+                role="option"
+                aria-selected={preset === option.id}
+                aria-disabled={option.unavailable !== undefined}
+                title={option.unavailable}
+                onClick={() => {
+                  if (option.unavailable !== undefined) return;
+                  onPreset(option.id);
+                  setAnchor(null);
+                  setOpen(false);
+                }}
+                className={cn(
+                  "flex h-8 w-full items-center gap-2 rounded-md px-2 text-left",
+                  preset === option.id ? "bg-accent-soft" : "hover:not-aria-disabled:bg-hover",
+                  "aria-disabled:cursor-default",
+                )}
+              >
+                <span className={cn("shrink-0 font-medium", option.unavailable !== undefined && "text-fg-3")}>
+                  {option.label}
+                </span>
+                <span className="min-w-0 truncate text-fg-3">{option.unavailable ?? option.title}</span>
+              </button>
+            ))}
+            {commits.length > 0 && <div role="separator" className="mx-2 my-1 h-px bg-line-soft" />}
+            {firstLocal < total - local && firstLocal > 0 && (
+              <div className="px-2 py-1 text-[11px] text-fg-3">Only the latest {firstLocal} commits can be chosen.</div>
             )}
             {commits.map((commit, index) => {
               const selected = range !== null && index >= range.from && index <= range.to;
+              const isLocal = isLocalChange(commit.oid);
               return (
-                <button
-                  key={commit.oid}
-                  type="button"
-                  role="option"
-                  aria-selected={selected}
-                  onClick={(event) => pick(index, event.shiftKey)}
-                  className={cn(
-                    "flex h-8 w-full items-center gap-2 px-2 text-left",
-                    selected ? "bg-accent-soft" : "rounded-md hover:bg-hover",
-                    selected && index === range?.from && "rounded-t-md",
-                    selected && index === range?.to && "rounded-b-md",
+                <Fragment key={commit.oid}>
+                  {isLocal && index === firstLocal && firstLocal > 0 && (
+                    <div role="separator" className="mx-2 my-1 h-px bg-line-soft" />
                   )}
-                >
-                  <code className="shrink-0 font-mono text-[11px] text-fg-3">{commit.shortOid}</code>
-                  <span className="min-w-0 flex-1 truncate">{commit.headline}</span>
-                  <Avatar src={commit.author?.avatarUrl} name={commit.author?.login ?? "ghost"} size={14} />
-                  <span className="shrink-0 text-[11px] text-fg-3"><Ago at={commit.at} phrase /></span>
-                </button>
+                  <button
+                    type="button"
+                    role="option"
+                    aria-selected={selected}
+                    onClick={(event) => pick(index, event.shiftKey)}
+                    className={cn(
+                      "flex h-8 w-full items-center gap-2 px-2 text-left",
+                      selected ? "bg-accent-soft" : "rounded-md hover:bg-hover",
+                      selected && index === range?.from && "rounded-t-md",
+                      selected && index === range?.to && "rounded-b-md",
+                    )}
+                  >
+                    {isLocal ? (
+                      <FilePen size={13} className="shrink-0 text-fg-3" />
+                    ) : (
+                      <code className="shrink-0 font-mono text-[11px] text-fg-3">{commit.shortOid}</code>
+                    )}
+                    <span className="min-w-0 flex-1 truncate">{commit.headline}</span>
+                    {!isLocal && (
+                      <>
+                        <Avatar src={commit.author?.avatarUrl} name={commit.author?.login ?? "ghost"} size={14} />
+                        <span className="shrink-0 text-[11px] text-fg-3">
+                          <Ago at={commit.at} phrase />
+                        </span>
+                      </>
+                    )}
+                  </button>
+                </Fragment>
               );
             })}
           </div>
-          <div className="border-t border-line-soft px-3 py-1.5 text-[11px] text-fg-3">
-            Click a commit to see its changes. Shift-click another to include the commits between.
-          </div>
+          {commits.length > 0 && (
+            <div className="border-t border-line-soft px-3 py-1.5 text-[11px] text-fg-3">
+              Click a commit to see its changes. Shift-click another to include the commits between.
+            </div>
+          )}
         </div>
       )}
     </div>
