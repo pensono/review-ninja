@@ -357,19 +357,27 @@ final class CodeRowView: NSView {
         NSGraphicsContext.restoreGraphicsState()
     }
 
-    /// The selected text and find matches, behind the code.
+    /// The selected text, other places it appears, and find matches, behind the code.
     private func drawMarks(
         _ row: Int, lines: [DiffCoordinator.VisualLine], side: DiffSide, x originX: CGFloat,
         _ coordinator: DiffCoordinator
     ) {
         let selected = coordinator.selectedRange(row: row, side: side)
+        let same = coordinator.sameText[row] ?? []
         let find = coordinator.findHighlights
         let matches = find?.byRow[row] ?? []
-        guard selected != nil || !matches.isEmpty else { return }
+        guard selected != nil || !same.isEmpty || !matches.isEmpty else { return }
         for (number, line) in lines.enumerated() {
             let top = CGFloat(number) * Theme.lineHeight
             let x = { (offset: Int) in originX + CTLineGetOffsetForStringIndex(line.line, offset, nil) }
             let isLast = number == lines.count - 1
+            Theme.sameText.setFill()
+            for range in same {
+                let lower = max(range.lowerBound, line.range.lowerBound)
+                let upper = min(range.upperBound, line.range.upperBound)
+                guard lower < upper else { continue }
+                NSRect(x: x(lower), y: top, width: x(upper) - x(lower), height: Theme.lineHeight).fill()
+            }
             if let selected {
                 let lower = max(selected.range.lowerBound, line.range.lowerBound)
                 let upper = min(selected.range.upperBound, line.range.upperBound)

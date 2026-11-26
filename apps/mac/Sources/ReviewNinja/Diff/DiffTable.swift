@@ -99,6 +99,8 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
         var moved: Bool
     }
     private(set) var findHighlights: FindHighlights?
+    /// Where the text selected within one line appears, by row.
+    private(set) var sameText: [Int: [Range<Int>]] = [:]
     private var appliedFind: FindState?
     private var appliedReveal: Int?
     private var pendingReveal: RevealRequest?
@@ -240,6 +242,7 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
         if modeChanged {
             // Each side of a split view is selected separately, so a selection does not carry over.
             textSelection = nil
+            textSelectionChanged()
             setHOffset(hOffset)
             container.needsLayout = true
         }
@@ -890,7 +893,6 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
     }
 
     private func textSelectionChanged() {
-        redrawVisibleRows()
         // Find and search start from a selection within one line, as in a text editor.
         if let selection = textSelection, selection.start.row == selection.end.row,
             let text = selectedString(), !text.trimmingCharacters(in: .whitespaces).isEmpty
@@ -899,6 +901,25 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
         } else {
             model.selectedText = nil
         }
+        sameText = model.selectedText.map(occurrences) ?? [:]
+        redrawVisibleRows()
+    }
+
+    private func occurrences(of text: String) -> [Int: [Range<Int>]] {
+        guard (text as NSString).length <= 200 else { return [:] }
+        var found: [Int: [Range<Int>]] = [:]
+        for (index, row) in parent.diff.rows.enumerated() {
+            let line = row.text as NSString
+            var from = 0
+            while from < line.length {
+                let rest = NSRange(location: from, length: line.length - from)
+                let match = line.range(of: text, options: .literal, range: rest)
+                guard match.location != NSNotFound else { break }
+                found[index, default: []].append(match.location..<NSMaxRange(match))
+                from = NSMaxRange(match)
+            }
+        }
+        return found
     }
 
     func selectedString() -> String? {

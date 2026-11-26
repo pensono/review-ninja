@@ -67,6 +67,8 @@ enum Theme {
     static let selectedGutter = NSColor.dynamic(light: 0xFFE98A, dark: 0x5E4F1C)
     static let findMatch = NSColor.dynamic(
         light: NSColor(hex: 0xEA5C00, alpha: 0.2), dark: NSColor(hex: 0xEA5C00, alpha: 0.33))
+    static let sameText = NSColor.dynamic(
+        light: NSColor(hex: 0xADD6FF, alpha: 0.5), dark: NSColor(hex: 0xADD6FF, alpha: 0.15))
     static let findCurrent = NSColor.dynamic(light: NSColor(hex: 0xFFC400, alpha: 0.55), dark: NSColor(hex: 0x515C6A))
     static let findCurrentBorder = NSColor.dynamic(
         light: NSColor(hex: 0xD68C00), dark: NSColor(hex: 0xFFAA00, alpha: 0.8))

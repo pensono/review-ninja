@@ -34,6 +34,7 @@ import { cn } from "@/lib/util";
 
 import { LineRow, PairRow, rowSide, type FoundInLine } from "./diff-rows";
 import { FindBar } from "./find-bar";
+import { useSameTextHighlight } from "./same-text";
 import { Composer, ThreadCard } from "./thread";
 
 const ROW_HEIGHT = 20;
@@ -187,6 +188,7 @@ export function DiffView({
   const [findFocus, setFindFocus] = useState(0);
 
   const highlight = useDiffHighlight(path, diff);
+  useSameTextHighlight(scroller, diff.rows);
   // Split view always wraps: each half is too narrow to scroll sideways usefully.
   const wrapping = wrap || mode === "split";
 
