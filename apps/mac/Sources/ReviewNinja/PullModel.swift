@@ -224,10 +224,8 @@ final class PullModel {
 
     let session: CursorSession?
     /// Which of the session's changes are on show.
-    private(set) var sessionShown: SessionShown = .unreviewed
+    private(set) var sessionShown: SessionShown = .uncommitted
     private(set) var sessionChanges: SessionChanges?
-    /// Files staged on this visit. They stay listed, as done, once they leave what is not staged yet.
-    @ObservationIgnored private var stagedHere: [String: ChangedFile] = [:]
     @ObservationIgnored private var versions: [String: String] = [:]
     /// Where the open file was in the list, for opening the one that takes its place when it leaves.
     @ObservationIgnored private var lastIndex = 0
@@ -269,11 +267,6 @@ final class PullModel {
 
     private func showSession(_ session: CursorSession, _ changes: SessionChanges) {
         sessionChanges = changes
-        var files = changes.files.map(\.file)
-        if sessionShown == .unreviewed {
-            let listed = Set(files.map(\.path))
-            files += stagedHere.values.filter { !listed.contains($0.path) }
-        }
         // A file's text can change while its patch does not, as a new file's does.
         for file in changes.files where versions[file.file.path].map({ $0 != file.version }) ?? false {
             diffStates[file.file.path] = nil
@@ -281,7 +274,7 @@ final class PullModel {
             highlightKeys[file.file.path] = nil
         }
         versions = Dictionary(changes.files.map { ($0.file.path, $0.version) }, uniquingKeysWith: { $1 })
-        apply(.session(session, changes: changes, files: files))
+        apply(.session(session, changes: changes, files: changes.files.map(\.file)))
         if case .file(let path) = selection, let index = orderedFiles.firstIndex(where: { $0.path == path }) {
             lastIndex = index
         } else if !orderedFiles.isEmpty {
@@ -293,13 +286,8 @@ final class PullModel {
         let path = file.path
         // A rename stages the path it came from too, so the index has the move rather than a copy.
         let paths = [path] + (file.previousPath.map { [$0] } ?? [])
-        let before = stagedHere[path]
-        var kept = file
-        kept.viewed = true
-        let after = staged && sessionShown == .unreviewed ? kept : nil
         optimistic("viewed:\(path)") { [weak self] applying in
             guard let self else { return }
-            stagedHere[path] = applying ? after : before
             if applying == staged { viewedPaths.insert(path) } else { viewedPaths.remove(path) }
         } action: { [weak self] in
             try await Checkout.stage(in: folder, paths: paths, staged: staged)
@@ -375,10 +363,10 @@ final class PullModel {
             if pendingShown != nil { showCommits(nil) }
             return
         }
-        let shown = pendingShown ?? .unreviewed
+        let shown = pendingShown ?? .uncommitted
         do {
             let changes = try await Checkout.changes(in: folder, shown: shown)
-            guard shown == pendingShown ?? .unreviewed, branchSession?.id == found?.id else { return }
+            guard shown == pendingShown ?? .uncommitted, branchSession?.id == found?.id else { return }
             showLocal(changes, of: shown)
         } catch {
             guard shown == pendingShown else { return }
@@ -757,7 +745,7 @@ final class PullModel {
         if isSession {
             switch sessionShown {
             case .all: return .all
-            case .unreviewed: return .unreviewed
+            case .uncommitted: return .unreviewed
             case .commits: return nil
             }
         }
@@ -769,13 +757,18 @@ final class PullModel {
 
     var presets: [ChangePreset] { isSession ? [.all, .unreviewed] : ChangePreset.allCases }
 
+    /// A session's changes are reviewed by staging them, so what is left to review is what is not committed.
+    func label(for preset: ChangePreset) -> String {
+        isSession && preset == .unreviewed ? "Uncommitted" : preset.label
+    }
+
     func help(for preset: ChangePreset) -> String {
         if let reason = unavailability(of: preset) { return reason }
         switch (preset, isSession) {
         case (.all, true):
             let since = sessionChanges?.baseName.map { "since it left \($0)" } ?? "since its first commit"
             return "Everything on the branch \(since)"
-        case (.unreviewed, true): return "Changes not staged yet"
+        case (.unreviewed, true): return "Changes not committed yet, staged or not"
         case (.all, false): return "Every change in the pull request"
         case (.unreviewed, false): return "Files you haven't marked as viewed"
         case (.sinceReview, _): return "Commits pushed since your last review"
@@ -795,7 +788,7 @@ final class PullModel {
 
     func choosePreset(_ preset: ChangePreset) {
         if isSession {
-            setSessionShown(preset == .all ? .all : .unreviewed)
+            setSessionShown(preset == .all ? .all : .uncommitted)
             return
         }
         if let reason = unavailability(of: preset) {

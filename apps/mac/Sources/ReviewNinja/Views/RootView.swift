@@ -291,9 +291,8 @@ private struct PullView: View {
     private var emptyNotice: (symbol: String, title: String, detail: String?, action: (String, () -> Void)?)? {
         let showAll = ("Show All Commits", { model.choosePreset(.all) })
         if model.preset == .unreviewed {
-            let detail =
-                model.isSession ? "Everything the session changed is staged." : "Every file is marked as viewed."
-            return ("checkmark.circle", "Nothing left to review", detail, showAll)
+            if model.isSession { return ("checkmark.circle", "Nothing is uncommitted", nil, showAll) }
+            return ("checkmark.circle", "Nothing left to review", "Every file is marked as viewed.", showAll)
         }
         if model.preset == .all {
             return model.isSession ? ("checkmark.circle", "No changes on this branch", nil, nil) : nil

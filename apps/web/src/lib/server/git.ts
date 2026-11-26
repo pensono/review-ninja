@@ -171,7 +171,7 @@ async function sides(
   let from: FileSide;
   let to: FileSide;
   if ("preset" in shown) {
-    from = shown.preset === "all" ? { oid: branchStart } : STAGED;
+    from = { oid: shown.preset === "all" ? branchStart : (head ?? EMPTY_TREE) };
     to = UNSTAGED;
   } else {
     for (const point of [shown.from, shown.to]) {
@@ -193,7 +193,7 @@ async function sides(
 }
 
 /**
- * A session's changes: everything since its branch left the base branch, staged or not; only what is not staged
+ * A session's changes: everything since its branch left the base branch, staged or not; everything not committed
  * yet; or a run of its commits, which may end with what is staged and what is not. New files git does not track
  * yet count wherever the working tree does.
  */

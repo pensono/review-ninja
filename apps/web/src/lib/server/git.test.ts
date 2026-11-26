@@ -59,8 +59,14 @@ describe("sessionChanges", () => {
     expect(changes.files.map((file) => file.path).sort()).toEqual(["a.txt", "b.txt", "c.txt"]);
   });
 
-  it("shows what is not staged as unreviewed", async () => {
-    expect(await paths({ preset: "unreviewed" })).toEqual(["a.txt", "c.txt"]);
+  it("shows what is not committed, staged or not", async () => {
+    const changes = await sessionChanges(root, { preset: "uncommitted" });
+    expect(changes).toMatchObject({ base: { oid: oids.two }, head: "worktree" });
+    expect(changes.files.map((file) => [file.path, file.viewed])).toEqual([
+      ["a.txt", "UNVIEWED"],
+      ["b.txt", "VIEWED"],
+      ["c.txt", "UNVIEWED"],
+    ]);
     expect(await paths({ from: "worktree", to: "worktree" })).toEqual(["a.txt", "c.txt"]);
   });
 

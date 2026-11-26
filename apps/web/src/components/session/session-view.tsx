@@ -142,7 +142,7 @@ function shownFromUrl(): SessionShown {
   const from = params.get("from");
   const to = params.get("to");
   if (from && to) return { from, to };
-  return { preset: params.get("preset") === "all" ? "all" : "unreviewed" };
+  return { preset: params.get("preset") === "all" ? "all" : "uncommitted" };
 }
 
 function SessionWorkspace({ session, folder }: { session: CursorSession; folder: string }) {
@@ -164,14 +164,7 @@ function SessionWorkspace({ session, folder }: { session: CursorSession; folder:
   const filter = useRef<HTMLInputElement>(null);
   const [scrollMemory] = useState(() => new Map<string, number>());
 
-  // Staging a file takes it off the unreviewed list; files staged on this visit stay, checked, so it reads as done.
-  const [kept, setKept] = useState<ReadonlyMap<string, SessionFile>>(() => new Map());
-  const files = useMemo(() => {
-    if (!data) return [];
-    if (preset !== "unreviewed" || kept.size === 0) return data.files;
-    const listed = new Set(data.files.map((file) => file.path));
-    return [...data.files, ...[...kept.values()].filter((file) => !listed.has(file.path))];
-  }, [data, preset, kept]);
+  const files = useMemo(() => data?.files ?? [], [data]);
   const byPath = useMemo(() => new Map(files.map((file) => [file.path, file])), [files]);
   const tree = useMemo(() => buildTree(files), [files]);
   const ordered = useMemo(() => filesInTreeOrder(tree), [tree]);
@@ -213,7 +206,7 @@ function SessionWorkspace({ session, folder }: { session: CursorSession; folder:
       ),
     [commits, data?.commitCount],
   );
-  const switchMode = useCallback(() => setShown({ preset: preset === "all" ? "unreviewed" : "all" }), [preset]);
+  const switchMode = useCallback(() => setShown({ preset: preset === "all" ? "uncommitted" : "all" }), [preset]);
 
   const stepFile = useCallback(
     (direction: 1 | -1, position: InitialPosition = null): boolean => {
@@ -236,18 +229,14 @@ function SessionWorkspace({ session, folder }: { session: CursorSession; folder:
   const toggleStaged = useCallback(
     (file: SessionFile, advance = true) => {
       const staging = file.viewed !== "VIEWED";
-      const keep = (entry: SessionFile) => setKept((current) => new Map(current).set(file.path, entry));
-      if (preset === "unreviewed") keep({ ...file, viewed: staging ? "VIEWED" : "UNVIEWED", staged: staging });
-      stage([file], staging).catch(() => {
-        if (preset === "unreviewed") keep(file);
-      });
+      stage([file], staging).catch(() => {});
       // Staging the open file means "done here": move to the next one still to review.
       if (advance && staging && file.path === target.path) {
         const next = ordered.slice(selectedIndex + 1).find((other) => other.viewed !== "VIEWED");
         if (next) open(next.path);
       }
     },
-    [preset, stage, target.path, ordered, selectedIndex, open],
+    [stage, target.path, ordered, selectedIndex, open],
   );
 
   const commands = useMemo<Command[]>(
@@ -287,7 +276,7 @@ function SessionWorkspace({ session, folder }: { session: CursorSession; folder:
       },
       {
         id: "session.mode",
-        title: preset === "all" ? "Show unreviewed changes" : "Show the whole branch",
+        title: preset === "all" ? "Show uncommitted changes" : "Show the whole branch",
         group: "Navigate",
         shortcut: key("g"),
         run: switchMode,
@@ -436,7 +425,7 @@ function SessionWorkspace({ session, folder }: { session: CursorSession; folder:
 
 function nothingShown(shown: SessionShown, changes: SessionChanges): string {
   if ("preset" in shown) {
-    if (shown.preset === "unreviewed") return "Nothing to review. Every change is staged.";
+    if (shown.preset === "uncommitted") return "Nothing is uncommitted.";
     return `Nothing has changed${changes.baseName ? ` since this branch left ${changes.baseName}` : ""}.`;
   }
   if (shown.from === UNSTAGED) return "Nothing is left unstaged.";
@@ -448,7 +437,7 @@ function sessionPresets(changes: SessionChanges | null): ChangePreset<SessionPre
   const since = changes?.baseName ? `since it left ${changes.baseName}` : "since its first commit";
   return [
     { id: "all", label: "All Commits", title: `Everything on the branch ${since}` },
-    { id: "unreviewed", label: "Unreviewed", title: "Changes not staged yet" },
+    { id: "uncommitted", label: "Uncommitted", title: "Changes not committed yet, staged or not" },
   ];
 }
 

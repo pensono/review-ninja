@@ -178,7 +178,7 @@ function PullWorkspace({
   // are listed after the pull request's commits, and a run reaching into them is read from the session's checkout.
   const sessionId = useSessionForPull(pull);
   const pendingShown = sessionId === null ? null : pendingRun(commitsParam, pull.commits);
-  const local = useSessionChanges(sessionId ?? "", pendingShown ?? UNREVIEWED, Boolean(sessionId));
+  const local = useSessionChanges(sessionId ?? "", pendingShown ?? UNCOMMITTED, Boolean(sessionId));
   const pending = useMemo(
     () => (sessionId && local.data ? pendingCommits(pull.headRefOid, local.data.commits) : null),
     [sessionId, local.data, pull.headRefOid],
@@ -882,7 +882,7 @@ function PullWorkspace({
 
 const NO_THREADS: readonly ReviewThread[] = [];
 
-const UNREVIEWED: SessionShown = { preset: "unreviewed" };
+const UNCOMMITTED: SessionShown = { preset: "uncommitted" };
 
 function nothingIn(commits: readonly PullCommit[], range: CommitRange): string {
   if (range.from === range.to && isLocalChange(commits[range.from].oid)) {

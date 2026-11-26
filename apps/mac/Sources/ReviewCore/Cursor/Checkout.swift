@@ -4,8 +4,8 @@ import Foundation
 public enum SessionShown: Hashable, Sendable {
     /// Everything on the session's branch, staged or not.
     case all
-    /// Only what is not staged yet. Staging a file marks it reviewed.
-    case unreviewed
+    /// Everything not committed yet, staged or not. Staging a file marks it reviewed.
+    case uncommitted
     /// A run of its commits, `from` and `to` included, which may end with what is staged and what is not.
     case commits(from: String, to: String)
 }
@@ -218,7 +218,7 @@ public enum Checkout {
         let to: FileSide
         switch shown {
         case .all: (from, to) = (.commit(branchStart), .worktree)
-        case .unreviewed: (from, to) = (.index, .worktree)
+        case .uncommitted: (from, to) = (.commit(head ?? emptyTree), .worktree)
         case .commits(let start, let end):
             for point in [start, end] where rank(point) == 0 && point.wholeMatch(of: /[0-9a-f]{7,64}/) == nil {
                 throw GitError(message: "\"\(point)\" names no commit.")
@@ -245,8 +245,8 @@ public enum Checkout {
         return (from, to, arguments)
     }
 
-    /// A session's changes: everything since its branch left the base branch, staged or not; only what is not
-    /// staged yet; or a run of its commits, which may end with what is staged and what is not. New files git does
+    /// A session's changes: everything since its branch left the base branch, staged or not; everything not
+    /// committed yet; or a run of its commits, which may end with what is staged and what is not. New files git does
     /// not track yet count wherever the working tree does.
     public static func changes(in folder: String, shown: SessionShown) async throws -> SessionChanges {
         try await Task.detached(priority: .userInitiated) { try changesNow(in: folder, shown: shown) }.value

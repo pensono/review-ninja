@@ -89,13 +89,19 @@ private final class Repository {
         #expect(byPath["with space.txt"]?.file.additions == 1)
     }
 
-    @Test func listsOnlyWhatIsNotStagedWhenReviewing() throws {
+    @Test func listsEverythingNotCommittedWithWhatIsFullyStagedAsReviewed() throws {
         let repo = try Repository()
-        let changes = try Checkout.changesNow(in: repo.root, shown: .unreviewed)
-        #expect(Set(changes.files.map(\.file.path)) == ["kept.txt", "with space.txt"])
+        let head = try repo.git("rev-parse", "HEAD").trimmingCharacters(in: .whitespacesAndNewlines)
+        let changes = try Checkout.changesNow(in: repo.root, shown: .uncommitted)
+        #expect(changes.base == .commit(head) && changes.head == .worktree)
+        let viewed = Dictionary(uniqueKeysWithValues: changes.files.map { ($0.file.path, $0.file.viewed) })
+        #expect(
+            viewed == [
+                "kept.txt": false, "gone.txt": true, "renamed.txt": true, "image.bin": true, "with space.txt": false,
+            ])
         let patch = try #require(changes.files.first { $0.file.path == "kept.txt" }?.file.patch)
-        #expect(patch.hasPrefix("@@ -2,3 +2,4 @@"))
-        #expect(patch.hasSuffix(" four\n+five"))
+        #expect(patch.hasPrefix("@@ -1,3 +1,5 @@"))
+        #expect(patch.hasSuffix("+four\n+five"))
     }
 
     @Test func listsTheBranchsCommitsThenWhatIsStagedAndWhatIsNot() throws {
@@ -159,9 +165,10 @@ private final class Repository {
     @Test func stagesAndUnstages() throws {
         let repo = try Repository()
         try Checkout.stageNow(in: repo.root, paths: ["kept.txt", "with space.txt"], staged: true)
-        #expect(try Checkout.changesNow(in: repo.root, shown: .unreviewed).files.isEmpty)
+        let unstaged = { try Checkout.changesNow(in: repo.root, shown: .uncommitted).files.filter { !$0.file.viewed } }
+        #expect(try unstaged().isEmpty)
         try Checkout.stageNow(in: repo.root, paths: ["with space.txt"], staged: false)
-        #expect(try Checkout.changesNow(in: repo.root, shown: .unreviewed).files.map(\.file.path) == ["with space.txt"])
+        #expect(try unstaged().map(\.file.path) == ["with space.txt"])
     }
 
     @Test func saysWhenTheFolderIsGone() {

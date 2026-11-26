@@ -21,7 +21,7 @@ struct CommitPicker: View {
         Button { open.toggle() } label: {
             HStack(spacing: 6) {
                 Image(systemName: "circle.and.line.horizontal").foregroundStyle(.tertiary)
-                Text(preset?.label ?? range.map { rangeLabel(commits, $0) } ?? ChangePreset.all.label)
+                Text(preset.map(model.label) ?? range.map { rangeLabel(commits, $0) } ?? ChangePreset.all.label)
                     .lineLimit(1)
                     .truncationMode(.tail)
                 Spacer(minLength: 4)
@@ -67,7 +67,7 @@ struct CommitPicker: View {
                             model.choosePreset(option)
                             open = false
                         } content: {
-                            Text(option.label).fontWeight(.medium).foregroundStyle(reason == nil ? .primary : .tertiary)
+                            Text(model.label(for: option)).fontWeight(.medium).foregroundStyle(reason == nil ? .primary : .tertiary)
                             Text(model.help(for: option)).foregroundStyle(.secondary).lineLimit(1)
                             Spacer(minLength: 0)
                         }

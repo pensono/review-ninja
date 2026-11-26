@@ -4,7 +4,7 @@ import { errorResponse, isSessionId, local } from "@/lib/server/http";
 import type { SessionShown } from "@/lib/sessions";
 
 /**
- * A pinned session's changes: `preset=all` for its whole branch, `preset=unreviewed` for what is not staged, or
+ * A pinned session's changes: `preset=all` for its whole branch, `preset=uncommitted` for what is not committed, or
  * `from` and `to` for a run of its commits.
  */
 export async function GET(request: Request, ctx: RouteContext<"/api/sessions/[id]/changes">) {
@@ -14,7 +14,7 @@ export async function GET(request: Request, ctx: RouteContext<"/api/sessions/[id
   const from = params.get("from");
   const to = params.get("to");
   const shown: SessionShown =
-    from && to ? { from, to } : { preset: params.get("preset") === "all" ? "all" : "unreviewed" };
+    from && to ? { from, to } : { preset: params.get("preset") === "all" ? "all" : "uncommitted" };
   return local(request, async () => {
     const session = pinnedSession(id);
     if (!session) return errorResponse("This session is not pinned in Cursor", 404);

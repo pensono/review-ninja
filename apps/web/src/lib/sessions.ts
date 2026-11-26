@@ -15,7 +15,7 @@ export interface CursorSession {
 }
 
 /** Everything on the session's branch, or only what is not staged yet. Staging a file marks it reviewed. */
-export type SessionPreset = "all" | "unreviewed";
+export type SessionPreset = "all" | "uncommitted";
 
 /** Stand-ins, in a session's list of commits, for what is staged and what is not, which come after its commits. */
 export const STAGED = "index";
