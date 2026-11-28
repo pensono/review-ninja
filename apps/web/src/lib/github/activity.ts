@@ -19,10 +19,29 @@ export function withoutStatusReports(entries: ActivityEntry[], handled: Set<stri
   );
 }
 
+function canGroupInlineReviews(a: ActivityEntry, b: ActivityEntry): boolean {
+  return (
+    !!a.author?.login &&
+    a.author.login === b.author?.login &&
+    a.automated === b.automated &&
+    a.hiddenReason === null &&
+    b.hiddenReason === null &&
+    !a.bodyHTML &&
+    !b.bodyHTML &&
+    a.kind.type === "review" &&
+    b.kind.type === "review" &&
+    a.kind.state === "COMMENTED" &&
+    b.kind.state === "COMMENTED" &&
+    a.kind.inlineComments > 0 &&
+    b.kind.inlineComments > 0
+  );
+}
+
 /**
  * Orders the posts and force pushes with the commits, gathering each run of
- * commits by one author with nothing between them into a push. GitHub doesn't
- * say when commits were pushed, so their commit dates stand in.
+ * commits by one author with nothing between them into a push, and each run of
+ * body-less inline comment reviews by one author into a single review entry.
+ * GitHub doesn't say when commits were pushed, so their commit dates stand in.
  */
 export function buildActivity(entries: ActivityEntry[], commits: TimelineCommit[]): ActivityEntry[] {
   const items = [
@@ -32,7 +51,25 @@ export function buildActivity(entries: ActivityEntry[], commits: TimelineCommit[
   const out: ActivityEntry[] = [];
   for (const item of items) {
     if ("entry" in item) {
-      out.push(item.entry);
+      const last = out.at(-1);
+      if (
+        last &&
+        canGroupInlineReviews(last, item.entry) &&
+        last.kind.type === "review" &&
+        item.entry.kind.type === "review"
+      ) {
+        out[out.length - 1] = {
+          ...last,
+          kind: {
+            ...last.kind,
+            inlineComments: last.kind.inlineComments + item.entry.kind.inlineComments,
+            inline: [...last.kind.inline, ...item.entry.kind.inline],
+          },
+          at: item.entry.at,
+        };
+      } else {
+        out.push(item.entry);
+      }
       continue;
     }
     const { id, author, ...commit } = item.commit;

@@ -58,6 +58,60 @@ describe("buildActivity", () => {
     const activity = buildActivity([comment("c1", "2026-01-02T00:00:00Z")], [commit("a", "2026-01-01T00:00:00Z")]);
     expect(activity.map((entry) => entry.id)).toEqual(["a", "c1"]);
   });
+
+  it("groups consecutive body-less inline reviews by one author", () => {
+    const inlineReview = (
+      id: string,
+      at: string,
+      extra: { state?: "COMMENTED" | "APPROVED"; bodyHTML?: string } = {},
+    ): ActivityEntry => ({
+      id,
+      author: bob,
+      at,
+      kind: {
+        type: "review",
+        state: extra.state ?? "COMMENTED",
+        inlineComments: 1,
+        inline: [
+          {
+            threadId: `t-${id}`,
+            path: "a.ts",
+            line: 1,
+            replyTo: "codex",
+            comment: {
+              id: `c-${id}`,
+              author: { login: "bob", avatarUrl: "" },
+              bodyHTML: "<p>fixed</p>",
+              createdAt: at,
+              url: "",
+              isPending: false,
+              viewerCanDelete: false,
+            },
+            isResolved: true,
+            isOutdated: false,
+          },
+        ],
+      },
+      bodyHTML: extra.bodyHTML ?? "",
+      automated: false,
+      hiddenReason: null,
+    });
+    const activity = buildActivity(
+      [
+        inlineReview("r1", "2026-01-01T10:00:00Z"),
+        inlineReview("r2", "2026-01-01T11:00:00Z"),
+        inlineReview("r3", "2026-01-01T13:00:00Z"),
+        inlineReview("r4", "2026-01-01T14:00:00Z", { bodyHTML: "<p>Summary</p>" }),
+        inlineReview("r5", "2026-01-01T15:00:00Z", { state: "APPROVED" }),
+      ],
+      [commit("p1", "2026-01-01T12:00:00Z")],
+    );
+    expect(activity.map((entry) => entry.id)).toEqual(["r1", "p1", "r3", "r4", "r5"]);
+    expect(activity[0].kind).toMatchObject({ type: "review", inlineComments: 2 });
+    if (activity[0].kind.type === "review") {
+      expect(activity[0].kind.inline.map((item) => item.comment.id)).toEqual(["c-r1", "c-r2"]);
+    }
+  });
 });
 
 describe("withoutStatusReports", () => {

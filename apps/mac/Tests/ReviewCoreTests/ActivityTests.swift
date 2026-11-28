@@ -38,6 +38,35 @@ private func pushed(_ entry: ActivityEntry) -> [String] {
         #expect(activity.map(\.author?.login) == ["ann", "bob"])
     }
 
+    @Test func groupsConsecutiveBodylessInlineReviewsByOneAuthor() {
+        func inlineReview(
+            _ id: String, at hours: Double, by author: Actor = bob, state: ReviewState = .commented, body: String = ""
+        ) -> ActivityEntry {
+            let item = InlineComment(
+                threadID: "t-\(id)", path: "a.swift", line: 1, replyTo: "codex",
+                comment: ReviewComment(id: "c-\(id)", author: author, body: "fixed", createdAt: .distantPast))
+            return ActivityEntry(
+                id: id, author: author, date: Date(timeIntervalSince1970: hours * 3600),
+                kind: .review(state, inlineComments: 1, inline: [item]), body: body)
+        }
+        let activity = buildActivity(
+            [
+                inlineReview("r1", at: 10),
+                inlineReview("r2", at: 11),
+                inlineReview("r3", at: 13),
+                inlineReview("r4", at: 14, body: "Summary"),
+                inlineReview("r5", at: 15, state: .approved),
+            ],
+            commits: [commit("p1", at: 12)])
+        #expect(activity.map(\.id) == ["r1", "p1", "r3", "r4", "r5"])
+        if case .review(.commented, let count, let inline) = activity[0].kind {
+            #expect(count == 2)
+            #expect(inline.map(\.comment.id) == ["c-r1", "c-r2"])
+        } else {
+            Issue.record("Expected grouped review")
+        }
+    }
+
     @Test func leavesOutSummarizedPostsUnlessTheyAreReviewsWithInlineComments() {
         func review(_ id: String, inlineComments: Int) -> ActivityEntry {
             var entry = comment(id, at: 0)

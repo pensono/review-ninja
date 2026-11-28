@@ -68,6 +68,15 @@ public enum Markdown {
         return cache
     }()
 
+    nonisolated(unsafe) private static let excerptCache: NSCache<NSString, NSString> = {
+        let cache = NSCache<NSString, NSString>()
+        cache.countLimit = 500
+        return cache
+    }()
+
+    nonisolated(unsafe) private static let imageRegex = try? NSRegularExpression(
+        pattern: #"!\[[^\]]*\]\([^)]*\)|<img\b[^>]*>"#, options: [.dotMatchesLineSeparators])
+
     public static func blocks(_ source: String) -> [MarkdownBlock] {
         if let cached = cache.object(forKey: source as NSString) { return cached.value }
         let blocks = parse(source)
@@ -78,14 +87,22 @@ public enum Markdown {
     /// The first line of a comment as plain text, for one-line summaries. Images are left out, not described, as
     /// they are on GitHub: bots lead with badges.
     public static func excerpt(_ source: String) -> String {
-        let source = replacing(#"!\[[^\]]*\]\([^)]*\)|<img\b[^>]*>"#, in: source, with: "")
-        for block in blocks(source) {
+        if let cached = excerptCache.object(forKey: source as NSString) { return cached as String }
+        let stripped =
+            imageRegex?.stringByReplacingMatches(
+                in: source, range: NSRange(source.startIndex..., in: source), withTemplate: "") ?? source
+        var result = ""
+        for block in blocks(stripped) {
             let line = plainText(block).split(separator: "\n")
                 .map { $0.trimmingCharacters(in: .whitespaces) }
                 .first { !$0.isEmpty }
-            if let line { return line.count > 200 ? String(line.prefix(200)) + "…" : line }
+            if let line {
+                result = line.count > 200 ? String(line.prefix(200)) + "…" : line
+                break
+            }
         }
-        return ""
+        excerptCache.setObject(result as NSString, forKey: source as NSString)
+        return result
     }
 
     private static func plainText(_ block: MarkdownBlock) -> String {

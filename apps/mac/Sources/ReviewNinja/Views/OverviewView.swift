@@ -25,7 +25,20 @@ private struct OverviewColumns: Layout {
     static let gap: CGFloat = 32
     static let rowGap: CGFloat = 26
 
-    private func arrange(width: CGFloat, subviews: Subviews) -> (frames: [CGRect], size: CGSize) {
+    struct Cache {
+        var width: CGFloat?
+        var frames: [CGRect] = []
+        var size: CGSize = .zero
+    }
+
+    func makeCache(subviews: Subviews) -> Cache { Cache() }
+
+    func updateCache(_ cache: inout Cache, subviews: Subviews) {
+        cache = Cache()
+    }
+
+    private func arrange(width: CGFloat, subviews: Subviews, cache: inout Cache) -> (frames: [CGRect], size: CGSize) {
+        if cache.width == width { return (cache.frames, cache.size) }
         func height(_ index: Int, _ width: CGFloat) -> CGFloat {
             subviews[index].sizeThatFits(ProposedViewSize(width: width, height: nil)).height
         }
@@ -47,16 +60,19 @@ private struct OverviewColumns: Layout {
         let belowHeight = height(2, mainWidth)
         if belowHeight > 0 { y += Self.rowGap }
         let below = CGRect(x: 0, y: y, width: mainWidth, height: belowHeight)
-        return ([main, side, below], CGSize(width: wide ? side.maxX : mainWidth, height: below.maxY))
+        let frames = [main, side, below]
+        let size = CGSize(width: wide ? side.maxX : mainWidth, height: below.maxY)
+        cache = Cache(width: width, frames: frames, size: size)
+        return (frames, size)
     }
 
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
         let width = proposal.width ?? Self.mainWidth.upperBound + Self.gap + Self.sideWidth
-        return arrange(width: width, subviews: subviews).size
+        return arrange(width: width, subviews: subviews, cache: &cache).size
     }
 
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        for (subview, frame) in zip(subviews, arrange(width: bounds.width, subviews: subviews).frames) {
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
+        for (subview, frame) in zip(subviews, arrange(width: bounds.width, subviews: subviews, cache: &cache).frames) {
             subview.place(
                 at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY),
                 proposal: ProposedViewSize(width: frame.width, height: frame.height))
@@ -195,14 +211,17 @@ struct OverviewView: View {
                         }
                     }
                     SectionBox(title: "Timeline") {
-                        VStack(spacing: 8) {
-                            ForEach(detail.activity) { entry in
+                        VStack(alignment: .leading, spacing: 0) {
+                            let items = Array(detail.activity.enumerated())
+                            ForEach(items, id: \.element.id) { index, entry in
                                 ActivityRow(
                                     entry: entry,
+                                    isFirst: index == 0,
+                                    isLast: index == items.count - 1,
                                     onOpenThread: { model.openThread(path: $0.path, id: $0.threadID) },
                                     onOpenCommits: { model.openCommits($0) })
                             }
-                            PullCommentBox(model: model).padding(.top, 8)
+                            PullCommentBox(model: model).padding(.top, 12)
                         }
                     }
                 }
@@ -255,18 +274,24 @@ struct OverviewView: View {
 
 }
 
-/// A post, push or force push; the header toggles whatever it has to show.
+/// A post, push or force push on the vertical timeline rail. Compact events sit lightly beside the rail;
+/// open comments and reviews with content render as cards.
 struct ActivityRow: View {
     let entry: ActivityEntry
+    let isFirst: Bool
+    let isLast: Bool
     let onOpenThread: (InlineComment) -> Void
     let onOpenCommits: ([String]) -> Void
     @State private var open: Bool
+    @State private var hovered = false
 
     init(
-        entry: ActivityEntry, onOpenThread: @escaping (InlineComment) -> Void,
-        onOpenCommits: @escaping ([String]) -> Void
+        entry: ActivityEntry, isFirst: Bool, isLast: Bool,
+        onOpenThread: @escaping (InlineComment) -> Void, onOpenCommits: @escaping ([String]) -> Void
     ) {
         self.entry = entry
+        self.isFirst = isFirst
+        self.isLast = isLast
         self.onOpenThread = onOpenThread
         self.onOpenCommits = onOpenCommits
         _open = State(initialValue: !entry.collapsedByDefault)
@@ -282,7 +307,23 @@ struct ActivityRow: View {
         if case .review(_, _, let inline) = entry.kind { inline } else { [] }
     }
 
+    private var reviewState: ReviewState? {
+        if case .review(let state, _, _) = entry.kind { state } else { nil }
+    }
+
+    private var isVerdict: Bool { reviewState == .approved || reviewState == .changesRequested }
+    private var showsIconNode: Bool {
+        switch entry.kind {
+        case .forcePush, .review(.approved, _, _), .review(.changesRequested, _, _): true
+        default: false
+        }
+    }
     private var expandable: Bool { hasBody || !commits.isEmpty || !inline.isEmpty }
+    private var isCard: Bool { open && (hasBody || !inline.isEmpty) }
+
+    private var isReplyOnly: Bool {
+        reviewState == .commented && !hasBody && !inline.isEmpty && inline.allSatisfy { $0.replyTo != nil }
+    }
 
     private var verb: String {
         switch entry.kind {
@@ -291,12 +332,28 @@ struct ActivityRow: View {
             switch state {
             case .approved: "approved"
             case .changesRequested: "requested changes"
-            case .commented: "reviewed"
+            case .commented: isReplyOnly ? "replied" : "reviewed"
             case .dismissed: "review dismissed"
             case .pending: "pending"
             }
         case .push(let commits): "pushed \(commits.count) \(commits.count == 1 ? "commit" : "commits")"
         case .forcePush: "force-pushed"
+        }
+    }
+
+    private var verbColor: Color {
+        switch reviewState {
+        case .approved: .diffAdd
+        case .changesRequested: .diffDel
+        default: .secondary
+        }
+    }
+
+    private var headerFill: Color {
+        switch reviewState {
+        case .approved: Color.diffAdd.opacity(0.08)
+        case .changesRequested: Color.diffDel.opacity(0.08)
+        default: Color.panel
         }
     }
 
@@ -307,91 +364,207 @@ struct ActivityRow: View {
         return ""
     }
 
+    private var inlineCountLabel: String? {
+        guard case .review(_, let count, _) = entry.kind, count > 0 else { return nil }
+        if isReplyOnly { return "\(count) \(count == 1 ? "reply" : "replies")" }
+        return "\(count) inline \(count == 1 ? "comment" : "comments")"
+    }
+
     var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            railNode.frame(width: 24, height: 32)
+            Group {
+                if isCard {
+                    cardContent
+                } else {
+                    compactContent
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.bottom, isLast ? 0 : (isCard ? 10 : 4))
+        .background(alignment: .topLeading) {
+            VStack(spacing: 0) {
+                Rectangle()
+                    .fill(isFirst ? .clear : Color.primary.opacity(0.12))
+                    .frame(width: 1, height: 16)
+                Rectangle()
+                    .fill(isLast ? .clear : Color.primary.opacity(0.12))
+                    .frame(width: 1)
+            }
+            .frame(width: 24)
+        }
+    }
+
+    @ViewBuilder private var railNode: some View {
+        switch entry.kind {
+        case .forcePush:
+            iconNode("arrow.triangle.2.circlepath", color: .warning, fill: Color(nsColor: Theme.background), border: Color.warning.opacity(0.4))
+        case .review(.approved, _, _):
+            iconNode("checkmark", color: .diffAdd, fill: Color(nsColor: Theme.addBackground), border: Color.diffAdd.opacity(0.35))
+        case .review(.changesRequested, _, _):
+            iconNode("xmark", color: .diffDel, fill: Color(nsColor: Theme.delBackground), border: Color.diffDel.opacity(0.35))
+        default:
+            Avatar(actor: entry.author, size: 22, invertsInDark: entry.author?.login == codexLogin)
+                .background(Color(nsColor: Theme.background), in: Circle())
+                .overlay { Circle().strokeBorder(Color.primary.opacity(0.12)) }
+        }
+    }
+
+    private func iconNode(_ symbol: String, color: Color, fill: Color, border: Color) -> some View {
+        Image(systemName: symbol)
+            .font(.system(size: 10, weight: .semibold))
+            .foregroundStyle(color)
+            .frame(width: 22, height: 22)
+            .background(fill, in: Circle())
+            .overlay { Circle().strokeBorder(border) }
+    }
+
+    private var cardContent: some View {
         Card {
             VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: 0) {
-                    if expandable {
-                        Button { open.toggle() } label: { header.contentShape(Rectangle()) }
-                            .buttonStyle(.plain)
-                            .accessibilityValue(open ? "Expanded" : "Collapsed")
-                    } else {
-                        header
-                    }
-                    if !commits.isEmpty {
-                        Button("View Changes") { onOpenCommits(commits.map(\.oid)) }
-                            .buttonStyle(.plain)
-                            .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
-                            .padding(.trailing, 12)
-                            .help("Show the changes of \(commits.count == 1 ? "this commit" : "these commits")")
-                    }
+                Button { open.toggle() } label: {
+                    header(inCard: true).contentShape(Rectangle())
                 }
-                if open && hasBody {
+                .buttonStyle(.plain)
+                .background(headerFill)
+                .accessibilityValue("Expanded")
+                if hasBody {
                     Divider()
-                    MarkdownView(source: entry.body).padding(12)
+                    MarkdownView(source: entry.body).padding(.horizontal, 14).padding(.vertical, 12)
                 }
-                if open && !inline.isEmpty {
+                if !inline.isEmpty {
                     ForEach(inline, id: \.comment.id) { item in
                         Divider()
                         inlineComment(item)
                     }
                 }
-                if open && !commits.isEmpty {
-                    Divider()
-                    VStack(alignment: .leading, spacing: 0) {
-                        ForEach(commits, id: \.oid) { commit in
-                            CommitRow(commit: commit) { onOpenCommits([commit.oid]) }
-                        }
-                    }
-                    .padding(.vertical, 4)
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+        }
+    }
+
+    private var compactContent: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 0) {
+                if expandable {
+                    Button { open.toggle() } label: { header(inCard: false).contentShape(Rectangle()) }
+                        .buttonStyle(.plain)
+                        .accessibilityValue(open ? "Expanded" : "Collapsed")
+                } else {
+                    header(inCard: false)
                 }
+                if !commits.isEmpty {
+                    Button("View Changes") { onOpenCommits(commits.map(\.oid)) }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 4))
+                        .padding(.trailing, 8)
+                        .help("Show the changes of \(commits.count == 1 ? "this commit" : "these commits")")
+                }
+                Ago(entry.date, phrase: true)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.tertiary)
+                    .fixedSize()
+                    .padding(.trailing, 8)
+            }
+            .background(
+                (expandable && hovered) ? Color.primary.opacity(0.05) : .clear,
+                in: RoundedRectangle(cornerRadius: 6)
+            )
+            .onHover { hovered = $0 }
+
+            if open && !commits.isEmpty {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(commits, id: \.oid) { commit in
+                        CommitRow(commit: commit) { onOpenCommits([commit.oid]) }
+                    }
+                }
+                .padding(.vertical, 4)
+                .background(Color.panel.opacity(0.6), in: RoundedRectangle(cornerRadius: 7))
+                .overlay { RoundedRectangle(cornerRadius: 7).strokeBorder(Color(nsColor: .separatorColor).opacity(0.7)) }
+                .padding(.bottom, 4)
             }
         }
     }
 
-    private var header: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "chevron.right")
-                .font(.system(size: 9, weight: .semibold))
-                .foregroundStyle(.tertiary)
-                .rotationEffect(.degrees(open ? 90 : 0))
-                .opacity(expandable ? 1 : 0)
-            Avatar(actor: entry.author, size: 16, invertsInDark: entry.author?.login == codexLogin)
+    private func header(inCard: Bool) -> some View {
+        let summary = collapsedText
+        return HStack(spacing: 6) {
+            if expandable {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(.tertiary)
+                    .rotationEffect(.degrees(open ? 90 : 0))
+            }
+            if showsIconNode {
+                Avatar(actor: entry.author, size: 16, invertsInDark: entry.author?.login == codexLogin)
+            }
             Text(entry.author?.login ?? "ghost").fontWeight(.medium).fixedSize()
-            Text(verb).foregroundStyle(.secondary).fixedSize()
+            Text(verb)
+                .fontWeight(isVerdict ? .medium : .regular)
+                .foregroundStyle(verbColor)
+                .fixedSize()
             if case .forcePush(let before, let after) = entry.kind {
                 Text("\(before ?? "?") → \(after ?? "?")")
                     .font(.system(size: 11, design: .monospaced))
                     .foregroundStyle(.secondary)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1)
+                    .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 4))
                     .fixedSize()
             }
-            Ago(entry.date, phrase: true).foregroundStyle(.tertiary).fixedSize()
-            Text(collapsedText).foregroundStyle(.tertiary).lineLimit(1)
-            Spacer(minLength: 0)
-            if case .review(_, let count, _) = entry.kind, count > 0 {
-                Text("\(count) inline \(count == 1 ? "comment" : "comments")").foregroundStyle(.tertiary).fixedSize()
+            if !summary.isEmpty {
+                Text("·").foregroundStyle(.quaternary)
+                Text(summary).foregroundStyle(.tertiary).lineLimit(1)
+            }
+            Spacer(minLength: 8)
+            if let label = inlineCountLabel {
+                Text(label).font(.system(size: 12)).foregroundStyle(.tertiary).fixedSize()
             }
             if let reason = entry.hiddenReason {
                 Badge(text: reason.isEmpty ? "Hidden" : "Hidden as \(reason)")
             }
             if entry.isAutomated { Badge(text: "Bot") }
+            if inCard {
+                Ago(entry.date, phrase: true).font(.system(size: 12)).foregroundStyle(.tertiary).fixedSize()
+            }
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, inCard ? 12 : 8)
         .frame(height: 32)
     }
 
+    private func splitPath(_ path: String) -> (dir: String, file: String) {
+        guard let slash = path.lastIndex(of: "/") else { return ("", path) }
+        let after = path.index(after: slash)
+        return (String(path[..<after]), String(path[after...]))
+    }
+
     private func inlineComment(_ item: InlineComment) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let parts = splitPath(item.path)
+        return VStack(alignment: .leading, spacing: 6) {
             Button { onOpenThread(item) } label: {
-                HStack(spacing: 8) {
-                    Text(item.path + (item.line.map { ":\($0)" } ?? ""))
-                        .font(.system(size: 11, design: .monospaced))
-                        .lineLimit(1)
-                        .truncationMode(.head)
+                HStack(spacing: 6) {
+                    HStack(spacing: 0) {
+                        if !parts.dir.isEmpty {
+                            Text(parts.dir)
+                                .foregroundStyle(.tertiary)
+                                .lineLimit(1)
+                                .truncationMode(.head)
+                        }
+                        Text(parts.file + (item.line.map { ":\($0)" } ?? ""))
+                            .fontWeight(.medium)
+                            .foregroundStyle(.secondary)
+                            .fixedSize()
+                    }
+                    .font(.system(size: 11.5, design: .monospaced))
                     if let replyTo = item.replyTo {
                         Text("replying to \(replyTo)").font(.system(size: 11)).foregroundStyle(.tertiary).fixedSize()
                     }
+                    Spacer(minLength: 8)
                     if item.isResolved {
                         Label {
                             Text("Resolved").foregroundStyle(.tertiary)
@@ -408,14 +581,13 @@ struct ActivityRow: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .foregroundStyle(.secondary)
-            .help("Open in the file")
+            .help("Open \(item.path)")
             MarkdownView(source: item.comment.body)
         }
-        .padding(12)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
-
 }
 
 /// A pushed commit, which opens its changes; GitHub's page for it is a link at the end.
@@ -459,18 +631,31 @@ struct FlowRow: Layout {
     /// The gap between lines; `spacing` when nil.
     var lineSpacing: CGFloat?
 
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        arrange(width: proposal.width ?? .infinity, subviews: subviews).size
+    struct Cache {
+        var width: CGFloat?
+        var size: CGSize = .zero
+        var positions: [CGPoint] = []
     }
 
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        let positions = arrange(width: bounds.width, subviews: subviews).positions
+    func makeCache(subviews: Subviews) -> Cache { Cache() }
+
+    func updateCache(_ cache: inout Cache, subviews: Subviews) {
+        cache = Cache()
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
+        arrange(width: proposal.width ?? .infinity, subviews: subviews, cache: &cache).size
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
+        let positions = arrange(width: bounds.width, subviews: subviews, cache: &cache).positions
         for (subview, position) in zip(subviews, positions) {
             subview.place(at: CGPoint(x: bounds.minX + position.x, y: bounds.minY + position.y), proposal: .unspecified)
         }
     }
 
-    private func arrange(width: CGFloat, subviews: Subviews) -> (size: CGSize, positions: [CGPoint]) {
+    private func arrange(width: CGFloat, subviews: Subviews, cache: inout Cache) -> (size: CGSize, positions: [CGPoint]) {
+        if cache.width == width { return (cache.size, cache.positions) }
         var positions: [CGPoint] = []
         var x: CGFloat = 0
         var y: CGFloat = 0
@@ -488,6 +673,8 @@ struct FlowRow: Layout {
             lineHeight = max(lineHeight, size.height)
             widest = max(widest, x - spacing)
         }
-        return (CGSize(width: widest, height: y + lineHeight), positions)
+        let size = CGSize(width: widest, height: y + lineHeight)
+        cache = Cache(width: width, size: size, positions: positions)
+        return (size, positions)
     }
 }

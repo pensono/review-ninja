@@ -343,8 +343,9 @@ public func withoutStatusReports(_ entries: [ActivityEntry], handled: Set<String
 }
 
 /// Orders the posts and force pushes with the commits, gathering each run of
-/// commits by one author with nothing between them into a push. GitHub doesn't
-/// say when commits were pushed, so their commit dates stand in.
+/// commits by one author with nothing between them into a push, and each run of
+/// body-less inline comment reviews by one author into a single review entry.
+/// GitHub doesn't say when commits were pushed, so their commit dates stand in.
 public func buildActivity(_ entries: [ActivityEntry], commits: [TimelineCommit]) -> [ActivityEntry] {
     enum Item {
         case entry(ActivityEntry)
@@ -363,7 +364,16 @@ public func buildActivity(_ entries: [ActivityEntry], commits: [TimelineCommit])
     for item in items {
         switch item {
         case .entry(let entry):
-            out.append(entry)
+            if let last = out.last, canGroupInlineReviews(last, entry),
+                case .review(_, let prevCount, let prevInline) = last.kind,
+                case .review(_, let nextCount, let nextInline) = entry.kind
+            {
+                out[out.count - 1].kind = .review(
+                    .commented, inlineComments: prevCount + nextCount, inline: prevInline + nextInline)
+                out[out.count - 1].date = entry.date
+            } else {
+                out.append(entry)
+            }
         case .commit(let timeline):
             if let last = out.last, case .push(let pushed) = last.kind, last.author?.login == timeline.author?.login {
                 out[out.count - 1].kind = .push(pushed + [timeline.commit])
@@ -375,6 +385,17 @@ public func buildActivity(_ entries: [ActivityEntry], commits: [TimelineCommit])
         }
     }
     return out
+}
+
+private func canGroupInlineReviews(_ a: ActivityEntry, _ b: ActivityEntry) -> Bool {
+    guard let login = a.author?.login, login == b.author?.login,
+        a.isAutomated == b.isAutomated, a.hiddenReason == nil, b.hiddenReason == nil,
+        a.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+        b.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+        case .review(.commented, let aCount, _) = a.kind, aCount > 0,
+        case .review(.commented, let bCount, _) = b.kind, bCount > 0
+    else { return false }
+    return true
 }
 
 public enum BotStatus: Int, Comparable, Sendable {
