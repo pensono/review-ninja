@@ -50,6 +50,14 @@ final class AppModel {
     private(set) var wrapLines: Bool
     /// A file opens at its first change past any that only change imports.
     private(set) var skipImports: Bool
+    /// Keep enclosing scopes pinned at the top while scrolling (VS Code Sticky Scroll).
+    private(set) var stickySignatures: Bool
+    /// Which scope model determines sticky lines: outline -> folding -> indentation fallback.
+    private(set) var stickyModel: StickyScrollModel
+    /// Maximum number of nested sticky lines shown at once (1...20, VS Code default 5).
+    private(set) var stickyMaxLines: Int
+    /// Whether sticky lines scroll horizontally with unwrapped code.
+    private(set) var stickyScrollWithEditor: Bool
     /// Whether a new comment starts a review rather than being posted at once, while no review is under way.
     private(set) var commentsStartReview: Bool
     /// Cursor Cloud Agents API key kept in the Keychain, when set.
@@ -89,6 +97,13 @@ final class AppModel {
         collapseUnchanged = defaults.bool(forKey: "collapseUnchanged")
         wrapLines = defaults.bool(forKey: "wrapLines")
         skipImports = defaults.object(forKey: "skipImports") == nil || defaults.bool(forKey: "skipImports")
+        stickySignatures = defaults.object(forKey: "stickySignatures") == nil || defaults.bool(forKey: "stickySignatures")
+        stickyModel = StickyScrollModel(rawValue: defaults.string(forKey: "stickyModel") ?? "") ?? .outline
+        stickyMaxLines =
+            defaults.object(forKey: "stickyMaxLines") == nil
+            ? defaultStickyMaxLines : clampStickyMaxLines(defaults.integer(forKey: "stickyMaxLines"))
+        stickyScrollWithEditor =
+            defaults.object(forKey: "stickyScrollWithEditor") == nil || defaults.bool(forKey: "stickyScrollWithEditor")
         commentsStartReview = defaults.bool(forKey: "commentsStartReview")
         cursorKeychainKey = Credentials.cursorKeychainKey()
         searchContext = defaults.object(forKey: "searchContext") == nil ? 1 : defaults.integer(forKey: "searchContext")
@@ -193,6 +208,27 @@ final class AppModel {
     func setSkipImports(_ skip: Bool) {
         skipImports = skip
         defaults.set(skip, forKey: "skipImports")
+    }
+
+    func setStickySignatures(_ sticky: Bool) {
+        stickySignatures = sticky
+        defaults.set(sticky, forKey: "stickySignatures")
+    }
+
+    func setStickyModel(_ model: StickyScrollModel) {
+        stickyModel = model
+        defaults.set(model.rawValue, forKey: "stickyModel")
+    }
+
+    func setStickyMaxLines(_ count: Int) {
+        let clamped = clampStickyMaxLines(count)
+        stickyMaxLines = clamped
+        defaults.set(clamped, forKey: "stickyMaxLines")
+    }
+
+    func setStickyScrollWithEditor(_ scrollWithEditor: Bool) {
+        stickyScrollWithEditor = scrollWithEditor
+        defaults.set(scrollWithEditor, forKey: "stickyScrollWithEditor")
     }
 
     func setCommentsStartReview(_ startReview: Bool) {

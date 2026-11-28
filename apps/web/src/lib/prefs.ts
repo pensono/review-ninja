@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from "react";
 
 import type { ViewMode } from "@/lib/diff/layout";
+import { clampStickyMaxLines, DEFAULT_STICKY_MAX_LINES, type StickyModel } from "@/lib/diff/sticky-scopes";
 import { DEFAULT_PRIORITY, type PriorityRules } from "@/lib/priority";
 import { DEFAULT_SECTIONS, type CustomSection } from "@/lib/sections";
 import { DEFAULT_DARK_THEME, DEFAULT_LIGHT_THEME, type SyntaxTheme } from "@/lib/syntax-theme";
@@ -12,6 +13,14 @@ export interface Prefs {
   wrapLines: boolean;
   /** A file opens at its first change past any that only change imports. */
   skipImports: boolean;
+  /** Keep enclosing scopes pinned at the top while scrolling (VS Code Sticky Scroll). */
+  stickySignatures: boolean;
+  /** Which scope model determines sticky lines: outline -> folding -> indentation fallback. */
+  stickyModel: StickyModel;
+  /** Maximum number of sticky lines shown at once (1..20, VS Code default 5). */
+  stickyMaxLines: number;
+  /** Whether sticky lines scroll horizontally with the diff content. */
+  stickyScrollWithEditor: boolean;
   /** Whether a new comment starts a review rather than being posted at once, while no review is under way. */
   commentsStartReview: boolean;
   sidebarOpen: boolean;
@@ -41,6 +50,10 @@ const DEFAULTS: Prefs = {
   collapseUnchanged: false,
   wrapLines: false,
   skipImports: true,
+  stickySignatures: true,
+  stickyModel: "outline",
+  stickyMaxLines: DEFAULT_STICKY_MAX_LINES,
+  stickyScrollWithEditor: true,
   commentsStartReview: false,
   sidebarOpen: true,
   sidebarWidth: 280,
@@ -71,6 +84,14 @@ function load(): Prefs {
         priority?: PriorityRules;
       };
       current = { ...DEFAULTS, ...stored };
+      if (
+        current.stickyModel !== "outline" &&
+        current.stickyModel !== "folding" &&
+        current.stickyModel !== "indentation"
+      ) {
+        current.stickyModel = DEFAULTS.stickyModel;
+      }
+      current.stickyMaxLines = clampStickyMaxLines(current.stickyMaxLines);
       // Before custom sections there was only High Priority, with its rules here.
       if (!stored.customSections && priority) {
         current.customSections = [{ ...DEFAULT_SECTIONS[0], rules: { ...DEFAULT_PRIORITY, ...priority } }];

@@ -20,6 +20,7 @@ import { forgetSection } from "@/lib/inbox";
 import { getPrefs, setPrefs, usePrefs } from "@/lib/prefs";
 import { hasPriorityRules, parseLabels, parsePeople, parseRepos, type PriorityRules } from "@/lib/priority";
 import { MAX_CONTEXT_LINES } from "@/lib/search";
+import { MAX_STICKY_MAX_LINES, MIN_STICKY_MAX_LINES, type StickyModel } from "@/lib/diff/sticky-scopes";
 import { moveSection, newSection, sidebarSections, type CustomSection } from "@/lib/sections";
 import { completeEntry, type SuggestionKind, typedEntry } from "@/lib/suggestions";
 import {
@@ -292,6 +293,11 @@ export function SettingsDialog({ target, onClose }: { target: SettingsTarget; on
   );
 }
 
+const STICKY_MAX_LINE_CHOICES = Array.from(
+  { length: MAX_STICKY_MAX_LINES - MIN_STICKY_MAX_LINES + 1 },
+  (_, i) => MIN_STICKY_MAX_LINES + i,
+);
+
 function DiffSettings() {
   const prefs = usePrefs();
   return (
@@ -323,6 +329,59 @@ function DiffSettings() {
           onChange={(skipImports) => setPrefs({ skipImports })}
         />
       </Setting>
+      <Setting
+        label="Sticky signatures"
+        detail="Keep enclosing scopes pinned at the top while scrolling, using VS Code's Sticky Scroll rules."
+      >
+        <Toggle
+          label="Sticky signatures"
+          checked={prefs.stickySignatures}
+          onChange={(stickySignatures) => setPrefs({ stickySignatures })}
+        />
+      </Setting>
+      {prefs.stickySignatures && (
+        <div className="mb-1 ml-3 border-l border-line-soft pl-3">
+          <Setting
+            label="Default model"
+            detail="Scope source: Outline falls back to Folding, then Indentation."
+          >
+            <select
+              aria-label="Sticky scroll default model"
+              value={prefs.stickyModel}
+              onChange={(event) => setPrefs({ stickyModel: event.target.value as StickyModel })}
+              className="h-7 rounded-md border border-line bg-bg px-2 text-[13px]"
+            >
+              <option value="outline">Outline</option>
+              <option value="folding">Folding</option>
+              <option value="indentation">Indentation</option>
+            </select>
+          </Setting>
+          <Setting label="Max sticky lines" detail="Maximum number of nested lines pinned at once.">
+            <select
+              aria-label="Max sticky lines"
+              value={prefs.stickyMaxLines}
+              onChange={(event) => setPrefs({ stickyMaxLines: Number(event.target.value) })}
+              className="h-7 rounded-md border border-line bg-bg px-2 text-[13px]"
+            >
+              {STICKY_MAX_LINE_CHOICES.map((n) => (
+                <option key={n} value={n}>
+                  {n}
+                </option>
+              ))}
+            </select>
+          </Setting>
+          <Setting
+            label="Scroll with editor"
+            detail="Scroll sticky lines horizontally alongside unwrapped code."
+          >
+            <Toggle
+              label="Scroll sticky lines with editor"
+              checked={prefs.stickyScrollWithEditor}
+              onChange={(stickyScrollWithEditor) => setPrefs({ stickyScrollWithEditor })}
+            />
+          </Setting>
+        </div>
+      )}
       <SyntaxSettings />
     </>
   );

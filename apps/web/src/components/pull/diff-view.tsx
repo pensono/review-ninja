@@ -27,6 +27,13 @@ import {
 } from "@/lib/diff/layout";
 import type { RunLines } from "@/lib/diff/line-map";
 import type { DiffRow, FileDiff } from "@/lib/diff/model";
+import {
+  activeStickyHeader,
+  clampStickyMaxLines,
+  computeStickyScopes,
+  type StickyHeaderState,
+  type StickyRowRect,
+} from "@/lib/diff/sticky-scopes";
 import type { DiffSide, PullDetail, PullRef, ReviewThread } from "@/lib/github/types";
 import { useDiffHighlight } from "@/lib/highlight/client";
 import { setPrefs, usePrefs } from "@/lib/prefs";
@@ -36,7 +43,7 @@ import type { CursorSession } from "@/lib/sessions";
 import { showToast } from "@/lib/toast";
 import { cn } from "@/lib/util";
 
-import { LineRow, PairRow, rowSide, type FoundInLine } from "./diff-rows";
+import { LineRow, PairRow, renderCode, rowSide, type FoundInLine } from "./diff-rows";
 import { FindBar } from "./find-bar";
 import { useSameTextHighlight } from "./same-text";
 import { Composer, ThreadCard } from "./thread";
@@ -199,6 +206,7 @@ export function DiffView({
   const [activeItem, setActiveItem] = useState<number | null>(null);
   const [find, setFind] = useState<FindState | null>(() => initialFind(diff.rows, initialPosition));
   const [findFocus, setFindFocus] = useState(0);
+  const [scrollTop, setScrollTop] = useState(() => scrollMemory.get(path) ?? 0);
 
   const highlight = useDiffHighlight(path, diff);
   useSameTextHighlight(scroller, diff.rows);
@@ -259,7 +267,31 @@ export function DiffView({
     return () => observer.disconnect();
   }, []);
 
-  const { splitRatio, skipImports } = usePrefs();
+  const { splitRatio, skipImports, stickySignatures, stickyModel, stickyMaxLines, stickyScrollWithEditor } = usePrefs();
+  const stickyScopes = useMemo(
+    () => (stickySignatures ? computeStickyScopes(diff, path, stickyModel) : { old: [], new: [] }),
+    [diff, path, stickySignatures, stickyModel],
+  );
+  const maxStickyLines = clampStickyMaxLines(stickyMaxLines);
+  const allDeleted = useMemo(() => diff.rows.length > 0 && diff.rows.every((r) => r.kind === "del"), [diff.rows]);
+  const hasStickyScopes = stickyScopes.new.length > 0 || stickyScopes.old.length > 0;
+
+  const rowToVisual = useMemo(() => {
+    const out: Array<{ itemIndex: number; folded: boolean } | undefined> = new Array(diff.rows.length);
+    for (let i = 0; i < diff.rows.length; i++) {
+      const item = layout.rowToItem[i];
+      if (item !== -1) out[i] = { itemIndex: item, folded: false };
+    }
+    for (let itemIndex = 0; itemIndex < items.length; itemIndex++) {
+      const item = items[itemIndex];
+      if (item.type !== "fold") continue;
+      const end = Math.min(diff.rows.length, item.foldId + item.count);
+      for (let r = item.foldId; r < end; r++) {
+        if (!out[r]) out[r] = { itemIndex, folded: true };
+      }
+    }
+    return out;
+  }, [diff.rows.length, layout.rowToItem, items]);
 
   /** Characters that fit on one visual line of code, used to predict wrapped heights. */
   const columns = useMemo(() => {
@@ -993,6 +1025,120 @@ export function DiffView({
       }
     }
   };
+  const pendingStickyJump = useRef<{ row: number; slotIndex: number } | null>(null);
+  const jumpToStickyRow = useCallback(
+    (row: number, slotIndex: number) => {
+      const item = layout.rowToItem[row];
+      if (item === -1) {
+        const fold = items.find(
+          (candidate) =>
+            candidate.type === "fold" && row >= candidate.foldId && row < candidate.foldId + candidate.count,
+        );
+        if (fold?.type === "fold") {
+          pendingStickyJump.current = { row, slotIndex };
+          setExpandedFolds((folds) => new Set(folds).add(fold.foldId));
+        }
+        return;
+      }
+      const measured = virtualizer.measurementsCache[item];
+      const top = measured?.start ?? item * ROW_HEIGHT;
+      forgetCursor();
+      virtualizer.scrollToOffset(Math.max(0, Math.round(top - slotIndex * ROW_HEIGHT)));
+    },
+    [layout.rowToItem, items, virtualizer, forgetCursor],
+  );
+  useEffect(() => {
+    const target = pendingStickyJump.current;
+    if (!target) return;
+    if (layout.rowToItem[target.row] === -1) return;
+    pendingStickyJump.current = null;
+    jumpToStickyRow(target.row, target.slotIndex);
+  }, [layout.rowToItem, jumpToStickyRow]);
+
+  const rectForRow = (rowIndex: number): StickyRowRect | null => {
+    const entry = rowToVisual[rowIndex];
+    if (!entry) return null;
+    const measured = virtualizer.measurementsCache[entry.itemIndex];
+    if (measured) {
+      return { top: measured.start, bottom: measured.end, itemIndex: entry.itemIndex, folded: entry.folded };
+    }
+    const top = entry.itemIndex * ROW_HEIGHT;
+    return {
+      top,
+      bottom: top + (entry.folded ? BAND_HEIGHT : ROW_HEIGHT),
+      itemIndex: entry.itemIndex,
+      folded: entry.folded,
+    };
+  };
+
+  const unifiedSticky: StickyHeaderState =
+    mode === "unified" && hasStickyScopes
+      ? activeStickyHeader(
+          allDeleted ? stickyScopes.old : stickyScopes.new,
+          scrollTop,
+          ROW_HEIGHT,
+          rectForRow,
+          maxStickyLines,
+        )
+      : EMPTY_STICKY;
+  const splitLeftSticky: StickyHeaderState =
+    mode === "split" && hasStickyScopes
+      ? activeStickyHeader(stickyScopes.old, scrollTop, ROW_HEIGHT, rectForRow, maxStickyLines)
+      : EMPTY_STICKY;
+  const splitRightSticky: StickyHeaderState =
+    mode === "split" && hasStickyScopes
+      ? activeStickyHeader(stickyScopes.new, scrollTop, ROW_HEIGHT, rectForRow, maxStickyLines)
+      : EMPTY_STICKY;
+
+  const stickyFrameHeight =
+    mode === "unified"
+      ? unifiedSticky.scopes.length > 0
+        ? Math.max(0, unifiedSticky.scopes.length * ROW_HEIGHT + unifiedSticky.lastLineOffset)
+        : 0
+      : Math.max(
+          splitLeftSticky.scopes.length > 0
+            ? Math.max(0, splitLeftSticky.scopes.length * ROW_HEIGHT + splitLeftSticky.lastLineOffset)
+            : 0,
+          splitRightSticky.scopes.length > 0
+            ? Math.max(0, splitRightSticky.scopes.length * ROW_HEIGHT + splitRightSticky.lastLineOffset)
+            : 0,
+        );
+
+  const renderStickyStack = (state: StickyHeaderState, numbers: "both" | "old" | "new") =>
+    state.scopes.map((scope, slotIndex) => {
+      const row = diff.rows[scope.headerRow];
+      if (!row) return null;
+      const isLast = slotIndex === state.scopes.length - 1;
+      const top = slotIndex * ROW_HEIGHT + (isLast ? state.lastLineOffset : 0);
+      const lineNum = numbers === "old" ? row.oldLine : numbers === "new" ? row.newLine : (row.newLine ?? row.oldLine);
+      return (
+        <div
+          key={scope.headerRow}
+          role="button"
+          tabIndex={-1}
+          className="diff-sticky-row"
+          data-kind={row.kind}
+          style={{ top, zIndex: state.scopes.length - slotIndex }}
+          title={lineNum != null ? `Jump to line ${lineNum}` : "Jump to signature"}
+          onClick={() => jumpToStickyRow(scope.headerRow, slotIndex)}
+        >
+          <div className="diff-gutter">
+            {numbers !== "new" && <span className="diff-ln">{row.oldLine}</span>}
+            {numbers !== "old" && <span className="diff-ln">{row.newLine}</span>}
+            <span className="diff-mark">{row.kind === "add" ? "+" : row.kind === "del" ? "−" : ""}</span>
+          </div>
+          <div className="diff-sticky-code">
+            {renderCode(
+              row.text,
+              highlight?.tokens(scope.headerRow),
+              highlight?.classes(scope.headerRow) ?? NO_CLASSES,
+              NO_LAYERS,
+            )}
+          </div>
+        </div>
+      );
+    });
+
   return (
     <div className="relative flex min-h-0 flex-1">
       <div
@@ -1006,7 +1152,11 @@ export function DiffView({
         onKeyDown={(event) => {
           if (SCROLL_KEYS.has(event.key)) forgetCursor();
         }}
-        onScroll={(event) => scrollMemory.set(path, event.currentTarget.scrollTop)}
+        onScroll={(event) => {
+          const top = event.currentTarget.scrollTop;
+          scrollMemory.set(path, top);
+          if (hasStickyScopes) setScrollTop(top);
+        }}
       >
         <span ref={probe} aria-hidden className="pointer-events-none invisible absolute whitespace-pre">
           {"0".repeat(100)}
@@ -1015,6 +1165,27 @@ export function DiffView({
           className="relative"
           style={{ height: contentHeight, minWidth: contentWidth ?? "100%" }}
         >
+          {stickyFrameHeight > 0 && (
+            <div className="diff-sticky" aria-label="Enclosing signatures">
+              <div
+                className="diff-sticky-frame"
+                style={
+                  !stickyScrollWithEditor && !wrapping && viewport.width > 0
+                    ? { height: stickyFrameHeight, position: "sticky", left: 0, width: viewport.width }
+                    : { height: stickyFrameHeight }
+                }
+              >
+                {mode === "unified" ? (
+                  renderStickyStack(unifiedSticky, "both")
+                ) : (
+                  <div className="diff-sticky-split">
+                    <div className="diff-sticky-half">{renderStickyStack(splitLeftSticky, "old")}</div>
+                    <div className="diff-sticky-half">{renderStickyStack(splitRightSticky, "new")}</div>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
           {virtualizer.getVirtualItems().map((virtual) => {
             const item = items[virtual.index];
             // Lines have a known height unless they wrap; everything else is measured.
@@ -1066,6 +1237,8 @@ export function DiffView({
 }
 
 const NO_CLASSES: string[] = [];
+const NO_LAYERS: { ranges: readonly Range[]; className: string }[] = [];
+const EMPTY_STICKY: StickyHeaderState = { scopes: [], lastLineOffset: 0 };
 
 const MIN_SPLIT = 0.2;
 const MAX_SPLIT = 0.8;

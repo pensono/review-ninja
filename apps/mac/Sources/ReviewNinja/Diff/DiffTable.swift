@@ -13,6 +13,11 @@ struct DiffTable: NSViewRepresentable {
     let wrap: Bool
     /// Whether the file opens past changes that only change imports.
     let skipImports: Bool
+    /// Whether enclosing scopes stay pinned at the top while scrolling.
+    let stickySignatures: Bool
+    let stickyModel: StickyScrollModel
+    let stickyMaxLines: Int
+    let stickyScrollWithEditor: Bool
     let selection: LineSelection?
     let highlight: DiffHighlight?
     let syntax: SyntaxColors
@@ -74,12 +79,17 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
     let container = DiffContainerView()
     private let scrollView = DiffScrollView()
     private let tableView = NSTableView()
+    private let stickyView = StickyHeaderView()
     private let scrollBar = HorizontalScrollBar()
     private let splitHandle = SplitHandleView()
     private let ruler = OverviewRulerView()
     private let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("diff"))
 
     private var items: [DisplayItem] = []
+    private var stickyScopes: StickyScopes
+    private let allDeleted: Bool
+    private var rowToVisual: [(itemIndex: Int, folded: Bool)?] = []
+    private var pendingStickyJump: (row: Int, slotIndex: Int)?
     /// How far the code is scrolled sideways. The gutter stays put.
     private(set) var hOffset: CGFloat = 0
     private let maxColumns: Int
@@ -146,6 +156,8 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
         plainColumns = zip(parent.diff.rows, columns).map { row, columns in
             row.text.utf8.allSatisfy { $0 < 0x80 } ? columns : nil
         }
+        stickyScopes = computeStickyScopes(parent.diff, path: parent.path, model: parent.stickyModel)
+        allDeleted = !parent.diff.rows.isEmpty && parent.diff.rows.allSatisfy { $0.kind == .del }
         super.init()
 
         tableView.addTableColumn(column)
@@ -199,11 +211,18 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
             self?.changeCursor = nil
             self?.scroll(toItem: item, centered: true)
         }
+        stickyView.coordinator = self
+        stickyView.scrollView = scrollView
+        stickyView.onSelectRow = { [weak self] row, slot in
+            self?.jumpToStickyRow(row, slotIndex: slot)
+        }
         container.splitHandle = splitHandle
         container.scrollView = scrollView
+        container.stickyView = stickyView
         container.scrollBar = scrollBar
         container.ruler = ruler
         container.addSubview(scrollView)
+        container.addSubview(stickyView)
         container.addSubview(scrollBar)
         container.addSubview(splitHandle)
         container.addSubview(ruler)
@@ -234,6 +253,7 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
     private var viewportWidth: CGFloat { clip.bounds.width }
     var model: PullModel { parent.model }
     var mode: ViewMode { parent.mode }
+    var stickyScrollWithEditor: Bool { parent.stickyScrollWithEditor }
 
     // MARK: Updates
 
@@ -241,8 +261,18 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
         let modeChanged = new.mode != parent.mode
         let wrapChanged = new.wrap != parent.wrap
         let syntaxChanged = new.syntax != parent.syntax
+        let stickyModelChanged = new.stickyModel != parent.stickyModel
+        let stickyScrollChanged = new.stickyScrollWithEditor != parent.stickyScrollWithEditor
+        let stickyChanged =
+            new.stickySignatures != parent.stickySignatures
+            || stickyModelChanged
+            || new.stickyMaxLines != parent.stickyMaxLines
         parent = new
         model.diffNavigator = self
+
+        if stickyModelChanged {
+            stickyScopes = computeStickyScopes(new.diff, path: new.path, model: new.stickyModel)
+        }
 
         let highlightID = new.highlight.map(ObjectIdentifier.init)
         if highlightID != appliedHighlight || syntaxChanged {
@@ -251,6 +281,7 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
             lines.removeAll()
             wrapped.removeAll()
             redrawVisibleRows()
+            stickyView.needsDisplay = true
         }
         if appliedLayoutVersion != new.layoutVersion {
             appliedLayoutVersion = new.layoutVersion
@@ -262,6 +293,12 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
             textSelectionChanged()
             setHOffset(hOffset)
             container.needsLayout = true
+            updateStickyHeader()
+        } else if stickyChanged {
+            updateStickyHeader()
+        }
+        if stickyScrollChanged {
+            stickyView.needsDisplay = true
         }
         if wrapChanged || (modeChanged && new.wrap) {
             setHOffset(hOffset)
@@ -296,13 +333,21 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
     private func applyLayout() {
         let anchor = positioned ? captureAnchor() : nil
         items = parent.layout.items
+        rebuildRowToVisual()
         // Conversations may have changed, so their measured heights cannot be trusted.
         heights.removeAll()
         activeItem = nil
         updateColumnWidth()
         tableView.reloadData()
         ruler.update(items: items, hiddenThreads: parent.layout.collapsedThreads)
-        if let anchor { restore(anchor) }
+        if let jump = pendingStickyJump, parent.layout.rowToItem.indices.contains(jump.row),
+            parent.layout.rowToItem[jump.row] != -1
+        {
+            pendingStickyJump = nil
+            jumpToStickyRow(jump.row, slotIndex: jump.slotIndex)
+        } else if let anchor {
+            restore(anchor)
+        }
 
         let composer = items.firstIndex { if case .composer = $0 { true } else { false } }
         if let composer, !hadComposer, positioned {
@@ -316,6 +361,105 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
         }
         hadComposer = composer != nil
         updateScrollBar()
+        updateStickyHeader()
+    }
+
+    private func rebuildRowToVisual() {
+        let count = parent.diff.rows.count
+        var mapping = [(itemIndex: Int, folded: Bool)?](repeating: nil, count: count)
+        let rowToItem = parent.layout.rowToItem
+        for row in 0..<min(count, rowToItem.count) where rowToItem[row] != -1 {
+            mapping[row] = (rowToItem[row], false)
+        }
+        for (itemIndex, item) in items.enumerated() {
+            guard case .fold(let id, let foldCount) = item else { continue }
+            let end = min(count, id + foldCount)
+            for row in id..<end where mapping[row] == nil {
+                mapping[row] = (itemIndex, true)
+            }
+        }
+        rowToVisual = mapping
+    }
+
+    func diffRow(at index: Int) -> DiffRow? {
+        parent.diff.rows.indices.contains(index) ? parent.diff.rows[index] : nil
+    }
+
+    private func updateStickyHeader() {
+        guard parent.stickySignatures, !stickyScopes.new.isEmpty || !stickyScopes.old.isEmpty else {
+            if stickyView.update(mode: mode, unified: .empty, splitLeft: .empty, splitRight: .empty) {
+                container.needsLayout = true
+            }
+            return
+        }
+        let scrollTop = Double(clip.bounds.minY)
+        let rowHeight = Double(Theme.lineHeight)
+        let rectForRow: (Int) -> StickyRowRect? = { [self] row in
+            guard rowToVisual.indices.contains(row), let entry = rowToVisual[row],
+                items.indices.contains(entry.itemIndex)
+            else { return nil }
+            let rect = tableView.rect(ofRow: entry.itemIndex)
+            return StickyRowRect(
+                top: Double(rect.minY), bottom: Double(rect.maxY), itemIndex: entry.itemIndex, folded: entry.folded)
+        }
+
+        let maxLines = clampStickyMaxLines(parent.stickyMaxLines)
+        let unified: StickyHeaderState
+        let splitLeft: StickyHeaderState
+        let splitRight: StickyHeaderState
+        switch mode {
+        case .unified:
+            unified = activeStickyHeader(
+                scopes: allDeleted ? stickyScopes.old : stickyScopes.new,
+                scrollTop: scrollTop,
+                rowHeight: rowHeight,
+                rectForRow: rectForRow,
+                maxLines: maxLines)
+            splitLeft = .empty
+            splitRight = .empty
+        case .split:
+            unified = .empty
+            splitLeft = activeStickyHeader(
+                scopes: stickyScopes.old, scrollTop: scrollTop, rowHeight: rowHeight, rectForRow: rectForRow,
+                maxLines: maxLines)
+            splitRight = activeStickyHeader(
+                scopes: stickyScopes.new, scrollTop: scrollTop, rowHeight: rowHeight, rectForRow: rectForRow,
+                maxLines: maxLines)
+        }
+
+        if stickyView.update(mode: mode, unified: unified, splitLeft: splitLeft, splitRight: splitRight) {
+            layoutStickyView()
+        }
+    }
+
+    private func layoutStickyView() {
+        let clipRect = container.convert(clip.bounds, from: clip)
+        let width = clipRect.width > 0 ? clipRect.width : max(0, container.bounds.width - OverviewRulerView.width)
+        let next = NSRect(x: clipRect.minX, y: 0, width: width, height: stickyView.totalHeight)
+        if stickyView.frame != next {
+            stickyView.frame = next
+            stickyView.needsDisplay = true
+        }
+    }
+
+    private func jumpToStickyRow(_ row: Int, slotIndex: Int) {
+        let rowToItem = parent.layout.rowToItem
+        guard rowToItem.indices.contains(row) else { return }
+        let item = rowToItem[row]
+        if item == -1 {
+            let fold = items.lazy.compactMap { candidate -> Int? in
+                guard case .fold(let id, let count) = candidate, id <= row, row < id + count else { return nil }
+                return id
+            }.first
+            if let fold {
+                pendingStickyJump = (row, slotIndex)
+                DispatchQueue.main.async { [weak self] in self?.model.expandFold(fold) }
+            }
+            return
+        }
+        changeCursor = nil
+        let targetY = tableView.rect(ofRow: item).minY - CGFloat(slotIndex) * Theme.lineHeight
+        scroll(toY: targetY)
     }
 
     /// The first code row on screen and how far below the top edge it sits.
@@ -428,7 +572,8 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
         }
         pendingReveal = nil
         let rect = tableView.rect(ofRow: item)
-        let top = clip.bounds.minY + (appliedFind == nil ? 0 : Self.findBarClearance)
+        let clearance = max(appliedFind == nil ? 0 : Self.findBarClearance, stickyView.contentHeight + 8)
+        let top = clip.bounds.minY + clearance
         let bottom = clip.bounds.maxY - HorizontalScrollBar.height
         if rect.minY < top || rect.maxY > bottom {
             scroll(toY: rect.midY - clip.bounds.height / 2)
@@ -487,6 +632,7 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
 
     @objc private func clipBoundsChanged() {
         if positioned { model.scrollMemory[parent.path] = clip.bounds.minY }
+        updateStickyHeader()
         let visible = tableView.rows(in: tableView.visibleRect)
         for row in visible.location..<NSMaxRange(visible) {
             (tableView.view(atColumn: 0, row: row, makeIfNecessary: false) as? CodeRowView)?.refreshHover()
@@ -495,7 +641,10 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
 
     @objc private func tableFrameChanged() {
         // The table settles its row heights while the window draws, when asking for another draw does nothing.
-        DispatchQueue.main.async { [weak self] in self?.ruler.needsDisplay = true }
+        DispatchQueue.main.async { [weak self] in
+            self?.ruler.needsDisplay = true
+            self?.updateStickyHeader()
+        }
     }
 
     @objc private func clipFrameChanged() {
@@ -507,6 +656,7 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
             updateScrollBar()
             if parent.wrap { rewrap() }
             redrawVisibleRows()
+            container.needsLayout = true
             // Conversations wrap differently at a new width. Those on screen report
             // their own height; the rest are measured again once resizing settles.
             widthSettled?.cancel()
@@ -514,8 +664,10 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
             widthSettled = work
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: work)
         }
+        layoutStickyView()
         positionIfNeeded()
         flushReveal()
+        updateStickyHeader()
     }
 
     private func updateColumnWidth() {
@@ -577,6 +729,7 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
         setHOffset(hOffset)
         if parent.wrap && mode == .split { rewrap() }
         redrawVisibleRows()
+        stickyView.needsDisplay = true
         // Comment cards follow the split, and wrap to new heights.
         let visible = tableView.rows(in: tableView.visibleRect)
         let hosted = IndexSet(
@@ -621,6 +774,7 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
         if clamped != hOffset {
             hOffset = clamped
             redrawVisibleRows()
+            if parent.stickyScrollWithEditor { stickyView.needsDisplay = true }
         }
         updateScrollBar()
     }
@@ -1093,6 +1247,7 @@ final class DiffContainerView: NSView, NSMenuItemValidation {
     /// Where the halves of split view meet, or nil in unified view.
     var splitPosition: (() -> CGFloat?)?
     weak var splitHandle: NSView?
+    weak var stickyView: StickyHeaderView?
     weak var ruler: NSView?
 
     override var isFlipped: Bool { true }
@@ -1136,6 +1291,18 @@ final class DiffContainerView: NSView, NSMenuItemValidation {
         let rulerWidth = ruler == nil ? 0 : OverviewRulerView.width
         let width = max(0, bounds.width - rulerWidth)
         scrollView?.frame = NSRect(x: 0, y: 0, width: width, height: bounds.height)
+        // Size overlays to the scroll view's clip view rather than its full frame so a visible
+        // legacy vertical scrollbar does not shift split view's center divider or get covered.
+        let contentRect: NSRect
+        if let scrollView, scrollView.contentView.bounds.width > 0 {
+            contentRect = convert(scrollView.contentView.bounds, from: scrollView.contentView)
+        } else {
+            contentRect = NSRect(x: 0, y: 0, width: width, height: bounds.height)
+        }
+        if let stickyView {
+            stickyView.frame = NSRect(
+                x: contentRect.minX, y: 0, width: contentRect.width, height: stickyView.totalHeight)
+        }
         ruler?.frame = NSRect(x: width, y: 0, width: rulerWidth, height: bounds.height)
         ruler?.needsDisplay = true
         let height = HorizontalScrollBar.height
@@ -1144,7 +1311,7 @@ final class DiffContainerView: NSView, NSMenuItemValidation {
             let x = splitPosition?()
             splitHandle.isHidden = x == nil
             splitHandle.frame = NSRect(
-                x: (x ?? 0) - SplitHandleView.reach, y: 0, width: SplitHandleView.reach * 2 + 1,
+                x: contentRect.minX + (x ?? 0) - SplitHandleView.reach, y: 0, width: SplitHandleView.reach * 2 + 1,
                 height: max(0, bounds.height - height))
             window?.invalidateCursorRects(for: splitHandle)
         }

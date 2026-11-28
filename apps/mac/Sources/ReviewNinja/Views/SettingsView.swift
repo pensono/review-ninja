@@ -60,8 +60,28 @@ struct SettingsView: View {
             Toggle(
                 "Skip changes to imports",
                 isOn: Binding(get: { app.skipImports }, set: { app.setSkipImports($0) }))
+            Toggle(
+                "Sticky signatures",
+                isOn: Binding(get: { app.stickySignatures }, set: { app.setStickySignatures($0) }))
+            if app.stickySignatures {
+                Picker("Sticky model", selection: Binding(get: { app.stickyModel }, set: { app.setStickyModel($0) })) {
+                    ForEach(StickyScrollModel.allCases, id: \.self) { model in
+                        Text(model.label).tag(model)
+                    }
+                }
+                Stepper(
+                    "Max sticky lines: \(app.stickyMaxLines)",
+                    value: Binding(get: { app.stickyMaxLines }, set: { app.setStickyMaxLines($0) }),
+                    in: minStickyMaxLines...maxStickyMaxLines)
+                Toggle(
+                    "Scroll sticky lines with editor",
+                    isOn: Binding(get: { app.stickyScrollWithEditor }, set: { app.setStickyScrollWithEditor($0) }))
+            }
         } footer: {
-            Text("Files open centered on their first change, passing over changes that only add or remove imports.")
+            Text(
+                "Files open centered on their first change, passing over changes that only add or remove imports. "
+                    + "Sticky signatures follow VS Code's Sticky Scroll rules (Outline falls back to Folding, then Indentation)."
+            )
             .font(.caption)
             .foregroundStyle(.secondary)
         }

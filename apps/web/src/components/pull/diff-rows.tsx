@@ -24,7 +24,7 @@ interface Layer {
  * Renders a line as spans, combining syntax colours with layers of ranges:
  * what changed within the line, and find matches. Any input may be absent.
  */
-function renderCode(
+export function renderCode(
   text: string,
   tokens: LineTokens | undefined,
   classes: string[],

@@ -152,6 +152,8 @@ struct FilePane: View {
                 DiffTable(
                     model: model, path: file.path, diff: diff, layout: layout, layoutVersion: version,
                     mode: app.viewMode, wrap: app.wrapLines, skipImports: app.skipImports,
+                    stickySignatures: app.stickySignatures, stickyModel: app.stickyModel,
+                    stickyMaxLines: app.stickyMaxLines, stickyScrollWithEditor: app.stickyScrollWithEditor,
                     selection: model.lineSelection,
                     highlight: model.highlights[file.path], syntax: app.syntaxColors(dark: dark),
                     scrollRequest: model.scrollRequest, find: model.find, revealRequest: model.revealRequest,
