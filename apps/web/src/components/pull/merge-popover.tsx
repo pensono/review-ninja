@@ -1,10 +1,11 @@
 "use client";
 
-import { CircleCheck, OctagonX, TriangleAlert } from "lucide-react";
+import { CircleCheck, Clock, OctagonX, TriangleAlert } from "lucide-react";
 import { useState } from "react";
 
 import { Button, Spinner } from "@/components/ui";
 import {
+  canOfferAutoMerge,
   initialMergeMethod,
   MERGE_METHOD_ACTION,
   MERGE_METHOD_NAME,
@@ -80,7 +81,10 @@ function MergeForm({
     options.methods.length === 0
       ? { type: "blocked", reason: "The repository allows no merge method for this branch." }
       : mergeReadiness(options.status, pull.isDraft, pull.reviewDecision, options.canBypass);
-  const allowed = readiness.type === "ready" || (readiness.type === "needs-bypass" && bypass);
+  const autoMerge = options.autoMerge;
+  const canAuto = canOfferAutoMerge(options, pull.isDraft);
+  const bypassing = readiness.type === "needs-bypass" && bypass;
+  const allowed = readiness.type === "ready" || bypassing;
   // Conflicts block it too, and are named first; readying it would not make it mergeable.
   const readying = pull.isDraft && options.status !== "DIRTY" && pull.viewerCanUpdate;
 
@@ -106,13 +110,65 @@ function MergeForm({
     }
   };
 
+  const enableAutoMerge = async () => {
+    if (!method || !canAuto || busy) return;
+    setBusy(true);
+    try {
+      await actions.enableAutoMerge(method, pull.headRefOid);
+      onClose();
+    } catch {
+      // The failure is reported by the caller.
+      setBusy(false);
+    }
+  };
+
+  const disableAutoMerge = async () => {
+    if (!options.canDisableAutoMerge || busy) return;
+    setBusy(true);
+    try {
+      await actions.disableAutoMerge();
+      onClose();
+    } catch {
+      // The failure is reported by the caller.
+      setBusy(false);
+    }
+  };
+
+  const autoDetail = (() => {
+    if (!autoMerge) return null;
+    const base = `Will ${MERGE_METHOD_ACTION[autoMerge.method].toLowerCase()} once ready.`;
+    return readiness.type === "blocked" || readiness.type === "needs-bypass" ? `${base} ${readiness.reason}` : base;
+  })();
+
   return (
     <>
-      {readiness.type === "ready" && <Status tone="ready" title="Ready to merge" detail={readiness.note} />}
-      {readiness.type === "needs-bypass" && <Status tone="warn" title="Merging is blocked" detail={readiness.reason} />}
-      {readiness.type === "blocked" && <Status tone="blocked" title="This can't merge yet" detail={readiness.reason} />}
+      {autoMerge ? (
+        options.status === "DIRTY" ? (
+          <Status
+            tone="blocked"
+            title="Auto-merge is blocked by conflicts"
+            detail="This branch has conflicts to resolve first."
+          />
+        ) : (
+          <Status tone="auto" title="Auto-merge enabled" detail={autoDetail} />
+        )
+      ) : (
+        <>
+          {readiness.type === "ready" && <Status tone="ready" title="Ready to merge" detail={readiness.note} />}
+          {readiness.type === "needs-bypass" && (
+            <Status tone="warn" title="Merging is blocked" detail={readiness.reason} />
+          )}
+          {readiness.type === "blocked" && (
+            <Status
+              tone={canAuto ? "warn" : "blocked"}
+              title={canAuto ? "Merging is blocked" : "This can't merge yet"}
+              detail={readiness.reason}
+            />
+          )}
+        </>
+      )}
 
-      {options.methods.length > 1 && (
+      {options.methods.length > 1 && (!autoMerge || bypassing) && (
         <div className="ml-[26px] flex rounded-md bg-active p-0.5" role="radiogroup" aria-label="Merge method">
           {options.methods.map((m) => (
             <button
@@ -149,21 +205,32 @@ function MergeForm({
         </label>
       )}
 
-      {readiness.type !== "blocked" && options.methods.length === 1 && method && (
-        <span className="pl-[26px] text-[11px] text-fg-3">{ONLY_METHOD[method]}</span>
-      )}
+      {(!autoMerge || bypassing) &&
+        (readiness.type !== "blocked" || canAuto) &&
+        options.methods.length === 1 &&
+        method && <span className="pl-[26px] text-[11px] text-fg-3">{ONLY_METHOD[method]}</span>}
 
       <div className="flex items-center justify-end gap-2">
         <Button variant="ghost" onClick={onClose} disabled={busy}>
           Cancel
         </Button>
-        {readying ? (
+        {autoMerge && !bypassing ? (
+          options.canDisableAutoMerge && (
+            <Button busy={busy} onClick={() => void disableAutoMerge()}>
+              Disable Auto Merge
+            </Button>
+          )
+        ) : readying ? (
           <Button variant="primary" busy={busy} onClick={() => void ready()}>
             Ready for Review
           </Button>
+        ) : canAuto && !bypassing ? (
+          <Button variant="primary" disabled={!method} busy={busy} onClick={() => void enableAutoMerge()}>
+            Enable Auto Merge
+          </Button>
         ) : (
           <Button
-            variant={bypass ? "bypass" : "merge"}
+            variant={bypassing ? "bypass" : "merge"}
             disabled={!allowed || !method}
             busy={busy}
             onClick={() => void merge()}
@@ -181,15 +248,20 @@ function Status({
   title,
   detail,
 }: {
-  tone: "ready" | "warn" | "blocked";
+  tone: "ready" | "auto" | "warn" | "blocked";
   title: string;
   detail: string | null;
 }) {
-  const Icon = tone === "ready" ? CircleCheck : tone === "warn" ? TriangleAlert : OctagonX;
+  const Icon = tone === "ready" ? CircleCheck : tone === "auto" ? Clock : tone === "warn" ? TriangleAlert : OctagonX;
   return (
     <div className="flex items-start gap-2.5">
       <span className="flex h-5 w-4 shrink-0 items-center justify-center">
-        <Icon size={16} className={tone === "ready" ? "text-add" : tone === "warn" ? "text-warn" : "text-del"} />
+        <Icon
+          size={16}
+          className={
+            tone === "ready" || tone === "auto" ? "text-add" : tone === "warn" ? "text-warn" : "text-del"
+          }
+        />
       </span>
       <div className="flex flex-col gap-0.5">
         <span className="font-semibold">{title}</span>

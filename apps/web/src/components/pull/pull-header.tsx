@@ -29,7 +29,7 @@ import {
   Spinner,
   useAnchoredMenu,
 } from "@/components/ui";
-import { headerAction } from "@/lib/github/merge";
+import { headerAction, MERGE_METHOD_ACTION, type MergeButton } from "@/lib/github/merge";
 import type { PullDetail } from "@/lib/github/types";
 import { setPrefs, type Prefs } from "@/lib/prefs";
 import { pendingCommentCount } from "@/lib/pull-hooks";
@@ -60,8 +60,8 @@ interface PullHeaderProps {
   review: React.ReactNode;
   /** What the merge button, shown instead on the viewer's own open pull request, opens. */
   merge: React.ReactNode;
-  /** The branch has conflicts with its base, so the merge button says so. */
-  conflicted: boolean;
+  /** What the merge button says and looks like: merge, auto-merge, auto-merging, or conflicts. */
+  mergeState: MergeButton;
   /** Changes to the pull request itself, such as closing it; no menu without any. */
   more: MenuItem[];
 }
@@ -361,7 +361,7 @@ export function PullHeader({
   onReviewOpenChange,
   review,
   merge,
-  conflicted,
+  mergeState,
   more,
 }: PullHeaderProps) {
   const pending = pendingCommentCount(pull);
@@ -495,14 +495,34 @@ export function PullHeader({
         )}
         {action.type === "merge" && (
           <Button
-            variant={conflicted ? "warn" : "merge"}
+            variant={
+              mergeState.type === "conflicts"
+                ? "warn"
+                : mergeState.type === "ready" || mergeState.type === "auto-merging"
+                  ? "merge"
+                  : "default"
+            }
             aria-expanded={reviewOpen}
             aria-haspopup="dialog"
             onClick={() => onReviewOpenChange(!reviewOpen)}
-            title={conflicted ? "This branch has conflicts to resolve first (R)" : "Merge this pull request (R)"}
+            title={
+              mergeState.type === "conflicts"
+                ? "This branch has conflicts to resolve first (R)"
+                : mergeState.type === "auto-merging"
+                  ? `Set to ${MERGE_METHOD_ACTION[mergeState.method].toLowerCase()} once requirements are met (R)`
+                  : mergeState.type === "enable-auto-merge"
+                    ? "Enable auto-merge for this pull request (R)"
+                    : "Merge this pull request (R)"
+            }
           >
-            <GitMerge size={13} />
-            {conflicted ? "Merge Conflicts" : "Merge"}
+            {mergeState.type !== "auto-merging" && <GitMerge size={13} />}
+            {mergeState.type === "conflicts"
+              ? "Merge Conflicts"
+              : mergeState.type === "auto-merging"
+                ? "Auto-Merge Enabled"
+                : mergeState.type === "enable-auto-merge"
+                  ? "Enable Auto Merge"
+                  : "Merge"}
           </Button>
         )}
         {action.type === "merged" && (

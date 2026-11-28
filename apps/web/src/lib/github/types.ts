@@ -294,6 +294,12 @@ export type MergeStatus = "CLEAN" | "BLOCKED" | "BEHIND" | "DIRTY" | "DRAFT" | "
 
 export type MergeMethod = "MERGE" | "SQUASH" | "REBASE";
 
+/** A pull request set to merge on its own once the base branch's requirements are met. */
+export interface AutoMerge {
+  method: MergeMethod;
+  enabledBy: string | null;
+}
+
 /** How the viewer may merge a pull request, looked up when they set out to. */
 export interface MergeOptions {
   /** The methods both the repository and the base branch's rules allow, in GitHub's order. */
@@ -303,6 +309,12 @@ export interface MergeOptions {
   status: MergeStatus | null;
   /** Whether the viewer may merge past the base branch's protections and rules. */
   canBypass: boolean;
+  /** Set while auto-merge is turned on for this pull request. */
+  autoMerge: AutoMerge | null;
+  /** Whether the repository and GitHub allow the viewer to turn auto-merge on. */
+  canEnableAutoMerge: boolean;
+  /** Whether the viewer may turn auto-merge off. */
+  canDisableAutoMerge: boolean;
 }
 
 /** Mutations accepted by `POST /api/pulls/:owner/:repo/:number/actions`. */
@@ -324,6 +336,9 @@ export type PullAction =
   | { type: "comment"; body: string }
   /** Refused by GitHub if the head has moved on from `headOid`, which the viewer has not seen. */
   | { type: "merge"; method: MergeMethod; headOid: string }
+  /** Turns auto-merge on; refused by GitHub if the head has moved on from `headOid`. */
+  | { type: "enable-auto-merge"; method: MergeMethod; headOid: string }
+  | { type: "disable-auto-merge" }
   | { type: "closed"; closed: boolean }
   | { type: "draft"; draft: boolean }
   | { type: "delete-comment"; commentId: string }

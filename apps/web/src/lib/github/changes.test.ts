@@ -40,5 +40,7 @@ describe("affects", () => {
     expect(affects({ type: "comment", body: "hi" })).toEqual(["pull"]);
     expect(affects({ type: "submit-review", event: "APPROVE", body: "" })).toContain("inbox");
     expect(affects({ type: "merge", method: "SQUASH", headOid: "abc" })).toContain("inbox");
+    expect(affects({ type: "enable-auto-merge", method: "SQUASH", headOid: "abc" })).toEqual(["merge-options"]);
+    expect(affects({ type: "disable-auto-merge" })).toEqual(["merge-options"]);
   });
 });

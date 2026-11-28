@@ -391,6 +391,9 @@ private struct PullView: View {
                 .help("More actions")
             }
         }
+        if #available(macOS 26, *) {
+            ToolbarSpacer(.fixed, placement: .primaryAction)
+        }
         ToolbarItem(placement: .primaryAction) {
             HeaderActionButton(app: app, model: model)
         }

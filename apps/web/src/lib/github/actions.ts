@@ -8,6 +8,8 @@ import {
   CREATE_REVIEW,
   DELETE_COMMENT,
   DELETE_REVIEW,
+  DISABLE_AUTO_MERGE,
+  ENABLE_AUTO_MERGE,
   MARK_READY,
   MARK_VIEWED,
   MERGE_PULL,
@@ -156,6 +158,20 @@ export async function performAction(
       return;
     }
 
+    case "enable-auto-merge": {
+      const { pullId } = await reviewContext(token, ref);
+      await graphql(token, ENABLE_AUTO_MERGE, {
+        input: { pullRequestId: pullId, mergeMethod: action.method, expectedHeadOid: action.headOid },
+      });
+      return;
+    }
+
+    case "disable-auto-merge": {
+      const { pullId } = await reviewContext(token, ref);
+      await graphql(token, DISABLE_AUTO_MERGE, { input: { pullRequestId: pullId } });
+      return;
+    }
+
     case "closed": {
       const { pullId } = await reviewContext(token, ref);
       await graphql(token, action.closed ? CLOSE_PULL : REOPEN_PULL, { input: { pullRequestId: pullId } });
@@ -286,6 +302,12 @@ export function parseAction(input: unknown): PullAction | null {
       return (MERGE_METHODS as readonly unknown[]).includes(a.method) && isString(a.headOid) && SHA.test(a.headOid)
         ? { type: "merge", method: a.method as MergeMethod, headOid: a.headOid }
         : null;
+    case "enable-auto-merge":
+      return (MERGE_METHODS as readonly unknown[]).includes(a.method) && isString(a.headOid) && SHA.test(a.headOid)
+        ? { type: "enable-auto-merge", method: a.method as MergeMethod, headOid: a.headOid }
+        : null;
+    case "disable-auto-merge":
+      return { type: "disable-auto-merge" };
     default:
       return null;
   }

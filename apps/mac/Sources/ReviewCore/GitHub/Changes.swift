@@ -23,6 +23,8 @@ public enum PullChange: Sendable, Equatable {
     case submitReview(ReviewEvent, body: String)
     case discardReview
     case merge(MergeMethod, headOid: String)
+    case enableAutoMerge(MergeMethod, headOid: String)
+    case disableAutoMerge
 
     /// For a change that turns something on or off, what it turns and which way. A later change with the same key
     /// replaces one not yet sent, so only the latest goes to GitHub.
@@ -53,7 +55,7 @@ public enum PullChange: Sendable, Equatable {
         switch self {
         case .viewed: []
         // A pull request may need every conversation resolved before it merges.
-        case .resolved: [.mergeOptions]
+        case .resolved, .enableAutoMerge, .disableAutoMerge: [.mergeOptions]
         case .addThread, .reply, .comment, .deleteComment, .discardReview: [.pull]
         case .closed, .draft, .submitReview, .merge: [.pull, .mergeOptions, .inbox, .saved]
         }
@@ -75,6 +77,9 @@ extension GitHubClient {
         case .submitReview(let event, let body): try await submitReview(ref, event: event, body: body)
         case .discardReview: try await discardReview(ref)
         case .merge(let method, let headOid): try await merge(ref, method: method, headOid: headOid)
+        case .enableAutoMerge(let method, let headOid):
+            try await enableAutoMerge(ref, method: method, headOid: headOid)
+        case .disableAutoMerge: try await disableAutoMerge(ref)
         }
     }
 }

@@ -366,10 +366,19 @@ export const MERGE_OPTIONS = /* GraphQL */ `
       mergeCommitAllowed
       squashMergeAllowed
       rebaseMergeAllowed
+      autoMergeAllowed
       viewerDefaultMergeMethod
       pullRequest(number: $number) {
         mergeStateStatus
         viewerCanMergeAsAdmin
+        viewerCanEnableAutoMerge
+        viewerCanDisableAutoMerge
+        autoMergeRequest {
+          mergeMethod
+          enabledBy {
+            login
+          }
+        }
         baseRef {
           rules(first: 100) {
             nodes {
@@ -393,6 +402,22 @@ export const MERGE_OPTIONS = /* GraphQL */ `
 export const MERGE_PULL = /* GraphQL */ `
   mutation MergePull($input: MergePullRequestInput!) {
     mergePullRequest(input: $input) {
+      clientMutationId
+    }
+  }
+`;
+
+export const ENABLE_AUTO_MERGE = /* GraphQL */ `
+  mutation EnableAutoMerge($input: EnablePullRequestAutoMergeInput!) {
+    enablePullRequestAutoMerge(input: $input) {
+      clientMutationId
+    }
+  }
+`;
+
+export const DISABLE_AUTO_MERGE = /* GraphQL */ `
+  mutation DisableAutoMerge($input: DisablePullRequestAutoMergeInput!) {
+    disablePullRequestAutoMerge(input: $input) {
       clientMutationId
     }
   }

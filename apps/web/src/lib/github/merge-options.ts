@@ -14,10 +14,17 @@ interface GqlMergeOptions {
     mergeCommitAllowed: boolean;
     squashMergeAllowed: boolean;
     rebaseMergeAllowed: boolean;
+    autoMergeAllowed: boolean;
     viewerDefaultMergeMethod: MergeMethod | null;
     pullRequest: {
       mergeStateStatus: MergeStatus | null;
       viewerCanMergeAsAdmin: boolean;
+      viewerCanEnableAutoMerge: boolean;
+      viewerCanDisableAutoMerge: boolean;
+      autoMergeRequest: {
+        mergeMethod: MergeMethod;
+        enabledBy: { login: string } | null;
+      } | null;
       baseRef: { rules: { nodes: GqlRule[] } | null } | null;
     } | null;
   } | null;
@@ -46,6 +53,11 @@ export async function fetchMergeOptions(token: string, ref: PullRef): Promise<Me
     preferred: repository.viewerDefaultMergeMethod,
     status: pull.mergeStateStatus,
     canBypass: pull.viewerCanMergeAsAdmin || (await canBypassRulesets(token, ref, rules)),
+    autoMerge: pull.autoMergeRequest
+      ? { method: pull.autoMergeRequest.mergeMethod, enabledBy: pull.autoMergeRequest.enabledBy?.login ?? null }
+      : null,
+    canEnableAutoMerge: repository.autoMergeAllowed && pull.viewerCanEnableAutoMerge,
+    canDisableAutoMerge: pull.viewerCanDisableAutoMerge,
   };
 }
 

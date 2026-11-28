@@ -143,6 +143,22 @@ extension GitHubClient {
             ])
     }
 
+    /// Turns auto-merge on, unless the head has moved on from `headOid`, which the viewer has not seen.
+    public func enableAutoMerge(_ ref: PullRef, method: MergeMethod, headOid: String) async throws {
+        let context = try await reviewContext(ref)
+        try await mutate(
+            Queries.enableAutoMerge,
+            [
+                "pullRequestId": .string(context.pullID), "mergeMethod": .string(method.rawValue),
+                "expectedHeadOid": .string(headOid),
+            ])
+    }
+
+    public func disableAutoMerge(_ ref: PullRef) async throws {
+        let context = try await reviewContext(ref)
+        try await mutate(Queries.disableAutoMerge, ["pullRequestId": .string(context.pullID)])
+    }
+
     public func setClosed(_ ref: PullRef, _ closed: Bool) async throws {
         let context = try await reviewContext(ref)
         try await mutate(closed ? Queries.closePull : Queries.reopenPull, ["pullRequestId": .string(context.pullID)])

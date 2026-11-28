@@ -126,7 +126,47 @@ export function allowedMergeMethods(
 
 /** The method to start with. */
 export function initialMergeMethod(options: MergeOptions): MergeMethod | null {
+  if (options.autoMerge && options.methods.includes(options.autoMerge.method)) {
+    return options.autoMerge.method;
+  }
   return options.preferred && options.methods.includes(options.preferred)
     ? options.preferred
     : (options.methods[0] ?? null);
+}
+
+/**
+ * Whether turning auto-merge on makes sense now: blocked on requirements (not ready, conflicted, draft, or still
+ * being worked out), not already on, and allowed by GitHub.
+ */
+export function canOfferAutoMerge(options: MergeOptions, isDraft: boolean): boolean {
+  return (
+    options.autoMerge === null &&
+    options.canEnableAutoMerge &&
+    options.methods.length > 0 &&
+    !isDraft &&
+    (options.status === "BLOCKED" || options.status === "BEHIND")
+  );
+}
+
+/** What the header's merge button says and looks like for the viewer's own open pull request. */
+export type MergeButton =
+  | { type: "ready" }
+  | { type: "merge" }
+  | { type: "enable-auto-merge" }
+  | { type: "auto-merging"; method: MergeMethod }
+  | { type: "conflicts" };
+
+export function mergeButton(options: MergeOptions | undefined, isDraft: boolean): MergeButton {
+  if (!options) return { type: "merge" };
+  if (options.status === "DIRTY") return { type: "conflicts" };
+  if (options.autoMerge) return { type: "auto-merging", method: options.autoMerge.method };
+  if (canOfferAutoMerge(options, isDraft)) return { type: "enable-auto-merge" };
+  if (
+    !isDraft &&
+    options.methods.length > 0 &&
+    (options.status === "CLEAN" || options.status === "HAS_HOOKS" || options.status === "UNSTABLE")
+  ) {
+    return { type: "ready" };
+  }
+  return { type: "merge" };
 }

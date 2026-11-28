@@ -125,6 +125,31 @@ public func mergeReadiness(
     }
 }
 
+/// A pull request set to merge on its own once the base branch's requirements are met.
+public struct AutoMerge: Equatable, Sendable {
+    public var method: MergeMethod
+    public var enabledBy: String?
+
+    public init(method: MergeMethod, enabledBy: String? = nil) {
+        self.method = method
+        self.enabledBy = enabledBy
+    }
+}
+
+/// What the toolbar's merge button says and looks like for the viewer's own open pull request.
+public enum MergeButton: Equatable, Sendable {
+    /// Ready for a regular merge right now.
+    case ready
+    /// Not ready for a regular merge (draft, blocked without auto-merge, unknown, or still loading).
+    case merge
+    /// Blocked on requirements, and the viewer can turn auto-merge on.
+    case enableAutoMerge
+    /// Auto-merge is already turned on and waiting for requirements to be met.
+    case autoMerging(MergeMethod)
+    /// The branch has conflicts with its base.
+    case conflicts
+}
+
 /// How the viewer may merge a pull request, looked up when they set out to.
 public struct MergeOptions: Equatable, Sendable {
     /// The methods both the repository and the base branch's rules allow, in GitHub's order.
@@ -134,18 +159,51 @@ public struct MergeOptions: Equatable, Sendable {
     public var status: MergeStatus?
     /// Whether the viewer may merge past the base branch's protections and rules.
     public var canBypass: Bool
+    /// Set while auto-merge is turned on for this pull request.
+    public var autoMerge: AutoMerge?
+    /// Whether the repository and GitHub allow the viewer to turn auto-merge on.
+    public var canEnableAutoMerge: Bool
+    /// Whether the viewer may turn auto-merge off.
+    public var canDisableAutoMerge: Bool
 
-    public init(methods: [MergeMethod], preferred: MergeMethod?, status: MergeStatus?, canBypass: Bool) {
+    public init(
+        methods: [MergeMethod], preferred: MergeMethod?, status: MergeStatus?, canBypass: Bool,
+        autoMerge: AutoMerge? = nil, canEnableAutoMerge: Bool = false, canDisableAutoMerge: Bool = false
+    ) {
         self.methods = methods
         self.preferred = preferred
         self.status = status
         self.canBypass = canBypass
+        self.autoMerge = autoMerge
+        self.canEnableAutoMerge = canEnableAutoMerge
+        self.canDisableAutoMerge = canDisableAutoMerge
     }
 
     /// The method to start with.
     public var initialMethod: MergeMethod? {
-        preferred.flatMap { methods.contains($0) ? $0 : nil } ?? methods.first
+        if let method = autoMerge?.method, methods.contains(method) { return method }
+        return preferred.flatMap { methods.contains($0) ? $0 : nil } ?? methods.first
     }
+
+    /// Whether turning auto-merge on makes sense now: blocked on requirements (not ready, conflicted, draft, or
+    /// still being worked out), not already on, and allowed by GitHub.
+    public func canOfferAutoMerge(isDraft: Bool) -> Bool {
+        autoMerge == nil && canEnableAutoMerge && !methods.isEmpty && !isDraft
+            && (status == .blocked || status == .behind)
+    }
+}
+
+public func mergeButton(options: MergeOptions?, isDraft: Bool) -> MergeButton {
+    guard let options else { return .merge }
+    if options.status == .dirty { return .conflicts }
+    if let autoMerge = options.autoMerge { return .autoMerging(autoMerge.method) }
+    if options.canOfferAutoMerge(isDraft: isDraft) { return .enableAutoMerge }
+    if !isDraft, !options.methods.isEmpty,
+        options.status == .clean || options.status == .hasHooks || options.status == .unstable
+    {
+        return .ready
+    }
+    return .merge
 }
 
 /// Rules that hold a merge back until they are met. Others, such as blocking force pushes, don't.
@@ -177,17 +235,26 @@ extension GitHubClient {
         struct Response: Decodable {
             struct Repository: Decodable {
                 struct Pull: Decodable {
+                    struct AutoMergeRequest: Decodable {
+                        struct Actor: Decodable { var login: String }
+                        var mergeMethod: String
+                        var enabledBy: Actor?
+                    }
                     struct Base: Decodable {
                         struct Rules: Decodable { var nodes: [BaseRule] }
                         var rules: Rules?
                     }
                     var mergeStateStatus: String?
                     var viewerCanMergeAsAdmin: Bool
+                    var viewerCanEnableAutoMerge: Bool
+                    var viewerCanDisableAutoMerge: Bool
+                    var autoMergeRequest: AutoMergeRequest?
                     var baseRef: Base?
                 }
                 var mergeCommitAllowed: Bool
                 var squashMergeAllowed: Bool
                 var rebaseMergeAllowed: Bool
+                var autoMergeAllowed: Bool
                 var viewerDefaultMergeMethod: String?
                 var pullRequest: Pull?
             }
@@ -207,11 +274,19 @@ extension GitHubClient {
         let rules = pull.baseRef?.rules?.nodes ?? []
         let canBypass =
             if pull.viewerCanMergeAsAdmin { true } else { await canBypassRulesets(ref, rules: rules) }
+        let autoMerge = pull.autoMergeRequest.flatMap { request in
+            MergeMethod(rawValue: request.mergeMethod).map {
+                AutoMerge(method: $0, enabledBy: request.enabledBy?.login)
+            }
+        }
         return MergeOptions(
             methods: allowedMergeMethods(repository: settings, rules: rules),
             preferred: repository.viewerDefaultMergeMethod.flatMap(MergeMethod.init),
             status: pull.mergeStateStatus.flatMap(MergeStatus.init),
-            canBypass: canBypass)
+            canBypass: canBypass,
+            autoMerge: autoMerge,
+            canEnableAutoMerge: repository.autoMergeAllowed && pull.viewerCanEnableAutoMerge,
+            canDisableAutoMerge: pull.viewerCanDisableAutoMerge)
     }
 
     /// Whether the viewer may bypass every ruleset that holds the merge back. GraphQL's

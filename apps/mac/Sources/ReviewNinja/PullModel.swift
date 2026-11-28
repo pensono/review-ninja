@@ -1832,6 +1832,15 @@ final class PullModel {
         return merged
     }
 
+    func enableAutoMerge(_ method: MergeMethod) async -> Bool {
+        guard let headOid = detail?.headOid else { return false }
+        return await send(.enableAutoMerge(method, headOid: headOid), id: "merge")
+    }
+
+    func disableAutoMerge() async -> Bool {
+        await send(.disableAutoMerge, id: "merge")
+    }
+
     // MARK: Closing and drafts
 
     func setClosed(_ closed: Bool) {

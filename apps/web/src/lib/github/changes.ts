@@ -55,6 +55,8 @@ export function affects(action: PullAction): PullRecord[] {
     case "viewed":
       return [];
     case "resolve":
+    case "enable-auto-merge":
+    case "disable-auto-merge":
       // A branch may require every conversation resolved before merging.
       return ["merge-options"];
     case "add-thread":

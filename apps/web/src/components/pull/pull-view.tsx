@@ -21,7 +21,7 @@ import {
   type CommitRange,
 } from "@/lib/commits";
 import { runLines, type RunLines } from "@/lib/diff/line-map";
-import { headerAction, stateActions } from "@/lib/github/merge";
+import { headerAction, mergeButton, stateActions } from "@/lib/github/merge";
 import type { ChangedFile, PullCommit, PullDetail, PullRef, ReviewThread } from "@/lib/github/types";
 import { useProvidePaletteFiles } from "@/lib/palette";
 import { setPrefs, usePrefs } from "@/lib/prefs";
@@ -745,7 +745,7 @@ function PullWorkspace({
             }}
           />
         }
-        conflicted={mergeOptions.data?.status === "DIRTY"}
+        mergeState={mergeButton(mergeOptions.data, pull.isDraft)}
         more={stateMenu}
         merge={<MergePopover pullRef={pullRef} pull={pull} actions={actions} onClose={() => setReviewing(false)} />}
       />

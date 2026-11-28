@@ -257,10 +257,17 @@ enum Queries {
             mergeCommitAllowed
             squashMergeAllowed
             rebaseMergeAllowed
+            autoMergeAllowed
             viewerDefaultMergeMethod
             pullRequest(number: $number) {
               mergeStateStatus
               viewerCanMergeAsAdmin
+              viewerCanEnableAutoMerge
+              viewerCanDisableAutoMerge
+              autoMergeRequest {
+                mergeMethod
+                enabledBy { login }
+              }
               baseRef {
                 rules(first: 100) {
                   nodes {
@@ -278,6 +285,18 @@ enum Queries {
     static let mergePull = """
         mutation MergePull($input: MergePullRequestInput!) {
           mergePullRequest(input: $input) { clientMutationId }
+        }
+        """
+
+    static let enableAutoMerge = """
+        mutation EnableAutoMerge($input: EnablePullRequestAutoMergeInput!) {
+          enablePullRequestAutoMerge(input: $input) { clientMutationId }
+        }
+        """
+
+    static let disableAutoMerge = """
+        mutation DisableAutoMerge($input: DisablePullRequestAutoMergeInput!) {
+          disablePullRequestAutoMerge(input: $input) { clientMutationId }
         }
         """
 

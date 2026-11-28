@@ -310,6 +310,8 @@ export interface PullActions {
   /** Comments on the whole pull request, outside any review. */
   comment(body: string): Promise<void>;
   merge(method: MergeMethod, headOid: string): Promise<void>;
+  enableAutoMerge(method: MergeMethod, headOid: string): Promise<void>;
+  disableAutoMerge(): Promise<void>;
   setClosed(closed: boolean): Promise<void>;
   setDraft(draft: boolean): Promise<void>;
   deleteComment(commentId: string): Promise<void>;
@@ -391,6 +393,8 @@ export function usePullActions(ref: PullRef): PullActions {
       reply: (threadId, body, publish) => once({ type: "reply", threadId, body, publish }),
       comment: (body) => once({ type: "comment", body }),
       merge: (method, headOid) => once({ type: "merge", method, headOid }),
+      enableAutoMerge: (method, headOid) => once({ type: "enable-auto-merge", method, headOid }),
+      disableAutoMerge: () => once({ type: "disable-auto-merge" }),
       setClosed: (closed) => turn({ type: "closed", closed }),
       setDraft: (draft) => turn({ type: "draft", draft }),
       deleteComment: (commentId) => once({ type: "delete-comment", commentId }),

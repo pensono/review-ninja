@@ -99,5 +99,39 @@ private func rule(_ type: String, methods: [String]? = nil, ruleset: Int? = nil)
             .initialMethod == .squash)
         #expect(MergeOptions(methods: [.squash], preferred: .rebase, status: nil, canBypass: false)
             .initialMethod == .squash)
+        #expect(
+            MergeOptions(
+                methods: [.merge, .squash], preferred: .merge, status: .blocked, canBypass: false,
+                autoMerge: AutoMerge(method: .squash)
+            ).initialMethod == .squash)
+    }
+
+    @Test func accountsForAutoMergeInTheHeaderButton() {
+        func options(
+            status: MergeStatus?, methods: [MergeMethod] = [.squash], autoMerge: AutoMerge? = nil,
+            canEnable: Bool = true
+        ) -> MergeOptions {
+            MergeOptions(
+                methods: methods, preferred: nil, status: status, canBypass: false,
+                autoMerge: autoMerge, canEnableAutoMerge: canEnable)
+        }
+        #expect(mergeButton(options: nil, isDraft: false) == .merge)
+        #expect(mergeButton(options: options(status: .clean), isDraft: false) == .ready)
+        #expect(mergeButton(options: options(status: .hasHooks), isDraft: false) == .ready)
+        #expect(mergeButton(options: options(status: .unstable), isDraft: false) == .ready)
+        #expect(mergeButton(options: options(status: .clean, methods: []), isDraft: false) == .merge)
+        #expect(mergeButton(options: options(status: .clean), isDraft: true) == .merge)
+        #expect(mergeButton(options: options(status: .blocked), isDraft: false) == .enableAutoMerge)
+        #expect(mergeButton(options: options(status: .behind), isDraft: false) == .enableAutoMerge)
+        #expect(mergeButton(options: options(status: .blocked, canEnable: false), isDraft: false) == .merge)
+        #expect(mergeButton(options: options(status: .blocked, methods: []), isDraft: false) == .merge)
+        #expect(mergeButton(options: options(status: .blocked), isDraft: true) == .merge)
+        #expect(mergeButton(options: options(status: .unknown), isDraft: false) == .merge)
+        #expect(
+            mergeButton(options: options(status: .blocked, autoMerge: AutoMerge(method: .squash)), isDraft: false)
+                == .autoMerging(.squash))
+        #expect(
+            mergeButton(options: options(status: .dirty, autoMerge: AutoMerge(method: .squash)), isDraft: false)
+                == .conflicts)
     }
 }

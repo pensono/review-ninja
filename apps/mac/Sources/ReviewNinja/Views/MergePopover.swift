@@ -10,17 +10,17 @@ struct HeaderActionButton: View {
     var body: some View {
         let detail = model.detail
         let action = detail?.headerAction ?? .review(update: false)
-        let conflicted = model.mergeOptions?.status == .dirty
+        let button = mergeButton(options: model.mergeOptions, isDraft: detail?.summary.isDraft == true)
         styled(
             Button {
                 app.showReview.toggle()
             } label: {
-                label(action, pending: detail?.pendingCommentCount ?? 0, conflicted: conflicted)
+                label(action, pending: detail?.pendingCommentCount ?? 0, merge: button)
             },
-            action: action, conflicted: conflicted
+            action: action, merge: button
         )
         .disabled(detail == nil)
-        .task(id: detail?.headOid) {
+        .task(id: "\(action == .merge):\(detail?.headOid ?? "")") {
             if action == .merge { await model.loadMergeOptions() }
         }
         .popover(
@@ -37,7 +37,7 @@ struct HeaderActionButton: View {
         }
     }
 
-    @ViewBuilder private func label(_ action: HeaderAction, pending: Int, conflicted: Bool) -> some View {
+    @ViewBuilder private func label(_ action: HeaderAction, pending: Int, merge: MergeButton) -> some View {
         switch action {
         case .review(let update):
             let verb = update ? "Update" : "Submit"
@@ -51,9 +51,15 @@ struct HeaderActionButton: View {
             .labelStyle(.titleAndIcon)
             .help("You approved this. Review it again (R)")
         case .merge:
-            if conflicted {
+            switch merge {
+            case .conflicts:
                 Text("Merge Conflicts").help("This branch has conflicts to resolve first (R)")
-            } else {
+            case .autoMerging(let method):
+                Text("Auto-Merge Enabled")
+                    .help("Set to \(method.action.lowercased()) once requirements are met (R)")
+            case .enableAutoMerge:
+                Text("Enable Auto Merge").help("Enable auto-merge for this pull request (R)")
+            case .ready, .merge:
                 Text("Merge").help("Merge this pull request (R)")
             }
         case .merged:
@@ -62,11 +68,16 @@ struct HeaderActionButton: View {
         }
     }
 
-    @ViewBuilder private func styled(_ button: some View, action: HeaderAction, conflicted: Bool) -> some View {
+    @ViewBuilder private func styled(_ button: some View, action: HeaderAction, merge: MergeButton) -> some View {
         switch action {
         case .review: button.buttonStyle(.borderedProminent)
         case .approved: button
-        case .merge: button.buttonStyle(.borderedProminent).tint(conflicted ? .warning : .merge)
+        case .merge:
+            switch merge {
+            case .conflicts: button.buttonStyle(.borderedProminent).tint(.warning)
+            case .ready, .autoMerging: button.buttonStyle(.borderedProminent).tint(.merge)
+            case .merge, .enableAutoMerge: button
+            }
         case .merged: button.buttonStyle(.borderedProminent).tint(.merged)
         }
     }
@@ -135,19 +146,43 @@ struct MergePopover: View {
             : mergeReadiness(
                 status: options.status, isDraft: detail.summary.isDraft, decision: detail.summary.reviewDecision,
                 canBypass: options.canBypass)
-        let chosen = method ?? options.initialMethod
+        let autoMerge = options.autoMerge
+        let canAuto = options.canOfferAutoMerge(isDraft: detail.summary.isDraft)
+        let isNeedsBypass = if case .needsBypass = readiness { true } else { false }
+        let bypassing = isNeedsBypass && bypass
+        let chosen = method.flatMap { options.methods.contains($0) ? $0 : nil } ?? options.initialMethod
         let busy = model.isBusy("merge")
 
-        switch readiness {
-        case .ready(let note):
-            status("checkmark.circle.fill", .diffAdd, "Ready to merge", note)
-        case .needsBypass(let reason):
-            status("exclamationmark.triangle.fill", .orange, "Merging is blocked", reason)
-        case .blocked(let reason):
-            status("xmark.octagon.fill", .diffDel, "This can't merge yet", reason)
+        if let autoMerge {
+            if options.status == .dirty {
+                status(
+                    "xmark.octagon.fill", .diffDel, "Auto-merge is blocked by conflicts",
+                    "This branch has conflicts to resolve first.")
+            } else {
+                let base = "Will \(autoMerge.method.action.lowercased()) once ready."
+                let detail =
+                    switch readiness {
+                    case .blocked(let reason), .needsBypass(let reason): "\(base) \(reason)"
+                    case .ready: base
+                    }
+                status("clock.badge.checkmark", .diffAdd, "Auto-merge enabled", detail)
+            }
+        } else {
+            switch readiness {
+            case .ready(let note):
+                status("checkmark.circle.fill", .diffAdd, "Ready to merge", note)
+            case .needsBypass(let reason):
+                status("exclamationmark.triangle.fill", .orange, "Merging is blocked", reason)
+            case .blocked(let reason):
+                if canAuto {
+                    status("exclamationmark.triangle.fill", .orange, "Merging is blocked", reason)
+                } else {
+                    status("xmark.octagon.fill", .diffDel, "This can't merge yet", reason)
+                }
+            }
         }
 
-        if options.methods.count > 1 {
+        if options.methods.count > 1, autoMerge == nil || bypassing {
             Picker("Method", selection: Binding(get: { chosen }, set: { method = $0 })) {
                 ForEach(options.methods, id: \.self) { Text($0.name).tag(Optional($0)) }
             }
@@ -156,7 +191,7 @@ struct MergePopover: View {
             .padding(.leading, Self.textInset)
         }
 
-        if case .needsBypass = readiness {
+        if isNeedsBypass {
             row {
                 Toggle("Bypass rules and merge", isOn: $bypass).toggleStyle(.checkbox).labelsHidden()
             } content: {
@@ -173,7 +208,7 @@ struct MergePopover: View {
         }
 
         let blocked = if case .blocked = readiness { true } else { false }
-        if !blocked, options.methods.count == 1, let chosen {
+        if autoMerge == nil || bypassing, !blocked || canAuto, options.methods.count == 1, let chosen {
             Text(chosen.only).font(.caption).foregroundStyle(.tertiary).padding(.leading, Self.textInset)
         }
 
@@ -184,14 +219,33 @@ struct MergePopover: View {
             let allowed =
                 switch readiness {
                 case .ready: true
-                case .needsBypass: bypass
+                case .needsBypass: bypassing
                 case .blocked: false
                 }
-            // Conflicts block it too, and are named first; readying it would not make it mergeable.
-            if detail.summary.isDraft, options.status != .dirty, detail.summary.viewerCanUpdate == true {
+            if autoMerge != nil, !bypassing {
+                if options.canDisableAutoMerge {
+                    Button("Disable Auto Merge") {
+                        Task {
+                            if await model.disableAutoMerge() { onClose() }
+                        }
+                    }
+                    .disabled(busy)
+                }
+            } else if detail.summary.isDraft, options.status != .dirty, detail.summary.viewerCanUpdate == true {
+                // Conflicts block it too, and are named first; readying it would not make it mergeable.
                 Button("Ready for Review") { model.setDraft(false) }
                     .keyboardShortcut(.return, modifiers: .command)
                     .buttonStyle(.borderedProminent)
+            } else if canAuto, !bypassing {
+                Button("Enable Auto Merge") {
+                    guard let chosen else { return }
+                    Task {
+                        if await model.enableAutoMerge(chosen) { onClose() }
+                    }
+                }
+                .keyboardShortcut(.return, modifiers: .command)
+                .buttonStyle(.borderedProminent)
+                .disabled(chosen == nil || busy)
             } else {
                 Button(chosen?.action ?? "Merge") {
                     guard let chosen else { return }
@@ -201,7 +255,7 @@ struct MergePopover: View {
                 }
                 .keyboardShortcut(.return, modifiers: .command)
                 .buttonStyle(.borderedProminent)
-                .tint(bypass ? .red : .merge)
+                .tint(bypassing ? .red : .merge)
                 .disabled(!allowed || chosen == nil || busy)
             }
         }

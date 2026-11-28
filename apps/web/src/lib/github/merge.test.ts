@@ -1,7 +1,14 @@
 import { describe, expect, it } from "vitest";
 
-import { allowedMergeMethods, headerAction, initialMergeMethod, mergeReadiness, stateChanges } from "./merge";
-import type { MergeMethod, PullDetail } from "./types";
+import {
+  allowedMergeMethods,
+  headerAction,
+  initialMergeMethod,
+  mergeButton,
+  mergeReadiness,
+  stateChanges,
+} from "./merge";
+import type { MergeMethod, MergeOptions, PullDetail } from "./types";
 
 const pull = (options: Partial<PullDetail> = {}) =>
   ({
@@ -111,11 +118,62 @@ describe("allowedMergeMethods", () => {
 });
 
 describe("initialMergeMethod", () => {
-  const options = { status: "CLEAN", canBypass: false } as const;
+  const options: Omit<MergeOptions, "methods" | "preferred"> = {
+    status: "CLEAN",
+    canBypass: false,
+    autoMerge: null,
+    canEnableAutoMerge: false,
+    canDisableAutoMerge: false,
+  };
 
   it("starts with the viewer's default when it is allowed", () => {
     expect(initialMergeMethod({ ...options, methods: ["MERGE", "SQUASH"], preferred: "SQUASH" })).toBe("SQUASH");
     expect(initialMergeMethod({ ...options, methods: ["SQUASH"], preferred: "MERGE" })).toBe("SQUASH");
     expect(initialMergeMethod({ ...options, methods: [], preferred: "MERGE" })).toBeNull();
+  });
+
+  it("starts with the active auto-merge method when it is allowed", () => {
+    expect(
+      initialMergeMethod({
+        ...options,
+        methods: ["MERGE", "SQUASH"],
+        preferred: "MERGE",
+        autoMerge: { method: "SQUASH", enabledBy: "alice" },
+      }),
+    ).toBe("SQUASH");
+  });
+});
+
+describe("mergeButton", () => {
+  const options = (overrides: Partial<MergeOptions> = {}): MergeOptions => ({
+    methods: ["SQUASH"],
+    preferred: null,
+    status: "BLOCKED",
+    canBypass: false,
+    autoMerge: null,
+    canEnableAutoMerge: true,
+    canDisableAutoMerge: false,
+    ...overrides,
+  });
+
+  it("accounts for auto-merge when blocked or already enabled", () => {
+    expect(mergeButton(undefined, false)).toEqual({ type: "merge" });
+    expect(mergeButton(options({ status: "CLEAN" }), false)).toEqual({ type: "ready" });
+    expect(mergeButton(options({ status: "HAS_HOOKS" }), false)).toEqual({ type: "ready" });
+    expect(mergeButton(options({ status: "UNSTABLE" }), false)).toEqual({ type: "ready" });
+    expect(mergeButton(options({ status: "CLEAN", methods: [] }), false)).toEqual({ type: "merge" });
+    expect(mergeButton(options({ status: "CLEAN" }), true)).toEqual({ type: "merge" });
+    expect(mergeButton(options({ status: "BLOCKED" }), false)).toEqual({ type: "enable-auto-merge" });
+    expect(mergeButton(options({ status: "BEHIND" }), false)).toEqual({ type: "enable-auto-merge" });
+    expect(mergeButton(options({ status: "BLOCKED", canEnableAutoMerge: false }), false)).toEqual({ type: "merge" });
+    expect(mergeButton(options({ status: "BLOCKED", methods: [] }), false)).toEqual({ type: "merge" });
+    expect(mergeButton(options({ status: "BLOCKED" }), true)).toEqual({ type: "merge" });
+    expect(mergeButton(options({ status: "UNKNOWN" }), false)).toEqual({ type: "merge" });
+    expect(
+      mergeButton(options({ status: "BLOCKED", autoMerge: { method: "SQUASH", enabledBy: "alice" } }), false),
+    ).toEqual({ type: "auto-merging", method: "SQUASH" });
+    expect(
+      mergeButton(options({ status: "DIRTY", autoMerge: { method: "SQUASH", enabledBy: "alice" } }), false),
+    ).toEqual({ type: "conflicts" });
   });
 });
