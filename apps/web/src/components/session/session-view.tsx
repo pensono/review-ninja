@@ -1,13 +1,15 @@
 "use client";
 
-import { Bot, MessageSquarePlus, Pin } from "lucide-react";
+import { Bot, Copy, FileText, MessageSquarePlus, Pin } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
 
 import { CommitPicker, type ChangePreset } from "@/components/pull/commit-picker";
-import { DiffView, type DiffViewHandle, type InitialPosition } from "@/components/pull/diff-view";
+import { DiffView, type DiffViewHandle, type InitialPosition, type RevealTarget } from "@/components/pull/diff-view";
 import { FileFrame, Placeholder, type ShownCommits } from "@/components/pull/file-pane";
 import { FileTree, type TreeWords } from "@/components/pull/file-tree";
 import { DiffControls, PageHeader } from "@/components/pull/pull-header";
+import { SearchPanel, type SearchHit } from "@/components/pull/search-panel";
+import { EMPTY_QUERY } from "@/components/query-input";
 import { Resizer } from "@/components/resizer";
 import { Button, IconButton, Spinner } from "@/components/ui";
 import type { ViewMode } from "@/lib/diff/layout";
@@ -17,9 +19,11 @@ import type { ChangedFile, PullRef, ReviewThread } from "@/lib/github/types";
 import { useProvidePaletteFiles } from "@/lib/palette";
 import { setPrefs, usePrefs, type Prefs } from "@/lib/prefs";
 import { togglePinSession, useSessionPinned, visitSession } from "@/lib/saved-pulls";
+import type { SearchQuery } from "@/lib/search";
 import {
   useSessionChanges,
   useSessionFileDiff,
+  useSessionUnchangedFile,
   useSessions,
   useSlowStaging,
   useStage,
@@ -33,9 +37,10 @@ import {
   type SessionPreset,
   type SessionShown,
 } from "@/lib/sessions";
+import { showToast } from "@/lib/toast";
 import { buildTree, filesInTreeOrder } from "@/lib/tree";
 import { useDelayed } from "@/lib/use-delayed";
-import { cn, selectedText } from "@/lib/util";
+import { basename, cn, dirname, selectedText } from "@/lib/util";
 
 const STAGED_WORDS: TreeWords = {
   done: "Staged",
@@ -158,6 +163,8 @@ function SessionHeader({
 interface Target {
   path: string | null;
   position: InitialPosition;
+  /** Opened from repository search even though it is not in the current file list. */
+  unchanged?: boolean;
 }
 
 function shownFromUrl(): SessionShown {
@@ -202,17 +209,46 @@ function SessionWorkspace({ session, folder }: { session: CursorSession; folder:
     path: new URLSearchParams(window.location.search).get("file"),
     position: null,
   }));
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState<SearchQuery>(EMPTY_QUERY);
+  const [searchFocus, setSearchFocus] = useState(0);
   const selectedIndex = ordered.findIndex((file) => file.path === target.path);
   const selectedFile = selectedIndex === -1 ? undefined : byPath.get(ordered[selectedIndex].path);
 
-  // When the open file drops off the list, the one that takes its place opens.
+  // When the open file drops off the list, the one that takes its place opens (unless it was
+  // explicitly opened from repository search as an unchanged file).
   const [lastIndex, setLastIndex] = useState(0);
   if (selectedIndex !== -1 && selectedIndex !== lastIndex) setLastIndex(selectedIndex);
-  if (data && selectedIndex === -1 && ordered.length > 0) {
+  if (data && selectedIndex === -1 && ordered.length > 0 && !target.unchanged) {
     setTarget({ path: ordered[Math.min(lastIndex, ordered.length - 1)].path, position: null });
   }
 
-  const open = useCallback((path: string, position: InitialPosition = null) => setTarget({ path, position }), []);
+  const open = useCallback(
+    (path: string, position: InitialPosition = null, unchanged = false) => setTarget({ path, position, unchanged }),
+    [],
+  );
+
+  const openSearch = useCallback(() => {
+    const seed = selectedText();
+    if (seed !== null) setSearchQuery((query) => ({ ...query, text: seed }));
+    setSearchOpen(true);
+    setSearchFocus((count) => count + 1);
+  }, []);
+
+  const openHit = useCallback(
+    (hit: SearchHit) => {
+      const position: RevealTarget = { line: hit.line, find: hit.find };
+      // Search results come from the working tree; leave a historical commit range so line numbers match.
+      const historical = data && data.head !== "worktree";
+      if (historical) setShown({ preset: "all" });
+      if (!historical && hit.path === target.path && diffView.current) {
+        diffView.current.reveal(position);
+      } else {
+        open(hit.path, position, !byPath.has(hit.path));
+      }
+    },
+    [data, target.path, byPath, open],
+  );
 
   useEffect(() => {
     const url = new URL(window.location.href);
@@ -225,17 +261,25 @@ function SessionWorkspace({ session, folder }: { session: CursorSession; folder:
     window.history.replaceState(null, "", url);
   }, [shown, target.path]);
 
-  const choosePreset = useCallback((next: SessionPreset) => setShown({ preset: next }), []);
+  const choosePreset = useCallback((next: SessionPreset) => {
+    setShown({ preset: next });
+    setTarget((current) => (current.unchanged ? { path: null, position: null } : current));
+  }, []);
   const showRange = useCallback(
-    (next: CommitRange) =>
+    (next: CommitRange) => {
       setShown(
         narrowed(next, commits, data?.commitCount ?? 0)
           ? { from: commits[next.from].oid, to: commits[next.to].oid }
           : { preset: "all" },
-      ),
+      );
+      setTarget((current) => (current.unchanged ? { path: null, position: null } : current));
+    },
     [commits, data?.commitCount],
   );
-  const switchMode = useCallback(() => setShown({ preset: preset === "all" ? "uncommitted" : "all" }), [preset]);
+  const switchMode = useCallback(() => {
+    setShown({ preset: preset === "all" ? "uncommitted" : "all" });
+    setTarget((current) => (current.unchanged ? { path: null, position: null } : current));
+  }, [preset]);
 
   const stepFile = useCallback(
     (direction: 1 | -1, position: InitialPosition = null): boolean => {
@@ -270,6 +314,20 @@ function SessionWorkspace({ session, folder }: { session: CursorSession; folder:
 
   const commands = useMemo<Command[]>(
     () => [
+      {
+        id: "search.repo",
+        title: "Search in repository",
+        group: "Navigate",
+        shortcut: mod("f", true),
+        run: openSearch,
+      },
+      {
+        id: "search.panel",
+        title: searchOpen ? "Hide search" : "Show search",
+        group: "View",
+        shortcut: mod("j"),
+        run: () => (searchOpen ? setSearchOpen(false) : openSearch()),
+      },
       {
         id: "find",
         title: "Find in file",
@@ -381,7 +439,19 @@ function SessionWorkspace({ session, folder }: { session: CursorSession; folder:
         run: () => diffView.current?.clearSelection(),
       },
     ],
-    [stepFile, stepChange, preset, switchMode, selectedFile, toggleStaged, prefs, pinned, session],
+    [
+      stepFile,
+      stepChange,
+      preset,
+      switchMode,
+      selectedFile,
+      toggleStaged,
+      prefs,
+      pinned,
+      session,
+      openSearch,
+      searchOpen,
+    ],
   );
   useCommands(commands);
 
@@ -403,10 +473,6 @@ function SessionWorkspace({ session, folder }: { session: CursorSession; folder:
       <div className="flex h-full items-center justify-center">
         <Spinner size={18} />
       </div>
-    );
-  } else if (files.length === 0) {
-    pane = (
-      <Placeholder>{nothingShown(shown, data)}</Placeholder>
     );
   } else if (selectedFile) {
     pane = (
@@ -431,6 +497,24 @@ function SessionWorkspace({ session, folder }: { session: CursorSession; folder:
         onNavigateChange={stepChange}
         onCommentOnFile={() => diffView.current?.commentOnFile()}
       />
+    );
+  } else if (target.path && target.unchanged) {
+    pane = (
+      <LocalUnchangedFilePane
+        key={`unchanged:${target.path}`}
+        id={session.id}
+        path={target.path}
+        cursorSession={session.canSend ? session : null}
+        wrap={prefs.wrapLines}
+        diffRef={diffView}
+        initialPosition={target.position}
+        scrollMemory={scrollMemory}
+        onCommentOnFile={() => diffView.current?.commentOnFile()}
+      />
+    );
+  } else if (files.length === 0) {
+    pane = (
+      <Placeholder>{nothingShown(shown, data)}</Placeholder>
     );
   }
 
@@ -475,6 +559,30 @@ function SessionWorkspace({ session, folder }: { session: CursorSession; folder:
         <Resizer width={prefs.treeWidth} min={180} max={520} onResize={(treeWidth) => setPrefs({ treeWidth })} />
         <div className="relative min-w-0 flex-1">{pane}</div>
       </div>
+      {searchOpen && (
+        <>
+          <Resizer
+            pane="below"
+            width={prefs.searchPanelHeight}
+            min={120}
+            max={Math.max(200, window.innerHeight - 220)}
+            onResize={(searchPanelHeight) => setPrefs({ searchPanelHeight })}
+          />
+          <div style={{ height: prefs.searchPanelHeight }} className="shrink-0">
+            <SearchPanel
+              sessionId={session.id}
+              sessionLabel={session.project ?? session.name}
+              query={searchQuery}
+              onQueryChange={setSearchQuery}
+              focusRequest={searchFocus}
+              context={prefs.searchContext}
+              changed={byPath}
+              onOpen={openHit}
+              onClose={() => setSearchOpen(false)}
+            />
+          </div>
+        </>
+      )}
     </div>
   );
 }
@@ -577,5 +685,90 @@ export function LocalFilePane({
         />
       )}
     </FileFrame>
+  );
+}
+
+const UNAVAILABLE = {
+  binary: "This is a binary file.",
+  "too-large": "This file is too large to display.",
+  missing: "This file could not be found.",
+} as const;
+
+/** A file in the local checkout not changed in the current view, opened from search results. */
+function LocalUnchangedFilePane({
+  id,
+  path,
+  cursorSession,
+  wrap,
+  diffRef,
+  initialPosition,
+  scrollMemory,
+  onCommentOnFile,
+}: {
+  id: string;
+  path: string;
+  cursorSession?: CursorSession | null;
+  wrap: boolean;
+  diffRef: Ref<DiffViewHandle>;
+  initialPosition: InitialPosition;
+  scrollMemory: Map<string, number>;
+  onCommentOnFile?: () => void;
+}) {
+  const state = useSessionUnchangedFile(id, path);
+  const directory = dirname(path);
+
+  return (
+    <div className="flex h-full min-w-0 flex-col">
+      <div className="flex h-10 shrink-0 items-center gap-2 border-b border-line bg-bg pr-2 pl-3">
+        <FileText size={13} className="shrink-0 text-fg-3" />
+        <span className="selectable flex min-w-0 font-mono text-xs" title={path}>
+          {directory && <span className="truncate text-fg-3">{directory}/</span>}
+          <span className="shrink-0 font-semibold">{basename(path)}</span>
+        </span>
+        <span className="shrink-0 text-[11px] text-fg-3">Not changed in this view</span>
+        <div className="ml-auto flex shrink-0 items-center gap-1">
+          {cursorSession && onCommentOnFile && (
+            <IconButton
+              label="Send reply on this file to Cursor"
+              onClick={onCommentOnFile}
+              disabled={state.status !== "ready"}
+            >
+              <MessageSquarePlus size={14} />
+            </IconButton>
+          )}
+          <IconButton
+            label="Copy path"
+            onClick={() => {
+              void navigator.clipboard.writeText(path);
+              showToast("Path copied");
+            }}
+          >
+            <Copy size={14} />
+          </IconButton>
+        </div>
+      </div>
+      {state.status === "loading" && (
+        <div className="flex flex-1 items-center justify-center">
+          <Spinner size={18} />
+        </div>
+      )}
+      {state.status === "unavailable" && <Placeholder>{UNAVAILABLE[state.reason]}</Placeholder>}
+      {state.status === "error" && <Placeholder>Could not load this file: {state.message}</Placeholder>}
+      {state.status === "ready" && state.diff.rows.length === 0 && <Placeholder>This file is empty.</Placeholder>}
+      {state.status === "ready" && state.diff.rows.length > 0 && (
+        <DiffView
+          ref={diffRef}
+          path={path}
+          diff={state.diff}
+          threads={NO_THREADS}
+          cursorSession={cursorSession}
+          mode="unified"
+          wrap={wrap}
+          collapseUnchanged={false}
+          initialPosition={initialPosition}
+          scrollMemory={scrollMemory}
+        />
+      )}
+    </div>
   );
 }

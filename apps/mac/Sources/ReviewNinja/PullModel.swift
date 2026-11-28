@@ -308,6 +308,7 @@ final class PullModel {
     private func setSessionShown(_ shown: SessionShown) {
         guard shown != sessionShown else { return }
         sessionShown = shown
+        openedUnchangedPath = nil
         lineSelection = nil
         find = nil
         reload()
@@ -350,6 +351,9 @@ final class PullModel {
         apply(.session(session, changes: changes, files: changes.files.map(\.file)))
         if case .file(let path) = selection, let index = orderedFiles.firstIndex(where: { $0.path == path }) {
             lastIndex = index
+            if openedUnchangedPath == path { openedUnchangedPath = nil }
+        } else if case .file(let path) = selection, openedUnchangedPath == path {
+            // Keep an unchanged file opened from search visible across periodic reloads.
         } else if !orderedFiles.isEmpty {
             select(.file(orderedFiles[min(lastIndex, orderedFiles.count - 1)].path))
         }
@@ -999,6 +1003,11 @@ final class PullModel {
             listFiles()
         }
         selection = new
+        if case .file(let path) = new {
+            if openedUnchangedPath != path { openedUnchangedPath = nil }
+        } else {
+            openedUnchangedPath = nil
+        }
         composer = nil
         lineSelection = nil
         scrollRequest = nil
@@ -1380,6 +1389,8 @@ final class PullModel {
     // MARK: Search in repository
 
     private(set) var searchOpen = false
+    /// Path of an unchanged file explicitly opened from search, kept visible across session reloads.
+    private(set) var openedUnchangedPath: String?
     var searchQuery = SearchQuery()
     private(set) var searchFocus = 0
     private(set) var searchResults: SearchResults?
@@ -1388,8 +1399,13 @@ final class PullModel {
     private(set) var searchError: String?
     private(set) var isSearching = false
 
+    /// Identifies the tree being searched so `SearchPanel` re-runs when switching PRs or sessions.
+    var searchScope: String? {
+        isSession ? session?.folder : detail?.headOid
+    }
+
     func openSearch() {
-        guard !isSession else {
+        guard !isSession || session?.folder != nil else {
             NSSound.beep()
             return
         }
@@ -1406,10 +1422,50 @@ final class PullModel {
         if searchOpen { closeSearch() } else { openSearch() }
     }
 
-    /// Searches the head commit's files. Waits briefly first, so that typing
-    /// cancels it rather than starting a search per keystroke.
+    /// Searches the repository: via grep in the local checkout for a session, or the head commit's
+    /// archive for a pull request. Waits briefly first so typing cancels rather than searching per keystroke.
     func search(_ query: SearchQuery, context: Int) async {
-        guard let detail, !query.text.isEmpty else {
+        guard !query.text.isEmpty else {
+            searchResults = nil
+            searchError = nil
+            isSearching = false
+            return
+        }
+        if isSession {
+            guard let folder = session?.folder else {
+                searchResults = nil
+                searchError = nil
+                isSearching = false
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled else { return }
+            isSearching = true
+            defer { if !Task.isCancelled { isSearching = false } }
+            do {
+                let cancellation = SearchCancellation()
+                let work = Task.detached(priority: .userInitiated) {
+                    try Checkout.search(in: folder, query: query, context: context, cancellation: cancellation)
+                }
+                let results = try await withTaskCancellationHandler {
+                    try await work.value
+                } onCancel: {
+                    cancellation.cancel()
+                }
+                guard !Task.isCancelled, self.session?.folder == folder else { return }
+                searchResults = results
+                searchedQuery = query
+                searchError = nil
+            } catch {
+                guard !Task.isCancelled else { return }
+                Logger.pull.error("Local search failed: \(error)")
+                searchResults = nil
+                searchError = error.localizedDescription
+            }
+            return
+        }
+
+        guard let detail else {
             searchResults = nil
             searchError = nil
             isSearching = false
@@ -1452,8 +1508,14 @@ final class PullModel {
     /// Opens a search result, with find set to the match so that stepping continues from it.
     func openSearchResult(path: String, line: Int, start: Int?) {
         let query = searchedQuery
-        // Results are lines of the head commit, which the commits on show may predate.
-        showCommits(nil)
+        if isSession {
+            if sessionChanges?.head != .worktree { setSessionShown(.all) }
+            openedUnchangedPath = file(at: path) == nil ? path : nil
+        } else {
+            // Results are lines of the head commit, which the commits on show may predate.
+            showCommits(nil)
+            openedUnchangedPath = nil
+        }
         select(.file(path), position: .line(line))
         guard let start else { return }
         lastFindQuery = query

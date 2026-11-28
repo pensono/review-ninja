@@ -129,6 +129,14 @@ export const api = {
     const query = new URLSearchParams({ path, side: typeof side === "object" ? side.oid : side });
     return request<FileContent>(`/api/sessions/${id}/file?${query}`);
   },
+  /** Searches tracked and untracked non-ignored files in a pinned local session's checkout. */
+  sessionSearch: (id: string, query: SearchQuery, context: number, signal?: AbortSignal) => {
+    const params = new URLSearchParams({ q: query.text, context: String(context) });
+    if (query.matchCase) params.set("case", "1");
+    if (query.wholeWord) params.set("word", "1");
+    if (query.regex) params.set("regex", "1");
+    return request<SearchResults>(`/api/sessions/${id}/search?${params}`, { signal });
+  },
   stage: (id: string, body: StageRequest) => request<{ ok: true }>(`/api/sessions/${id}/stage`, change(body)),
 };
 
@@ -157,4 +165,6 @@ export const keys = {
   sessionChangesIn: (id: string, shown: SessionShown) => ["sessions", id, "changes", shownParams(shown)] as const,
   sessionFile: (id: string, path: string, side: string, version: string) =>
     ["sessions", id, "file", side, path, version] as const,
+  sessionSearch: (id: string, query: SearchQuery, context: number) =>
+    ["sessions", id, "search", query, context] as const,
 };

@@ -1,7 +1,8 @@
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useCallback } from "react";
+import { useCallback, useMemo } from "react";
 
 import { ApiFailure, api, keys } from "@/lib/api";
+import { buildFileDiff } from "@/lib/diff/model";
 import type { FileContent, PullDetail } from "@/lib/github/types";
 import { useDiffOfSides, type FileDiffState } from "@/lib/pull-hooks";
 import type { FileSide, SessionChanges, SessionFile, SessionShown } from "@/lib/sessions";
@@ -76,6 +77,29 @@ export function useSessionFileDiff(id: string, changes: SessionChanges, file: Se
     },
     file,
   );
+}
+
+/** Loads a file from the local session's working tree that is not in the current list of changes. */
+export function useSessionUnchangedFile(id: string, path: string): FileDiffState {
+  const head = useQuery(sessionFileQuery(id, path, "worktree", "unchanged"));
+  const text = head.data?.text ?? null;
+  const diff = useMemo(
+    () =>
+      text === null
+        ? null
+        : buildFileDiff({
+            status: "unchanged",
+            patch: null,
+            headText: text,
+            baseText: null,
+          }),
+    [text],
+  );
+
+  if (head.isPending) return { status: "loading" };
+  if (head.error) return { status: "error", message: head.error.message };
+  if (head.data?.reason) return { status: "unavailable", reason: head.data.reason };
+  return { status: "ready", diff: diff ?? { rows: [], source: "content", gaps: [], changes: [] } };
 }
 
 function describe(error: unknown): string {

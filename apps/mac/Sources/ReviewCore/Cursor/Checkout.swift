@@ -78,7 +78,7 @@ public enum Checkout {
     /// More than a review can take in; the rest is left out.
     static let maxFiles = 3000
 
-    private static let gitPath: String = {
+    static let gitPath: String = {
         let candidates = ["/opt/homebrew/bin/git", "/usr/local/bin/git", "/usr/bin/git"]
         return candidates.first { FileManager.default.isExecutableFile(atPath: $0) } ?? "/usr/bin/git"
     }()
@@ -291,13 +291,13 @@ public enum Checkout {
             head: compared.head, files: tracked + added, truncated: counts.count + untracked.count > maxFiles)
     }
 
-    private static func content(_ data: Data) -> FileContent {
+    static func content(_ data: Data) -> FileContent {
         if data.count > maxTextBytes { return FileContent(text: nil, reason: .tooLarge) }
         if isBinary(data) { return FileContent(text: nil, reason: .binary) }
         return FileContent(text: String(decoding: data, as: UTF8.self), reason: nil)
     }
 
-    private static func realPath(_ path: String) -> String? {
+    static func realPath(_ path: String) -> String? {
         guard let resolved = realpath(path, nil) else { return nil }
         defer { free(resolved) }
         return String(cString: resolved)

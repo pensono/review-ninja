@@ -297,10 +297,13 @@ private struct PullView: View {
             SyncSpinner(active: true)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Color(nsColor: Theme.background))
+        } else if case .file(let path) = model.selection,
+            let file = model.displayedFile(at: path),
+            !model.files.isEmpty || model.openedUnchangedPath == path
+        {
+            FilePane(app: app, model: model, file: file)
         } else if model.files.isEmpty, let empty = emptyNotice {
             Notice(symbol: empty.symbol, title: empty.title, detail: empty.detail, action: empty.action)
-        } else if case .file(let path) = model.selection, let file = model.displayedFile(at: path) {
-            FilePane(app: app, model: model, file: file)
         }
     }
 

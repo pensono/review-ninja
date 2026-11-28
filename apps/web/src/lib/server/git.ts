@@ -2,10 +2,19 @@ import "server-only";
 
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
+import { accessSync, constants } from "node:fs";
 import { readFile, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 
 import type { FileContent } from "@/lib/github/types";
+import {
+  MAX_CONTEXT_LINES,
+  MAX_MATCHES,
+  compileQuery,
+  searchText,
+  type SearchQuery,
+  type SearchResults,
+} from "@/lib/search";
 import {
   STAGED,
   UNSTAGED,
@@ -21,6 +30,7 @@ import {
   countLines,
   githubRepoOf,
   isBinary,
+  isSafePath,
   isStaged,
   parseLog,
   parseNumstat,
@@ -303,4 +313,197 @@ export async function stageFiles(folder: string, paths: string[], staged: boolea
   } else {
     await git(root, ["--literal-pathspecs", "rm", "--cached", "-r", "--quiet", "--", ...paths]);
   }
+}
+
+let cachedRgPath: string | null | undefined;
+
+function findRg(): string | null {
+  if (cachedRgPath !== undefined) return cachedRgPath;
+  const dirs = [
+    "/opt/homebrew/bin",
+    "/usr/local/bin",
+    "/usr/bin",
+    ...(process.env.PATH ?? "").split(path.delimiter).filter(Boolean),
+  ];
+  for (const dir of dirs) {
+    const candidate = path.join(dir, "rg");
+    try {
+      accessSync(candidate, constants.X_OK);
+      cachedRgPath = candidate;
+      return candidate;
+    } catch {
+      // Not executable here.
+    }
+  }
+  cachedRgPath = null;
+  return null;
+}
+
+const ASCII_WORD = /^[A-Za-z0-9_]$/;
+
+type GrepOutcome = { kind: "paths"; paths: string[] } | { kind: "unsupported" };
+
+function runGrep(executable: string, cwd: string, args: string[], signal?: AbortSignal): Promise<GrepOutcome> {
+  if (signal?.aborted) return Promise.resolve({ kind: "paths", paths: [] });
+  return new Promise((resolve) => {
+    execFile(
+      executable,
+      args,
+      {
+        cwd,
+        encoding: "buffer",
+        maxBuffer: MAX_OUTPUT,
+        signal,
+        env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" },
+      },
+      (error, stdout) => {
+        if (signal?.aborted) {
+          resolve({ kind: "paths", paths: [] });
+          return;
+        }
+        if (error) {
+          const code: unknown = (error as { code?: unknown }).code;
+          if (code === 1) {
+            resolve({ kind: "paths", paths: [] });
+          } else {
+            resolve({ kind: "unsupported" });
+          }
+          return;
+        }
+        const paths = stdout
+          .toString("utf8")
+          .split("\0")
+          .map((entry) => (entry.startsWith("./") ? entry.slice(2) : entry))
+          .filter((entry) => entry.length > 0)
+          .sort();
+        resolve({ kind: "paths", paths });
+      },
+    );
+  });
+}
+
+async function matchingCheckoutPaths(root: string, query: SearchQuery, signal?: AbortSignal): Promise<string[]> {
+  const canUseWordFlag =
+    !query.regex &&
+    query.wholeWord &&
+    query.text.length > 0 &&
+    ASCII_WORD.test(query.text[0]) &&
+    ASCII_WORD.test(query.text[query.text.length - 1]);
+
+  const rg = findRg();
+  if (rg) {
+    const args = [
+      "--no-config",
+      "--color=never",
+      "--files-with-matches",
+      "--null",
+      "--no-messages",
+      "--hidden",
+      "--glob",
+      "!.git",
+      "--max-filesize",
+      String(MAX_TEXT_BYTES),
+    ];
+    if (!query.regex) args.push("--fixed-strings");
+    if (!query.matchCase) args.push("--ignore-case");
+    if (canUseWordFlag) args.push("--word-regexp");
+    args.push("-e", query.text, "--", ".");
+
+    const outcome = await runGrep(rg, root, args, signal);
+    if (outcome.kind === "paths") return outcome.paths;
+  }
+
+  if (signal?.aborted) return [];
+
+  const gitArgs = ["-c", "core.quotepath=off", "grep", "-l", "-z", "--untracked", "-I", query.regex ? "-P" : "-F"];
+  if (!query.matchCase) gitArgs.push("-i");
+  if (canUseWordFlag) gitArgs.push("-w");
+  gitArgs.push("-e", query.text, "--");
+
+  const gitOutcome = await runGrep("git", root, gitArgs, signal);
+  if (gitOutcome.kind === "paths") return gitOutcome.paths;
+
+  if (signal?.aborted) return [];
+
+  const lsOutcome = await runGrep(
+    "git",
+    root,
+    ["-c", "core.quotepath=off", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+    signal,
+  );
+  return lsOutcome.kind === "paths" ? lsOutcome.paths : [];
+}
+
+/**
+ * Searches tracked and untracked non-ignored files in a local checkout.
+ *
+ * Uses `rg` (when available) or `git grep` to quickly narrow to matching file paths, then runs
+ * `searchText` on just those files so highlight ranges, context, dedenting, and truncation match PR search.
+ */
+export async function searchCheckout(
+  folder: string,
+  query: SearchQuery,
+  options: { context: number; maxMatches?: number; signal?: AbortSignal },
+): Promise<SearchResults> {
+  const re = compileQuery(query);
+  const results: SearchResults = { files: [], matchCount: 0, truncated: false, skippedFiles: 0 };
+  if (!re) return results;
+
+  const context = Math.max(0, Math.min(MAX_CONTEXT_LINES, Math.floor(options.context)));
+  const limit = options.maxMatches ?? MAX_MATCHES;
+  const root = await checkoutRoot(folder);
+  const realRoot = await realpath(root);
+  if (options.signal?.aborted) return results;
+
+  const candidates = await matchingCheckoutPaths(root, query, options.signal);
+  for (const relativePath of candidates) {
+    if (options.signal?.aborted) break;
+    if (!isSafePath(relativePath)) continue;
+    let real: string;
+    try {
+      real = await realpath(path.join(root, relativePath));
+    } catch {
+      continue;
+    }
+    if (!real.startsWith(realRoot + path.sep)) continue;
+    let info;
+    try {
+      info = await stat(real);
+    } catch {
+      continue;
+    }
+    if (!info.isFile()) continue;
+    if (info.size > MAX_TEXT_BYTES) {
+      results.skippedFiles++;
+      continue;
+    }
+    let bytes: Buffer;
+    try {
+      bytes = await readFile(real);
+    } catch {
+      continue;
+    }
+    const text = content(bytes).text;
+    if (text === null) {
+      results.skippedFiles++;
+      continue;
+    }
+    if (results.matchCount >= limit) {
+      re.lastIndex = 0;
+      if (re.test(text)) {
+        results.truncated = true;
+        break;
+      }
+      continue;
+    }
+    const found = searchText(relativePath, text, re, context, limit - results.matchCount);
+    if (!found) continue;
+    results.files.push(found.file);
+    results.matchCount += found.file.matchCount;
+    if (found.cut) {
+      results.truncated = true;
+      break;
+    }
+  }
+  return results;
 }

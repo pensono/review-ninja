@@ -61,12 +61,14 @@ function plural(count: number, word: string): string {
 }
 
 /**
- * Search across every file of the repository at the pull request's head,
- * docked below the file view. Results are grouped by file.
+ * Search across every file of the repository (a pull request's head commit, or a local Cursor
+ * session's checkout), docked below the file view. Results are grouped by file.
  */
 export function SearchPanel({
   pullRef,
   pull,
+  sessionId,
+  sessionLabel,
   query,
   onQueryChange,
   focusRequest,
@@ -75,15 +77,17 @@ export function SearchPanel({
   onOpen,
   onClose,
 }: {
-  pullRef: PullRef;
-  pull: PullDetail;
+  pullRef?: PullRef;
+  pull?: PullDetail;
+  sessionId?: string;
+  sessionLabel?: string;
   query: SearchQuery;
   onQueryChange: (query: SearchQuery) => void;
   /** Changes whenever the search field should take focus with its text selected. */
   focusRequest: number;
   /** Lines of context around each match. */
   context: number;
-  /** Files the pull request changes, by path, to mark them in the results. */
+  /** Files changed in the current view, by path, to mark them in the results. */
   changed: ReadonlyMap<string, ChangedFile>;
   onOpen: (hit: SearchHit) => void;
   onClose: () => void;
@@ -99,12 +103,18 @@ export function SearchPanel({
     input.current?.select();
   }, [focusRequest]);
 
-  const sha = pull.headRefOid;
+  const sha = pull?.headRefOid;
+  const isSession = sessionId !== undefined;
   const search = useQuery({
-    queryKey: keys.search(pullRef, sha, submitted, context),
-    queryFn: () => api.search(pullRef, sha, submitted, context),
-    enabled: submitted.text !== "",
-    staleTime: Infinity,
+    queryKey: isSession
+      ? keys.sessionSearch(sessionId, submitted, context)
+      : keys.search(pullRef!, sha!, submitted, context),
+    queryFn: ({ signal }) =>
+      isSession
+        ? api.sessionSearch(sessionId, submitted, context, signal)
+        : api.search(pullRef!, sha!, submitted, context),
+    enabled: submitted.text !== "" && (isSession || (pullRef !== undefined && sha !== undefined)),
+    staleTime: isSession ? 0 : Infinity,
     gcTime: 10 * 60_000,
     retry: false,
     meta: { persist: false },
@@ -205,7 +215,9 @@ export function SearchPanel({
           query={query}
           onChange={onQueryChange}
           label="Search in repository"
-          placeholder={`Search ${pullRef.owner}/${pullRef.repo}`}
+          placeholder={
+            pullRef ? `Search ${pullRef.owner}/${pullRef.repo}` : `Search ${sessionLabel ?? "checkout"}`
+          }
           invalid={search.isError && submitted.text !== ""}
           className="w-[420px] max-w-[50%]"
           onKeyDown={(event) => {
@@ -265,8 +277,10 @@ export function SearchPanel({
       >
         {submitted.text === "" && (
           <div className="p-4 text-xs text-fg-3">
-            Searches every file at {pull.headRefName} ({sha.slice(0, 7)}). Select text and press{" "}
-            {shortcutLabel(mod("f", true))} to search for it.
+            {pull && sha
+              ? `Searches every file at ${pull.headRefName} (${sha.slice(0, 7)}).`
+              : `Searches tracked and untracked files in ${sessionLabel ?? "this checkout"}.`}{" "}
+            Select text and press {shortcutLabel(mod("f", true))} to search for it.
           </div>
         )}
         <div className="relative" style={{ height: virtualizer.getTotalSize() }}>

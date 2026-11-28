@@ -1,13 +1,15 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
+import { InvalidPattern } from "@/lib/search";
+
 vi.mock("server-only", () => ({}));
 
-const { sessionChanges } = await import("./git");
+const { searchCheckout, sessionChanges } = await import("./git");
 
 describe("sessionChanges", () => {
   let root: string;
@@ -83,5 +85,75 @@ describe("sessionChanges", () => {
     await expect(sessionChanges(root, { from: "worktree", to: "index" })).rejects.toThrow("ends before it starts");
     await expect(sessionChanges(root, { from: "index", to: oids.two })).rejects.toThrow("ends before it starts");
     await expect(sessionChanges(root, { from: "--output=x", to: oids.two })).rejects.toThrow("names no commit");
+  });
+});
+
+describe("searchCheckout", () => {
+  let root: string;
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
+  const write = (file: string, data: string | Buffer) => {
+    const full = path.join(root, file);
+    mkdirSync(path.dirname(full), { recursive: true });
+    writeFileSync(full, data);
+  };
+
+  beforeAll(() => {
+    root = mkdtempSync(path.join(tmpdir(), "review-ninja-search-"));
+    git("init", "--quiet", "--initial-branch=main");
+    git("config", "user.email", "test@example.com");
+    git("config", "user.name", "Test");
+    write(".gitignore", "ignored/\n*.log\n");
+    write("src/alpha.ts", "export function greet(name: string) {\n  const flag = '--flag';\n  return a.foo + name;\n}\n");
+    write("ignored/secret.ts", "export function greet() {}\n");
+    write("notes.log", "greet\n");
+    write("bin.dat", Buffer.from([0x00, 0x01, 0x67, 0x72, 0x65, 0x65, 0x74]));
+    git("add", ".");
+    git("commit", "--quiet", "-m", "initial");
+    write("src/beta.ts", "const greeting = greet('world');\n");
+  });
+
+  afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+  it("searches tracked and untracked files while skipping gitignored and binary files", async () => {
+    const basic = await searchCheckout(
+      root,
+      { text: "greet", matchCase: false, wholeWord: false, regex: false },
+      { context: 1 },
+    );
+    expect(basic.files.map((file) => file.path)).toEqual(["src/alpha.ts", "src/beta.ts"]);
+    expect(basic.matchCount).toBe(3);
+
+    const word = await searchCheckout(
+      root,
+      { text: "greet", matchCase: false, wholeWord: true, regex: false },
+      { context: 0 },
+    );
+    expect(word.matchCount).toBe(2);
+
+    const dotted = await searchCheckout(
+      root,
+      { text: ".foo", matchCase: false, wholeWord: true, regex: false },
+      { context: 0 },
+    );
+    expect(dotted.files.map((file) => file.path)).toEqual(["src/alpha.ts"]);
+    expect(dotted.matchCount).toBe(1);
+
+    const dashes = await searchCheckout(
+      root,
+      { text: "--flag", matchCase: false, wholeWord: false, regex: false },
+      { context: 0 },
+    );
+    expect(dashes.files.map((file) => file.path)).toEqual(["src/alpha.ts"]);
+
+    const lookbehind = await searchCheckout(
+      root,
+      { text: "(?<=a\\.)foo", matchCase: false, wholeWord: false, regex: true },
+      { context: 0 },
+    );
+    expect(lookbehind.files.map((file) => file.path)).toEqual(["src/alpha.ts"]);
+
+    await expect(
+      searchCheckout(root, { text: "(unclosed", matchCase: false, wholeWord: false, regex: true }, { context: 0 }),
+    ).rejects.toBeInstanceOf(InvalidPattern);
   });
 });

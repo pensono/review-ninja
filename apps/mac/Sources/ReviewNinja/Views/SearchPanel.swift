@@ -29,7 +29,7 @@ struct SearchPanel: View {
     private struct SearchKey: Equatable {
         var query: SearchQuery
         var context: Int
-        var head: String?
+        var scope: String?
     }
 
     var body: some View {
@@ -39,7 +39,7 @@ struct SearchPanel: View {
             results
         }
         .background(Color(nsColor: Theme.background))
-        .task(id: SearchKey(query: model.searchQuery, context: app.searchContext, head: model.detail?.headOid)) {
+        .task(id: SearchKey(query: model.searchQuery, context: app.searchContext, scope: model.searchScope)) {
             await model.search(model.searchQuery, context: app.searchContext)
         }
         .onAppear { fieldFocused = true }

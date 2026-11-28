@@ -82,7 +82,9 @@ struct FilePane: View {
             }
             Spacer(minLength: 8)
             if isUnchanged {
-                Text("Not changed in this pull request").font(.system(size: 11)).foregroundStyle(.secondary)
+                Text(model.isSession ? "Not changed in this view" : "Not changed in this pull request")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
             } else {
                 DiffStat(additions: file.additions, deletions: file.deletions)
                 if model.isInPull(file.path) {
