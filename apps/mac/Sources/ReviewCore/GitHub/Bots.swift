@@ -27,6 +27,8 @@ private struct Reading {
     var links: [BotLink] = []
     /// Outranks the same service's other posts, however recent they are.
     var authoritative = false
+    /// True only when dedicated UI replaces this specific comment in the timeline.
+    var handled = true
     var previews: [Preview] = []
 }
 
@@ -255,13 +257,14 @@ private func readCodex(_ body: String, _ openFindings: Int) -> Reading? {
             authoritative: true)
     }
     guard body.contains("codex-review-receipt") else { return nil }
+    // Individual review receipts stay in the timeline; only the live summary comment above is replaced by UI.
     if body.contains("Didn't find any major issues") {
-        return Reading(status: .success, text: "Code review: no major issues")
+        return Reading(status: .success, text: "Code review: no major issues", handled: false)
     }
     if openFindings > 0 {
-        return Reading(status: .warning, text: "Code review: \(plural(openFindings, "open finding"))")
+        return Reading(status: .warning, text: "Code review: \(plural(openFindings, "open finding"))", handled: false)
     }
-    return Reading(status: .success, text: "Code review: findings resolved")
+    return Reading(status: .success, text: "Code review: findings resolved", handled: false)
 }
 
 private let bots: [Bot] = [
@@ -278,16 +281,17 @@ public func isSummarizedBot(_ login: String) -> Bool {
 
 /// Sorts out the status reports of known services from the people's comments
 /// and reviews, keeping one summary per service: its most telling post.
+/// `handled` contains only IDs of special status comments replaced by dedicated UI.
 public func summarizeBots(_ posts: [BotPost], openCodexFindings: Int) -> (
-    bots: [BotSummary], automated: Set<String>, previews: [Preview]
+    bots: [BotSummary], handled: Set<String>, previews: [Preview]
 ) {
-    var automated: Set<String> = []
+    var handled: Set<String> = []
     var best: [String: (reading: Reading, post: BotPost)] = [:]
     for post in posts {
         guard let bot = bots.first(where: { $0.login == post.login }),
             let reading = bot.read(post.body, openCodexFindings)
         else { continue }
-        automated.insert(post.id)
+        if reading.handled { handled.insert(post.id) }
         let rank = { (r: Reading) in r.authoritative ? 1 : 0 }
         if let current = best[bot.login] {
             let outranks =
@@ -303,5 +307,5 @@ public func summarizeBots(_ posts: [BotPost], openCodexFindings: Int) -> (
             id: post.id, name: bot.name, avatarURL: post.avatarURL, status: reading.status, text: reading.text,
             links: reading.links, url: post.url, date: post.date)
     }
-    return (summaries, automated, bots.flatMap { best[$0.login]?.reading.previews ?? [] })
+    return (summaries, handled, bots.flatMap { best[$0.login]?.reading.previews ?? [] })
 }

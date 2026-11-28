@@ -264,43 +264,45 @@ describe("Codex", () => {
     );
   });
 
-  it("prefers the review state to receipts, even newer ones", () => {
+  it("prefers the review state to receipts and keeps receipts in the timeline", () => {
     const receipt = "<!-- codex-review-receipt:v1 -->\n\nCodex Review: Didn't find any major issues. :rocket:";
-    const posts = [
-      post(CODEX_LOGIN, summary(done(true, true)), { at: "2026-11-20T00:00:00Z" }),
-      post(CODEX_LOGIN, receipt, { at: "2026-11-21T00:00:00Z" }),
-    ];
-    const { bots, automated } = summarizeBots(posts, 1);
+    const statePost = post(CODEX_LOGIN, summary(done(true, true)), { at: "2026-11-20T00:00:00Z" });
+    const receiptPost = post(CODEX_LOGIN, receipt, { at: "2026-11-21T00:00:00Z" });
+    const { bots, handled } = summarizeBots([statePost, receiptPost], 1);
     expect(bots.map((b) => b.text)).toEqual(["Code review: 1 open finding"]);
-    expect(automated.size).toBe(2);
+    expect([...handled]).toEqual([statePost.id]);
   });
 
-  it("reads receipts on their own, latest first", () => {
+  it("reads receipts on their own, latest first, without hiding them", () => {
     const clean = "<!-- codex-review-receipt:v1 -->\n\nCodex Review: Didn't find any major issues. Delightful!";
     const suggestions = "<!-- codex-review-receipt:v1 -->\n\n### 💡 Codex Review\n\nHere are some automated review suggestions for this pull request.";
-    expect(
-      one([
+    const result = summarizeBots(
+      [
         post(CODEX_LOGIN, suggestions, { at: "2026-11-20T00:00:00Z" }),
         post(CODEX_LOGIN, clean, { at: "2026-11-21T00:00:00Z" }),
-      ]).text,
-    ).toBe("Code review: no major issues");
+      ],
+      0,
+    );
+    expect(result.bots.map((b) => b.text)).toEqual(["Code review: no major issues"]);
+    expect(result.handled.size).toBe(0);
     expect(one([post(CODEX_LOGIN, suggestions)], 3).text).toBe("Code review: 3 open findings");
   });
 
-  it("leaves Codex's other comments, such as task replies, in the activity", () => {
-    expect(summarizeBots([post(CODEX_LOGIN, "I've updated the PR to address the feedback.")], 0).automated.size).toBe(0);
+  it("leaves Codex's other comments, such as task replies, in the timeline", () => {
+    expect(summarizeBots([post(CODEX_LOGIN, "I've updated the PR to address the feedback.")], 0).handled.size).toBe(0);
   });
 });
 
 it("lists services in a fixed order and ignores people", () => {
-  const { bots, automated } = summarizeBots(
+  const vercelPost = post("vercel", vercel([{ name: "web", nextCommitStatus: "DEPLOYED" }]));
+  const { bots, handled } = summarizeBots(
     [
       post(CODEX_LOGIN, "<!-- codex-review-receipt:v1 -->\nCodex Review: Didn't find any major issues."),
       post("someone", "[vc]: #x:e30=\nlooks good"),
-      post("vercel", vercel([{ name: "web", nextCommitStatus: "DEPLOYED" }])),
+      vercelPost,
     ],
     0,
   );
   expect(bots.map((b) => b.name)).toEqual(["Vercel", "Codex"]);
-  expect(automated.size).toBe(2);
+  expect([...handled]).toEqual([vercelPost.id]);
 });

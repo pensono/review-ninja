@@ -311,8 +311,8 @@ function commitsOf(p: GqlPull): (PullCommit & { id: string })[] {
   });
 }
 
-function activity(p: GqlPull, summarized: Set<string>, threads: ReviewThread[]): ActivityEntry[] {
-  const isAutomated = (id: string, author: GqlAuthor | null) => summarized.has(id) || author?.__typename === "Bot";
+function activity(p: GqlPull, handled: Set<string>, threads: ReviewThread[]): ActivityEntry[] {
+  const isAutomated = (id: string, author: GqlAuthor | null) => handled.has(id) || author?.__typename === "Bot";
   const inlineById = new Map<string, InlineComment>();
   for (const t of threads) {
     const starter = t.comments[0]?.author?.login ?? "ghost";
@@ -374,7 +374,7 @@ function activity(p: GqlPull, summarized: Set<string>, threads: ReviewThread[]):
       });
     }
   }
-  return buildActivity(withoutStatusReports(entries, summarized), commits);
+  return buildActivity(withoutStatusReports(entries, handled), commits);
 }
 
 function reviewers(p: GqlPull): ReviewerState[] {
@@ -561,7 +561,7 @@ export async function fetchPull(token: string, ref: PullRef): Promise<PullDetail
   const openCodexFindings = threads.filter(
     (t) => !t.isResolved && t.comments[0]?.author?.login === CODEX_LOGIN,
   ).length;
-  const { bots, automated, previews } = summarizeBots(
+  const { bots, handled, previews } = summarizeBots(
     [
       ...pull.comments.nodes.map((c) => ({
         id: c.id,
@@ -610,7 +610,7 @@ export async function fetchPull(token: string, ref: PullRef): Promise<PullDetail
     filesTruncated: pull.changedFiles > files.length,
     threads,
     reviewers: reviewers(pull),
-    activity: activity(pull, automated, threads),
+    activity: activity(pull, handled, threads),
     bots,
     checks: contexts.map(checkItem),
     previewPages: previewPages(previews, pull.body),

@@ -194,7 +194,7 @@ struct OverviewView: View {
                             }
                         }
                     }
-                    SectionBox(title: "Activity") {
+                    SectionBox(title: "Timeline") {
                         VStack(spacing: 8) {
                             ForEach(detail.activity) { entry in
                                 ActivityRow(

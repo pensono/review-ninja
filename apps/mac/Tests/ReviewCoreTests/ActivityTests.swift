@@ -48,7 +48,7 @@ private func pushed(_ entry: ActivityEntry) -> [String] {
             comment("status", at: 0), review("receipt", inlineComments: 0), review("findings", inlineComments: 2),
             comment("person", at: 0),
         ]
-        let kept = withoutStatusReports(entries, summarized: ["status", "receipt", "findings"])
+        let kept = withoutStatusReports(entries, handled: ["status", "receipt", "findings"])
         #expect(kept.map(\.id) == ["findings", "person"])
     }
 

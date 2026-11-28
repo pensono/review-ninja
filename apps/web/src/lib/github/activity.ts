@@ -12,13 +12,10 @@ export function hiddenReason(isMinimized: boolean, reason: string | null): strin
   return reason ? reason.toLowerCase().replace(/[_-]/g, " ") : "";
 }
 
-/**
- * Leaves out the services' status reports, which their summaries stand for, unless a report is a review that
- * commented on the code.
- */
-export function withoutStatusReports(entries: ActivityEntry[], summarized: Set<string>): ActivityEntry[] {
+/** Leaves out only special status comments that dedicated UI stands in for, keeping reviews with inline comments. */
+export function withoutStatusReports(entries: ActivityEntry[], handled: Set<string>): ActivityEntry[] {
   return entries.filter(
-    (entry) => !summarized.has(entry.id) || (entry.kind.type === "review" && entry.kind.inlineComments > 0),
+    (entry) => !handled.has(entry.id) || (entry.kind.type === "review" && entry.kind.inlineComments > 0),
   );
 }
 

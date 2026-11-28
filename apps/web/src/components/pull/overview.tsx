@@ -346,7 +346,7 @@ export function Overview({ pull, onOpenThread, onOpenCommits, onComment, stateMe
           </Section>
         )}
 
-        <Section title="Activity">
+        <Section title="Timeline">
           <div className="flex flex-col gap-2">
             {pull.activity.map((entry) => (
               <ActivityItem

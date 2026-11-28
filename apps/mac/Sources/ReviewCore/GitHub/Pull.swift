@@ -313,9 +313,9 @@ private struct WirePull: Decodable, Sendable {
     var timelineItems: Nodes<TimelineItem>
     var checkCommit: Nodes<CheckCommit>
 
-    func activity(summarized: Set<String>, threads: [ReviewThread]) -> [ActivityEntry] {
+    func activity(handled: Set<String>, threads: [ReviewThread]) -> [ActivityEntry] {
         func isAutomated(_ id: String, _ author: Author?) -> Bool {
-            summarized.contains(id) || author?.__typename == "Bot"
+            handled.contains(id) || author?.__typename == "Bot"
         }
         var inlineByID: [String: InlineComment] = [:]
         for thread in threads {
@@ -362,7 +362,7 @@ private struct WirePull: Decodable, Sendable {
                         kind: .forcePush(before: item.beforeCommit?.abbreviatedOid, after: item.afterCommit?.abbreviatedOid)))
             }
         }
-        return buildActivity(withoutStatusReports(entries, summarized: summarized), commits: commits)
+        return buildActivity(withoutStatusReports(entries, handled: handled), commits: commits)
     }
 
     var pullCommits: [PullCommit] {
@@ -560,9 +560,9 @@ extension GitHubClient {
                     id: $0.id, login: $0.author?.login ?? "", avatarURL: $0.author?.avatarUrl, body: $0.body,
                     url: $0.url, date: $0.submittedAt ?? .distantPast)
             }
-        let (bots, automated, previews) = summarizeBots(posts, openCodexFindings: openCodexFindings)
+        let (bots, handled, previews) = summarizeBots(posts, openCodexFindings: openCodexFindings)
 
-        let activity = pull.activity(summarized: automated, threads: threads)
+        let activity = pull.activity(handled: handled, threads: threads)
 
         // A pending request wins over an earlier review: the author is waiting on a re-review.
         var reviewers: [String: ReviewerState] = [:]

@@ -17,6 +17,8 @@ interface Reading {
   previews?: Preview[];
   /** Outranks the same service's other posts, however recent they are. */
   authoritative?: boolean;
+  /** True only when dedicated UI replaces this specific comment in the timeline. Defaults to true. */
+  handled?: boolean;
 }
 
 interface Bot {
@@ -218,11 +220,14 @@ function readCodex(body: string, { openCodexFindings }: { openCodexFindings: num
     };
   }
   if (!body.includes("codex-review-receipt")) return null;
-  if (/Didn't find any major issues/.test(body)) return { status: "success", text: "Code review: no major issues" };
-  if (openCodexFindings > 0) {
-    return { status: "warning", text: `Code review: ${plural(openCodexFindings, "open finding")}` };
+  // Individual review receipts stay in the timeline; only the live summary comment above is replaced by UI.
+  if (/Didn't find any major issues/.test(body)) {
+    return { status: "success", text: "Code review: no major issues", handled: false };
   }
-  return { status: "success", text: "Code review: findings resolved" };
+  if (openCodexFindings > 0) {
+    return { status: "warning", text: `Code review: ${plural(openCodexFindings, "open finding")}`, handled: false };
+  }
+  return { status: "success", text: "Code review: findings resolved", handled: false };
 }
 
 const BOTS: Bot[] = [
@@ -238,18 +243,19 @@ export const isSummarizedBot = (login: string) => BOTS.some((bot) => bot.login =
 /**
  * Sorts out the status reports of known services from the people's comments
  * and reviews, keeping one summary per service: its most telling post.
+ * `handled` contains only IDs of special status comments replaced by dedicated UI.
  */
 export function summarizeBots(
   posts: BotPost[],
   openCodexFindings: number,
-): { bots: BotSummary[]; automated: Set<string>; previews: Preview[] } {
-  const automated = new Set<string>();
+): { bots: BotSummary[]; handled: Set<string>; previews: Preview[] } {
+  const handled = new Set<string>();
   const best = new Map<Bot, { reading: Reading; post: BotPost }>();
   for (const post of posts) {
     const bot = BOTS.find((b) => b.login === post.login);
     const reading = bot?.read(post.body, { openCodexFindings });
     if (!bot || !reading) continue;
-    automated.add(post.id);
+    if (reading.handled !== false) handled.add(post.id);
     const current = best.get(bot);
     const rank = (r: Reading) => (r.authoritative ? 1 : 0);
     const outranks =
@@ -276,5 +282,5 @@ export function summarizeBots(
     ];
   });
   const previews = BOTS.flatMap((bot) => best.get(bot)?.reading.previews ?? []);
-  return { bots, automated, previews };
+  return { bots, handled, previews };
 }

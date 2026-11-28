@@ -333,11 +333,10 @@ public func hiddenReason(isMinimized: Bool, reason: String?) -> String? {
     return (reason ?? "").lowercased().replacingOccurrences(of: "_", with: " ").replacingOccurrences(of: "-", with: " ")
 }
 
-/// Leaves out the services' status reports, which their summaries stand for, unless a report is a review that
-/// commented on the code.
-public func withoutStatusReports(_ entries: [ActivityEntry], summarized: Set<String>) -> [ActivityEntry] {
+/// Leaves out only special status comments that dedicated UI stands in for, keeping reviews with inline comments.
+public func withoutStatusReports(_ entries: [ActivityEntry], handled: Set<String>) -> [ActivityEntry] {
     entries.filter { entry in
-        guard summarized.contains(entry.id) else { return true }
+        guard handled.contains(entry.id) else { return true }
         if case .review(_, let count, _) = entry.kind { return count > 0 }
         return false
     }

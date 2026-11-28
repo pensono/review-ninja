@@ -239,35 +239,37 @@ private func one(_ posts: [BotPost], openFindings: Int = 0) throws -> BotSummary
                 == "Code review: no major issues · Security review: open findings")
     }
 
-    @Test func prefersTheReviewStateToNewerReceipts() {
-        let result = summarizeBots(
-            [post(codexLogin, summary(done(true, true)), at: 0), post(codexLogin, receipt, at: 10)],
-            openCodexFindings: 1)
+    @Test func prefersTheReviewStateToNewerReceiptsAndKeepsReceiptsInTheTimeline() {
+        let statePost = post(codexLogin, summary(done(true, true)), at: 0)
+        let receiptPost = post(codexLogin, receipt, at: 10)
+        let result = summarizeBots([statePost, receiptPost], openCodexFindings: 1)
         #expect(result.bots.map(\.text) == ["Code review: 1 open finding"])
-        #expect(result.automated.count == 2)
+        #expect(result.handled == [statePost.id])
     }
 
-    @Test func readsReceiptsOnTheirOwnLatestFirst() throws {
-        #expect(
-            try one([post(codexLogin, suggestions, at: 0), post(codexLogin, receipt, at: 10)]).text
-                == "Code review: no major issues")
+    @Test func readsReceiptsOnTheirOwnLatestFirstWithoutHidingThem() throws {
+        let result = summarizeBots(
+            [post(codexLogin, suggestions, at: 0), post(codexLogin, receipt, at: 10)], openCodexFindings: 0)
+        #expect(result.bots.map(\.text) == ["Code review: no major issues"])
+        #expect(result.handled.isEmpty)
         #expect(try one([post(codexLogin, suggestions)], openFindings: 3).text == "Code review: 3 open findings")
     }
 
     @Test func leavesOtherCodexCommentsInTheActivity() {
         let result = summarizeBots(
             [post(codexLogin, "I've updated the PR to address the feedback.")], openCodexFindings: 0)
-        #expect(result.automated.isEmpty)
+        #expect(result.handled.isEmpty)
     }
 }
 
 @Test func listsServicesInAFixedOrderAndIgnoresPeople() throws {
+    let vercelPost = post("vercel", try vercel([["name": "web", "nextCommitStatus": "DEPLOYED"]]))
     let result = summarizeBots(
         [
             post(codexLogin, "<!-- codex-review-receipt:v1 -->\nCodex Review: Didn't find any major issues."),
             post("someone", "[vc]: #x:e30=\nlooks good"),
-            post("vercel", try vercel([["name": "web", "nextCommitStatus": "DEPLOYED"]])),
+            vercelPost,
         ], openCodexFindings: 0)
     #expect(result.bots.map(\.name) == ["Vercel", "Codex"])
-    #expect(result.automated.count == 2)
+    #expect(result.handled == [vercelPost.id])
 }
