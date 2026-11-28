@@ -33,6 +33,7 @@ import {
   usePull,
   usePullActions,
   usePullStateChange,
+  useWatchPull,
 } from "@/lib/pull-hooks";
 import { previewTabs, pullPlace, rememberPlace, rememberPreviewTabs, type PreviewTabs } from "@/lib/pull-places";
 import { togglePin, usePinned, visitPull } from "@/lib/saved-pulls";
@@ -170,6 +171,7 @@ function PullWorkspace({
   const actions = usePullActions(pullRef);
   const pinned = usePinned(pull.id);
   const mergeOptions = useMergeOptions(pullRef, headerAction(pull).type === "merge");
+  useWatchPull(pullRef, pull.headRefOid);
 
   const [initial] = useState(() => initialPlace(pullRef, pull));
   const [target, setTarget] = useState<Target>({ path: initial.path, position: null });

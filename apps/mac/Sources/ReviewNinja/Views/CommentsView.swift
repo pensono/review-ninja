@@ -148,6 +148,8 @@ private struct ThreadRow: View {
             }
         }
         .font(.system(size: 12))
+        // The list sometimes sized rows as if they had one line; with a fixed height, every measure agrees.
+        .frame(height: 32)
         .padding(.vertical, 3)
         .help(thread.path)
     }

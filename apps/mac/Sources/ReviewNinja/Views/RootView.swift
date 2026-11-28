@@ -244,6 +244,7 @@ private struct PullView: View {
         }
         .navigationTitle(title)
         .navigationSubtitle(subtitle)
+        .toolbarTitleRemoved()
         .toolbar { toolbar }
         .onChange(of: model.tab) { _, tab in
             withAnimation(.snappy(duration: 0.2)) { changeControlsShown = tab == .changes }
@@ -257,6 +258,19 @@ private struct PullView: View {
                 guard NSApp.isActive else { continue }
                 if model.isSession { model.reload() } else { model.reloadCheckout() }
             }
+        }
+        // GitHub doesn't count an answer that nothing changed, so asking this often costs nothing until something
+        // does. It asks while the window can be seen, in front or not.
+        .task(id: model.ref) {
+            guard !model.isSession else { return }
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(10))
+                guard NSApp.occlusionState.contains(.visible) else { continue }
+                await model.checkForChanges()
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            Task { await model.checkForChanges() }
         }
     }
 
@@ -310,6 +324,15 @@ private struct PullView: View {
     }
 
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
+        // A session is read again every few seconds, so only a pull request's reloads show the spinner.
+        let titleView = WindowTitle(
+            title: title, subtitle: subtitle, loading: !model.isSession && model.isLoading, asked: model.reloadAsked)
+        if #available(macOS 26, *) {
+            ToolbarItem(placement: .navigation) { titleView }
+                .sharedBackgroundVisibility(.hidden)
+        } else if #available(macOS 15, *) {
+            ToolbarItem(placement: .navigation) { titleView }
+        }
         if model.isSession {
             DiffToolbarItems(app: app)
         } else {
@@ -371,5 +394,43 @@ private struct PullView: View {
         ToolbarItem(placement: .primaryAction) {
             HeaderActionButton(app: app, model: model)
         }
+    }
+}
+
+private extension View {
+    /// Leaves the title to a `WindowTitle` in the toolbar. Before macOS 15 the toolbar keeps its own.
+    @ViewBuilder
+    func toolbarTitleRemoved() -> some View {
+        if #available(macOS 15, *) {
+            toolbar(removing: .title)
+        } else {
+            self
+        }
+    }
+}
+
+/// The window's title and subtitle as the toolbar draws them, drawn here so that a spinner can follow the title.
+private struct WindowTitle: View {
+    let title: String
+    let subtitle: String
+    let loading: Bool
+    let asked: Bool
+    @Environment(\.controlActiveState) private var activeState
+
+    var body: some View {
+        let inactive = activeState == .inactive
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 6) {
+                Text(title)
+                    .font(.headline)
+                    .foregroundStyle(inactive ? .tertiary : .primary)
+                SyncSpinner(active: loading, delay: .milliseconds(300), immediate: asked, keepsSpace: false)
+                    .help("Refreshing")
+            }
+            Text(subtitle)
+                .font(.subheadline)
+                .foregroundStyle(inactive ? .tertiary : .secondary)
+        }
+        .lineLimit(1)
     }
 }

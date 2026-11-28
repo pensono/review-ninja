@@ -1,4 +1,4 @@
-import { useQueries, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
+import { useQueries, useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
 import { useCallback, useMemo } from "react";
 
 import { api, keys } from "@/lib/api";
@@ -91,6 +91,8 @@ export function useInbox(): InboxState {
     })),
   });
 
+  useWatchNotifications();
+
   const refresh = useCallback(() => {
     void client.invalidateQueries({ queryKey: keys.inbox });
   }, [client]);
@@ -100,4 +102,29 @@ export function useInbox(): InboxState {
   );
 
   return useMemo(() => ({ ...inbox, refresh, refreshSection }), [inbox, refresh, refreshSection]);
+}
+
+/** GitHub asks for its notifications no more often than this, or than its answers say. */
+const NOTIFICATIONS_MS = 60_000;
+
+/**
+ * Refreshes every section as soon as the viewer has a new notification, which GitHub sends for review requests,
+ * comments, reviews and pushes on what they follow. Stops asking if the token may not read notifications.
+ */
+function useWatchNotifications() {
+  const client = useQueryClient();
+  useQuery({
+    queryKey: keys.notifications,
+    queryFn: async () => {
+      const previous = client.getQueryData<{ etag: string | null }>(keys.notifications);
+      const next = await api.notificationsTag(previous?.etag ?? null);
+      if (previous && next.etag !== previous.etag) void client.invalidateQueries({ queryKey: keys.inbox });
+      return next;
+    },
+    staleTime: NOTIFICATIONS_MS,
+    refetchInterval: (query) =>
+      query.state.error ? false : Math.max(NOTIFICATIONS_MS, (query.state.data?.pollInterval ?? 0) * 1000),
+    retry: false,
+    meta: { persist: false },
+  });
 }

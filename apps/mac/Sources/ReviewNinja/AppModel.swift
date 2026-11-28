@@ -31,6 +31,9 @@ final class AppModel {
     private(set) var inbox: [String: InboxSection] = [:]
     private(set) var inboxErrors: [String: String] = [:]
     private(set) var inboxLoading = false
+    private(set) var savedLoading = false
+    /// Whether the sidebar's loading was asked for, as with Refresh, so it shows at once.
+    private(set) var sidebarRefreshAsked = false
     var inboxFilter = ""
     /// Pinned and recently opened pull requests, listed above the inbox.
     private(set) var saved: SavedPulls
@@ -493,7 +496,7 @@ final class AppModel {
 
     /// Loads the sections with these ids, or all of them for nil. Before a token is at hand, only what was
     /// kept shows.
-    func refreshInbox(_ ids: [String]? = nil) {
+    func refreshInbox(_ ids: [String]? = nil, asked: Bool = false) {
         let client = client
         let kept = keptClient
         let wanted = { (id: String) in !self.hiddenSections.contains(id) && (ids?.contains(id) ?? true) }
@@ -501,6 +504,8 @@ final class AppModel {
         let custom = customSections.filter { !$0.rules.isEmpty && wanted($0.id) }
         guard !builtIn.isEmpty || !custom.isEmpty else { return }
         if client != nil { inboxLoading = true }
+        if client != nil, asked { sidebarRefreshAsked = true }
+        if client != nil, ids == nil { inboxRefreshedAt = .now }
         Task {
             // The searches run side by side; each section fills in as it arrives.
             await withTaskGroup(of: Void.self) { group in
@@ -521,6 +526,7 @@ final class AppModel {
                 }
             }
             if client != nil { inboxLoading = false }
+            if !savedLoading { sidebarRefreshAsked = false }
         }
     }
 
@@ -590,9 +596,11 @@ final class AppModel {
     }
 
     /// Brings pinned and recent pull requests up to date; any GitHub cannot find stay as they were.
-    func refreshSaved() {
+    func refreshSaved(asked: Bool = false) {
         guard let client, !saved.ids.isEmpty else { return }
         let ids = saved.ids
+        savedLoading = true
+        if asked { sidebarRefreshAsked = true }
         Task {
             do {
                 let fresh = try await client.summaries(ids)
@@ -600,6 +608,48 @@ final class AppModel {
             } catch {
                 Logger.session.error("Could not refresh pinned and recent pull requests: \(error)")
                 handleAuthFailure(error)
+            }
+            savedLoading = false
+            if !inboxLoading { sidebarRefreshAsked = false }
+        }
+    }
+
+    @ObservationIgnored private var inboxRefreshedAt: ContinuousClock.Instant?
+    @ObservationIgnored private var notificationsTag: String?
+    @ObservationIgnored private var notificationsCheckedAt: ContinuousClock.Instant?
+    /// GitHub asks for its notifications no more often than this, or than its answers say.
+    @ObservationIgnored private var notificationsInterval: Duration = .seconds(60)
+    /// Set once GitHub refuses to show the token's notifications, so it stops being asked.
+    @ObservationIgnored private var notificationsRefused = false
+
+    /// Refreshes the inbox as soon as the viewer has a new notification, which GitHub sends for review requests,
+    /// comments, reviews and pushes on what they follow, and when it was last refreshed longer ago than `staleAfter`.
+    func checkInbox(staleAfter: Duration = .seconds(120)) async {
+        guard let client else { return }
+        let now = ContinuousClock.now
+        if inboxRefreshedAt.map({ $0.duration(to: now) > staleAfter }) ?? true {
+            refreshInbox()
+            refreshSaved()
+            return
+        }
+        let due = notificationsCheckedAt.map { $0.duration(to: now) >= notificationsInterval } ?? true
+        guard due, !notificationsRefused else { return }
+        notificationsCheckedAt = now
+        do {
+            let answer = try await client.notificationsTag(since: notificationsTag)
+            notificationsInterval = .seconds(max(60, answer.pollInterval ?? 0))
+            let previous = notificationsTag
+            notificationsTag = answer.etag
+            guard previous != nil, answer.etag != previous else { return }
+            Logger.session.info("A notification came; refreshing the inbox")
+            refreshInbox()
+            refreshSaved()
+        } catch {
+            if let status = (error as? GitHubError)?.status, status == 403 || status == 404 {
+                Logger.session.notice("GitHub won't show this token's notifications; the inbox refreshes on a timer")
+                notificationsRefused = true
+            } else {
+                Logger.session.debug("Could not ask for notifications: \(error)")
             }
         }
     }
@@ -653,10 +703,10 @@ final class AppModel {
     }
 
     func refresh() {
-        refreshInbox()
-        refreshSaved()
+        refreshInbox(asked: true)
+        refreshSaved(asked: true)
         refreshSessions()
-        pull?.reload()
+        pull?.refresh()
     }
 
     // MARK: Feedback

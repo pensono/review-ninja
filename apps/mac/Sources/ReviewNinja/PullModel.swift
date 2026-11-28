@@ -169,6 +169,8 @@ final class PullModel {
     private(set) var detail: PullDetail?
     private(set) var loadError: String?
     private(set) var isLoading = false
+    /// Whether the load running was asked for, as with Refresh, so it shows at once.
+    private(set) var reloadAsked = false
 
     private(set) var tree: [TreeNode] = []
     /// Changes when the tree gets different files. SwiftUI's outline list leaves
@@ -499,6 +501,41 @@ final class PullModel {
         apply(kept)
     }
 
+    @ObservationIgnored private var loadedAt: ContinuousClock.Instant?
+    /// GitHub's tags as last asked after, to ask whether anything changed since.
+    @ObservationIgnored private var tags: PullTags?
+
+    /// Loads the pull request again as soon as GitHub says it, the checks on its head or their statuses changed.
+    /// Some changes, like a conversation being resolved, change none of those, so it is also loaded again now and
+    /// then.
+    func checkForChanges() async {
+        guard !isSession, !isLoading, let client = app.client, let head = detail?.headOid else { return }
+        if let loadedAt, loadedAt.duration(to: .now) > .seconds(120) {
+            reload()
+            return
+        }
+        do {
+            let previous = tags
+            let next = try await client.pullTags(ref, head: head, since: previous)
+            tags = next
+            guard let previous, next.differ(from: previous) else { return }
+            Logger.pull.info("\(self.ref) changed on GitHub")
+            reload()
+            if detail?.headerAction == .merge { await loadMergeOptions() }
+        } catch {
+            Logger.pull.debug("Could not ask whether \(self.ref) changed: \(error)")
+        }
+    }
+
+    /// Loads everything on show again: the pull request, how it can merge, and the preview's page.
+    func refresh() {
+        reload()
+        guard !isSession else { return }
+        reloadAsked = true
+        if detail?.headerAction == .merge { Task { await loadMergeOptions() } }
+        if selection == .preview { storedTabs?.current.reload() }
+    }
+
     /// A reload asked for while one is running, such as when signing in finishes, runs once that one is done.
     func reload() {
         guard !isLoading else {
@@ -512,6 +549,7 @@ final class PullModel {
                 await load()
             } while reloadAgain
             isLoading = false
+            reloadAsked = false
             reloadCheckout()
         }
     }
@@ -534,6 +572,7 @@ final class PullModel {
             let elapsed = started.duration(to: .now).milliseconds
             Logger.pull.info("Loaded \(self.ref) in \(elapsed, privacy: .public) ms: \(size, privacy: .public)")
             apply(fresh)
+            loadedAt = .now
             loadError = nil
             if !unkeptDiffs.isEmpty {
                 for path in unkeptDiffs { diffStates[path] = nil }

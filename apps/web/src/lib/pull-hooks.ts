@@ -18,6 +18,7 @@ import type {
   PullDetail,
   PullRef,
   PullStateAction,
+  PullTags,
   ReviewEvent,
 } from "@/lib/github/types";
 import { showToast } from "@/lib/toast";
@@ -32,8 +33,48 @@ export function pullQueryOptions(ref: PullRef) {
   };
 }
 
+/** Some changes, like a conversation being resolved, change none of the tags `useWatchPull` asks after. */
+const PULL_REFRESH_MS = 2 * 60_000;
+
 export function usePull(ref: PullRef) {
-  return useQuery(pullQueryOptions(ref));
+  return useQuery({ ...pullQueryOptions(ref), refetchInterval: PULL_REFRESH_MS });
+}
+
+/** GitHub doesn't count an answer that nothing changed, so asking this often costs nothing until something does. */
+const WATCH_MS = 10_000;
+
+/**
+ * Loads the pull request again as soon as GitHub says it, the checks on its head or their statuses changed. Asks
+ * only while the page is in view.
+ */
+export function useWatchPull(ref: PullRef, head: string) {
+  const client = useQueryClient();
+  useQuery({
+    queryKey: keys.pullTags(ref),
+    queryFn: async () => {
+      const previous = client.getQueryData<{ head: string; tags: PullTags }>(keys.pullTags(ref));
+      // Another head has its own checks, which say nothing about whether those of the last one changed.
+      const sameHead = previous?.head === head;
+      const asked: PullTags = {
+        pull: previous?.tags.pull ?? null,
+        checks: sameHead ? previous.tags.checks : null,
+        status: sameHead ? previous.tags.status : null,
+      };
+      const tags = await api.pullTags(ref, head, asked);
+      const changed =
+        previous !== undefined &&
+        (tags.pull !== asked.pull || (sameHead && (tags.checks !== asked.checks || tags.status !== asked.status)));
+      if (changed) {
+        void client.invalidateQueries({ queryKey: keys.pull(ref) });
+        void client.invalidateQueries({ queryKey: keys.mergeOptions(ref) });
+      }
+      return { head, tags };
+    },
+    refetchInterval: WATCH_MS,
+    staleTime: 0,
+    retry: false,
+    meta: { persist: false },
+  });
 }
 
 /**

@@ -51,6 +51,34 @@ export async function restRaw(
   return res;
 }
 
+export interface Changed {
+  /** For what `path` answers now, to ask with next time. */
+  etag: string | null;
+  changed: boolean;
+  /** The fewest seconds GitHub asks to wait before asking again, when it says. */
+  pollInterval: number | null;
+}
+
+/**
+ * Asks whether what a REST endpoint answers has changed since `etag`, without reading it. GitHub doesn't count an
+ * answer that nothing changed against the rate limit.
+ */
+export async function restChanged(token: string, path: string, etag: string | null): Promise<Changed> {
+  const res = await fetch(`${API}${path}`, {
+    headers: {
+      ...headers(token, "application/vnd.github+json"),
+      ...(etag ? { "If-None-Match": etag } : {}),
+    },
+    cache: "no-store",
+  });
+  const pollInterval = Number(res.headers.get("x-poll-interval")) || null;
+  if (res.status === 304) return { etag, changed: false, pollInterval };
+  if (!res.ok) throw await failure(res);
+  // Read rather than cancelled: Next.js keeps a copy of the response, and cancelling waits on that copy too.
+  await res.arrayBuffer();
+  return { etag: res.headers.get("etag"), changed: true, pollInterval };
+}
+
 export async function rest<T>(
   token: string,
   path: string,

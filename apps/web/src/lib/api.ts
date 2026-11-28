@@ -9,6 +9,7 @@ import type {
   PullDetail,
   PullRef,
   PullSummary,
+  PullTags,
   Viewer,
 } from "@/lib/github/types";
 import type { SearchQuery, SearchResults } from "@/lib/search";
@@ -72,6 +73,17 @@ export const api = {
   summaries: (ids: string[]) =>
     request<PullSummary[]>(`/api/pulls?${new URLSearchParams(ids.map((id) => ["id", id]))}`),
   pull: (ref: PullRef) => request<PullDetail>(pullPath(ref)),
+  /** The tags for a pull request with `head` now, asking only whether each of `tags` changed. */
+  pullTags: (ref: PullRef, head: string, tags: PullTags) => {
+    const params = new URLSearchParams({ head });
+    for (const [name, tag] of Object.entries(tags)) if (tag) params.set(name, tag);
+    return request<PullTags>(`${pullPath(ref)}/tags?${params}`);
+  },
+  /** A tag that changes with each new notification, and the fewest seconds to wait before asking again. */
+  notificationsTag: (etag: string | null) =>
+    request<{ etag: string | null; pollInterval: number | null }>(
+      `/api/notifications${etag ? `?${new URLSearchParams({ etag })}` : ""}`,
+    ),
   /** File text at `sha`, or before the pull request when `base` is given. */
   file: (ref: PullRef, path: string, sha: string, base?: string) => {
     const query = new URLSearchParams({ path, sha });
@@ -122,6 +134,8 @@ export const keys = {
   inboxSection: (id: string, params: string) => ["inbox", id, params] as const,
   savedPulls: (ids: string[]) => ["inbox", "saved", ids] as const,
   pull: (ref: PullRef) => ["pull", ref.owner, ref.repo, ref.number] as const,
+  pullTags: (ref: PullRef) => ["pull-tags", ref.owner, ref.repo, ref.number] as const,
+  notifications: ["notifications"] as const,
   file: (ref: PullRef, path: string, sha: string, base?: string) =>
     ["file", ref.owner, ref.repo, sha, base ?? "", path] as const,
   compare: (ref: PullRef, base: string, head: string) => ["compare", ref.owner, ref.repo, base, head] as const,

@@ -279,7 +279,7 @@ struct Sidebar: View {
         if InboxSectionID(rawValue: section.id) != nil || section.custom {
             Divider()
             if !section.needsSetup {
-                Button("Refresh") { app.refreshInbox([section.id]) }
+                Button("Refresh") { app.refreshInbox([section.id], asked: true) }
             }
             if section.custom {
                 Button("Edit Section…") { editSection(section.id) }
@@ -320,19 +320,25 @@ struct Sidebar: View {
         }
     }
 
+    private func shows(_ section: SidebarSection) -> Bool {
+        if section.id == app.sidebarSection { return true }
+        let empty = section.hideEmpty && section.items?.isEmpty == true
+        // While filtering, sections with no matches only add noise.
+        let unmatched = !filter.isEmpty && (filtered(section.items ?? []).isEmpty || section.needsSetup)
+        return !(empty || unmatched)
+    }
+
     var body: some View {
         let all = sections
         let shownSections = all.first { $0.id == app.sidebarSection }.map { [$0] } ?? all
         // Sections left out while empty are not a step when moving another past them.
         let listed = Set(all.filter { !($0.hideEmpty && $0.items?.isEmpty == true) }.map(\.id))
+        let top = shownSections.first(where: shows)?.id
         List(selection: Binding(get: { app.pull?.ref }, set: { app.open($0) })) {
             ForEach(shownSections) { section in
                 let alone = section.id == app.sidebarSection
                 let items = filtered(section.items ?? [])
-                let empty = section.hideEmpty && section.items?.isEmpty == true
-                // While filtering, sections with no matches only add noise.
-                let unmatched = !filter.isEmpty && (items.isEmpty || section.needsSetup)
-                if alone || !(empty || unmatched) {
+                if shows(section) {
                     // Filtering already narrows the list, so every match shows.
                     let limited = !alone && filter.isEmpty && items.count > sectionRows
                     let isExpanded = expanded.contains(section.id)
@@ -361,6 +367,13 @@ struct Sidebar: View {
                     } header: {
                         HStack {
                             Text(section.title)
+                            if section.id == top {
+                                SyncSpinner(
+                                    active: app.inboxLoading || app.savedLoading, delay: .milliseconds(300),
+                                    immediate: app.sidebarRefreshAsked, size: .mini, keepsSpace: false
+                                )
+                                .help("Refreshing")
+                            }
                             Spacer()
                             Button(alone ? "Show All" : "Show Only") {
                                 app.setSidebarSection(alone ? nil : section.id)
@@ -395,13 +408,22 @@ struct Sidebar: View {
                 try? await Task.sleep(for: .seconds(30))
             }
         }
+        .task {
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(5))
+                guard NSApp.occlusionState.contains(.visible) else { continue }
+                await app.checkInbox()
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            Task { await app.checkInbox(staleAfter: .seconds(60)) }
+        }
         .bottomBar {
             if let viewer = app.viewer {
                 HStack(spacing: 8) {
                     Avatar(actor: Actor(login: viewer.login, avatarURL: viewer.avatarURL), size: 18)
                     Text(viewer.login).lineLimit(1)
                     Spacer()
-                    SyncSpinner(active: app.inboxLoading)
                 }
                 .font(.system(size: 12))
                 .foregroundStyle(.secondary)

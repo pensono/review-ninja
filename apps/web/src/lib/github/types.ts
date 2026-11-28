@@ -332,6 +332,16 @@ export type PullAction =
   | { type: "submit-review"; event: ReviewEvent; body: string }
   | { type: "discard-review" };
 
+/**
+ * GitHub's tags for a pull request, the check runs on its head and the statuses of its head. One that differs from
+ * last time means something changed; null for one not asked after yet.
+ */
+export interface PullTags {
+  pull: string | null;
+  checks: string | null;
+  status: string | null;
+}
+
 /** Closing or reopening a pull request, or changing whether it is a draft. */
 export type PullStateAction = Extract<PullAction, { type: "closed" | "draft" }>;
 

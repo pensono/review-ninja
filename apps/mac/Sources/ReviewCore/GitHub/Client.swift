@@ -85,7 +85,16 @@ public struct GitHubClient: Sendable {
     public private(set) var policy: CachePolicy = .network
     private let api = URL(string: "https://api.github.com")!
 
-    public init(token: String, session: URLSession = .shared, cache: ResponseCache? = nil) {
+    /// GitHub lets its REST answers be reused for a minute, which `URLSession.shared` does without asking, so a
+    /// refresh could show files as they were. What is worth keeping goes in a `ResponseCache` instead.
+    public static let uncachedSession: URLSession = {
+        let configuration = URLSessionConfiguration.default
+        configuration.urlCache = nil
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        return URLSession(configuration: configuration)
+    }()
+
+    public init(token: String, session: URLSession = uncachedSession, cache: ResponseCache? = nil) {
         self.token = token
         self.session = session
         self.cache = cache
@@ -142,7 +151,10 @@ public struct GitHubClient: Sendable {
         return (data, response)
     }
 
-    private func fetch(_ request: URLRequest, name: String, path: String) async throws -> (Data, HTTPURLResponse) {
+    /// `notModified` takes a 304 as an answer rather than a failure.
+    private func fetch(
+        _ request: URLRequest, name: String, path: String, notModified: Bool = false
+    ) async throws -> (Data, HTTPURLResponse) {
         let started = ContinuousClock.now
         let data: Data
         let response: URLResponse
@@ -158,7 +170,7 @@ public struct GitHubClient: Sendable {
             Logger.network.error("\(name, privacy: .public) \(path) got a response that is not HTTP")
             throw GitHubError("Unexpected response from GitHub", status: 0)
         }
-        guard (200..<300).contains(http.statusCode) else {
+        guard (200..<300).contains(http.statusCode) || (notModified && http.statusCode == 304) else {
             struct Failure: Decodable { var message: String? }
             let message = (try? JSONDecoder().decode(Failure.self, from: data))?.message
             let outcome = "\(http.statusCode) in \(elapsed) ms"
@@ -179,6 +191,23 @@ public struct GitHubClient: Sendable {
             throw GitHubError("Invalid request path", status: 400)
         }
         return try await send(request(url, accept: accept), keep: keep)
+    }
+
+    /// Asks whether what a REST endpoint answers has changed since `etag`, without keeping it. GitHub doesn't count
+    /// an answer that nothing changed against the rate limit.
+    public func changed(_ path: String, since etag: String?) async throws -> Changed {
+        if policy == .cacheOnly { throw NotKept() }
+        guard let url = URL(string: path, relativeTo: api) else {
+            throw GitHubError("Invalid request path", status: 400)
+        }
+        var request = request(url, accept: "application/vnd.github+json")
+        // URLSession would otherwise answer a 304 from its own cache, hiding whether anything changed.
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        if let etag { request.setValue(etag, forHTTPHeaderField: "If-None-Match") }
+        let (_, response) = try await fetch(request, name: "GET", path: url.path(), notModified: true)
+        let pollInterval = (response.value(forHTTPHeaderField: "X-Poll-Interval")).flatMap { Int($0) }
+        if response.statusCode == 304 { return Changed(etag: etag, changed: false, pollInterval: pollInterval) }
+        return Changed(etag: response.value(forHTTPHeaderField: "ETag"), changed: true, pollInterval: pollInterval)
     }
 
     func rest<T: Decodable>(_ path: String, as type: T.Type = T.self) async throws -> T {
