@@ -1,3 +1,4 @@
+import CryptoKit
 import ReviewCore
 import SwiftUI
 
@@ -112,6 +113,73 @@ private struct FileRow: View {
     }
 }
 
+/// What a right click on a file offers.
+private struct FileMenu: View {
+    let file: ChangedFile
+    let model: PullModel
+
+    var body: some View {
+        let viewed = model.isViewed(file.path)
+        if model.isSession {
+            Button(viewed ? "Unstage" : "Stage") { model.setViewed(file.path, !viewed) }
+        } else {
+            Button(viewed ? "Mark as Not Viewed" : "Mark as Viewed") { model.setViewed(file.path, !viewed) }
+                .disabled(!model.isInPull(file.path))
+        }
+        Divider()
+        PlaceItems(path: file.path, model: model)
+        if !model.isSession, let pull = model.detail?.summary.url, model.isInPull(file.path) {
+            // GitHub names each file's place in the changes by the SHA-256 of its path.
+            let hash = SHA256.hash(data: Data(file.path.utf8)).map { String(format: "%02x", $0) }.joined()
+            if let url = URL(string: "\(pull.absoluteString)/files#diff-\(hash)") {
+                Link("Open on GitHub", destination: url)
+            }
+        }
+    }
+}
+
+/// What a right click on a folder offers, for every changed file inside it.
+private struct FolderMenu: View {
+    let node: TreeNode
+    let model: PullModel
+
+    var body: some View {
+        let files = Self.files(in: node).filter { model.isSession || model.isInPull($0.path) }
+        let allViewed = files.allSatisfy { model.isViewed($0.path) }
+        let title = model.isSession
+            ? (allViewed ? "Unstage All" : "Stage All")
+            : (allViewed ? "Mark All as Not Viewed" : "Mark All as Viewed")
+        Button(title) {
+            for file in files where model.isViewed(file.path) == allViewed { model.setViewed(file.path, !allViewed) }
+        }
+        .disabled(files.isEmpty)
+        Divider()
+        PlaceItems(path: node.path, model: model)
+    }
+
+    private static func files(in node: TreeNode) -> [ChangedFile] {
+        node.file.map { [$0] } ?? (node.children ?? []).flatMap(files)
+    }
+}
+
+/// Where a file or folder is: its path, and the place on this Mac when there is a checkout.
+private struct PlaceItems: View {
+    let path: String
+    let model: PullModel
+
+    var body: some View {
+        Button("Copy Path") {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(path, forType: .string)
+        }
+        if let folder = model.session?.folder ?? model.branchSession?.folder {
+            let url = URL(fileURLWithPath: folder).appendingPathComponent(path)
+            Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+                .disabled(!FileManager.default.fileExists(atPath: url.path))
+        }
+    }
+}
+
 private struct TreeRows: View {
     let nodes: [TreeNode]
     let model: PullModel
@@ -138,6 +206,9 @@ private struct TreeRows: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
                         .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                        .contextMenu { FolderMenu(node: node, model: model) }
                 }
             }
         }
@@ -227,6 +298,11 @@ struct FileTreeView: View {
             }
             .listStyle(.sidebar)
             .scrollContentBackground(.hidden)
+            .contextMenu(forSelectionType: PullSelection.self) { items in
+                if case .file(let path) = items.first, let file = model.file(at: path) {
+                    FileMenu(file: file, model: model)
+                }
+            }
             .id(model.treeID)
         }
         .background(Color.panel)
