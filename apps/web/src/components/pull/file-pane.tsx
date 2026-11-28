@@ -23,6 +23,7 @@ import {
   type PullActions,
   type Revision,
 } from "@/lib/pull-hooks";
+import type { CursorSession } from "@/lib/sessions";
 import { showToast } from "@/lib/toast";
 import { basename, cn, dirname } from "@/lib/util";
 
@@ -47,6 +48,7 @@ interface FilePaneProps {
   run?: RunLines | null;
   threads: readonly ReviewThread[];
   actions: PullActions;
+  cursorSession?: CursorSession | null;
   mode: ViewMode;
   wrap: boolean;
   collapseUnchanged: boolean;
@@ -112,6 +114,7 @@ export function FilePane({
   run,
   threads,
   actions,
+  cursorSession,
   mode,
   wrap,
   collapseUnchanged,
@@ -146,8 +149,12 @@ export function FilePane({
       onNavigateChange={onNavigateChange}
       tools={
         <>
-          {run !== null && (
-            <IconButton label="Comment on this file" onClick={onCommentOnFile} disabled={state.status !== "ready"}>
+          {(run !== null || Boolean(cursorSession)) && (
+            <IconButton
+              label={cursorSession ? "Reply on this file" : "Comment on this file"}
+              onClick={onCommentOnFile}
+              disabled={state.status !== "ready"}
+            >
               <MessageSquarePlus size={14} />
             </IconButton>
           )}
@@ -171,7 +178,9 @@ export function FilePane({
           diff={diff}
           threads={threads}
           pull={pull}
+          pullRef={pullRef}
           actions={actions}
+          cursorSession={cursorSession}
           mode={mode}
           wrap={wrap}
           collapseUnchanged={collapseUnchanged}
@@ -307,12 +316,13 @@ export function FileFrame({
   );
 }
 
-/** A file the pull request does not change, opened from search results. Read-only. */
+/** A file the pull request does not change, opened from search results. */
 export function UnchangedFilePane({
   pullRef,
   pull,
   path,
   actions,
+  cursorSession,
   wrap,
   diffRef,
   initialPosition,
@@ -322,6 +332,7 @@ export function UnchangedFilePane({
   pull: PullDetail;
   path: string;
   actions: PullActions;
+  cursorSession?: CursorSession | null;
   wrap: boolean;
   diffRef: Ref<DiffViewHandle>;
   initialPosition: InitialPosition;
@@ -373,7 +384,9 @@ export function UnchangedFilePane({
           diff={state.diff}
           threads={NO_THREADS}
           pull={pull}
+          pullRef={pullRef}
           actions={actions}
+          cursorSession={cursorSession}
           mode="unified"
           wrap={wrap}
           collapseUnchanged={false}

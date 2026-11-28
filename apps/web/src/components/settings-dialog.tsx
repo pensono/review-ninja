@@ -13,7 +13,7 @@ import {
   Search,
   Upload,
 } from "lucide-react";
-import { useId, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 
 import { Button, Dialog } from "@/components/ui";
 import { forgetSection } from "@/lib/inbox";
@@ -485,23 +485,136 @@ function SyntaxSettings() {
 function CommentSettings() {
   const prefs = usePrefs();
   return (
-    <Setting
-      label="New comments"
-      detail={
-        "What ⌘↵ and the main button do while you have no review under way; ⇧⌘↵ does the other. " +
-        "Once a review is under way, comments are added to it."
-      }
-    >
-      <select
-        aria-label="New comments"
-        value={prefs.commentsStartReview ? "review" : "comment"}
-        onChange={(event) => setPrefs({ commentsStartReview: event.target.value === "review" })}
-        className="h-7 rounded-md border border-line bg-bg px-2 text-[13px]"
+    <>
+      <Setting
+        label="New comments"
+        detail={
+          "What ⌘↵ and the main button do while you have no review under way; ⇧⌘↵ does the other. " +
+          "Once a review is under way, comments are added to it."
+        }
       >
-        <option value="comment">Post right away</option>
-        <option value="review">Start a review</option>
-      </select>
-    </Setting>
+        <select
+          aria-label="New comments"
+          value={prefs.commentsStartReview ? "review" : "comment"}
+          onChange={(event) => setPrefs({ commentsStartReview: event.target.value === "review" })}
+          className="h-7 rounded-md border border-line bg-bg px-2 text-[13px]"
+        >
+          <option value="comment">Post right away</option>
+          <option value="review">Start a review</option>
+        </select>
+      </Setting>
+      <CursorKeySetting />
+    </>
+  );
+}
+
+function CursorKeySetting() {
+  const [status, setStatus] = useState<{ configured: boolean; source: "cookie" | "env" | null } | null>(null);
+  const [input, setInput] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch("/api/cursor-key")
+      .then((res) => (res.ok ? (res.json() as Promise<{ configured: boolean; source: "cookie" | "env" | null }>) : null))
+      .then((data) => {
+        if (!cancelled && data) setStatus(data);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const save = async () => {
+    const key = input.trim();
+    if (!key || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await fetch("/api/cursor-key", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ key }),
+      });
+      const data = (await res.json().catch(() => null)) as {
+        configured?: boolean;
+        source?: "cookie" | "env" | null;
+        error?: string;
+      } | null;
+      if (!res.ok) throw new Error(data?.error ?? "Could not save Cursor API key");
+      setStatus({ configured: true, source: data?.source ?? "cookie" });
+      setInput("");
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : String(failure));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const remove = async () => {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await fetch("/api/cursor-key", { method: "DELETE" });
+      const data = (await res.json().catch(() => null)) as {
+        configured?: boolean;
+        source?: "cookie" | "env" | null;
+      } | null;
+      if (res.ok && data) setStatus({ configured: Boolean(data.configured), source: data.source ?? null });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section aria-label="Cursor" className="mt-2 border-t border-line-soft pt-2">
+      <div className="pt-1.5 font-medium">Cursor</div>
+      <div className="py-2">
+        <div className="mb-1">Cloud Agents API key</div>
+        <div className="mb-2 text-xs text-fg-3">
+          Sends diff replies directly to existing Cloud Agent (bc-*) chats via the Cursor API. Local chats use Cursor
+          Desktop Bridge when enabled in Cursor Beta settings.
+        </div>
+        {status?.configured ? (
+          <div className="flex items-center gap-2">
+            <span className="text-xs text-fg-2">
+              {status.source === "env" ? "Configured via CURSOR_API_KEY" : "Saved in browser"}
+            </span>
+            {status.source === "cookie" && (
+              <Button size="sm" variant="ghost" onClick={() => void remove()} disabled={busy}>
+                Remove
+              </Button>
+            )}
+          </div>
+        ) : (
+          <div className="flex items-center gap-2">
+            <input
+              type="password"
+              aria-label="Cursor Cloud Agents API key"
+              placeholder="key_…"
+              value={input}
+              disabled={busy}
+              onChange={(event) => setInput(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") void save();
+              }}
+              className="selectable h-7 min-w-0 flex-1 rounded-md border border-line bg-bg px-2 font-mono text-[12px] outline-none placeholder:text-fg-3 focus:border-accent"
+            />
+            <Button size="sm" onClick={() => void save()} disabled={busy || !input.trim()}>
+              Save
+            </Button>
+          </div>
+        )}
+        {error && (
+          <p role="alert" className="mt-1.5 text-xs text-del">
+            {error}
+          </p>
+        )}
+      </div>
+    </section>
   );
 }
 

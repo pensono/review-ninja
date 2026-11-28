@@ -38,8 +38,8 @@ import {
 import { previewTabs, pullPlace, rememberPlace, rememberPreviewTabs, type PreviewTabs } from "@/lib/pull-places";
 import { togglePin, usePinned, visitPull } from "@/lib/saved-pulls";
 import type { SearchQuery } from "@/lib/search";
-import { useSessionChanges, useSessionForPull } from "@/lib/session-hooks";
-import { STAGED, isLocalChange, type SessionFile, type SessionShown } from "@/lib/sessions";
+import { useSessionChanges, useSessionForPull, useSessions } from "@/lib/session-hooks";
+import { STAGED, isLocalChange, sessionForPull, type SessionFile, type SessionShown } from "@/lib/sessions";
 import { showToast } from "@/lib/toast";
 import { buildTree, filesInTreeOrder } from "@/lib/tree";
 import { cn, selectedText } from "@/lib/util";
@@ -192,7 +192,16 @@ function PullWorkspace({
 
   // A Cursor session at work on the branch may have changes on this computer that GitHub doesn't have yet. They
   // are listed after the pull request's commits, and a run reaching into them is read from the session's checkout.
+  const sessions = useSessions();
   const sessionId = useSessionForPull(pull);
+  const cursorSession = useMemo(() => {
+    if (!pull.viewerDidAuthor || pull.state !== "OPEN" || !sessions.data) return null;
+    const match =
+      (sessionId ? sessions.data.find((other) => other.id === sessionId) : undefined) ??
+      sessionForPull(pull, sessions.data) ??
+      null;
+    return match?.canSend ? match : null;
+  }, [pull, sessionId, sessions.data]);
   const pendingShown = sessionId === null ? null : pendingRun(commitsParam, pull.commits);
   const local = useSessionChanges(sessionId ?? "", pendingShown ?? UNCOMMITTED, Boolean(sessionId));
   const pending = useMemo(
@@ -830,7 +839,16 @@ function PullWorkspace({
               id={sessionId ?? ""}
               changes={local.data}
               file={pendingSelected}
-              commits={shownCommits && { ...shownCommits, note: "It isn't on GitHub yet, so it takes no comments." }}
+              commits={
+                shownCommits && {
+                  ...shownCommits,
+                  note: cursorSession
+                    ? "It isn't on GitHub yet; replies go to Cursor."
+                    : "It isn't on GitHub yet, so it takes no comments.",
+                }
+              }
+              cursorSession={cursorSession}
+              pullRef={pullRef}
               viewMode={prefs.viewMode}
               wrap={prefs.wrapLines}
               collapseUnchanged={prefs.collapseUnchanged}
@@ -846,6 +864,7 @@ function PullWorkspace({
               }
               slow={actions.isSlow({ type: "viewed", path: pendingSelected.path, viewed: true })}
               onNavigateChange={stepChange}
+              onCommentOnFile={() => diffView.current?.commentOnFile()}
             />
           ) : selectedFile ? (
             <FilePane
@@ -859,6 +878,7 @@ function PullWorkspace({
               run={range ? (runs.get(selectedFile.path) ?? null) : undefined}
               threads={threadsByPath.get(selectedFile.path) ?? NO_THREADS}
               actions={actions}
+              cursorSession={cursorSession}
               mode={prefs.viewMode}
               wrap={prefs.wrapLines}
               collapseUnchanged={prefs.collapseUnchanged}
@@ -876,6 +896,7 @@ function PullWorkspace({
               pull={pull}
               path={target.path}
               actions={actions}
+              cursorSession={cursorSession}
               wrap={prefs.wrapLines}
               diffRef={diffView}
               initialPosition={target.position}

@@ -14,6 +14,8 @@ export interface CursorSession {
   updatedAt: string | null;
   /** GitHub repositories (`"owner/repo"` in lower case) configured as remotes of `folder`. */
   repos?: string[];
+  /** Whether Review Ninja can send diff replies directly into this existing chat. */
+  canSend?: boolean;
 }
 
 /** Everything on the session's branch, or only what is not staged yet. Staging a file marks it reviewed. */

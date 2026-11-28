@@ -110,6 +110,8 @@ interface CodeCellProps {
   numbers: "both" | "old" | "new";
   /** Whether this cell can be selected and commented on. */
   interactive: boolean;
+  /** Allows selecting unchanged lines outside diff hunks (e.g. for sending to Cursor). */
+  allowAllLines: boolean;
   tokens: LineTokens | undefined;
   classes: string[];
   found: FoundInLine | undefined;
@@ -136,6 +138,7 @@ function CodeCell({
   cell,
   numbers,
   interactive,
+  allowAllLines,
   tokens,
   classes,
   found,
@@ -148,7 +151,7 @@ function CodeCell({
 }: CodeCellProps) {
   const { row, index } = cell;
   const side = rowSide(row);
-  const canComment = interactive && row.commentable;
+  const canComment = interactive && (allowAllLines || row.commentable);
   const select = canComment
     ? (event: React.MouseEvent) => onSelect(index, side, event.shiftKey)
     : undefined;
@@ -242,6 +245,7 @@ interface LineRowProps {
   active: boolean;
   /** No selecting or commenting. */
   readOnly: boolean;
+  allowAllLines: boolean;
   onSelect: SelectHandler;
   onComment: CommentHandler;
   onLineDrag: LineDragHandler;
@@ -272,6 +276,7 @@ interface PairRowProps {
   rightCollapsed: readonly ReviewThread[] | undefined;
   active: boolean;
   readOnly: boolean;
+  allowAllLines: boolean;
   onSelect: SelectHandler;
   onComment: CommentHandler;
   onLineDrag: LineDragHandler;
@@ -294,6 +299,7 @@ export const PairRow = memo(function PairRow({
   rightCollapsed,
   active,
   readOnly,
+  allowAllLines,
   onSelect,
   onComment,
   onLineDrag,
@@ -309,6 +315,7 @@ export const PairRow = memo(function PairRow({
           cell={left}
           numbers="old"
           interactive={!readOnly && !isContext}
+          allowAllLines={allowAllLines}
           tokens={leftTokens}
           classes={leftClasses}
           found={leftFound}
@@ -327,6 +334,7 @@ export const PairRow = memo(function PairRow({
           cell={right}
           numbers="new"
           interactive={!readOnly}
+          allowAllLines={allowAllLines}
           tokens={rightTokens}
           classes={rightClasses}
           found={rightFound}

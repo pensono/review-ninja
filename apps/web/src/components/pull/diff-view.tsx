@@ -16,6 +16,7 @@ import {
 } from "react";
 
 import { EMPTY_QUERY } from "@/components/query-input";
+import { sendToCursorChat, type CursorChatTarget } from "@/lib/cursor-chat";
 import { changeRows, firstChangeToShow } from "@/lib/diff/first-change";
 import type { Range } from "@/lib/diff/intraline";
 import {
@@ -26,11 +27,13 @@ import {
 } from "@/lib/diff/layout";
 import type { RunLines } from "@/lib/diff/line-map";
 import type { DiffRow, FileDiff } from "@/lib/diff/model";
-import type { DiffSide, PullDetail, ReviewThread } from "@/lib/github/types";
+import type { DiffSide, PullDetail, PullRef, ReviewThread } from "@/lib/github/types";
 import { useDiffHighlight } from "@/lib/highlight/client";
 import { setPrefs, usePrefs } from "@/lib/prefs";
 import type { PullActions } from "@/lib/pull-hooks";
 import { compileQuery, findInLines, type SearchQuery } from "@/lib/search";
+import type { CursorSession } from "@/lib/sessions";
+import { showToast } from "@/lib/toast";
 import { cn } from "@/lib/util";
 
 import { LineRow, PairRow, rowSide, type FoundInLine } from "./diff-rows";
@@ -114,7 +117,10 @@ interface DiffViewProps {
   threads: readonly ReviewThread[];
   /** The pull request the file is in, which takes its comments; without one the file takes none. */
   pull?: PullDetail;
+  pullRef?: PullRef;
   actions?: PullActions;
+  /** The Cursor session to send highlighted diff replies to, when available. */
+  cursorSession?: CursorSession | null;
   mode: ViewMode;
   wrap: boolean;
   collapseUnchanged: boolean;
@@ -140,13 +146,15 @@ function onSide(row: DiffRow, side: DiffSide): boolean {
 
 /**
  * GitHub accepts a multi-line comment only when every line of the range is
- * part of the diff. Returns the range if it qualifies, otherwise just its end.
+ * part of the diff. When `allowAllLines` is set (for Cursor replies), any line on `side` qualifies.
  */
-function validRange(rows: DiffRow[], side: DiffSide, a: number, b: number): Selection {
+function validRange(rows: DiffRow[], side: DiffSide, a: number, b: number, allowAllLines: boolean): Selection {
   const start = Math.min(a, b);
   const end = Math.max(a, b);
-  for (let i = start; i <= end; i++) {
-    if (onSide(rows[i], side) && !rows[i].commentable) return { side, start: b, end: b };
+  if (!allowAllLines) {
+    for (let i = start; i <= end; i++) {
+      if (onSide(rows[i], side) && !rows[i].commentable) return { side, start: b, end: b };
+    }
   }
   // The range must begin and end on lines that exist on this side.
   if (!onSide(rows[start], side) || !onSide(rows[end], side)) return { side, start: b, end: b };
@@ -167,7 +175,9 @@ export function DiffView({
   diff,
   threads,
   pull,
+  pullRef,
   actions,
+  cursorSession,
   mode,
   wrap,
   collapseUnchanged,
@@ -175,7 +185,9 @@ export function DiffView({
   scrollMemory,
   run,
 }: DiffViewProps) {
-  const readOnly = run === null || !pull || !actions;
+  const githubReadOnly = run === null || !pull || !actions;
+  const allowAllLines = Boolean(cursorSession);
+  const readOnly = githubReadOnly && !cursorSession;
   const scroller = useRef<HTMLDivElement>(null);
   const [viewport, setViewport] = useState({ width: 0, height: 0 });
   const [charWidth, setCharWidth] = useState(7.2);
@@ -614,7 +626,7 @@ export function DiffView({
             Math.abs(rowIndex - current.start) >= Math.abs(rowIndex - current.end)
               ? current.start
               : current.end;
-          return validRange(rows, side, anchor, rowIndex);
+          return validRange(rows, side, anchor, rowIndex, allowAllLines);
         }
         if (current && current.side === side && current.start === rowIndex && current.end === rowIndex) {
           return null;
@@ -622,7 +634,7 @@ export function DiffView({
         return { side, start: rowIndex, end: rowIndex };
       });
     },
-    [rows],
+    [rows, allowAllLines],
   );
 
   const selectionRef = useRef(selection);
@@ -663,7 +675,7 @@ export function DiffView({
         const index = Number(cell.dataset.row);
         // Until it leaves its line, a drag is a click, which keeps the selection it was on.
         if ((range === null && index === anchor) || !rows[index] || !onSide(rows[index], side)) return;
-        const next = validRange(rows, side, anchor, index);
+        const next = validRange(rows, side, anchor, index, allowAllLines);
         if (next.start !== Math.min(anchor, index) || next.end !== Math.max(anchor, index)) return;
         range = next;
         setSelection(next);
@@ -686,7 +698,7 @@ export function DiffView({
       window.addEventListener("pointercancel", end);
       endLineDrag.current = end;
     },
-    [rows],
+    [rows, allowAllLines],
   );
 
   useImperativeHandle(
@@ -779,6 +791,56 @@ export function DiffView({
     [composer, actions, path, rows, run, closeComposer],
   );
 
+  const submitToCursor = useCallback(
+    async (body: string) => {
+      if (composer === null || !cursorSession) return;
+      let target: CursorChatTarget;
+      if (composer === "file") {
+        target = { type: "file" };
+      } else {
+        const { side, startRowIndex, rowIndex } = composer;
+        const end = lineOf(rows[rowIndex], side);
+        if (end === null) return;
+        const start = lineOf(rows[startRowIndex], side) ?? end;
+        const lines: string[] = [];
+        for (let i = startRowIndex; i <= rowIndex; i++) {
+          if (rows[i] && onSide(rows[i], side)) lines.push(rows[i].text);
+        }
+        target = { type: "lines", start, end, side, lines };
+      }
+      try {
+        const result = await sendToCursorChat(cursorSession.id, {
+          path,
+          target,
+          reply: body,
+          pull: pullRef ?? null,
+        });
+        closeComposer();
+        showToast(
+          result.delivery === "steered"
+            ? "Sent to Cursor (steered)"
+            : result.delivery === "queued"
+              ? "Queued in Cursor"
+              : "Sent to Cursor",
+        );
+      } catch (error) {
+        showToast(error instanceof Error ? error.message : "Could not send to Cursor");
+        throw error;
+      }
+    },
+    [composer, cursorSession, path, rows, pullRef, closeComposer],
+  );
+
+  const canPostToGitHub = useMemo(() => {
+    if (githubReadOnly || composer === null) return false;
+    if (composer === "file") return true;
+    const { side, startRowIndex, rowIndex } = composer;
+    for (let i = startRowIndex; i <= rowIndex; i++) {
+      if (rows[i] && onSide(rows[i], side) && !rows[i].commentable) return false;
+    }
+    return true;
+  }, [githubReadOnly, composer, rows]);
+
   const isSelected = (rowIndex: number, side: DiffSide) =>
     selection !== null &&
     selection.side === side &&
@@ -833,6 +895,7 @@ export function DiffView({
             collapsed={layout.collapsedThreads.get(item.cell.index)}
             active={activeItem === index}
             readOnly={readOnly}
+            allowAllLines={allowAllLines}
             onSelect={select}
             onComment={openComposer}
             onLineDrag={startLineDrag}
@@ -856,6 +919,7 @@ export function DiffView({
             rightCollapsed={item.right ? collapsedBySide.RIGHT.get(item.right.index) : undefined}
             active={activeItem === index}
             readOnly={readOnly}
+            allowAllLines={allowAllLines}
             onSelect={select}
             onComment={openComposer}
             onLineDrag={startLineDrag}
@@ -895,23 +959,34 @@ export function DiffView({
         );
       case "composer": {
         const anchor = item.anchor;
-        let target = "Commenting on this file";
+        const prefix = cursorSession ? "Reply on" : "Commenting on";
+        let target = `${prefix} this file`;
         if (anchor) {
           const end = lineOf(rows[anchor.rowIndex], anchor.side);
           const start = lineOf(rows[anchor.startRowIndex], anchor.side);
-          target = start !== null && start !== end ? `Commenting on lines ${start}–${end}` : `Commenting on line ${end}`;
+          target = start !== null && start !== end ? `${prefix} lines ${start}–${end}` : `${prefix} line ${end}`;
         }
         return aside(
           anchor?.side ?? "RIGHT",
           anchor === null,
           <div className="rounded-lg border border-line bg-raised p-3 shadow-[0_1px_2px_rgb(0_0_0/0.04)]">
-            <div className="mb-2 font-sans text-[11px] text-fg-3">{target}</div>
+            <div className="mb-2 flex items-center gap-1.5 font-sans text-[11px] text-fg-3">
+              <span>{target}</span>
+              {cursorSession && (
+                <>
+                  <span className="opacity-50">·</span>
+                  <span className="truncate">{cursorSession.name}</span>
+                </>
+              )}
+            </div>
             <Composer
-              draftKey={`new:${pull?.id}:${path}`}
-              placeholder="Leave a comment"
+              draftKey={`new:${pull?.id ?? cursorSession?.id ?? "local"}:${path}`}
+              placeholder={cursorSession ? "Send a reply to Cursor" : "Leave a comment"}
               hasPendingReview={hasPendingReview}
               onSubmit={submitComment}
               onCancel={closeComposer}
+              onSendToCursor={cursorSession ? submitToCursor : undefined}
+              canPostToGitHub={canPostToGitHub}
             />
           </div>,
         );

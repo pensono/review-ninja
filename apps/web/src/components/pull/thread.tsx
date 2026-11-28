@@ -78,6 +78,10 @@ interface ComposerProps {
   autoFocus?: boolean;
   onSubmit: (body: string, publish: boolean) => Promise<void>;
   onCancel: () => void;
+  /** When set, "Send to Cursor" is the primary action (⌘↵). */
+  onSendToCursor?: (body: string) => Promise<void>;
+  /** Whether GitHub comment actions are available alongside Cursor. */
+  canPostToGitHub?: boolean;
 }
 
 export function Composer({
@@ -87,9 +91,11 @@ export function Composer({
   autoFocus = true,
   onSubmit,
   onCancel,
+  onSendToCursor,
+  canPostToGitHub = true,
 }: ComposerProps) {
   const [body, setBody] = useState(() => drafts.get(draftKey) ?? "");
-  const [busy, setBusy] = useState<"review" | "publish" | null>(null);
+  const [busy, setBusy] = useState<"review" | "publish" | "cursor" | null>(null);
   const textarea = useRef<HTMLTextAreaElement>(null);
   // Comments can only join a review that is under way; otherwise the preference picks what ⌘↵ does.
   const startsReview = usePrefs().commentsStartReview;
@@ -123,7 +129,21 @@ export function Composer({
     }
   };
 
+  const sendToCursor = async () => {
+    if (!onSendToCursor || body.trim() === "" || busy) return;
+    setBusy("cursor");
+    try {
+      await onSendToCursor(body);
+      drafts.delete(draftKey);
+    } catch {
+      // The failure is reported by the caller; keep the text so nothing is lost.
+      setBusy(null);
+    }
+  };
+
   const empty = body.trim() === "";
+  const githubLabel = hasPendingReview ? "Add to review" : startsReview ? "Start review" : "Comment";
+  const githubPublish = !hasPendingReview && !startsReview;
 
   return (
     <div className="flex flex-col gap-2 font-sans">
@@ -136,8 +156,13 @@ export function Composer({
         onKeyDown={(event) => {
           if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
             event.preventDefault();
-            // Shift takes the other choice, which only exists outside a pending review.
-            void submit(!hasPendingReview && event.shiftKey === startsReview);
+            if (onSendToCursor) {
+              if (event.shiftKey && canPostToGitHub) void submit(githubPublish);
+              else void sendToCursor();
+            } else {
+              // Shift takes the other choice, which only exists outside a pending review.
+              void submit(!hasPendingReview && event.shiftKey === startsReview);
+            }
           } else if (event.key === "Escape") {
             event.preventDefault();
             event.stopPropagation();
@@ -151,13 +176,42 @@ export function Composer({
           <Kbd>⌘</Kbd>
           <Kbd>↵</Kbd>
           <span className="ml-0.5">
-            {hasPendingReview ? "to add" : startsReview ? "to start a review" : "to comment"}
+            {onSendToCursor
+              ? "to send to Cursor"
+              : hasPendingReview
+                ? "to add"
+                : startsReview
+                  ? "to start a review"
+                  : "to comment"}
           </span>
         </span>
         <Button variant="ghost" size="sm" onClick={onCancel} disabled={busy !== null}>
           Cancel
         </Button>
-        {hasPendingReview ? (
+        {onSendToCursor ? (
+          <>
+            {canPostToGitHub && (
+              <Button
+                size="sm"
+                disabled={empty || busy !== null}
+                busy={busy === "review" || busy === "publish"}
+                onClick={() => void submit(githubPublish)}
+                title={`${githubLabel} on GitHub (⇧⌘↵)`}
+              >
+                {githubLabel}
+              </Button>
+            )}
+            <Button
+              variant="primary"
+              size="sm"
+              disabled={empty || busy !== null}
+              busy={busy === "cursor"}
+              onClick={() => void sendToCursor()}
+            >
+              Send to Cursor
+            </Button>
+          </>
+        ) : hasPendingReview ? (
           <Button
             variant="primary"
             size="sm"

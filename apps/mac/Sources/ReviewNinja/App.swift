@@ -115,7 +115,7 @@ final class KeyCommands {
             case .toggleTab:
                 pull.choosePreset(pull.preset == .all ? .unreviewed : .all)
                 return
-            case .comment, .review, .openOnGitHub, .toggleStatus, .toggleComments, .togglePreview: return
+            case .review, .openOnGitHub, .toggleStatus, .toggleComments, .togglePreview: return
             default: break
             }
         }

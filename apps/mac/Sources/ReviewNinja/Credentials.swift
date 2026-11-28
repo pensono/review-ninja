@@ -22,14 +22,32 @@ enum TokenSource: String {
 enum Credentials {
     private static let service = "dev.review-ninja.github"
     private static let account = "token"
+    private static let cursorService = "dev.review-ninja.cursor"
+    private static let cursorAccount = "api-key"
 
     static var environmentToken: String? {
         guard let token = ProcessInfo.processInfo.environment["GITHUB_TOKEN"], !token.isEmpty else { return nil }
         return token
     }
 
+    static var cursorEnvironmentKey: String? {
+        guard let key = ProcessInfo.processInfo.environment["CURSOR_API_KEY"]?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+            !key.isEmpty
+        else { return nil }
+        return key
+    }
+
     private static var keychainQuery: [String: Any] {
         [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: account]
+    }
+
+    private static var cursorKeychainQuery: [String: Any] {
+        [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: cursorService,
+            kSecAttrAccount as String: cursorAccount,
+        ]
     }
 
     static func keychainToken() -> String? {
@@ -52,6 +70,29 @@ enum Credentials {
 
     static func deleteFromKeychain() {
         SecItemDelete(keychainQuery as CFDictionary)
+    }
+
+    static func cursorKeychainKey() -> String? {
+        var query = cursorKeychainQuery
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        var result: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess, let data = result as? Data else {
+            return nil
+        }
+        let key = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return key?.isEmpty == false ? key : nil
+    }
+
+    static func saveCursorKeyToKeychain(_ key: String) -> Bool {
+        SecItemDelete(cursorKeychainQuery as CFDictionary)
+        var item = cursorKeychainQuery
+        item[kSecValueData as String] = Data(key.utf8)
+        return SecItemAdd(item as CFDictionary, nil) == errSecSuccess
+    }
+
+    static func deleteCursorKeyFromKeychain() {
+        SecItemDelete(cursorKeychainQuery as CFDictionary)
     }
 
     /// The GitHub CLI, if installed. Apps launched from Finder do not inherit the

@@ -1479,22 +1479,63 @@ final class PullModel {
 
     // MARK: Line selection and comments
 
+    /// The Cursor session to send diff replies to: this session itself, or the matching
+    /// session on an open pull request authored by the viewer — only when we have a direct API
+    /// to send into that existing chat (Cloud Agents API for `bc-*`, or Cursor Desktop Bridge for local chats).
+    var cursorSession: CursorSession? {
+        let candidate: CursorSession?
+        if let session {
+            candidate = session
+        } else if let detail, detail.viewerDidAuthor, detail.summary.state == .open {
+            candidate = branchSession ?? app.session(for: detail.summary)
+        } else {
+            candidate = nil
+        }
+        guard let candidate else { return nil }
+        return candidate.isCloud || app.desktopBridgeAvailable ? candidate : nil
+    }
+
     /// Whether a row takes part in a selection on the given side.
     private func onSide(_ row: DiffRow, _ side: DiffSide) -> Bool {
         side == .left ? row.kind != .add : row.kind != .del
     }
 
-    /// Whether a line of the open file takes comments. Of the commits on show,
+    /// Whether a line can receive a GitHub review comment. Of the commits on show,
     /// only new lines that are still at the pull request's head do.
-    func isCommentable(_ row: DiffRow, side: DiffSide) -> Bool {
-        if isSession { return false }
+    private func isGitHubCommentable(_ row: DiffRow, side: DiffSide) -> Bool {
+        if isSession || pendingShown != nil { return false }
         guard showsCommits else { return row.commentable }
         guard side == .right, let line = row.newLine, case .file(let path) = selection else { return false }
         return runLines(for: path)?.headLine(line) != nil
     }
 
+    /// Whether a line of the open file can be highlighted and commented on (either for Cursor or GitHub).
+    func isCommentable(_ row: DiffRow, side: DiffSide) -> Bool {
+        if cursorSession != nil { return onSide(row, side) }
+        return isGitHubCommentable(row, side: side)
+    }
+
+    /// Whether the active composer placement can also be posted as a GitHub review comment.
+    func canPostToGitHub(_ placement: ComposerPlacement, in diff: FileDiff) -> Bool {
+        guard !isSession, pendingShown == nil, let file = selectedFile else { return false }
+        switch placement {
+        case .file:
+            return !showsCommits || runLines(for: file.path) != nil
+        case .line(let anchor):
+            guard diff.rows.indices.contains(anchor.startRowIndex), diff.rows.indices.contains(anchor.rowIndex) else {
+                return false
+            }
+            for i in anchor.startRowIndex...anchor.rowIndex where onSide(diff.rows[i], anchor.side) {
+                if !isGitHubCommentable(diff.rows[i], side: anchor.side) { return false }
+            }
+            return true
+        }
+    }
+
     var canCommentOnFile: Bool {
-        guard !isSession, let file = selectedFile else { return false }
+        guard let file = selectedFile else { return false }
+        if cursorSession != nil { return true }
+        guard !isSession, pendingShown == nil else { return false }
         return !showsCommits || runLines(for: file.path) != nil
     }
 
@@ -1548,7 +1589,9 @@ final class PullModel {
 
     /// Opens the comment box for the selected lines, or for the whole file when none are selected.
     func comment() {
-        guard !isSession, case .file = selection, case .ready = selectedFile.map({ diffState(for: $0.path) }) else {
+        guard cursorSession != nil || !isSession, case .file = selection,
+            case .ready = selectedFile.map({ diffState(for: $0.path) })
+        else {
             return
         }
         if let current = lineSelection {
@@ -1626,6 +1669,65 @@ final class PullModel {
         if await send(change, id: "composer") {
             drafts[key] = nil
             closeComposer()
+        }
+    }
+
+    /// Sends the open composer's highlighted section and reply directly into the existing Cursor chat:
+    /// via the Cloud Agents API for `bc-*` sessions (when an API key is set) or via Cursor Desktop Bridge.
+    func submitToCursor() async {
+        guard let session = cursorSession, case .file(let path) = selection, let composer,
+            case .ready(let diff, _) = diffState(for: path)
+        else {
+            return
+        }
+        let key = newCommentDraftKey
+        let body = (drafts[key] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !body.isEmpty else { return }
+
+        let target: CursorChatTarget
+        switch composer {
+        case .file:
+            target = .file
+        case .line(let anchor):
+            let lineNumber = { (index: Int) -> Int? in
+                guard diff.rows.indices.contains(index) else { return nil }
+                return anchor.side == .left ? diff.rows[index].oldLine : diff.rows[index].newLine
+            }
+            guard let end = lineNumber(anchor.rowIndex) else { return }
+            let start = lineNumber(anchor.startRowIndex) ?? end
+            let lines = (anchor.startRowIndex...anchor.rowIndex)
+                .filter { diff.rows.indices.contains($0) && onSide(diff.rows[$0], anchor.side) }
+                .map { diff.rows[$0].text }
+            target = .lines(start: start, end: end, side: anchor.side, lines: lines)
+        }
+
+        let pullRef: PullRef? = isSession ? nil : ref
+        let message = CursorChat.formatMessage(path: path, target: target, reply: body, pull: pullRef)
+
+        guard !busy.contains("composer") else { return }
+        busy.insert("composer")
+        defer { busy.remove("composer") }
+
+        do {
+            let delivery: CursorChatDelivery
+            if session.isCloud, let apiKey = app.cursorAPIKey {
+                delivery = try await CursorChat.sendToCloudAgent(id: session.id, text: message, apiKey: apiKey)
+            } else if app.desktopBridgeAvailable {
+                delivery = try await CursorDesktopBridge.sendMessage(threadId: session.id, text: message)
+            } else {
+                app.showToast("Add a Cursor API key in Settings → Comments to send to Cloud Agents.")
+                return
+            }
+            drafts[key] = nil
+            closeComposer()
+            switch delivery {
+            case .started: app.showToast("Sent to Cursor")
+            case .steered: app.showToast("Sent to Cursor (steered)")
+            case .queued: app.showToast("Queued in Cursor")
+            }
+        } catch {
+            Logger.pull.error("Send to Cursor failed: \(error)")
+            app.showToast(error.localizedDescription)
         }
     }
 

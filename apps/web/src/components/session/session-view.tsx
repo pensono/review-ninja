@@ -1,6 +1,6 @@
 "use client";
 
-import { Bot, Pin } from "lucide-react";
+import { Bot, MessageSquarePlus, Pin } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
 
 import { CommitPicker, type ChangePreset } from "@/components/pull/commit-picker";
@@ -9,11 +9,11 @@ import { FileFrame, Placeholder, type ShownCommits } from "@/components/pull/fil
 import { FileTree, type TreeWords } from "@/components/pull/file-tree";
 import { DiffControls, PageHeader } from "@/components/pull/pull-header";
 import { Resizer } from "@/components/resizer";
-import { Button, Spinner } from "@/components/ui";
+import { Button, IconButton, Spinner } from "@/components/ui";
 import type { ViewMode } from "@/lib/diff/layout";
 import { key, mod, useCommands, type Command } from "@/lib/commands";
 import { narrowed, rangeLabel, type CommitRange } from "@/lib/commits";
-import type { ChangedFile, ReviewThread } from "@/lib/github/types";
+import type { ChangedFile, PullRef, ReviewThread } from "@/lib/github/types";
 import { useProvidePaletteFiles } from "@/lib/palette";
 import { setPrefs, usePrefs, type Prefs } from "@/lib/prefs";
 import { togglePinSession, useSessionPinned, visitSession } from "@/lib/saved-pulls";
@@ -331,6 +331,19 @@ function SessionWorkspace({ session, folder }: { session: CursorSession; folder:
         shortcut: key(" "),
         run: () => selectedFile && toggleStaged(selectedFile, false),
       },
+      ...(session.canSend
+        ? [
+            {
+              id: "comment",
+              title: "Send selected lines to Cursor",
+              group: "Review",
+              shortcut: key("c"),
+              run: () => {
+                if (!diffView.current?.commentOnSelection()) diffView.current?.commentOnFile();
+              },
+            },
+          ]
+        : []),
       {
         id: "view.split",
         title: prefs.viewMode === "split" ? "Switch to unified view" : "Switch to split view",
@@ -404,6 +417,7 @@ function SessionWorkspace({ session, folder }: { session: CursorSession; folder:
         changes={data}
         commits={range && { label: rangeLabel(commits, range), onShowAll: () => choosePreset("all") }}
         file={selectedFile}
+        cursorSession={session.canSend ? session : null}
         viewMode={prefs.viewMode}
         wrap={prefs.wrapLines}
         collapseUnchanged={prefs.collapseUnchanged}
@@ -415,6 +429,7 @@ function SessionWorkspace({ session, folder }: { session: CursorSession; folder:
         onToggleDone={() => toggleStaged(selectedFile)}
         slow={slowStaging(selectedFile)}
         onNavigateChange={stepChange}
+        onCommentOnFile={() => diffView.current?.commentOnFile()}
       />
     );
   }
@@ -482,12 +497,14 @@ function sessionPresets(changes: SessionChanges | null): ChangePreset<SessionPre
   ];
 }
 
-/** A file of a session's changes, read from its checkout. Its lines take no comments. */
+/** A file of a session's changes, read from its checkout. Replies go to Cursor when a session is provided. */
 export function LocalFilePane({
   id,
   changes,
   file,
   commits,
+  cursorSession,
+  pullRef,
   viewMode,
   wrap,
   collapseUnchanged,
@@ -499,12 +516,15 @@ export function LocalFilePane({
   onToggleDone,
   slow,
   onNavigateChange,
+  onCommentOnFile,
 }: {
   id: string;
   changes: SessionChanges;
   file: SessionFile;
   /** Null for a preset. */
   commits: (ShownCommits & { note?: string }) | null;
+  cursorSession?: CursorSession | null;
+  pullRef?: PullRef;
   viewMode: ViewMode;
   wrap: boolean;
   collapseUnchanged: boolean;
@@ -516,6 +536,7 @@ export function LocalFilePane({
   onToggleDone?: () => void;
   slow?: boolean;
   onNavigateChange: (direction: 1 | -1) => void;
+  onCommentOnFile?: () => void;
 }) {
   const state = useSessionFileDiff(id, changes, file);
   return (
@@ -528,6 +549,17 @@ export function LocalFilePane({
       slow={slow}
       commits={commits}
       onNavigateChange={onNavigateChange}
+      tools={
+        cursorSession && onCommentOnFile ? (
+          <IconButton
+            label="Send reply on this file to Cursor"
+            onClick={onCommentOnFile}
+            disabled={state.status !== "ready"}
+          >
+            <MessageSquarePlus size={14} />
+          </IconButton>
+        ) : undefined
+      }
     >
       {state.status === "ready" && (
         <DiffView
@@ -535,6 +567,8 @@ export function LocalFilePane({
           path={file.path}
           diff={state.diff}
           threads={NO_THREADS}
+          pullRef={pullRef}
+          cursorSession={cursorSession}
           mode={viewMode}
           wrap={wrap}
           collapseUnchanged={collapseUnchanged}

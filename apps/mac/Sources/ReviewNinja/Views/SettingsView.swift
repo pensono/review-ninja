@@ -10,6 +10,7 @@ struct SettingsView: View {
     @State private var expanded: Set<String> = []
     @State private var drag: SectionDrag?
     @State private var rowHeights: [String: CGFloat] = [:]
+    @State private var cursorKeyInput = ""
 
     var body: some View {
         TabView(selection: $app.settingsTab) {
@@ -84,6 +85,43 @@ struct SettingsView: View {
             .font(.caption)
             .foregroundStyle(.secondary)
         }
+
+        Section {
+            if let source = app.cursorAPIKeySource {
+                LabeledContent("Cloud Agents API key") {
+                    HStack(spacing: 8) {
+                        Text(source == .keychain ? "Saved in Keychain" : "From CURSOR_API_KEY")
+                            .foregroundStyle(.secondary)
+                        if source == .keychain {
+                            Button("Remove") { app.clearCursorAPIKey() }
+                        }
+                    }
+                }
+            } else {
+                HStack(spacing: 8) {
+                    SecureField("Cloud Agents API key", text: $cursorKeyInput, prompt: Text("key_…"))
+                        .onSubmit { saveCursorKey() }
+                    Button("Save") { saveCursorKey() }
+                        .disabled(cursorKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+        } header: {
+            Text("Cursor")
+        } footer: {
+            Text(
+                "Sends diff replies directly to existing Cloud Agent (bc-*) chats via the Cursor API. "
+                    + "Local chats use Cursor Desktop Bridge when enabled in Cursor Beta settings."
+            )
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        }
+    }
+
+    private func saveCursorKey() {
+        let key = cursorKeyInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else { return }
+        app.saveCursorAPIKey(key)
+        cursorKeyInput = ""
     }
 
     @ViewBuilder private var search: some View {

@@ -52,6 +52,8 @@ final class AppModel {
     private(set) var skipImports: Bool
     /// Whether a new comment starts a review rather than being posted at once, while no review is under way.
     private(set) var commentsStartReview: Bool
+    /// Cursor Cloud Agents API key kept in the Keychain, when set.
+    private(set) var cursorKeychainKey: String?
     /// Lines shown around each repository search result.
     private(set) var searchContext: Int
     /// The share of split view's width taken by the old file, on the left.
@@ -88,6 +90,7 @@ final class AppModel {
         wrapLines = defaults.bool(forKey: "wrapLines")
         skipImports = defaults.object(forKey: "skipImports") == nil || defaults.bool(forKey: "skipImports")
         commentsStartReview = defaults.bool(forKey: "commentsStartReview")
+        cursorKeychainKey = Credentials.cursorKeychainKey()
         searchContext = defaults.object(forKey: "searchContext") == nil ? 1 : defaults.integer(forKey: "searchContext")
         splitRatio = defaults.object(forKey: "splitRatio") == nil ? 0.5 : Self.clampSplit(defaults.double(forKey: "splitRatio"))
         // Before custom sections there was only High Priority, with its rules under "priorityRules".
@@ -195,6 +198,33 @@ final class AppModel {
     func setCommentsStartReview(_ startReview: Bool) {
         commentsStartReview = startReview
         defaults.set(startReview, forKey: "commentsStartReview")
+    }
+
+    /// API key for sending replies directly to Cursor Cloud Agents (`bc-*`).
+    var cursorAPIKey: String? {
+        cursorKeychainKey ?? Credentials.cursorEnvironmentKey
+    }
+
+    /// Where `cursorAPIKey` comes from, if configured.
+    var cursorAPIKeySource: TokenSource? {
+        if cursorKeychainKey != nil { return .keychain }
+        if Credentials.cursorEnvironmentKey != nil { return .environment }
+        return nil
+    }
+
+    func saveCursorAPIKey(_ raw: String) {
+        let key = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else { return }
+        if Credentials.saveCursorKeyToKeychain(key) {
+            cursorKeychainKey = key
+        } else {
+            showToast("Could not save the Cursor API key to the Keychain.")
+        }
+    }
+
+    func clearCursorAPIKey() {
+        Credentials.deleteCursorKeyFromKeychain()
+        cursorKeychainKey = nil
     }
 
     func setSplitRatio(_ ratio: CGFloat) {
@@ -799,10 +829,15 @@ final class AppModel {
 
     /// The sessions pinned in Cursor; nil until first read.
     private(set) var sessions: [CursorSession]?
+    /// Whether Cursor's local Desktop Bridge is currently running and accepting messages.
+    private(set) var desktopBridgeAvailable = false
 
     func refreshSessions() {
         Task {
-            let found = await Task.detached(priority: .utility) { CursorStore.pinnedSessions() }.value
+            let (found, bridge) = await Task.detached(priority: .utility) {
+                (CursorStore.pinnedSessions(), !CursorDesktopBridge.discover().isEmpty)
+            }.value
+            desktopBridgeAvailable = bridge
             if found != sessions { withSidebarAnimation(if: sessions != nil) { sessions = found } }
             setSaved(saved.refreshed(withSessions: found), animated: false)
         }

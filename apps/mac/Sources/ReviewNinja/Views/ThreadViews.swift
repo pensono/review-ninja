@@ -37,7 +37,7 @@ struct Badge: View {
     }
 }
 
-/// A box for writing a comment, with the choice of adding it to a review or posting it now.
+/// A box for writing a comment, with the choice of adding it to a review, posting it now, or sending it to Cursor.
 struct Composer: View {
     let model: PullModel
     /// Unsent text is kept under this key, so it survives the box scrolling out of view.
@@ -47,6 +47,10 @@ struct Composer: View {
     let busyID: String
     let onSubmit: (_ publish: Bool) -> Void
     let onCancel: () -> Void
+    /// When set, "Send to Cursor" becomes the primary action (⌘↩).
+    var onSendToCursor: (() -> Void)? = nil
+    /// Whether GitHub comment actions are available alongside Cursor.
+    var canPostToGitHub: Bool = true
 
     @FocusState private var focused: Bool
 
@@ -54,6 +58,11 @@ struct Composer: View {
     private var startsReview: Bool { model.commentsStartReview }
     private var text: String { model.drafts[draftKey] ?? "" }
     private var isEmpty: Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+    private var shortcutHint: String {
+        if onSendToCursor != nil { return "⌘↩ to send to Cursor" }
+        return hasPendingReview ? "⌘↩ to add" : startsReview ? "⌘↩ to start a review" : "⌘↩ to comment"
+    }
 
     var body: some View {
         let busy = model.isBusy(busyID)
@@ -83,14 +92,27 @@ struct Composer: View {
                 .onExitCommand(perform: onCancel)
 
             HStack(spacing: 8) {
-                Text(hasPendingReview ? "⌘↩ to add" : startsReview ? "⌘↩ to start a review" : "⌘↩ to comment")
+                Text(shortcutHint)
                     .font(.caption)
                     .foregroundStyle(.tertiary)
                 Spacer()
                 if busy { ProgressView().controlSize(.small) }
                 Button("Cancel", action: onCancel)
-                // Comments can only join a review that is under way; otherwise the setting picks what ⌘↩ does.
-                if hasPendingReview {
+                if let onSendToCursor {
+                    if canPostToGitHub {
+                        let githubLabel = hasPendingReview ? "Add to Review" : startsReview ? "Start Review" : "Comment"
+                        let githubPublish = !hasPendingReview && !startsReview
+                        Button(githubLabel) { onSubmit(githubPublish) }
+                            .keyboardShortcut(.return, modifiers: [.command, .shift])
+                            .help("\(githubLabel) on GitHub (⇧⌘↩)")
+                            .disabled(isEmpty || busy)
+                    }
+                    Button("Send to Cursor", action: onSendToCursor)
+                        .keyboardShortcut(.return, modifiers: .command)
+                        .buttonStyle(.borderedProminent)
+                        .disabled(isEmpty || busy)
+                } else if hasPendingReview {
+                    // Comments can only join a review that is under way; otherwise the setting picks what ⌘↩ does.
                     Button("Add to Review") { onSubmit(false) }
                         .keyboardShortcut(.return, modifiers: .command)
                         .buttonStyle(.borderedProminent)
@@ -340,24 +362,42 @@ struct NewCommentCard: View {
     let placement: ComposerPlacement
     let diff: FileDiff
 
+    private var cursorSession: CursorSession? { model.cursorSession }
+    private var canPostToGitHub: Bool { model.canPostToGitHub(placement, in: diff) }
+
     private var target: String {
-        guard case .line(let anchor) = placement else { return "Commenting on this file" }
+        let prefix = cursorSession != nil ? "Reply on" : "Commenting on"
+        guard case .line(let anchor) = placement else { return "\(prefix) this file" }
         let line = { (index: Int) -> Int? in
             guard diff.rows.indices.contains(index) else { return nil }
             return anchor.side == .left ? diff.rows[index].oldLine : diff.rows[index].newLine
         }
-        guard let end = line(anchor.rowIndex) else { return "Commenting" }
-        if let start = line(anchor.startRowIndex), start != end { return "Commenting on lines \(start)–\(end)" }
-        return "Commenting on line \(end)"
+        guard let end = line(anchor.rowIndex) else { return prefix }
+        if let start = line(anchor.startRowIndex), start != end { return "\(prefix) lines \(start)–\(end)" }
+        return "\(prefix) line \(end)"
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(target).font(.system(size: 11)).foregroundStyle(.secondary)
+            HStack(spacing: 6) {
+                Text(target).font(.system(size: 11)).foregroundStyle(.secondary)
+                if let cursorSession {
+                    Text("·").font(.system(size: 11)).foregroundStyle(.quaternary)
+                    Text(cursorSession.name)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(1)
+                }
+            }
             Composer(
-                model: model, draftKey: model.newCommentDraftKey, placeholder: "Leave a comment", busyID: "composer",
+                model: model,
+                draftKey: model.newCommentDraftKey,
+                placeholder: cursorSession != nil ? "Send a reply to Cursor" : "Leave a comment",
+                busyID: "composer",
                 onSubmit: { publish in Task { await model.submitNewComment(publish: publish) } },
-                onCancel: { model.closeComposer() })
+                onCancel: { model.closeComposer() },
+                onSendToCursor: cursorSession != nil ? { Task { await model.submitToCursor() } } : nil,
+                canPostToGitHub: canPostToGitHub)
         }
         .padding(12)
         .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
