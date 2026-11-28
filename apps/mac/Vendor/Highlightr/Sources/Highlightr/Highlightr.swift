@@ -70,7 +70,8 @@ open class Highlightr
 
         self.hljs = hljs
         
-        guard setTheme(to: "pojoaque") else
+        // Only the themes in Resources are bundled.
+        guard setTheme(to: "xcode") else
         {
             return nil
         }
@@ -152,6 +153,14 @@ open class Highlightr
         return returnString
     }
     
+    /// The HTML highlight.js makes of `code`, its tokens as spans with classes, or nil for an unknown language.
+    open func html(_ code: String, as languageName: String) -> String?
+    {
+        let result = hljs.invokeMethod("highlight", withArguments: [languageName, code, ignoreIllegals])
+        guard let result, !result.isUndefined, let value = result.objectForKeyedSubscript("value") else { return nil }
+        return value.isUndefined ? nil : value.toString()
+    }
+
     /**
      Returns a list of all the available themes.
      

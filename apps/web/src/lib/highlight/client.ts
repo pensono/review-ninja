@@ -2,13 +2,7 @@ import { useEffect, useState } from "react";
 
 import type { FileDiff } from "@/lib/diff/model";
 
-import type { HighlightRequest, HighlightResponse, LineTokens } from "./protocol";
-
-/** Tokenized lines of one document, with each style index resolved to a CSS class. */
-export interface Highlighted {
-  lines: LineTokens[];
-  classes: string[];
-}
+import { TOKEN_KINDS, type HighlightRequest, type HighlightResponse, type LineTokens } from "./protocol";
 
 /** Syntax tokens for both sides of a diff, addressed by row. */
 export interface DiffHighlight {
@@ -17,9 +11,12 @@ export interface DiffHighlight {
    * otherwise. Undefined if the row was not tokenized.
    */
   tokens(rowIndex: number): LineTokens | undefined;
-  /** CSS classes that the row's token style indexes refer to. */
+  /** CSS classes that the row's token kinds refer to. */
   classes(rowIndex: number): string[];
 }
+
+/** The CSS class colouring each token kind, by index; see `.syn-*` in globals.css. */
+const KIND_CLASSES = TOKEN_KINDS.map((kind) => (kind === "plain" ? "" : `syn-${kind}`));
 
 /** Documents larger than this are shown without colour rather than stalling the worker. */
 const MAX_CHARS = 1_500_000;
@@ -39,37 +36,11 @@ function getWorker(): Worker {
   return worker;
 }
 
-const classByColors = new Map<string, string>();
-let sheet: CSSStyleSheet | null = null;
-
-/** Returns a CSS class that applies the given light and dark colours, creating it on first use. */
-function classFor(light: string, dark: string): string {
-  const key = `${light}|${dark}`;
-  const known = classByColors.get(key);
-  if (known) return known;
-
-  if (!sheet) {
-    const element = document.createElement("style");
-    document.head.appendChild(element);
-    sheet = element.sheet;
-  }
-  const name = `tk${classByColors.size}`;
-  if (light) sheet?.insertRule(`.${name}{color:${light}}`);
-  if (dark) {
-    sheet?.insertRule(`@media (prefers-color-scheme: dark){.${name}{color:${dark}}}`, sheet.cssRules.length);
-  }
-  classByColors.set(key, name);
-  return name;
-}
-
-function tokenize(path: string, texts: string[]): Promise<Highlighted[] | null> {
+/** Each document's tokenized lines, or null if its language is unknown. */
+function tokenize(path: string, texts: string[]): Promise<LineTokens[][] | null> {
   return new Promise((resolve) => {
     const id = nextId++;
-    pending.set(id, (response) => {
-      if (!response.results) return resolve(null);
-      const classes = response.palette.map(([light, dark]) => classFor(light, dark));
-      resolve(response.results.map((lines) => ({ lines, classes })));
-    });
+    pending.set(id, (response) => resolve(response.results));
     getWorker().postMessage({ id, path, texts } satisfies HighlightRequest);
   });
 }
@@ -110,15 +81,13 @@ function highlightDiff(path: string, diff: FileDiff): Promise<DiffHighlight | nu
           (result) => {
             if (!result) return null;
             const [newSide, oldSide] = result;
-            const sideOf = (rowIndex: number) =>
-              diff.rows[rowIndex].kind === "del" ? oldSide : newSide;
             return {
               tokens(rowIndex) {
                 const isDeletion = diff.rows[rowIndex].kind === "del";
                 const position = (isDeletion ? oldPosition : newPosition)[rowIndex];
-                return sideOf(rowIndex)?.lines[position];
+                return (isDeletion ? oldSide : newSide)?.[position];
               },
-              classes: (rowIndex) => sideOf(rowIndex)?.classes ?? [],
+              classes: () => KIND_CLASSES,
             };
           },
         );

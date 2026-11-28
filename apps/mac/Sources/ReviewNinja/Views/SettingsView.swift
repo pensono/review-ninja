@@ -13,13 +13,30 @@ struct SettingsView: View {
 
     var body: some View {
         TabView(selection: $app.settingsTab) {
-            pane(diff).tabItem { Label("Diff", systemImage: "rectangle.split.2x1") }.tag(SettingsTab.diff)
-            pane(comments).tabItem { Label("Comments", systemImage: "text.bubble") }.tag(SettingsTab.comments)
-            pane(search).tabItem { Label("Search", systemImage: "magnifyingglass") }.tag(SettingsTab.search)
-            pane(sidebar).tabItem { Label("Sidebar", systemImage: "sidebar.left") }.tag(SettingsTab.sidebar)
+            pane(diff).tabItem { tab("Diff", "rectangle.split.2x1") }.tag(SettingsTab.diff)
+            pane(comments).tabItem { tab("Comments", "text.bubble") }.tag(SettingsTab.comments)
+            pane(search).tabItem { tab("Search", "magnifyingglass") }.tag(SettingsTab.search)
+            pane(sidebar).tabItem { tab("Sidebar", "sidebar.left") }.tag(SettingsTab.sidebar)
         }
         .onAppear(perform: openEditingSection)
         .onChange(of: app.editingSectionID) { openEditingSection() }
+    }
+
+    /// A tab with its symbol drawn as a plain image. The toolbar draws symbols larger when Settings opens than after
+    /// anything disables it, such as a modal panel, but leaves a plain image its own size.
+    private func tab(_ title: String, _ symbolName: String) -> some View {
+        Label {
+            Text(title)
+        } icon: {
+            let symbol = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)?
+                .withSymbolConfiguration(.init(pointSize: 21, weight: .regular)) ?? NSImage()
+            let image = NSImage(size: symbol.size, flipped: false) { rect in
+                symbol.draw(in: rect)
+                return true
+            }
+            image.isTemplate = true
+            return Image(nsImage: image)
+        }
     }
 
     private func pane(_ content: some View) -> some View {
@@ -40,6 +57,7 @@ struct SettingsView: View {
                 isOn: Binding(get: { app.collapseUnchanged }, set: { app.setCollapseUnchanged($0) }))
             Toggle("Wrap long lines", isOn: Binding(get: { app.wrapLines }, set: { app.setWrapLines($0) }))
         }
+        SyntaxSettings(app: app)
     }
 
     @ViewBuilder private var comments: some View {

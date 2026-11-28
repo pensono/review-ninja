@@ -1,14 +1,16 @@
 "use client";
 
 import { QueryCache, QueryClient, QueryClientProvider, useQuery, useQueryClient } from "@tanstack/react-query";
-import { use, type ReactNode } from "react";
+import { use, useEffect, type ReactNode } from "react";
 import { browser } from "react-dom";
 
 import { Shell } from "@/components/shell";
 import { SignIn } from "@/components/sign-in";
 import { Button, Spinner } from "@/components/ui";
 import { ApiFailure, api, keys } from "@/lib/api";
+import { usePrefs } from "@/lib/prefs";
 import { claimAccount, forgetQueries, syncPersister } from "@/lib/sync";
+import { chosenTheme, themeVariables } from "@/lib/syntax-theme";
 
 let queryClient: QueryClient | undefined;
 
@@ -42,11 +44,25 @@ function getQueryClient(): QueryClient {
  */
 export function AppRoot({ children }: { children: ReactNode }) {
   use(browser("Review Ninja renders from the browser's session and stored preferences."));
+  useSyntaxColors();
   return (
     <QueryClientProvider client={getQueryClient()}>
       <SessionGate>{children}</SessionGate>
     </QueryClientProvider>
   );
+}
+
+/** Gives the stylesheet the colours of the syntax themes chosen for light and dark mode. */
+function useSyntaxColors() {
+  const { syntaxLight, syntaxDark, importedThemes } = usePrefs();
+  useEffect(() => {
+    const variables = {
+      ...themeVariables(chosenTheme(syntaxLight, false, importedThemes), "light"),
+      ...themeVariables(chosenTheme(syntaxDark, true, importedThemes), "dark"),
+    };
+    const style = document.documentElement.style;
+    for (const [name, value] of Object.entries(variables)) style.setProperty(name, value);
+  }, [syntaxLight, syntaxDark, importedThemes]);
 }
 
 /**

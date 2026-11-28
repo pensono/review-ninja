@@ -11,6 +11,7 @@ import {
   PanelLeft,
   Plus,
   Search,
+  Upload,
 } from "lucide-react";
 import { useId, useRef, useState, type ReactNode } from "react";
 
@@ -21,6 +22,15 @@ import { hasPriorityRules, parseLabels, parsePeople, parseRepos, type PriorityRu
 import { MAX_CONTEXT_LINES } from "@/lib/search";
 import { moveSection, newSection, sidebarSections, type CustomSection } from "@/lib/sections";
 import { completeEntry, type SuggestionKind, typedEntry } from "@/lib/suggestions";
+import {
+  chosenTheme,
+  DEFAULT_DARK_THEME,
+  DEFAULT_LIGHT_THEME,
+  importTheme,
+  PRESET_THEMES,
+  type SyntaxKind,
+  type SyntaxTheme,
+} from "@/lib/syntax-theme";
 import { useSuggestions } from "@/lib/use-suggestions";
 import { cn } from "@/lib/util";
 
@@ -303,7 +313,162 @@ function DiffSettings() {
       <Setting label="Wrap long lines">
         <Toggle label="Wrap long lines" checked={prefs.wrapLines} onChange={(wrapLines) => setPrefs({ wrapLines })} />
       </Setting>
+      <SyntaxSettings />
     </>
+  );
+}
+
+/** A few lines of code, as words and the kind each is coloured as. */
+const PREVIEW: [string, SyntaxKind?][][] = [
+  [["// Says hello", "comment"]],
+  [
+    ["function", "keyword"],
+    [" "],
+    ["greet", "function"],
+    ["("],
+    ["name", "variable"],
+    [": "],
+    ["string", "type"],
+    [") {"],
+  ],
+  [["  const", "keyword"], [" count = "], ["42", "number"], [";"]],
+  [["  console"], ["."], ["log", "function"], ["("], ['"Hello"', "string"], [");"]],
+  [["}"]],
+];
+
+/** Each mode's background and text colour, which the preview of the other mode can't take from the page. */
+const PREVIEW_COLORS = { light: ["#ffffff", "#1d1d1f"], dark: ["#1c1c1f", "#f2f2f4"] } as const;
+
+function SyntaxPreview({ theme, mode }: { theme: SyntaxTheme; mode: "light" | "dark" }) {
+  const [background, foreground] = PREVIEW_COLORS[mode];
+  return (
+    <pre
+      aria-label={`Preview of ${theme.name}`}
+      style={{ background, color: foreground }}
+      className={cn(
+        "min-w-0 flex-1 overflow-hidden rounded-md border border-line px-2.5 py-2",
+        "font-mono text-[11px] leading-[1.5]",
+      )}
+    >
+      {PREVIEW.map((line, index) => (
+        <div key={index}>
+          {line.map(([text, kind], part) => (
+            <span key={part} style={kind && { color: theme.colors[kind] }}>
+              {text}
+            </span>
+          ))}
+        </div>
+      ))}
+    </pre>
+  );
+}
+
+function SyntaxSettings() {
+  const prefs = usePrefs();
+  const [error, setError] = useState<string | null>(null);
+  const file = useRef<HTMLInputElement>(null);
+  const themes = [...PRESET_THEMES, ...prefs.importedThemes];
+  const light = chosenTheme(prefs.syntaxLight, false, prefs.importedThemes);
+  const dark = chosenTheme(prefs.syntaxDark, true, prefs.importedThemes);
+
+  const picker = (label: string, mode: "light" | "dark", selected: SyntaxTheme) => (
+    <Setting label={label}>
+      <select
+        aria-label={`Syntax colors in ${mode} mode`}
+        value={selected.id}
+        onChange={(event) =>
+          setPrefs(mode === "dark" ? { syntaxDark: event.target.value } : { syntaxLight: event.target.value })
+        }
+        className="h-7 max-w-[200px] rounded-md border border-line bg-bg px-2 text-[13px]"
+      >
+        {/* Themes made for the mode come first. */}
+        {(mode === "dark" ? [true, false] : [false, true]).map((group) => (
+          <optgroup key={String(group)} label={group ? "Dark" : "Light"}>
+            {themes
+              .filter((theme) => theme.dark === group)
+              .map((theme) => (
+                <option key={theme.id} value={theme.id}>
+                  {theme.name}
+                </option>
+              ))}
+          </optgroup>
+        ))}
+      </select>
+    </Setting>
+  );
+
+  const importFile = async (chosen: File) => {
+    setError(null);
+    try {
+      const theme = importTheme(await chosen.text(), chosen.name);
+      const { importedThemes } = getPrefs();
+      setPrefs({
+        importedThemes: [...importedThemes, theme],
+        ...(theme.dark ? { syntaxDark: theme.id } : { syntaxLight: theme.id }),
+      });
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : String(failure));
+    }
+  };
+
+  const remove = (id: string) => {
+    const current = getPrefs();
+    setPrefs({
+      importedThemes: current.importedThemes.filter((theme) => theme.id !== id),
+      ...(current.syntaxLight === id ? { syntaxLight: DEFAULT_LIGHT_THEME } : {}),
+      ...(current.syntaxDark === id ? { syntaxDark: DEFAULT_DARK_THEME } : {}),
+    });
+  };
+
+  return (
+    <section aria-label="Syntax colors" className="mt-2 border-t border-line-soft pt-2">
+      <div className="pt-1.5 font-medium">Syntax colors</div>
+      {picker("Light mode", "light", light)}
+      {picker("Dark mode", "dark", dark)}
+      <div className="flex gap-2 pb-2">
+        <SyntaxPreview theme={light} mode="light" />
+        <SyntaxPreview theme={dark} mode="dark" />
+      </div>
+      {prefs.importedThemes.length > 0 && (
+        <ul aria-label="Imported themes" className="mb-2 rounded-md border border-line-soft">
+          {prefs.importedThemes.map((theme, index) => (
+            <li
+              key={theme.id}
+              className={cn("flex h-8 items-center gap-2 pr-1 pl-2.5", index > 0 && "border-t border-line-soft")}
+            >
+              <span className="min-w-0 flex-1 truncate">{theme.name}</span>
+              <span className="text-[11px] text-fg-3">{theme.dark ? "Dark" : "Light"}</span>
+              <Button size="sm" variant="ghost" onClick={() => remove(theme.id)} aria-label={`Remove ${theme.name}`}>
+                Remove
+              </Button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <div className="flex items-center gap-3 pb-2">
+        <Button size="sm" onClick={() => file.current?.click()}>
+          <Upload size={13} />
+          Import theme…
+        </Button>
+        <span className="text-xs text-fg-3">VS Code, TextMate, or Xcode themes</span>
+        <input
+          ref={file}
+          type="file"
+          accept=".json,.jsonc,.tmTheme,.xccolortheme,.plist"
+          hidden
+          onChange={(event) => {
+            const chosen = event.target.files?.[0];
+            event.target.value = "";
+            if (chosen) void importFile(chosen);
+          }}
+        />
+      </div>
+      {error && (
+        <p role="alert" className="pb-2 text-xs text-del">
+          {error}
+        </p>
+      )}
+    </section>
   );
 }
 

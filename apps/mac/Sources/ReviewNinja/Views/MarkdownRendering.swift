@@ -12,10 +12,12 @@ struct MarkdownRendering {
     let rows: [MarkdownTableRow]
     /// Whether the text was fitted to the width it was rendered for, and needs rendering again for another.
     let fitsWidth: Bool
+    /// Code blocks shown without syntax colors because the highlighter has yet to look at them.
+    let uncolored: [(code: String, language: String)]
 
     /// Tables are fitted to `width`, or left as wide as their contents without one.
-    static func render(_ source: String, size: CGFloat, width: CGFloat?) -> MarkdownRendering {
-        var renderer = MarkdownRenderer(style: MarkdownStyle(size: size), width: width)
+    static func render(_ source: String, size: CGFloat, width: CGFloat?, syntax: SyntaxColors) -> MarkdownRendering {
+        var renderer = MarkdownRenderer(style: MarkdownStyle(size: size), width: width, syntax: syntax)
         renderer.append(Markdown.blocks(source), Context(), firstGap: 0)
         return renderer.finish()
     }
@@ -87,18 +89,21 @@ private struct Marker {
 private struct MarkdownRenderer {
     let style: MarkdownStyle
     let width: CGFloat?
+    let syntax: SyntaxColors
     private let output = NSMutableAttributedString()
     private var rows: [MarkdownTableRow] = []
     private var marker: Marker?
     private var fitsWidth = false
+    private var uncolored: [(code: String, language: String)] = []
 
-    init(style: MarkdownStyle, width: CGFloat?) {
+    init(style: MarkdownStyle, width: CGFloat?, syntax: SyntaxColors) {
         self.style = style
         self.width = width
+        self.syntax = syntax
     }
 
     func finish() -> MarkdownRendering {
-        MarkdownRendering(text: output, rows: rows, fitsWidth: fitsWidth)
+        MarkdownRendering(text: output, rows: rows, fitsWidth: fitsWidth, uncolored: uncolored)
     }
 
     mutating func append(_ blocks: [MarkdownBlock], _ context: Context, firstGap: CGFloat) {
@@ -116,17 +121,27 @@ private struct MarkdownRenderer {
         case .heading(let level, let text):
             let paragraph = paragraphStyle(context, gap: gap, lineSpacing: style.lineSpacing * 0.5)
             add(inline(text, size: style.headingSize(level), weight: .semibold, color: context.color), paragraph)
-        case .code(let code, _):
+        case .code(let code, let language):
             let (blocks, block) = textBlocks(context, above: flushMarker(context, gap: gap))
             block.backgroundColor = NSColor.labelColor.withAlphaComponent(0.05)
             pad(block, horizontal: 12, vertical: 10)
             let font = NSFont.monospacedSystemFont(ofSize: style.codeSize, weight: .regular)
-            for line in code.components(separatedBy: "\n") {
+            // As on GitHub, a block without a language is left uncolored.
+            let tokens = language.flatMap { SyntaxHighlighter.shared.tokens(of: code, language: $0) }
+            if let language, tokens == nil { uncolored.append((code, language)) }
+            for (index, line) in code.components(separatedBy: "\n").enumerated() {
                 let paragraph = NSMutableParagraphStyle()
                 paragraph.lineSpacing = style.size * 0.15
                 paragraph.textBlocks = blocks
-                add(NSMutableAttributedString(string: line, attributes: [.font: font, .foregroundColor: context.color]),
-                    paragraph)
+                let text = NSMutableAttributedString(
+                    string: line, attributes: [.font: font, .foregroundColor: context.color])
+                if let tokens, tokens.indices.contains(index) {
+                    for run in tokens[index] where NSMaxRange(run.range) <= text.length {
+                        guard let color = syntax.color(run.kind) else { continue }
+                        text.addAttribute(.foregroundColor, value: color, range: run.range)
+                    }
+                }
+                add(text, paragraph)
             }
         case .list(let list):
             appendList(list, context, gap: gap)

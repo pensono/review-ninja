@@ -3,6 +3,7 @@ import { useSyncExternalStore } from "react";
 import type { ViewMode } from "@/lib/diff/layout";
 import { DEFAULT_PRIORITY, type PriorityRules } from "@/lib/priority";
 import { DEFAULT_SECTIONS, type CustomSection } from "@/lib/sections";
+import { DEFAULT_DARK_THEME, DEFAULT_LIGHT_THEME, type SyntaxTheme } from "@/lib/syntax-theme";
 
 export interface Prefs {
   viewMode: ViewMode;
@@ -27,6 +28,10 @@ export interface Prefs {
   hiddenSections: string[];
   /** The one sidebar section showing, or null for all of them. */
   sidebarSection: string | null;
+  /** The ids of the syntax themes for light and dark mode, among the presets and imported themes. */
+  syntaxLight: string;
+  syntaxDark: string;
+  importedThemes: SyntaxTheme[];
 }
 
 const DEFAULTS: Prefs = {
@@ -44,6 +49,9 @@ const DEFAULTS: Prefs = {
   sectionOrder: [],
   hiddenSections: [],
   sidebarSection: null,
+  syntaxLight: DEFAULT_LIGHT_THEME,
+  syntaxDark: DEFAULT_DARK_THEME,
+  importedThemes: [],
 };
 
 const STORAGE_KEY = "review-ninja:prefs";

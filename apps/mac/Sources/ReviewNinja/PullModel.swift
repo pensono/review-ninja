@@ -1261,12 +1261,12 @@ final class PullModel {
         expandedFolds[path, default: []].insert(id)
     }
 
-    func ensureHighlight(path: String, diff: FileDiff, diffID: Int, dark: Bool) {
-        let key = "\(diffID):\(dark)"
+    func ensureHighlight(path: String, diff: FileDiff, diffID: Int) {
+        let key = "\(diffID)"
         guard highlightKeys[path] != key else { return }
         highlightKeys[path] = key
         Task {
-            let result = await SyntaxHighlighter.shared.highlight(diff, path: path, dark: dark)
+            let result = await SyntaxHighlighter.shared.highlight(diff, path: path)
             guard highlightKeys[path] == key else { return }
             highlights[path] = result
         }

@@ -39,6 +39,7 @@ final class MarkdownTextView: NSTextView {
     private var rows: [MarkdownTableRow] = []
     private var hovered: Int?
     private var hoverArea: NSTrackingArea?
+    private var syntaxObserver: NSObjectProtocol?
 
     func show(_ source: String, size: CGFloat) {
         if let shown, shown.source == source, shown.size == size { return }
@@ -48,12 +49,40 @@ final class MarkdownTextView: NSTextView {
 
     private func render(width: CGFloat?) {
         guard let shown else { return }
-        let rendering = MarkdownRendering.render(shown.source, size: shown.size, width: width)
+        let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        let rendering = MarkdownRendering.render(
+            shown.source, size: shown.size, width: width, syntax: SyntaxColors.current(dark: dark))
         textStorage?.setAttributedString(rendering.text)
         rows = rendering.rows
         hovered = nil
         fitsWidth = rendering.fitsWidth
         renderedWidth = width
+        if !rendering.uncolored.isEmpty { color(rendering.uncolored, of: shown.source) }
+        if syntaxObserver == nil {
+            syntaxObserver = NotificationCenter.default.addObserver(
+                forName: SyntaxColors.changed, object: nil, queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.render(width: self?.renderedWidth) }
+            }
+        }
+    }
+
+    deinit {
+        if let syntaxObserver { NotificationCenter.default.removeObserver(syntaxObserver) }
+    }
+
+    /// Renders again once the highlighter has looked at the code blocks, unless the text has changed meanwhile.
+    private func color(_ blocks: [(code: String, language: String)], of source: String) {
+        Task { @MainActor [weak self] in
+            await SyntaxHighlighter.shared.highlight(blocks: blocks)
+            guard let self, self.shown?.source == source else { return }
+            self.render(width: self.renderedWidth)
+        }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        render(width: renderedWidth)
     }
 
     /// Renders again for a new width when the text was fitted to the old one.

@@ -13,6 +13,7 @@ struct DiffTable: NSViewRepresentable {
     let wrap: Bool
     let selection: LineSelection?
     let highlight: DiffHighlight?
+    let syntax: SyntaxColors
     let scrollRequest: ScrollRequest?
     let find: FindState?
     let revealRequest: RevealRequest?
@@ -237,11 +238,12 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
     func update(_ new: DiffTable) {
         let modeChanged = new.mode != parent.mode
         let wrapChanged = new.wrap != parent.wrap
+        let syntaxChanged = new.syntax != parent.syntax
         parent = new
         model.diffNavigator = self
 
         let highlightID = new.highlight.map(ObjectIdentifier.init)
-        if highlightID != appliedHighlight {
+        if highlightID != appliedHighlight || syntaxChanged {
             appliedHighlight = highlightID
             texts.removeAll()
             lines.removeAll()
@@ -686,7 +688,8 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
         let length = text.length
         if let runs = parent.highlight?.rows[rowIndex] {
             for run in runs where NSMaxRange(run.range) <= length {
-                text.addAttribute(.foregroundColor, value: run.color, range: run.range)
+                guard let color = parent.syntax.color(run.kind) else { continue }
+                text.addAttribute(.foregroundColor, value: color, range: run.range)
             }
         }
         if !row.changed.isEmpty {

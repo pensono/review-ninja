@@ -2,18 +2,51 @@ import AppKit
 import Highlightr
 import ReviewCore
 
-/// A stretch of one line drawn in one color. Offsets are UTF-16, within the line.
-struct ColorRun {
-    var range: NSRange
-    var color: NSColor
+/// The kinds of code in a diff, by row, with offsets within each row.
+final class DiffHighlight {
+    let rows: [[TokenRun]]
+
+    init(rows: [[TokenRun]]) {
+        self.rows = rows
+    }
 }
 
-/// Syntax colors for a diff, by row.
-final class DiffHighlight {
-    let rows: [[ColorRun]]
+/// A syntax theme's colors, ready to draw with.
+struct SyntaxColors: Equatable {
+    let theme: SyntaxTheme
+    private let colors: [SyntaxKind: NSColor]
 
-    init(rows: [[ColorRun]]) {
-        self.rows = rows
+    init(_ theme: SyntaxTheme) {
+        self.theme = theme
+        colors = theme.colors.compactMapValues { hex in
+            SyntaxTheme.rgb(hex).map { NSColor(srgbRed: $0.red, green: $0.green, blue: $0.blue, alpha: 1) }
+        }
+    }
+
+    func color(_ kind: TokenKind) -> NSColor? {
+        switch kind {
+        case .syntax(let kind): colors[kind]
+        case .inserted: Theme.addText
+        case .deleted: Theme.delText
+        }
+    }
+
+    static func == (lhs: SyntaxColors, rhs: SyntaxColors) -> Bool { lhs.theme == rhs.theme }
+
+    /// The themes chosen in Settings, for text drawn outside a diff. Changing them posts `changed`.
+    @MainActor static var current = (
+        light: SyntaxColors(defaultTheme(dark: false)), dark: SyntaxColors(defaultTheme(dark: true))
+    ) {
+        didSet { NotificationCenter.default.post(name: changed, object: nil) }
+    }
+
+    @MainActor static func current(dark: Bool) -> SyntaxColors { dark ? current.dark : current.light }
+
+    static let changed = Notification.Name("SyntaxColorsChanged")
+
+    static func defaultTheme(dark: Bool) -> SyntaxTheme {
+        let id = dark ? SyntaxTheme.defaultDark : SyntaxTheme.defaultLight
+        return SyntaxTheme.presets.first { $0.id == id } ?? SyntaxTheme.presets[0]
     }
 }
 
@@ -40,21 +73,35 @@ private let languagesByExtension: [String: String] = [
     "tf": "ini", "mk": "makefile", "cmake": "cmake", "diff": "diff", "patch": "diff",
 ]
 
+/// Names for a code block's language that highlight.js knows by another name.
+private let languagesByFence: [String: String] = [
+    "shell": "bash", "console": "bash", "shellscript": "bash", "jsonc": "json", "html": "xml", "objc": "objectivec",
+    "c++": "cpp", "c#": "csharp", "golang": "go", "docker": "dockerfile",
+]
+
 private let languagesByName: [String: String] = [
     "dockerfile": "dockerfile", "makefile": "makefile", "gemfile": "ruby", "rakefile": "ruby",
     "podfile": "ruby", "brewfile": "ruby", "cmakelists.txt": "cmake", "go.mod": "go",
     ".bashrc": "bash", ".zshrc": "bash", ".gitignore": "ini", ".editorconfig": "ini", ".npmrc": "ini",
 ]
 
-/// Colors source code with highlight.js. All work happens on one background
+/// Finds the kinds of code in source text with highlight.js. All work happens on one background
 /// queue, because the JavaScript engine behind it is not thread-safe.
 final class SyntaxHighlighter: @unchecked Sendable {
     static let shared = SyntaxHighlighter()
 
     private let queue = DispatchQueue(label: "review-ninja.highlight", qos: .userInitiated)
     private var engine: Highlightr?
-    private var loadedTheme: String?
     private var supported: Set<String> = []
+    /// Code blocks by line, keyed by language and code. An empty list means the language is unknown.
+    private var blocks: [String: [[TokenRun]]] = [:]
+    private let blocksLock = NSLock()
+
+    private func language(forFence fence: String) -> String? {
+        let name = fence.lowercased()
+        let candidate = supported.contains(name) ? name : languagesByFence[name] ?? languagesByExtension[name]
+        return candidate.flatMap { supported.contains($0) ? $0 : nil }
+    }
 
     private func language(for path: String) -> String? {
         let name = (path as NSString).lastPathComponent.lowercased()
@@ -77,78 +124,104 @@ final class SyntaxHighlighter: @unchecked Sendable {
         supported = Set(engine?.supportedLanguages() ?? [])
     }
 
-    /// Colors each row of a diff. Returns nil when the file's language is
+    /// Finds the kinds of code on each row of a diff. Returns nil when the file's language is
     /// unknown or the file is too large.
-    func highlight(_ diff: FileDiff, path: String, dark: Bool) async -> DiffHighlight? {
+    func highlight(_ diff: FileDiff, path: String) async -> DiffHighlight? {
         await withCheckedContinuation { continuation in
             queue.async {
-                continuation.resume(returning: self.highlightNow(diff, path: path, dark: dark))
+                continuation.resume(returning: self.highlightNow(diff, path: path))
             }
         }
     }
 
-    private func highlightNow(_ diff: FileDiff, path: String, dark: Bool) -> DiffHighlight? {
+    /// The kinds of code in a block from Markdown, by line: nil until `highlight(blocks:)` has
+    /// looked at it, and empty when its language is unknown.
+    func tokens(of code: String, language: String) -> [[TokenRun]]? {
+        blocksLock.withLock { blocks[blockKey(code, language)] }
+    }
+
+    /// Looks at code blocks from Markdown, for `tokens(of:language:)` to return.
+    func highlight(blocks requested: [(code: String, language: String)]) async {
+        await withCheckedContinuation { continuation in
+            queue.async {
+                for block in requested {
+                    let lines = self.highlightNow(block.code, fence: block.language) ?? []
+                    self.blocksLock.withLock {
+                        // Descriptions and comments are few; this only stops the cache growing without end.
+                        if self.blocks.count > 2000 { self.blocks.removeAll() }
+                        self.blocks[self.blockKey(block.code, block.language)] = lines
+                    }
+                }
+                continuation.resume()
+            }
+        }
+    }
+
+    private func blockKey(_ code: String, _ language: String) -> String {
+        "\(language)\u{0}\(code)"
+    }
+
+    private func highlightNow(_ code: String, fence: String) -> [[TokenRun]]? {
+        startEngine()
+        guard let engine, let language = language(forFence: fence) else { return nil }
+        return tokenLines(code.components(separatedBy: "\n"), language: language, with: engine)
+    }
+
+    private func highlightNow(_ diff: FileDiff, path: String) -> DiffHighlight? {
         startEngine()
         guard let engine, let language = language(for: path) else { return nil }
-        let theme = dark ? "xcode-dark" : "xcode"
-        if loadedTheme != theme {
-            guard engine.setTheme(to: theme) else { return nil }
-            loadedTheme = theme
-        }
 
-        // Each side of the diff is colored as the continuous file it came from,
+        // Each side of the diff is read as the continuous file it came from,
         // so that multi-line constructs such as comments carry across rows.
-        var rows = [[ColorRun]](repeating: [], count: diff.rows.count)
+        var rows = [[TokenRun]](repeating: [], count: diff.rows.count)
         let newSide = diff.rows.indices.filter { diff.rows[$0].kind != .del }
-        let oldSide = diff.rows.indices.filter { diff.rows[$0].kind == .del }
-        let hasDeletions = !oldSide.isEmpty
-        guard color(newSide, of: diff, language: language, with: engine, into: &rows) else { return nil }
-        if hasDeletions {
+        guard let newLines = tokenLines(newSide.map { diff.rows[$0].text }, language: language, with: engine) else {
+            return nil
+        }
+        for (index, runs) in zip(newSide, newLines) { rows[index] = runs }
+        if diff.rows.contains(where: { $0.kind == .del }) {
             // Deleted lines need the old file around them for the same reason.
             let oldFile = diff.rows.indices.filter { diff.rows[$0].kind != .add }
-            var oldRows = [[ColorRun]](repeating: [], count: diff.rows.count)
-            if color(oldFile, of: diff, language: language, with: engine, into: &oldRows) {
-                for index in oldSide { rows[index] = oldRows[index] }
+            if let oldLines = tokenLines(oldFile.map { diff.rows[$0].text }, language: language, with: engine) {
+                for (index, runs) in zip(oldFile, oldLines) where diff.rows[index].kind == .del { rows[index] = runs }
             }
         }
         return DiffHighlight(rows: rows)
     }
 
-    private func color(
-        _ indices: [Int], of diff: FileDiff, language: String, with engine: Highlightr, into rows: inout [[ColorRun]]
-    ) -> Bool {
-        let text = indices.map { diff.rows[$0].text }.joined(separator: "\n")
+    /// Reads lines as one continuous text, and gives each line its runs.
+    private func tokenLines(_ lines: [String], language: String, with engine: Highlightr) -> [[TokenRun]]? {
+        let text = lines.joined(separator: "\n")
         let length = (text as NSString).length
-        guard length <= maxHighlightLength else { return false }
-        guard let highlighted = engine.highlight(text, as: language) else { return false }
-        // Offsets are only meaningful if the highlighter returned the text unchanged.
-        guard highlighted.length == length else { return false }
+        guard length <= maxHighlightLength, let html = engine.html(text, as: language) else { return nil }
+        guard let runs = HighlightHTML.runs(in: html, length: length) else { return nil }
 
+        let lengths = lines.map { ($0 as NSString).length }
         var lineStarts: [Int] = []
-        lineStarts.reserveCapacity(indices.count)
+        lineStarts.reserveCapacity(lines.count)
         var offset = 0
-        for index in indices {
+        for lineLength in lengths {
             lineStarts.append(offset)
-            offset += (diff.rows[index].text as NSString).length + 1
+            offset += lineLength + 1
         }
 
+        var rows = [[TokenRun]](repeating: [], count: lines.count)
         var line = 0
-        highlighted.enumerateAttribute(.foregroundColor, in: NSRange(location: 0, length: length)) { value, range, _ in
-            guard let color = value as? NSColor else { return }
-            var start = range.location
-            let end = range.location + range.length
+        for run in runs {
+            var start = run.range.location
+            let end = NSMaxRange(run.range)
             // A run can span several lines; give each line its part.
-            while start < end, line < indices.count {
+            while start < end, line < lines.count {
                 let lineStart = lineStarts[line]
-                let lineEnd = lineStart + (diff.rows[indices[line]].text as NSString).length
+                let lineEnd = lineStart + lengths[line]
                 if start > lineEnd {
                     line += 1
                     continue
                 }
                 let stop = min(end, lineEnd)
                 if stop > start {
-                    rows[indices[line]].append(
-                        ColorRun(range: NSRange(location: start - lineStart, length: stop - start), color: color))
+                    let range = NSRange(location: start - lineStart, length: stop - start)
+                    rows[line].append(TokenRun(range: range, kind: run.kind))
                 }
                 if end > lineEnd {
                     line += 1
@@ -158,6 +231,6 @@ final class SyntaxHighlighter: @unchecked Sendable {
                 }
             }
         }
-        return true
+        return rows
     }
 }

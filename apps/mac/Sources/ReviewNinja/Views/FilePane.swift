@@ -152,7 +152,8 @@ struct FilePane: View {
                 DiffTable(
                     model: model, path: file.path, diff: diff, layout: layout, layoutVersion: version,
                     mode: app.viewMode, wrap: app.wrapLines, selection: model.lineSelection,
-                    highlight: model.highlights[file.path], scrollRequest: model.scrollRequest, find: model.find, revealRequest: model.revealRequest,
+                    highlight: model.highlights[file.path], syntax: app.syntaxColors(dark: dark),
+                    scrollRequest: model.scrollRequest, find: model.find, revealRequest: model.revealRequest,
                     splitRatio: app.splitRatio, onSplitChange: { app.setSplitRatio($0) }
                 )
                 // A different file or a rebuilt diff gets a fresh table, with nothing left over.
@@ -164,8 +165,8 @@ struct FilePane: View {
                 }
             }
         }
-        .task(id: "\(id):\(dark)") {
-            model.ensureHighlight(path: file.path, diff: diff, diffID: id, dark: dark)
+        .task(id: id) {
+            model.ensureHighlight(path: file.path, diff: diff, diffID: id)
         }
     }
 

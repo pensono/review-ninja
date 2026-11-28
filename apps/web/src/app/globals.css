@@ -43,6 +43,18 @@
   --kind-docs: #1b8189;
   --kind-asset: #8250df;
 
+  /* Syntax colors by kind of code, from the light theme chosen in Settings (`--syn-light-*`, set on the root). */
+  --syn-comment: var(--syn-light-comment, #59636e);
+  --syn-keyword: var(--syn-light-keyword, #cf222e);
+  --syn-string: var(--syn-light-string, #0a3069);
+  --syn-number: var(--syn-light-number, #0550ae);
+  --syn-function: var(--syn-light-function, #8250df);
+  --syn-type: var(--syn-light-type, #953800);
+  --syn-variable: var(--syn-light-variable, #953800);
+  --syn-tag: var(--syn-light-tag, #116329);
+  --syn-attribute: var(--syn-light-attribute, #0550ae);
+  --syn-invalid: #82071e;
+
   --shadow: 0 0 0 1px rgb(0 0 0 / 0.08), 0 12px 40px rgb(0 0 0 / 0.18);
 }
 
@@ -84,6 +96,17 @@
     --kind-style: #f17ab9;
     --kind-docs: #4ec3cb;
     --kind-asset: #b28cf7;
+
+    --syn-comment: var(--syn-dark-comment, #8b949e);
+    --syn-keyword: var(--syn-dark-keyword, #ff7b72);
+    --syn-string: var(--syn-dark-string, #a5d6ff);
+    --syn-number: var(--syn-dark-number, #79c0ff);
+    --syn-function: var(--syn-dark-function, #d2a8ff);
+    --syn-type: var(--syn-dark-type, #ffa657);
+    --syn-variable: var(--syn-dark-variable, #ffa657);
+    --syn-tag: var(--syn-dark-tag, #7ee787);
+    --syn-attribute: var(--syn-dark-attribute, #79c0ff);
+    --syn-invalid: #f85149;
 
     --shadow: 0 0 0 1px rgb(255 255 255 / 0.1), 0 12px 40px rgb(0 0 0 / 0.6);
   }
@@ -419,6 +442,79 @@ a {
 .markdown pre code {
   padding: 0;
   background: none;
+}
+/* The diff's tokens by kind, and the classes GitHub marks up code blocks with when they name a language. */
+.syn-comment,
+.markdown .pl-c {
+  color: var(--syn-comment);
+}
+.syn-keyword,
+.markdown .pl-k {
+  color: var(--syn-keyword);
+}
+.syn-string,
+.markdown .pl-s,
+.markdown .pl-pds,
+.markdown .pl-sr {
+  color: var(--syn-string);
+}
+.syn-number,
+.markdown .pl-c1,
+.markdown .pl-s .pl-v {
+  color: var(--syn-number);
+}
+.syn-function,
+.markdown .pl-e,
+.markdown .pl-en {
+  color: var(--syn-function);
+}
+.syn-type {
+  color: var(--syn-type);
+}
+.syn-variable,
+.markdown .pl-v,
+.markdown .pl-smw {
+  color: var(--syn-variable);
+}
+.syn-tag,
+.markdown .pl-ent {
+  color: var(--syn-tag);
+}
+.syn-attribute {
+  color: var(--syn-attribute);
+}
+.syn-inserted {
+  color: var(--add);
+}
+.syn-deleted {
+  color: var(--del);
+}
+.markdown .pl-sr .pl-cce {
+  color: var(--syn-string);
+  font-weight: 600;
+}
+.markdown .pl-bu,
+.markdown .pl-ii {
+  color: var(--syn-invalid);
+}
+.markdown .pl-mh,
+.markdown .pl-mdr {
+  color: var(--syn-keyword);
+  font-weight: 600;
+}
+.markdown .pl-mi {
+  font-style: italic;
+}
+.markdown .pl-mb {
+  font-weight: 600;
+}
+.markdown .pl-mi1 {
+  color: var(--add);
+  background: var(--add-bg);
+}
+.markdown .pl-md {
+  color: var(--del);
+  background: var(--del-bg);
 }
 .markdown blockquote {
   padding-left: 10px;

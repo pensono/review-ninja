@@ -59,6 +59,10 @@ final class AppModel {
     private(set) var sectionOrder: [String]
     /// Sidebar sections the viewer chose not to see; inbox sections among them are not fetched.
     private(set) var hiddenSections: Set<String>
+    /// Syntax themes the viewer imported, after the presets in the choice of themes.
+    private(set) var importedSyntaxThemes: [SyntaxTheme]
+    /// The syntax themes for code in light and dark mode, by id.
+    private(set) var syntaxThemeIDs: (light: String, dark: String)
 
     /// The Settings tab showing, and a custom section for it to open up for editing; Settings
     /// clears the section once it has done so.
@@ -97,11 +101,20 @@ final class AppModel {
             defaults.data(forKey: "savedPulls").flatMap { try? JSONDecoder().decode(SavedPulls.self, from: $0) }
             ?? SavedPulls()
         sidebarSection = defaults.string(forKey: "sidebarSection")
+        importedSyntaxThemes =
+            defaults.data(forKey: "importedSyntaxThemes").flatMap {
+                try? JSONDecoder().decode([SyntaxTheme].self, from: $0)
+            } ?? []
+        syntaxThemeIDs = (
+            defaults.string(forKey: "lightSyntaxTheme") ?? SyntaxTheme.defaultLight,
+            defaults.string(forKey: "darkSyntaxTheme") ?? SyntaxTheme.defaultDark
+        )
         lastSource =
             Credentials.environmentToken != nil
             ? .environment : defaults.string(forKey: "tokenSource").flatMap(TokenSource.init(rawValue:))
         if lastSource == .cli { cliToken = Task.detached { await Credentials.cliToken() } }
         SyntaxHighlighter.shared.warmUp()
+        SyntaxColors.current = (syntaxColors(dark: false), syntaxColors(dark: true))
         restoreKept()
         NotificationCenter.default.addObserver(
             forName: NSApplication.willTerminateNotification, object: nil, queue: .main
@@ -182,6 +195,55 @@ final class AppModel {
     func setSidebarSection(_ id: String?) {
         sidebarSection = id
         defaults.set(id, forKey: "sidebarSection")
+    }
+
+    // MARK: Syntax themes
+
+    /// The presets, then the imported themes.
+    var syntaxThemes: [SyntaxTheme] { SyntaxTheme.presets + importedSyntaxThemes }
+
+    /// The syntax theme for code in light or dark mode. One that was removed falls back to the default.
+    func syntaxTheme(dark: Bool) -> SyntaxTheme {
+        let id = dark ? syntaxThemeIDs.dark : syntaxThemeIDs.light
+        return syntaxThemes.first { $0.id == id } ?? SyntaxColors.defaultTheme(dark: dark)
+    }
+
+    func syntaxColors(dark: Bool) -> SyntaxColors {
+        let theme = syntaxTheme(dark: dark)
+        let current = SyntaxColors.current(dark: dark)
+        return current.theme == theme ? current : SyntaxColors(theme)
+    }
+
+    func setSyntaxTheme(_ id: String, dark: Bool) {
+        if dark { syntaxThemeIDs.dark = id } else { syntaxThemeIDs.light = id }
+        defaults.set(id, forKey: dark ? "darkSyntaxTheme" : "lightSyntaxTheme")
+        syntaxThemesChanged()
+    }
+
+    /// Adds a theme read from a file, and uses it for the mode it was made for.
+    func importSyntaxTheme(_ data: Data, fileName: String) throws {
+        let theme = try SyntaxTheme.importing(data, fileName: fileName)
+        importedSyntaxThemes.append(theme)
+        saveImportedSyntaxThemes()
+        setSyntaxTheme(theme.id, dark: theme.dark)
+    }
+
+    func removeSyntaxTheme(_ id: String) {
+        importedSyntaxThemes.removeAll { $0.id == id }
+        saveImportedSyntaxThemes()
+        for dark in [false, true] where (dark ? syntaxThemeIDs.dark : syntaxThemeIDs.light) == id {
+            setSyntaxTheme(SyntaxColors.defaultTheme(dark: dark).id, dark: dark)
+        }
+        syntaxThemesChanged()
+    }
+
+    private func saveImportedSyntaxThemes() {
+        defaults.set(try? JSONEncoder().encode(importedSyntaxThemes), forKey: "importedSyntaxThemes")
+    }
+
+    private func syntaxThemesChanged() {
+        let colors = (light: syntaxColors(dark: false), dark: syntaxColors(dark: true))
+        if colors != SyntaxColors.current { SyntaxColors.current = colors }
     }
 
     // MARK: Places in pull requests
