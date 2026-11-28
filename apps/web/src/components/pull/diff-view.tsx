@@ -16,6 +16,7 @@ import {
 } from "react";
 
 import { EMPTY_QUERY } from "@/components/query-input";
+import { changeRows, firstChangeToShow } from "@/lib/diff/first-change";
 import type { Range } from "@/lib/diff/intraline";
 import {
   buildLayout,
@@ -246,7 +247,7 @@ export function DiffView({
     return () => observer.disconnect();
   }, []);
 
-  const { splitRatio } = usePrefs();
+  const { splitRatio, skipImports } = usePrefs();
 
   /** Characters that fit on one visual line of code, used to predict wrapped heights. */
   const columns = useMemo(() => {
@@ -305,6 +306,8 @@ export function DiffView({
     scrollPaddingStart: SCROLL_PADDING,
     initialOffset: () => scrollMemory.get(path) ?? 0,
   });
+  // Brings the virtualizer's measurements up to date, which the ruler reads.
+  const contentHeight = virtualizer.getTotalSize();
 
   // The width to scroll sideways through when lines do not wrap.
   const contentWidth = useMemo(() => {
@@ -321,10 +324,16 @@ export function DiffView({
    * hand; after that the next jump is worked out from what is on screen.
    */
   const cursor = useRef<number | null>(null);
+  /**
+   * The change the file opened centered on, by its index in the diff's changes. It stays centered while the view
+   * settles, as the page around it finishes laying out, until anything else scrolls the view.
+   */
+  const centered = useRef<number | null>(null);
 
   const jumpTo = useCallback(
     (changeIndex: number) => {
       const item = layout.changeItems[changeIndex];
+      centered.current = null;
       virtualizer.scrollToIndex(item, { align: "start" });
       cursor.current = changeIndex;
       setActiveItem(item);
@@ -385,6 +394,7 @@ export function DiffView({
       const measured = virtualizer.measurementsCache[item];
       const top = measured?.start ?? item * ROW_HEIGHT;
       const bottom = top + (measured?.size ?? ROW_HEIGHT);
+      centered.current = null;
       if (top < element.scrollTop + FIND_BAR_CLEARANCE || bottom > element.scrollTop + element.clientHeight) {
         virtualizer.scrollToIndex(item, { align: "center" });
       }
@@ -417,8 +427,35 @@ export function DiffView({
     [flushReveal],
   );
 
+  /**
+   * Scrolls a block of changes, by its index in the diff's changes, to the middle of the view, or to the top when
+   * it is too tall to fit.
+   */
+  const centerChange = useCallback(
+    (change: number) => {
+      const [start, end] = changeRows(diff, change);
+      let first = Infinity;
+      let last = -1;
+      for (let row = start; row < end; row++) {
+        const item = layout.rowToItem[row];
+        if (item === -1) continue;
+        first = Math.min(first, item);
+        last = Math.max(last, item);
+      }
+      if (last === -1) return;
+      const top = virtualizer.measurementsCache[first]?.start ?? first * ROW_HEIGHT;
+      const bottom = virtualizer.measurementsCache[last]?.end ?? (last + 1) * ROW_HEIGHT;
+      const height = viewport.height;
+      const offset = bottom - top > height - SCROLL_PADDING * 2 ? top - SCROLL_PADDING : (top + bottom - height) / 2;
+      virtualizer.scrollToOffset(Math.max(0, Math.round(offset)));
+      const index = layout.changeItems.indexOf(first);
+      cursor.current = index === -1 ? null : index;
+    },
+    [diff, layout.rowToItem, layout.changeItems, virtualizer, viewport.height],
+  );
+
   // Position the view once per file: where the user left it, else at a
-  // requested conversation, line or change, else at the first change if it is out of sight.
+  // requested conversation, line or change, else with its first change in the middle.
   const positioned = useRef(false);
   useEffect(() => {
     if (positioned.current || viewport.height === 0) return;
@@ -441,13 +478,27 @@ export function DiffView({
     if (initialPosition === "last-change") return jumpTo(changes.length - 1);
     if (initialPosition === "first-change") return jumpTo(0);
     if (scrollMemory.has(path)) return;
+    centered.current = firstChangeToShow(diff, skipImports);
+    if (centered.current !== null) centerChange(centered.current);
+  }, [
+    viewport.height,
+    initialPosition,
+    items,
+    layout.changeItems,
+    virtualizer,
+    jumpTo,
+    scrollMemory,
+    path,
+    revealRow,
+    diff,
+    skipImports,
+    centerChange,
+  ]);
 
-    const first = virtualizer.measurementsCache[changes[0]]?.start ?? changes[0] * ROW_HEIGHT;
-    if (first > viewport.height * 0.6) {
-      virtualizer.scrollToOffset(first - Math.round(viewport.height / 3));
-      cursor.current = 0;
-    }
-  }, [viewport.height, initialPosition, items, layout.changeItems, virtualizer, jumpTo, scrollMemory, path, revealRow, diff.rows]);
+  // Rows above the change are estimated until drawn, and move it when measured.
+  useEffect(() => {
+    if (centered.current !== null) centerChange(centered.current);
+  }, [centerChange, contentHeight]);
 
   // A conversation revealed while collapsed is scrolled to once it has been laid out.
   const pendingThread = useRef<string | null>(null);
@@ -457,11 +508,13 @@ export function DiffView({
     const index = items.findIndex((item) => item.type === "thread" && item.thread.id === threadId);
     if (index === -1) return;
     pendingThread.current = null;
+    centered.current = null;
     virtualizer.scrollToIndex(index, { align: "center" });
   }, [items, virtualizer]);
 
   const forgetCursor = useCallback(() => {
     cursor.current = null;
+    centered.current = null;
   }, []);
 
   // ---- Find in file -------------------------------------------------------
@@ -649,6 +702,7 @@ export function DiffView({
       commentOnFile() {
         if (readOnly) return;
         setComposer("file");
+        centered.current = null;
         virtualizer.scrollToOffset(0);
       },
       clearSelection() {
@@ -679,6 +733,7 @@ export function DiffView({
       },
       revealThread(threadId) {
         const index = items.findIndex((item) => item.type === "thread" && item.thread.id === threadId);
+        centered.current = null;
         if (index !== -1) {
           virtualizer.scrollToIndex(index, { align: "center" });
         } else {
@@ -863,10 +918,6 @@ export function DiffView({
       }
     }
   };
-
-  // Brings the virtualizer's measurements up to date, which the ruler reads.
-  const contentHeight = virtualizer.getTotalSize();
-
   return (
     <div className="relative flex min-h-0 flex-1">
       <div

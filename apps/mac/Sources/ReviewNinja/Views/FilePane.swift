@@ -151,7 +151,8 @@ struct FilePane: View {
             HStack(spacing: 0) {
                 DiffTable(
                     model: model, path: file.path, diff: diff, layout: layout, layoutVersion: version,
-                    mode: app.viewMode, wrap: app.wrapLines, selection: model.lineSelection,
+                    mode: app.viewMode, wrap: app.wrapLines, skipImports: app.skipImports,
+                    selection: model.lineSelection,
                     highlight: model.highlights[file.path], syntax: app.syntaxColors(dark: dark),
                     scrollRequest: model.scrollRequest, find: model.find, revealRequest: model.revealRequest,
                     splitRatio: app.splitRatio, onSplitChange: { app.setSplitRatio($0) }

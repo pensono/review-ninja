@@ -313,6 +313,16 @@ function DiffSettings() {
       <Setting label="Wrap long lines">
         <Toggle label="Wrap long lines" checked={prefs.wrapLines} onChange={(wrapLines) => setPrefs({ wrapLines })} />
       </Setting>
+      <Setting
+        label="Skip changes to imports"
+        detail="Files open centered on their first change, passing over changes that only add or remove imports."
+      >
+        <Toggle
+          label="Skip changes to imports"
+          checked={prefs.skipImports}
+          onChange={(skipImports) => setPrefs({ skipImports })}
+        />
+      </Setting>
       <SyntaxSettings />
     </>
   );

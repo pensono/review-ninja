@@ -11,6 +11,8 @@ struct DiffTable: NSViewRepresentable {
     let layoutVersion: Int
     let mode: ViewMode
     let wrap: Bool
+    /// Whether the file opens past changes that only change imports.
+    let skipImports: Bool
     let selection: LineSelection?
     let highlight: DiffHighlight?
     let syntax: SyntaxColors
@@ -340,7 +342,7 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
     }
 
     /// Positions the view once per file: at a requested conversation or change,
-    /// else where the user left it, else at the first change if it is out of sight.
+    /// else where the user left it, else with its first change in the middle.
     private func positionIfNeeded() {
         guard !positioned, clip.bounds.height > 0, appliedLayoutVersion != nil else { return }
         positioned = true
@@ -350,13 +352,25 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
             show(position)
         } else if let remembered = model.scrollMemory[parent.path] {
             scroll(toY: remembered)
-        } else if let first = parent.layout.changeItems.first {
-            let top = tableView.rect(ofRow: first).minY
-            if top > clip.bounds.height * 0.6 {
-                scroll(toY: top - (clip.bounds.height / 3).rounded())
-                changeCursor = 0
-            }
+        } else if let change = firstChangeToShow(parent.diff, skippingImports: parent.skipImports) {
+            center(change: change)
         }
+    }
+
+    /// Scrolls a block of changes, by its index in the diff's changes, to the middle of the view, or to the top
+    /// when it is too tall to fit.
+    private func center(change: Int) {
+        let shown = parent.diff.rows(ofChange: change).map { parent.layout.rowToItem[$0] }.filter { $0 != -1 }
+        guard let first = shown.min(), let last = shown.max() else { return }
+        let top = tableView.rect(ofRow: first).minY
+        let bottom = tableView.rect(ofRow: last).maxY
+        let height = clip.bounds.height - HorizontalScrollBar.height
+        if bottom - top > height - Theme.scrollPadding * 2 {
+            scroll(toY: top - Theme.scrollPadding)
+        } else {
+            scroll(toY: (top + bottom - height) / 2)
+        }
+        changeCursor = parent.layout.changeItems.firstIndex(of: first)
     }
 
     // MARK: Navigation

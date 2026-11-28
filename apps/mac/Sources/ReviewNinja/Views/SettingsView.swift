@@ -56,6 +56,13 @@ struct SettingsView: View {
                 "Collapse unchanged lines",
                 isOn: Binding(get: { app.collapseUnchanged }, set: { app.setCollapseUnchanged($0) }))
             Toggle("Wrap long lines", isOn: Binding(get: { app.wrapLines }, set: { app.setWrapLines($0) }))
+            Toggle(
+                "Skip changes to imports",
+                isOn: Binding(get: { app.skipImports }, set: { app.setSkipImports($0) }))
+        } footer: {
+            Text("Files open centered on their first change, passing over changes that only add or remove imports.")
+            .font(.caption)
+            .foregroundStyle(.secondary)
         }
         SyntaxSettings(app: app)
     }

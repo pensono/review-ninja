@@ -10,6 +10,8 @@ export interface Prefs {
   /** Show only changes with context, folding the rest of each file. */
   collapseUnchanged: boolean;
   wrapLines: boolean;
+  /** A file opens at its first change past any that only change imports. */
+  skipImports: boolean;
   /** Whether a new comment starts a review rather than being posted at once, while no review is under way. */
   commentsStartReview: boolean;
   sidebarOpen: boolean;
@@ -38,6 +40,7 @@ const DEFAULTS: Prefs = {
   viewMode: "unified",
   collapseUnchanged: false,
   wrapLines: false,
+  skipImports: true,
   commentsStartReview: false,
   sidebarOpen: true,
   sidebarWidth: 280,

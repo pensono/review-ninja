@@ -47,6 +47,8 @@ final class AppModel {
     private(set) var collapseUnchanged: Bool
     /// Long lines continue on the next line rather than scrolling sideways.
     private(set) var wrapLines: Bool
+    /// A file opens at its first change past any that only change imports.
+    private(set) var skipImports: Bool
     /// Whether a new comment starts a review rather than being posted at once, while no review is under way.
     private(set) var commentsStartReview: Bool
     /// Lines shown around each repository search result.
@@ -83,6 +85,7 @@ final class AppModel {
         viewMode = ViewMode(rawValue: defaults.string(forKey: "viewMode") ?? "") ?? .unified
         collapseUnchanged = defaults.bool(forKey: "collapseUnchanged")
         wrapLines = defaults.bool(forKey: "wrapLines")
+        skipImports = defaults.object(forKey: "skipImports") == nil || defaults.bool(forKey: "skipImports")
         commentsStartReview = defaults.bool(forKey: "commentsStartReview")
         searchContext = defaults.object(forKey: "searchContext") == nil ? 1 : defaults.integer(forKey: "searchContext")
         splitRatio = defaults.object(forKey: "splitRatio") == nil ? 0.5 : Self.clampSplit(defaults.double(forKey: "splitRatio"))
@@ -175,6 +178,11 @@ final class AppModel {
     func setWrapLines(_ wrap: Bool) {
         wrapLines = wrap
         defaults.set(wrap, forKey: "wrapLines")
+    }
+
+    func setSkipImports(_ skip: Bool) {
+        skipImports = skip
+        defaults.set(skip, forKey: "skipImports")
     }
 
     func setCommentsStartReview(_ startReview: Bool) {
