@@ -230,6 +230,13 @@ private enum SidebarItem: Identifiable {
     case pull(PullSummary)
     case session(CursorSession)
 
+    init(_ saved: SavedItem) {
+        switch saved {
+        case .pull(let pull): self = .pull(pull)
+        case .session(let session): self = .session(session)
+        }
+    }
+
     var id: PullRef {
         switch self {
         case .pull(let pull): pull.ref
@@ -237,10 +244,10 @@ private enum SidebarItem: Identifiable {
         }
     }
 
-    var pullID: String? {
+    var savedID: String {
         switch self {
         case .pull(let pull): pull.id
-        case .session: nil
+        case .session(let session): session.savedID
         }
     }
 
@@ -301,13 +308,13 @@ struct Sidebar: View {
         let all =
             [
                 SidebarSection(
-                    id: "pinned", title: "Pinned", items: app.saved.pinned.map(SidebarItem.pull), hideEmpty: true),
+                    id: "pinned", title: "Pinned", items: app.saved.pinned.map(SidebarItem.init), hideEmpty: true),
                 SidebarSection(
-                    id: "recents", title: "Recents", items: app.saved.shownRecents.map(SidebarItem.pull),
+                    id: "recents", title: "Recents", items: app.saved.shownRecents.map(SidebarItem.init),
                     hideEmpty: true),
                 SidebarSection(
-                    id: AppModel.cursorSectionID, title: "Cursor Sessions",
-                    items: app.sessions?.map(SidebarItem.session), hideEmpty: true),
+                    id: AppModel.cursorSectionID, title: "In Development",
+                    items: app.inDevelopmentSessions?.map(SidebarItem.session), hideEmpty: true),
             ]
             + app.customSections.map { custom in
                 SidebarSection(
@@ -410,12 +417,20 @@ struct Sidebar: View {
         case .pull(let pull):
             let pinned = app.saved.isPinned(pull.id)
             Button(pinned ? "Unpin" : "Pin", systemImage: pinned ? "pin.slash" : "pin") { app.togglePin(pull) }
+            if let folder = app.session(for: pull)?.folder {
+                Button("Show in Finder", systemImage: "folder") {
+                    NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: folder)
+                }
+            }
             if PullStateButtons.available(pull) {
                 Divider()
                 PullStateButtons(app: app, pull: pull)
             }
         case .session(let session):
+            let pinned = app.saved.isSessionPinned(session.id)
+            Button(pinned ? "Unpin" : "Pin", systemImage: pinned ? "pin.slash" : "pin") { app.togglePin(session) }
             if let folder = session.folder {
+                Divider()
                 Button("Show in Finder", systemImage: "folder") {
                     NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: folder)
                 }
@@ -466,8 +481,8 @@ struct Sidebar: View {
 
     /// Pinned rows laid out in one coordinate space so a dragged pin can float over the others as they slide aside.
     private func pinnedRows(_ items: [SidebarItem]) -> some View {
-        let byID = Dictionary(uniqueKeysWithValues: items.compactMap { item in item.pullID.map { ($0, item) } })
-        let ids = items.compactMap(\.pullID)
+        let byID = Dictionary(items.map { ($0.savedID, $0) }, uniquingKeysWith: { $1 })
+        let ids = items.map(\.savedID)
         let order: [String] =
             if let drag = pinDrag {
                 drag.order.filter { byID[$0] != nil } + ids.filter { !drag.order.contains($0) }

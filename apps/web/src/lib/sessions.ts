@@ -1,4 +1,4 @@
-import type { ChangedFile, PullCommit } from "@/lib/github/types";
+import type { ChangedFile, PullCommit, PullSummary } from "@/lib/github/types";
 
 /** A session pinned in Cursor's agents window. */
 export interface CursorSession {
@@ -8,10 +8,12 @@ export interface CursorSession {
   folder: string | null;
   /** The repository the folder is a checkout of, to tell sessions in different ones apart. */
   project: string | null;
-  /** The branch it last worked on, as Cursor recorded it. */
+  /** The branch it last worked on, as Cursor recorded it or as checked out in `folder`. */
   branch: string | null;
   /** Null when Cursor keeps nothing about the session on this computer, as for cloud agents. */
   updatedAt: string | null;
+  /** GitHub repositories (`"owner/repo"` in lower case) configured as remotes of `folder`. */
+  repos?: string[];
 }
 
 /** Everything on the session's branch, or only what is not staged yet. Staging a file marks it reviewed. */
@@ -92,4 +94,34 @@ export interface StageRequest {
 /** Under "-", which no GitHub owner can be named, so it never shadows a pull request's path. */
 export function sessionHref(id: string): string {
   return `/-/sessions/${id}`;
+}
+
+/** The id used when pinning or remembering a Cursor session alongside pull requests. */
+export function sessionSavedId(id: string): string {
+  return `session:${id}`;
+}
+
+/** Whether a Cursor session is working on `pull`'s open branch. */
+export function sessionMatchesPull(session: CursorSession, pull: PullSummary): boolean {
+  if (pull.state !== "OPEN" || !session.branch || !pull.headRefName || pull.headRefName !== session.branch) {
+    return false;
+  }
+  const full = `${pull.owner}/${pull.repo}`.toLowerCase();
+  if (session.repos && session.repos.length > 0) return session.repos.includes(full);
+  return session.project?.toLowerCase() === pull.repo.toLowerCase();
+}
+
+/** The first Cursor session working on `pull`, if any. */
+export function sessionForPull(pull: PullSummary, sessions: readonly CursorSession[]): CursorSession | undefined {
+  return sessions.find((session) => sessionMatchesPull(session, pull));
+}
+
+/** Sessions that do not match any open pull request in `pulls`. */
+export function sessionsWithoutPull(
+  sessions: readonly CursorSession[],
+  pulls: readonly PullSummary[],
+): CursorSession[] {
+  const open = pulls.filter((pull) => pull.state === "OPEN" && pull.headRefName);
+  if (open.length === 0) return [...sessions];
+  return sessions.filter((session) => !open.some((pull) => sessionMatchesPull(session, pull)));
 }

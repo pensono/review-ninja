@@ -1,6 +1,6 @@
 "use client";
 
-import { Bot } from "lucide-react";
+import { Bot, Pin } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
 
 import { CommitPicker, type ChangePreset } from "@/components/pull/commit-picker";
@@ -16,6 +16,7 @@ import { narrowed, rangeLabel, type CommitRange } from "@/lib/commits";
 import type { ChangedFile, ReviewThread } from "@/lib/github/types";
 import { useProvidePaletteFiles } from "@/lib/palette";
 import { setPrefs, usePrefs, type Prefs } from "@/lib/prefs";
+import { togglePinSession, useSessionPinned, visitSession } from "@/lib/saved-pulls";
 import {
   useSessionChanges,
   useSessionFileDiff,
@@ -34,7 +35,7 @@ import {
 } from "@/lib/sessions";
 import { buildTree, filesInTreeOrder } from "@/lib/tree";
 import { useDelayed } from "@/lib/use-delayed";
-import { selectedText } from "@/lib/util";
+import { cn, selectedText } from "@/lib/util";
 
 const STAGED_WORDS: TreeWords = {
   done: "Staged",
@@ -110,6 +111,7 @@ function SessionHeader({
   children?: ReactNode;
 }) {
   const syncing = useDelayed(refreshing);
+  const pinned = useSessionPinned(session?.id ?? "");
   const where = [session?.project, session?.branch].filter(Boolean).join(" · ");
   return (
     <PageHeader
@@ -118,6 +120,21 @@ function SessionHeader({
         <>
           <Bot size={14} className="shrink-0 text-fg-2" />
           <h1 className="selectable truncate text-sm font-semibold">{session?.name ?? "Cursor session"}</h1>
+          {session && (
+            <button
+              type="button"
+              aria-label={pinned ? "Unpin (⇧P)" : "Pin (⇧P)"}
+              title={pinned ? "Unpin (⇧P)" : "Pin (⇧P)"}
+              aria-pressed={pinned}
+              onClick={() => togglePinSession(session)}
+              className={cn(
+                "inline-flex size-5 shrink-0 items-center justify-center rounded hover:bg-hover",
+                pinned ? "text-accent" : "text-fg-3 hover:text-fg",
+              )}
+            >
+              <Pin size={12} fill={pinned ? "currentColor" : "none"} />
+            </button>
+          )}
           {syncing && <Spinner size={12} className="shrink-0" />}
         </>
       }
@@ -153,11 +170,16 @@ function shownFromUrl(): SessionShown {
 
 function SessionWorkspace({ session, folder }: { session: CursorSession; folder: string }) {
   const prefs = usePrefs();
+  const pinned = useSessionPinned(session.id);
   const [shown, setShown] = useState<SessionShown>(shownFromUrl);
   const preset = "preset" in shown ? shown.preset : null;
   const changes = useSessionChanges(session.id, shown);
   const stage = useStage(session.id);
   const slowStaging = useSlowStaging(session.id);
+
+  useEffect(() => {
+    visitSession(session);
+  }, [session]);
   const data = changes.data;
   const commits = useMemo(() => data?.commits ?? [], [data]);
   const range = useMemo<CommitRange | null>(() => {
@@ -331,6 +353,13 @@ function SessionWorkspace({ session, folder }: { session: CursorSession; folder:
         run: () => setPrefs({ wrapLines: !prefs.wrapLines }),
       },
       {
+        id: "session.pin",
+        title: pinned ? "Unpin session" : "Pin session",
+        group: "Navigate",
+        shortcut: { key: "p", shift: true },
+        run: () => togglePinSession(session),
+      },
+      {
         id: "escape",
         title: "Clear selection",
         group: "Review",
@@ -339,7 +368,7 @@ function SessionWorkspace({ session, folder }: { session: CursorSession; folder:
         run: () => diffView.current?.clearSelection(),
       },
     ],
-    [stepFile, stepChange, preset, switchMode, selectedFile, toggleStaged, prefs],
+    [stepFile, stepChange, preset, switchMode, selectedFile, toggleStaged, prefs, pinned, session],
   );
   useCommands(commands);
 

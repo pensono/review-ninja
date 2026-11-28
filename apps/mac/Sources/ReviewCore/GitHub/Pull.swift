@@ -57,6 +57,7 @@ private struct WireSummary: Decodable, Sendable {
     var viewerCanUpdate: Bool
     var createdAt: Date
     var updatedAt: Date
+    var headRefName: String?
     var reviewDecision: String?
     var author: WireActor?
     var repository: Repository
@@ -75,7 +76,8 @@ private struct WireSummary: Decodable, Sendable {
             updatedAt: updatedAt,
             reviewDecision: reviewDecision.flatMap(ReviewDecision.init),
             checkState: commits.nodes.first?.commit.statusCheckRollup.flatMap { CheckState(rawValue: $0.state) },
-            viewerCanUpdate: viewerCanUpdate
+            viewerCanUpdate: viewerCanUpdate,
+            headRefName: headRefName
         )
     }
 }

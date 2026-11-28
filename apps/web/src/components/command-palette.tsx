@@ -1,7 +1,7 @@
 "use client";
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { CornerDownLeft, GitPullRequest, Search, Terminal } from "lucide-react";
+import { Cloud, CornerDownLeft, GitPullRequest, Monitor, Search, Terminal } from "lucide-react";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
@@ -13,7 +13,9 @@ import { gotoRepos, matchKnownPulls, repoAtPath, sortGotoResults } from "@/lib/g
 import type { PullSummary } from "@/lib/github/types";
 import { useInbox } from "@/lib/inbox";
 import { usePaletteFiles, type PaletteMode } from "@/lib/palette";
-import { useSavedPulls } from "@/lib/saved-pulls";
+import { isSavedSession, savedPullsOnly, useSavedPulls } from "@/lib/saved-pulls";
+import { useSessions } from "@/lib/session-hooks";
+import { sessionHref, sessionsWithoutPull, type CursorSession } from "@/lib/sessions";
 import { basename, cn, dirname, fuzzyScore, parsePullRef, pullHref, timeAgo } from "@/lib/util";
 
 interface Entry {
@@ -48,10 +50,8 @@ function usePullSearch(text: string, enabled: boolean) {
   const queryClient = useQueryClient();
   const current = repoAtPath(usePathname());
   const inboxPulls = useMemo(() => inbox.sections.flatMap((section) => section.data?.pulls ?? []), [inbox.sections]);
-  const repos = useMemo(
-    () => gotoRepos(current, [...saved.pinned, ...saved.recent, ...inboxPulls]),
-    [current, saved, inboxPulls],
-  );
+  const savedPulls = useMemo(() => savedPullsOnly([...saved.pinned, ...saved.recent]), [saved]);
+  const repos = useMemo(() => gotoRepos(current, [...savedPulls, ...inboxPulls]), [current, savedPulls, inboxPulls]);
   const [settled, setSettled] = useState(text);
   useEffect(() => {
     const timer = setTimeout(() => setSettled(text), GOTO_DELAY);
@@ -72,11 +72,27 @@ function usePullSearch(text: string, enabled: boolean) {
     const searched = queryClient
       .getQueriesData<PullSummary[]>({ queryKey: ["goto"] })
       .flatMap(([, data]) => data ?? []);
-    const known = [...saved.pinned, ...saved.recent, ...inboxPulls, ...searched];
+    const known = [...savedPulls, ...inboxPulls, ...searched];
     // GitHub's copies come first, being the freshest.
     return sortGotoResults([...(found ?? []), ...matchKnownPulls(text, known, current)], current, text);
-  }, [enabled, text, found, saved, inboxPulls, current, queryClient]);
+  }, [enabled, text, found, savedPulls, inboxPulls, current, queryClient]);
   return { pulls, search, behind };
+}
+
+function sessionEntry(session: CursorSession, run: () => void): Entry {
+  const cloud = session.id.startsWith("bc-");
+  const Icon = cloud ? Cloud : Monitor;
+  const where = [session.project, session.branch].filter(Boolean).join(" · ");
+  return {
+    id: `session:${session.id}`,
+    kind: "pull",
+    group: "In Development",
+    icon: <Icon size={13} className="text-fg-3" />,
+    title: session.name,
+    detail: [where, session.updatedAt ? timeAgo(session.updatedAt) : null].filter(Boolean).join(" · "),
+    search: `${session.name} ${session.project ?? ""} ${session.branch ?? ""}`,
+    run,
+  };
 }
 
 function pullEntry(pull: PullSummary, run: () => void): Entry {
@@ -97,6 +113,8 @@ export function CommandPalette({ mode, onClose }: { mode: PaletteMode; onClose: 
   const commands = useCommandList();
   const files = usePaletteFiles();
   const inbox = useInbox();
+  const saved = useSavedPulls();
+  const sessionsQuery = useSessions();
   const [query, setQuery] = useState("");
   const [cursor, setCursor] = useState(0);
   const list = useRef<HTMLDivElement>(null);
@@ -105,6 +123,24 @@ export function CommandPalette({ mode, onClose }: { mode: PaletteMode; onClose: 
   const { pulls, search: goto, behind } = usePullSearch(text, searchable);
   /** Return pressed before any pull request matched and GitHub had answered; the first result then is opened. */
   const [pendingChoice, setPendingChoice] = useState(false);
+
+  const sessionEntries = useMemo<Entry[]>(() => {
+    if (mode !== "all" || !text) return [];
+    const allPulls = [
+      ...savedPullsOnly([...saved.pinned, ...saved.recent]),
+      ...inbox.sections.flatMap((section) => section.data?.pulls ?? []),
+    ];
+    const inDev = sessionsQuery.data ? sessionsWithoutPull(sessionsQuery.data, allPulls) : [];
+    const remembered = [...saved.pinned, ...saved.recent].filter(isSavedSession).map((item) => item.session);
+    const seen = new Set<string>();
+    const out: Entry[] = [];
+    for (const session of [...remembered, ...inDev]) {
+      if (seen.has(session.id)) continue;
+      seen.add(session.id);
+      out.push(sessionEntry(session, () => router.push(sessionHref(session.id))));
+    }
+    return out;
+  }, [mode, text, saved, inbox.sections, sessionsQuery.data, router]);
 
   /** A few pull requests from the inbox, shown before anything is typed. */
   const idlePulls = useMemo<Entry[]>(() => {
@@ -168,14 +204,14 @@ export function CommandPalette({ mode, onClose }: { mode: PaletteMode; onClose: 
     }
     if (!text) return [...out, ...idlePulls, ...entries].slice(0, MAX_RESULTS);
     const found = pulls.slice(0, MAX_RESULTS).map((pull) => pullEntry(pull, () => router.push(pullHref(pull))));
-    const scored = entries
+    const scored = [...sessionEntries, ...entries]
       .map((entry, index) => ({ entry, index, score: fuzzyScore(text, entry.search) }))
       .filter((item): item is { entry: Entry; index: number; score: number } => item.score !== null)
       .sort((a, b) => KIND_ORDER[a.entry.kind] - KIND_ORDER[b.entry.kind] || b.score - a.score || a.index - b.index)
       .slice(0, MAX_RESULTS)
       .map((item) => item.entry);
     return [...out, ...found, ...scored];
-  }, [text, idlePulls, entries, router, pulls]);
+  }, [text, idlePulls, entries, sessionEntries, router, pulls]);
 
   const active = Math.min(cursor, results.length - 1);
 

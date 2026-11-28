@@ -12,6 +12,7 @@ final class QuickOpenModel {
     enum Result: Identifiable {
         case file(ChangedFile)
         case pull(PullSummary)
+        case session(CursorSession)
         /// A pull request named by URL or `owner/repo#123`, whether or not it is in the inbox.
         case reference(PullRef)
 
@@ -19,6 +20,7 @@ final class QuickOpenModel {
             switch self {
             case .file(let file): "file:\(file.path)"
             case .pull(let pull): "pull:\(pull.id)"
+            case .session(let session): "session:\(session.id)"
             case .reference(let ref): "ref:\(ref)"
             }
         }
@@ -55,8 +57,8 @@ final class QuickOpenModel {
             if let score = fuzzyScore(query, file.path) { files.append((.file(file), score)) }
         }
         if !query.isEmpty { files.sort { $0.1 > $1.1 } }
-        // Pull requests come before files.
-        return out + pulls(app).map { .pull($0) } + files.prefix(60).map(\.0)
+        // Pull requests and in-development sessions come before files.
+        return out + pulls(app).map { .pull($0) } + sessions(app).map { .session($0) } + files.prefix(60).map(\.0)
     }
 
     /// Pull requests matching the query: those already at hand straight away, joined by GitHub's once it answers.
@@ -70,12 +72,30 @@ final class QuickOpenModel {
         }
         let current = openPull(app)?.ref
         let open = openPull(app)?.detail.map { [$0.summary] } ?? []
-        let known = open + app.saved.pinned + app.saved.recent + inbox + Array(searched.values)
+        let known = open + app.saved.pinnedPulls + app.saved.recentPulls + inbox + Array(searched.values)
         let fresh = searchable && !searching ? found : []
         // GitHub's copies come first, being the freshest.
         let pulls = sortGotoResults(
             fresh + matchKnownPulls(query, pulls: known, current: current), current: current, text: query)
         return Array(pulls.prefix(60))
+    }
+
+    private func sessions(_ app: AppModel) -> [CursorSession] {
+        let query = trimmedQuery
+        guard !query.isEmpty else { return [] }
+        let pinned = app.saved.pinned.compactMap(\.cursorSession)
+        let recent = app.saved.recent.compactMap(\.cursorSession)
+        let inDev = app.inDevelopmentSessions ?? []
+        var seen = Set<String>()
+        let candidates = (pinned + inDev + recent).filter { seen.insert($0.id).inserted }
+        return candidates
+            .compactMap { session -> (CursorSession, Int)? in
+                let haystack = "\(session.name) \(session.project ?? "") \(session.branch ?? "")"
+                guard let score = fuzzyScore(query, haystack) else { return nil }
+                return (session, score)
+            }
+            .sorted { $0.1 > $1.1 }
+            .map(\.0)
     }
 
     /// The open pull request; a Cursor session is not one GitHub knows.
@@ -93,6 +113,7 @@ final class QuickOpenModel {
         switch result {
         case .file(let file): app.pull?.select(.file(file.path))
         case .pull(let pull): app.open(pull.ref)
+        case .session(let session): app.open(.session(session.id))
         case .reference(let ref): app.open(ref)
         }
         close(app)
@@ -121,7 +142,7 @@ final class QuickOpenModel {
         }
         let current = openPull(app)?.ref
         let inbox = app.shownSectionIDs.flatMap { app.inbox[$0]?.pulls ?? [] }
-        let repos = gotoRepos(current: current, pulls: app.saved.pinned + app.saved.recent + inbox)
+        let repos = gotoRepos(current: current, pulls: app.saved.pinnedPulls + app.saved.recentPulls + inbox)
         searchTask = Task {
             try? await Task.sleep(for: .milliseconds(250))
             guard !Task.isCancelled else { return }
@@ -234,6 +255,18 @@ struct QuickOpen: View {
                     .foregroundStyle(selected ? AnyShapeStyle(.white.opacity(0.75)) : AnyShapeStyle(.secondary))
                     .lineLimit(1)
                     .layoutPriority(1)
+            case .session(let session):
+                Image(systemName: session.isCloud ? "cloud" : "display")
+                    .font(.system(size: 11))
+                    .frame(width: 16)
+                Text(session.name).lineLimit(1)
+                let whereText = [session.project, session.branch].compactMap { $0 }.joined(separator: " · ")
+                if !whereText.isEmpty {
+                    Text(whereText)
+                        .foregroundStyle(selected ? AnyShapeStyle(.white.opacity(0.75)) : AnyShapeStyle(.secondary))
+                        .lineLimit(1)
+                        .layoutPriority(1)
+                }
             case .reference(let ref):
                 Image(systemName: "arrow.right.circle").frame(width: 16)
                 Text("Open \(ref.description)")

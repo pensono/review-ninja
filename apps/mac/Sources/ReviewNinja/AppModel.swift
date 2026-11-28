@@ -151,6 +151,12 @@ final class AppModel {
         }
         for section in sections ?? [] { inbox[section.id] = section }
         guard let last = defaults.string(forKey: "lastPull"), let ref = PullRef(parsing: last) else { return }
+        if let id = ref.sessionID {
+            if let session = saved.session(for: id) {
+                pull = PullModel(session: session, app: self)
+            }
+            return
+        }
         let model = PullModel(ref: ref, app: self)
         if let detail = waitForKept({ try await kept.pull(ref) }) { model.restore(detail) }
         pull = model
@@ -628,8 +634,16 @@ final class AppModel {
         setSaved(saved.visiting(pull))
     }
 
+    func visit(_ session: CursorSession) {
+        setSaved(saved.visiting(session))
+    }
+
     func togglePin(_ pull: PullSummary) {
         setSaved(saved.togglingPin(pull))
+    }
+
+    func togglePin(_ session: CursorSession) {
+        setSaved(saved.togglingPin(session))
     }
 
     func reorderPins(_ order: [String]) {
@@ -761,7 +775,24 @@ final class AppModel {
         for section in inbox.values {
             if let match = section.pulls.first(where: { $0.ref == ref }) { return match }
         }
-        return (saved.pinned + saved.recent).first { $0.ref == ref }
+        return (saved.pinnedPulls + saved.recentPulls).first { $0.ref == ref }
+    }
+
+    /// Every pull request currently known to the sidebar, for matching against local Cursor sessions.
+    var knownPulls: [PullSummary] {
+        saved.pinnedPulls + saved.recentPulls + inbox.values.flatMap(\.pulls)
+    }
+
+    /// The local Cursor session working on `pull`, if any.
+    func session(for pull: PullSummary) -> CursorSession? {
+        guard let sessions else { return nil }
+        return ReviewCore.session(for: pull, in: sessions)
+    }
+
+    /// Cursor sessions that are neither pinned nor matched to an open pull request.
+    var inDevelopmentSessions: [CursorSession]? {
+        guard let sessions else { return nil }
+        return saved.withoutPinned(sessionsWithoutPull(sessions, pulls: knownPulls))
     }
 
     // MARK: Cursor sessions
@@ -770,16 +801,18 @@ final class AppModel {
     private(set) var sessions: [CursorSession]?
 
     func refreshSessions() {
-        guard !hiddenSections.contains(Self.cursorSectionID) else { return }
         Task {
             let found = await Task.detached(priority: .utility) { CursorStore.pinnedSessions() }.value
             if found != sessions { withSidebarAnimation(if: sessions != nil) { sessions = found } }
+            setSaved(saved.refreshed(withSessions: found), animated: false)
         }
     }
 
     private func openSession(_ id: String) {
-        guard let session = sessions?.first(where: { $0.id == id }) else { return }
+        guard let session = sessions?.first(where: { $0.id == id }) ?? saved.session(for: id) else { return }
+        visit(session)
         pull = PullModel(session: session, app: self)
+        defaults.set(PullRef.session(id).description, forKey: "lastPull")
         pull?.reload()
     }
 

@@ -35,6 +35,8 @@ export interface PullSummary extends PullRef {
   checkState: CheckState;
   /** Whether the viewer may close, reopen, or change whether it is a draft. */
   viewerCanUpdate: boolean;
+  /** The head branch name; omitted in summaries kept from before it was fetched. */
+  headRefName?: string;
 }
 
 /** The inbox's own searches; custom sections are searched by their rules instead. */

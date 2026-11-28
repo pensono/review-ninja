@@ -109,6 +109,8 @@ public struct PullSummary: Identifiable, Hashable, Codable, Sendable {
     /// Whether the viewer may close, reopen, or change whether it is a draft; nil in summaries kept from before
     /// it was asked for.
     public var viewerCanUpdate: Bool?
+    /// The head branch name; nil in summaries kept from before it was asked for.
+    public var headRefName: String? = nil
 }
 
 /// The inbox's own searches; custom sections are searched by their rules instead.

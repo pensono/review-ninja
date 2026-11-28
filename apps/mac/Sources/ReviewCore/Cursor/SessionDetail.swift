@@ -9,7 +9,7 @@ extension PullDetail {
                 id: "session:\(session.id)", ref: .session(session.id), title: session.name, url: nil, state: .open,
                 isDraft: false, author: nil, createdAt: session.updatedAt ?? .distantPast,
                 updatedAt: session.updatedAt ?? .distantPast, reviewDecision: nil, checkState: nil,
-                viewerCanUpdate: false),
+                viewerCanUpdate: false, headRefName: changes.branch ?? session.branch),
             additions: files.reduce(0) { $0 + $1.additions },
             deletions: files.reduce(0) { $0 + $1.deletions },
             changedFiles: files.count,

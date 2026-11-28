@@ -42,7 +42,7 @@ private func pull(_ id: String, _ title: String? = nil) -> PullSummary {
     @Test func showsAFewRecentsLeavingOutPinnedOnes() {
         let recent = ["a", "b", "c", "d", "e", "f", "g"].map { pull($0) }
         #expect(SavedPulls(pinned: [pull("b")], recent: recent).shownRecents.map(\.id) == ["a", "c", "d", "e", "f"])
-        #expect(SavedPulls(recent: recent).shownRecents.count == SavedPulls.recentShown)
+        #expect(SavedPulls(pinned: [], recent: recent).shownRecents.count == SavedPulls.recentShown)
     }
 
     @Test func leavesPinnedOnesOutOfInboxSections() {
@@ -50,6 +50,30 @@ private func pull(_ id: String, _ title: String? = nil) -> PullSummary {
         let shown = SavedPulls(pinned: [pull("b"), pull("z")]).withoutPinned(section)
         #expect(shown.pulls.map(\.id) == ["a", "c"])
         #expect(shown.total == 9)
+    }
+
+    @Test func pinsReordersVisitsAndRefreshesSessionsAlongsidePulls() throws {
+        let session = CursorSession(id: "s1", name: "Old session", project: "app", branch: "feat")
+        let updated = CursorSession(id: "s1", name: "New session", project: "app", branch: "feat")
+        let saved = SavedPulls()
+            .togglingPin(pull("a"))
+            .togglingPin(session)
+            .visiting(session)
+        #expect(saved.isPinned(pull("a").id))
+        #expect(saved.isSessionPinned("s1"))
+        #expect(saved.ids == ["a"])
+        #expect(saved.shownRecents.isEmpty)
+        #expect(saved.withoutPinned([session, CursorSession(id: "s2", name: "Other")]).map(\.id) == ["s2"])
+
+        let reordered = saved.reorderingPins([session.savedID, "a"])
+        #expect(reordered.pinned.map(\.id) == [session.savedID, "a"])
+
+        let refreshed = reordered.refreshed(withSessions: [updated])
+        #expect(refreshed.pinned.first?.title == "New session")
+        #expect(refreshed.recent.first?.title == "New session")
+
+        let data = try JSONEncoder().encode(refreshed)
+        #expect(try JSONDecoder().decode(SavedPulls.self, from: data) == refreshed)
     }
 
     @Test func survivesASaveAndLoad() throws {

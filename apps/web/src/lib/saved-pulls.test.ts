@@ -2,16 +2,23 @@ import { describe, expect, it } from "vitest";
 
 import type { PullDetail, PullSummary } from "./github/types";
 import {
+  isSavedSession,
   RECENT_SHOWN,
+  savedPullsOnly,
+  savedSessionOf,
   shownRecents,
   summaryOf,
   withFresh,
+  withFreshSessions,
   withoutPinned,
+  withoutPinnedSessions,
   withPinMoved,
   withPinToggled,
   withVisit,
+  type SavedItem,
   type SavedPulls,
 } from "./saved-pulls";
+import { sessionForPull, sessionMatchesPull, sessionsWithoutPull, type CursorSession } from "./sessions";
 
 const pull = (id: string, title = id): PullSummary => ({
   id,
@@ -30,8 +37,19 @@ const pull = (id: string, title = id): PullSummary => ({
   viewerCanUpdate: false,
 });
 
-const ids = (pulls: PullSummary[]) => pulls.map((p) => p.id);
+const ids = (items: SavedItem[]) => items.map((p) => p.id);
+const titleOf = (item: SavedItem) => (isSavedSession(item) ? item.session.name : item.title);
 const empty: SavedPulls = { pinned: [], recent: [] };
+
+const session = (id: string, name = id, extra: Partial<CursorSession> = {}): CursorSession => ({
+  id,
+  name,
+  folder: `/w/${id}`,
+  project: "r",
+  branch: "feat",
+  updatedAt: "2026-01-01",
+  ...extra,
+});
 
 describe("withVisit", () => {
   it("puts the pull request first in recents, once", () => {
@@ -44,7 +62,7 @@ describe("withVisit", () => {
     const saved = withVisit({ pinned: [pull("a", "old")], recent: [] }, detail);
     expect(saved.recent[0]).toEqual(summaryOf(pull("a", "new")));
     expect(saved.recent[0]).not.toHaveProperty("bodyHTML");
-    expect(saved.pinned[0].title).toBe("new");
+    expect(titleOf(saved.pinned[0])).toBe("new");
   });
 });
 
@@ -72,8 +90,8 @@ describe("withFresh", () => {
     const saved = withFresh({ pinned: [pull("a", "old")], recent: [pull("b", "old"), pull("a", "old")] }, [
       pull("a", "new"),
     ]);
-    expect(saved.pinned.map((p) => p.title)).toEqual(["new"]);
-    expect(saved.recent.map((p) => p.title)).toEqual(["old", "new"]);
+    expect(saved.pinned.map(titleOf)).toEqual(["new"]);
+    expect(saved.recent.map(titleOf)).toEqual(["old", "new"]);
   });
 });
 
@@ -91,5 +109,48 @@ describe("withoutPinned", () => {
     const shown = withoutPinned({ pinned: [pull("b"), pull("z")], recent: [] }, section);
     expect(ids(shown.pulls)).toEqual(["a", "c"]);
     expect(shown.total).toBe(9);
+  });
+});
+
+describe("Cursor sessions in saved pulls and PR matching", () => {
+  it("pins, reorders, visits, and refreshes sessions alongside pull requests", () => {
+    const s1 = session("s1", "Old session");
+    const saved = withVisit(withPinToggled(withPinToggled(empty, pull("a")), savedSessionOf(s1)), savedSessionOf(s1));
+    expect(ids(saved.pinned)).toEqual(["a", "session:s1"]);
+    expect(savedPullsOnly(saved.pinned).map((p) => p.id)).toEqual(["a"]);
+    expect(shownRecents(saved)).toEqual([]);
+    expect(withoutPinnedSessions(saved, [s1, session("s2")]).map((s) => s.id)).toEqual(["s2"]);
+
+    const moved = withPinMoved(saved, "session:s1", 0);
+    expect(ids(moved.pinned)).toEqual(["session:s1", "a"]);
+
+    const refreshed = withFreshSessions(moved, [session("s1", "New session")]);
+    expect(refreshed.pinned.map(titleOf)).toEqual(["New session", "a"]);
+    expect(refreshed.recent.map(titleOf)).toEqual(["New session"]);
+  });
+
+  it("matches sessions against open pull requests and hides them from In Development", () => {
+    const openPr: PullSummary = { ...pull("pr1"), owner: "acme", repo: "web", headRefName: "feat/one" };
+    const mergedPr: PullSummary = {
+      ...pull("pr2"),
+      owner: "acme",
+      repo: "web",
+      state: "MERGED",
+      headRefName: "feat/merged",
+    };
+    const byRemote = session("s1", "Worktree", { project: "default", branch: "feat/one", repos: ["acme/web"] });
+    const byProject = session("s2", "Project", { project: "web", branch: "feat/one" });
+    const onMerged = session("s3", "Merged", { project: "web", branch: "feat/merged", repos: ["acme/web"] });
+    const localOnly = session("s4", "WIP", { project: "web", branch: "main", repos: ["acme/web"] });
+
+    expect(sessionMatchesPull(byRemote, openPr)).toBe(true);
+    expect(sessionMatchesPull(byProject, openPr)).toBe(true);
+    expect(sessionMatchesPull(onMerged, mergedPr)).toBe(false);
+    expect(sessionMatchesPull(localOnly, openPr)).toBe(false);
+    expect(sessionForPull(openPr, [localOnly, byRemote])?.id).toBe("s1");
+    expect(sessionsWithoutPull([byRemote, onMerged, localOnly], [openPr, mergedPr]).map((s) => s.id)).toEqual([
+      "s3",
+      "s4",
+    ]);
   });
 });

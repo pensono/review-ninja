@@ -339,6 +339,21 @@ private struct PullView: View {
                 ToolbarSpacer(.flexible)
             }
             DiffToolbarItems(app: app, placement: .primaryAction)
+            if #available(macOS 26, *) {
+                ToolbarSpacer(.fixed, placement: .primaryAction)
+            }
+            ToolbarItem(placement: .primaryAction) {
+                let pinned = model.session.map { app.saved.isSessionPinned($0.id) } ?? false
+                Toggle(
+                    isOn: Binding(
+                        get: { pinned },
+                        set: { _ in if let session = model.session { app.togglePin(session) } })
+                ) {
+                    Label(pinned ? "Unpin" : "Pin", systemImage: pinned ? "pin.fill" : "pin")
+                }
+                .disabled(model.session == nil)
+                .help(pinned ? "Unpin (⇧P)" : "Pin (⇧P)")
+            }
         } else {
             pullToolbar
         }

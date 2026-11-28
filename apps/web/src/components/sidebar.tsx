@@ -18,7 +18,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useCallback, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 
 import { showSettings } from "@/components/settings-dialog";
 import { Ago, Avatar, ContextMenu, IconButton, PullStateIcon, Spinner, type MenuItem } from "@/components/ui";
@@ -29,10 +29,28 @@ import { useInbox } from "@/lib/inbox";
 import { setPrefs, usePrefs } from "@/lib/prefs";
 import { pullQueryOptions, usePullStateChange } from "@/lib/pull-hooks";
 import { forgetPlaces } from "@/lib/pull-places";
-import { forgetSavedPulls, movePin, shownRecents, togglePin, useSavedPulls, withoutPinned } from "@/lib/saved-pulls";
+import {
+  forgetSavedPulls,
+  isSavedSession,
+  movePin,
+  refreshSavedSessions,
+  savedPullsOnly,
+  shownRecents,
+  togglePin,
+  togglePinSession,
+  useSavedPulls,
+  withoutPinned,
+  withoutPinnedSessions,
+  type SavedItem,
+} from "@/lib/saved-pulls";
 import { CURSOR_SECTION, moveSection, orderSections } from "@/lib/sections";
 import { useSessions } from "@/lib/session-hooks";
-import { sessionHref, type CursorSession } from "@/lib/sessions";
+import {
+  sessionHref,
+  sessionSavedId,
+  sessionsWithoutPull,
+  type CursorSession,
+} from "@/lib/sessions";
 import { forgetEverything } from "@/lib/sync";
 import { useDelayed } from "@/lib/use-delayed";
 import { cn, pullHref } from "@/lib/util";
@@ -145,7 +163,7 @@ function PullRow({ pull, active, pinned }: { pull: PullSummary; active: boolean;
   );
 }
 
-function SessionRow({ session, active }: { session: CursorSession; active: boolean }) {
+function SessionRow({ session, active, pinned }: { session: CursorSession; active: boolean; pinned: boolean }) {
   const cloud = session.id.startsWith("bc-");
   const where = session.project
     ? [session.project, session.branch].filter(Boolean).join(" · ")
@@ -154,26 +172,42 @@ function SessionRow({ session, active }: { session: CursorSession; active: boole
       : "No folder";
   const Icon = cloud ? Cloud : Monitor;
   return (
-    <Link
-      href={sessionHref(session.id)}
-      prefetch={false}
-      aria-current={active ? "page" : undefined}
-      className={cn(
-        "flex flex-col gap-px rounded-md px-2 py-1.5",
-        active ? "bg-accent text-accent-fg" : "hover:bg-hover",
-      )}
-    >
-      <span className="flex items-center gap-1.5">
-        {!active && <Icon size={12} className="shrink-0 text-fg-3" aria-hidden />}
-        <span className="truncate font-medium">{session.name}</span>
-      </span>
-      <span className={cn("flex items-center gap-1.5 text-[11px]", active ? "text-accent-fg/80" : "text-fg-2")}>
-        <span className="min-w-0 truncate">{where}</span>
-        {session.updatedAt && (
-          <span className="ml-auto w-7 shrink-0 text-right tabular-nums"><Ago at={session.updatedAt} /></span>
+    <div className="group relative">
+      <Link
+        href={sessionHref(session.id)}
+        prefetch={false}
+        aria-current={active ? "page" : undefined}
+        className={cn(
+          "flex flex-col gap-px rounded-md px-2 py-1.5",
+          active ? "bg-accent text-accent-fg" : "hover:bg-hover",
         )}
-      </span>
-    </Link>
+      >
+        <span className="flex items-center gap-1.5">
+          {!active && <Icon size={12} className="shrink-0 text-fg-3" aria-hidden />}
+          <span className="truncate font-medium">{session.name}</span>
+        </span>
+        <span className={cn("flex items-center gap-1.5 text-[11px]", active ? "text-accent-fg/80" : "text-fg-2")}>
+          <span className="min-w-0 truncate">{where}</span>
+          {session.updatedAt && (
+            <span className="ml-auto w-7 shrink-0 text-right tabular-nums"><Ago at={session.updatedAt} /></span>
+          )}
+        </span>
+      </Link>
+      <button
+        type="button"
+        aria-label={pinned ? "Unpin" : "Pin"}
+        title={pinned ? "Unpin" : "Pin"}
+        onClick={() => togglePinSession(session)}
+        className={cn(
+          "absolute top-1 right-1 hidden size-5 items-center justify-center rounded group-hover:flex focus-visible:flex",
+          active
+            ? "bg-accent text-accent-fg/80 hover:text-accent-fg"
+            : "bg-sidebar bg-[image:linear-gradient(var(--hover),var(--hover))] text-fg-3 hover:text-fg",
+        )}
+      >
+        {pinned ? <PinOff size={12} /> : <Pin size={12} />}
+      </button>
+    </div>
   );
 }
 
@@ -435,29 +469,52 @@ export function Sidebar({ session }: { session: Session }) {
   const pathname = usePathname();
   const [filter, setFilter] = useState("");
   const sessions = useSessions();
+  useEffect(() => {
+    if (sessions.data) refreshSavedSessions(sessions.data);
+  }, [sessions.data]);
+
+  const allPulls = useMemo(
+    () => [
+      ...savedPullsOnly(saved.pinned),
+      ...savedPullsOnly(saved.recent),
+      ...inbox.sections.flatMap((section) => section.data?.pulls ?? []),
+    ],
+    [saved.pinned, saved.recent, inbox.sections],
+  );
+  const inDevelopment = useMemo(
+    () => (sessions.data ? withoutPinnedSessions(saved, sessionsWithoutPull(sessions.data, allPulls)) : undefined),
+    [sessions.data, saved, allPulls],
+  );
 
   // Pull request routes may carry a trailing GitHub tab such as /files.
   const activeHref = pathname.split("/").slice(0, 5).join("/");
-  const pullRows = (pulls: PullSummary[] | undefined) =>
-    pulls?.map(
-      (pull): SectionRow => ({
-        key: pull.id,
-        haystack: pullHaystack(pull),
-        render: () => <PullRow pull={pull} active={pullHref(pull) === activeHref} pinned={pinned.has(pull.id)} />,
-      }),
-    );
+  const sessionRow = (session: CursorSession): SectionRow => ({
+    key: sessionSavedId(session.id),
+    haystack: `${session.name} ${session.project ?? ""} ${session.branch ?? ""}`,
+    render: () => (
+      <SessionRow
+        session={session}
+        active={sessionHref(session.id) === activeHref}
+        pinned={pinned.has(sessionSavedId(session.id))}
+      />
+    ),
+  });
+  const pullRow = (pull: PullSummary): SectionRow => ({
+    key: pull.id,
+    haystack: pullHaystack(pull),
+    render: () => <PullRow pull={pull} active={pullHref(pull) === activeHref} pinned={pinned.has(pull.id)} />,
+  });
+  const pullRows = (pulls: PullSummary[] | undefined) => pulls?.map(pullRow);
+  const savedRows = (items: SavedItem[]) =>
+    items.map((item) => (isSavedSession(item) ? sessionRow(item.session) : pullRow(item)));
 
   const unordered: SectionData[] = [
-    { id: "pinned", title: "Pinned", rows: pullRows(saved.pinned), hideEmpty: true, onMove: movePin },
-    { id: "recents", title: "Recents", rows: pullRows(recents), hideEmpty: true },
+    { id: "pinned", title: "Pinned", rows: savedRows(saved.pinned), hideEmpty: true, onMove: movePin },
+    { id: "recents", title: "Recents", rows: savedRows(recents), hideEmpty: true },
     {
       id: CURSOR_SECTION.id,
       title: CURSOR_SECTION.title,
-      rows: sessions.data?.map((session) => ({
-        key: session.id,
-        haystack: `${session.name} ${session.project ?? ""} ${session.branch ?? ""}`,
-        render: () => <SessionRow session={session} active={sessionHref(session.id) === activeHref} />,
-      })),
+      rows: inDevelopment?.map(sessionRow),
       error: sessions.error,
       // Only a server on the same computer as Cursor has any.
       hideEmpty: true,

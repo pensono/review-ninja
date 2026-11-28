@@ -104,7 +104,7 @@ struct SettingsView: View {
     private func title(_ id: String) -> String {
         if let custom = app.customSections.first(where: { $0.id == id }) { return custom.name }
         if let inbox = InboxSectionID(rawValue: id) { return inbox.title }
-        if id == AppModel.cursorSectionID { return "Cursor Sessions" }
+        if id == AppModel.cursorSectionID { return "In Development" }
         return id == "pinned" ? "Pinned" : "Recents"
     }
 

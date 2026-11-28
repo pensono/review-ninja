@@ -16,6 +16,7 @@ const PULL_SUMMARY = /* GraphQL */ `
     viewerCanUpdate
     createdAt
     updatedAt
+    headRefName
     reviewDecision
     author {
       ...ActorFields

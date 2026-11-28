@@ -3,17 +3,35 @@ import { useMemo, useSyncExternalStore } from "react";
 
 import { api, keys } from "@/lib/api";
 import type { PullSummary } from "@/lib/github/types";
+import { sessionSavedId, type CursorSession } from "@/lib/sessions";
+
+/** A Cursor session remembered alongside pull requests in Pinned or Recents. */
+export interface SavedSession {
+  kind: "session";
+  /** `"session:<id>"`, distinct from GitHub pull request node ids. */
+  id: string;
+  session: CursorSession;
+}
+
+export type SavedItem = PullSummary | SavedSession;
+
+export function isSavedSession(item: SavedItem): item is SavedSession {
+  return "kind" in item && item.kind === "session";
+}
+
+export function savedSessionOf(session: CursorSession): SavedSession {
+  return { kind: "session", id: sessionSavedId(session.id), session };
+}
 
 /**
- * Pull requests the viewer pinned or opened lately, kept in local storage as the
- * summaries last seen so they show at once; GitHub's current state replaces them
- * when it arrives.
+ * Pull requests and Cursor sessions the viewer pinned or opened lately, kept in local storage as
+ * last seen so they show at once; fresh state replaces them when it arrives.
  */
 export interface SavedPulls {
   /** In the order they were pinned. */
-  pinned: PullSummary[];
+  pinned: SavedItem[];
   /** Most recently opened first. */
-  recent: PullSummary[];
+  recent: SavedItem[];
 }
 
 /** Recents shown; more are kept so unpinning one can bring it back. */
@@ -40,21 +58,27 @@ export function summaryOf(pull: PullSummary): PullSummary {
     reviewDecision: pull.reviewDecision,
     checkState: pull.checkState,
     viewerCanUpdate: pull.viewerCanUpdate,
+    ...(pull.headRefName ? { headRefName: pull.headRefName } : {}),
   };
 }
 
-export function withVisit(saved: SavedPulls, pull: PullSummary): SavedPulls {
-  const summary = summaryOf(pull);
+function normalizeItem(item: SavedItem): SavedItem {
+  return isSavedSession(item) ? item : summaryOf(item);
+}
+
+export function withVisit(saved: SavedPulls, item: SavedItem): SavedPulls {
+  const next = normalizeItem(item);
   return {
-    pinned: saved.pinned.map((p) => (p.id === summary.id ? summary : p)),
-    recent: [summary, ...saved.recent.filter((p) => p.id !== summary.id)].slice(0, RECENT_KEPT),
+    pinned: saved.pinned.map((entry) => (entry.id === next.id ? next : entry)),
+    recent: [next, ...saved.recent.filter((entry) => entry.id !== next.id)].slice(0, RECENT_KEPT),
   };
 }
 
-export function withPinToggled(saved: SavedPulls, pull: PullSummary): SavedPulls {
-  const pinned = saved.pinned.some((p) => p.id === pull.id)
-    ? saved.pinned.filter((p) => p.id !== pull.id)
-    : [...saved.pinned, summaryOf(pull)];
+export function withPinToggled(saved: SavedPulls, item: SavedItem): SavedPulls {
+  const next = normalizeItem(item);
+  const pinned = saved.pinned.some((entry) => entry.id === next.id)
+    ? saved.pinned.filter((entry) => entry.id !== next.id)
+    : [...saved.pinned, next];
   return { ...saved, pinned };
 }
 
@@ -67,13 +91,30 @@ export function withPinMoved(saved: SavedPulls, id: string, to: number): SavedPu
   return { ...saved, pinned };
 }
 
-/** Replaces remembered summaries with fresher ones, leaving any GitHub did not return. */
+/** Replaces remembered pull summaries with fresher ones, leaving sessions and any GitHub did not return. */
 export function withFresh(saved: SavedPulls, fresh: readonly PullSummary[]): SavedPulls {
   const byId = new Map(fresh.map((p) => [p.id, p]));
+  const update = (item: SavedItem): SavedItem => (isSavedSession(item) ? item : (byId.get(item.id) ?? item));
   return {
-    pinned: saved.pinned.map((p) => byId.get(p.id) ?? p),
-    recent: saved.recent.map((p) => byId.get(p.id) ?? p),
+    pinned: saved.pinned.map(update),
+    recent: saved.recent.map(update),
   };
+}
+
+/** Replaces remembered Cursor sessions with fresher ones, leaving pull requests and any Cursor did not return. */
+export function withFreshSessions(saved: SavedPulls, fresh: readonly CursorSession[]): SavedPulls {
+  const byId = new Map(fresh.map((s) => [sessionSavedId(s.id), savedSessionOf(s)]));
+  let changed = false;
+  const update = (item: SavedItem): SavedItem => {
+    if (!isSavedSession(item)) return item;
+    const newer = byId.get(item.id);
+    if (!newer || JSON.stringify(newer.session) === JSON.stringify(item.session)) return item;
+    changed = true;
+    return newer;
+  };
+  const pinned = saved.pinned.map(update);
+  const recent = saved.recent.map(update);
+  return changed ? { pinned, recent } : saved;
 }
 
 /** An inbox section's pull requests without the pinned ones, which are already listed above it. */
@@ -86,10 +127,21 @@ export function withoutPinned(
   return { pulls, total: Math.max(0, section.total - (section.pulls.length - pulls.length)) };
 }
 
+/** Cursor sessions without those pinned above them. */
+export function withoutPinnedSessions(saved: SavedPulls, sessions: readonly CursorSession[]): CursorSession[] {
+  const pinned = new Set(saved.pinned.map((p) => p.id));
+  return sessions.filter((session) => !pinned.has(sessionSavedId(session.id)));
+}
+
 /** Recents to show: pinned ones are already listed above them. */
-export function shownRecents(saved: SavedPulls): PullSummary[] {
+export function shownRecents(saved: SavedPulls): SavedItem[] {
   const pinned = new Set(saved.pinned.map((p) => p.id));
   return saved.recent.filter((p) => !pinned.has(p.id)).slice(0, RECENT_SHOWN);
+}
+
+/** Only the pull requests from a list of saved items. */
+export function savedPullsOnly(items: readonly SavedItem[]): PullSummary[] {
+  return items.filter((item): item is PullSummary => !isSavedSession(item));
 }
 
 let current: SavedPulls = EMPTY;
@@ -110,6 +162,7 @@ function load(): SavedPulls {
 }
 
 function save(next: SavedPulls) {
+  if (next === current) return;
   current = next;
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
@@ -128,15 +181,27 @@ export function visitPull(pull: PullSummary) {
   save(withVisit(load(), pull));
 }
 
+export function visitSession(session: CursorSession) {
+  save(withVisit(load(), savedSessionOf(session)));
+}
+
 export function togglePin(pull: PullSummary) {
   save(withPinToggled(load(), pull));
+}
+
+export function togglePinSession(session: CursorSession) {
+  save(withPinToggled(load(), savedSessionOf(session)));
+}
+
+export function refreshSavedSessions(sessions: readonly CursorSession[]) {
+  save(withFreshSessions(load(), sessions));
 }
 
 export function movePin(id: string, to: number) {
   save(withPinMoved(load(), id, to));
 }
 
-/** Removes pinned and recent pull requests, for when the user signs out. */
+/** Removes pinned and recent items, for when the user signs out. */
 export function forgetSavedPulls() {
   save(EMPTY);
 }
@@ -144,7 +209,7 @@ export function forgetSavedPulls() {
 export function useSavedPulls(): SavedPulls {
   const saved = useSyncExternalStore(subscribe, load, () => EMPTY);
   const ids = useMemo(
-    () => [...new Set([...saved.pinned, ...saved.recent].map((p) => p.id))].sort(),
+    () => [...new Set(savedPullsOnly([...saved.pinned, ...saved.recent]).map((p) => p.id))].sort(),
     [saved],
   );
   useQuery({
@@ -167,4 +232,8 @@ export function usePinned(id: string): boolean {
     () => load().pinned.some((p) => p.id === id),
     () => false,
   );
+}
+
+export function useSessionPinned(sessionId: string): boolean {
+  return usePinned(sessionSavedId(sessionId));
 }

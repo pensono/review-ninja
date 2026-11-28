@@ -115,7 +115,7 @@ final class KeyCommands {
             case .toggleTab:
                 pull.choosePreset(pull.preset == .all ? .unreviewed : .all)
                 return
-            case .comment, .review, .openOnGitHub, .toggleStatus, .toggleComments, .togglePreview, .togglePin: return
+            case .comment, .review, .openOnGitHub, .toggleStatus, .toggleComments, .togglePreview: return
             default: break
             }
         }
@@ -140,7 +140,12 @@ final class KeyCommands {
         case .openOnGitHub: if let url = pull.detail?.summary.url { NSWorkspace.shared.open(url) }
         case .toggleStatus: pull.toggleStatus()
         case .togglePreview: pull.showTab(pull.tab == .preview ? .changes : .preview)
-        case .togglePin: if let summary = pull.detail?.summary { app.togglePin(summary) }
+        case .togglePin:
+            if let session = pull.session {
+                app.togglePin(session)
+            } else if let summary = pull.detail?.summary {
+                app.togglePin(summary)
+            }
         case .openQuickly: break
         }
     }

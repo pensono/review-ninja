@@ -85,6 +85,7 @@ interface GqlPullSummary {
   isDraft: boolean;
   createdAt: string;
   updatedAt: string;
+  headRefName?: string;
   reviewDecision: PullSummary["reviewDecision"];
   author: GqlActor | null;
   repository: { name: string; owner: { login: string } };
@@ -241,6 +242,7 @@ function summary(p: GqlPullSummary): PullSummary {
     reviewDecision: p.reviewDecision,
     checkState: p.commits.nodes[0]?.commit.statusCheckRollup?.state ?? null,
     viewerCanUpdate: p.viewerCanUpdate,
+    ...(p.headRefName ? { headRefName: p.headRefName } : {}),
   };
 }
 

@@ -23,8 +23,8 @@ export const SAVED_SECTIONS = [
   { id: "recents", title: "Recents" },
 ] as const;
 
-/** The sessions pinned in Cursor on the computer the server runs on. */
-export const CURSOR_SECTION = { id: "cursor", title: "Cursor sessions" } as const;
+/** Local Cursor sessions without an open pull request on GitHub. */
+export const CURSOR_SECTION = { id: "cursor", title: "In Development" } as const;
 
 /** Every sidebar section in the order the viewer arranged them. */
 export function sidebarSections(

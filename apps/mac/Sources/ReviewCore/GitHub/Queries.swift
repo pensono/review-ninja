@@ -17,6 +17,7 @@ enum Queries {
           viewerCanUpdate
           createdAt
           updatedAt
+          headRefName
           reviewDecision
           author { ...ActorFields }
           repository { name owner { login } }

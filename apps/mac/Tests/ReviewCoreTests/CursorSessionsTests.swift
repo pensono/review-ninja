@@ -93,6 +93,58 @@ private func row(_ header: String, archived: Bool = false) -> HeaderRow {
     @Test func hasNoPinsWithoutCursor() {
         #expect(CursorStore.pinnedSessions(in: URL(fileURLWithPath: "/nonexistent/cursor")).isEmpty)
     }
+
+    @Test func matchesSessionsAgainstOpenPullRequestsAndFiltersInDevelopment() {
+        let openPR = PullSummary(
+            id: "pr1", ref: PullRef(owner: "acme", repo: "web", number: 10), title: "Feature",
+            url: nil, state: .open, isDraft: false, author: nil, createdAt: .distantPast, updatedAt: .distantPast,
+            reviewDecision: nil, checkState: nil, headRefName: "feat/one")
+        let mergedPR = PullSummary(
+            id: "pr2", ref: PullRef(owner: "acme", repo: "web", number: 11), title: "Merged",
+            url: nil, state: .merged, isDraft: false, author: nil, createdAt: .distantPast, updatedAt: .distantPast,
+            reviewDecision: nil, checkState: nil, headRefName: "feat/merged")
+
+        let matchedByRemote = CursorSession(
+            id: "s1", name: "Worktree", project: "default", branch: "feat/one", repos: ["acme/web"])
+        let matchedByProject = CursorSession(id: "s2", name: "Project", project: "web", branch: "feat/one")
+        let onMergedBranch = CursorSession(
+            id: "s3", name: "Merged", project: "web", branch: "feat/merged", repos: ["acme/web"])
+        let localOnly = CursorSession(id: "s4", name: "WIP", project: "web", branch: "main", repos: ["acme/web"])
+
+        #expect(matchedByRemote.matches(openPR))
+        #expect(matchedByProject.matches(openPR))
+        #expect(!onMergedBranch.matches(mergedPR))
+        #expect(!localOnly.matches(openPR))
+        #expect(session(for: openPR, in: [localOnly, matchedByRemote])?.id == "s1")
+        #expect(
+            sessionsWithoutPull([matchedByRemote, onMergedBranch, localOnly], pulls: [openPR, mergedPR]).map(\.id)
+                == ["s3", "s4"])
+    }
+
+    @Test func readsBranchAndGithubRemotesFromGitWorktreeMetadata() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("git-meta-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let mainGit = root.appendingPathComponent("repo/.git")
+        let wtGit = mainGit.appendingPathComponent("worktrees/wt1")
+        let worktree = root.appendingPathComponent("wt")
+        try FileManager.default.createDirectory(at: wtGit, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: worktree, withIntermediateDirectories: true)
+        try """
+        [core]
+          bare = false
+        [remote "origin"]
+          url = git@github.com:RegBase/RegBase-Research.git
+        """.write(to: mainGit.appendingPathComponent("config"), atomically: true, encoding: .utf8)
+        try "../..".write(to: wtGit.appendingPathComponent("commondir"), atomically: true, encoding: .utf8)
+        try "ref: refs/heads/cursor/feat\n".write(
+            to: wtGit.appendingPathComponent("HEAD"), atomically: true, encoding: .utf8)
+        try "gitdir: \(wtGit.path)\n".write(
+            to: worktree.appendingPathComponent(".git"), atomically: true, encoding: .utf8)
+
+        let meta = gitMetadata(in: worktree.path)
+        #expect(meta.branch == "cursor/feat")
+        #expect(meta.repos == ["regbase/regbase-research"])
+    }
 }
 
 private func execute(_ path: String, _ sql: String) throws {
