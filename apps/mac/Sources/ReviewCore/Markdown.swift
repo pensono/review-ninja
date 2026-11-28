@@ -74,7 +74,7 @@ public enum Markdown {
         return cache
     }()
 
-    nonisolated(unsafe) private static let imageRegex = try? NSRegularExpression(
+    private static let imageRegex = try? NSRegularExpression(
         pattern: #"!\[[^\]]*\]\([^)]*\)|<img\b[^>]*>"#, options: [.dotMatchesLineSeparators])
 
     public static func blocks(_ source: String) -> [MarkdownBlock] {

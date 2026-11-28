@@ -79,9 +79,10 @@ private struct MainView: View {
 /// How diffs are laid out: unified or split, unchanged lines collapsed, long lines wrapped.
 struct DiffToolbarItems: ToolbarContent {
     let app: AppModel
+    var placement: ToolbarItemPlacement = .automatic
 
     var body: some ToolbarContent {
-        ToolbarItem {
+        ToolbarItem(placement: placement) {
             Picker("Layout", selection: Binding(get: { app.viewMode }, set: { app.setViewMode($0) })) {
                 // The segments show only their symbols, so each is named for assistive apps.
                 Image(systemName: "rectangle").accessibilityLabel("Unified").tag(ViewMode.unified)
@@ -90,13 +91,13 @@ struct DiffToolbarItems: ToolbarContent {
             .pickerStyle(.segmented)
             .help("Unified or split view (S)")
         }
-        ToolbarItem {
+        ToolbarItem(placement: placement) {
             Toggle(isOn: Binding(get: { app.collapseUnchanged }, set: { app.setCollapseUnchanged($0) })) {
                 Label("Collapse Unchanged", systemImage: "arrow.down.and.line.horizontal.and.arrow.up")
             }
             .help("Collapse unchanged lines (E)")
         }
-        ToolbarItem {
+        ToolbarItem(placement: placement) {
             Toggle(isOn: Binding(get: { app.wrapLines }, set: { app.setWrapLines($0) })) {
                 Label("Wrap Lines", systemImage: "arrow.turn.down.left")
             }
@@ -334,7 +335,10 @@ private struct PullView: View {
             ToolbarItem(placement: .navigation) { titleView }
         }
         if model.isSession {
-            DiffToolbarItems(app: app)
+            if #available(macOS 26, *) {
+                ToolbarSpacer(.flexible)
+            }
+            DiffToolbarItems(app: app, placement: .primaryAction)
         } else {
             pullToolbar
         }
