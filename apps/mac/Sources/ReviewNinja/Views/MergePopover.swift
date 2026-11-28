@@ -165,7 +165,7 @@ struct MergePopover: View {
                     case .blocked(let reason), .needsBypass(let reason): "\(base) \(reason)"
                     case .ready: base
                     }
-                status("clock.badge.checkmark", .diffAdd, "Auto-merge enabled", detail)
+                status("clock.fill", .diffAdd, "Auto-merge enabled", detail)
             }
         } else {
             switch readiness {
