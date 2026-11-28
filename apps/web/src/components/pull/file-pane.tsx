@@ -12,7 +12,7 @@ import {
 } from "lucide-react";
 import { useMemo, type ReactNode, type Ref } from "react";
 
-import { Button, DiffStat, IconButton, Spinner } from "@/components/ui";
+import { Button, DiffStat, IconButton, SlowSwap, Spinner } from "@/components/ui";
 import type { ViewMode } from "@/lib/diff/layout";
 import { withRunComments, type RunLines } from "@/lib/diff/line-map";
 import type { ChangedFile, PullDetail, PullRef, ReviewThread } from "@/lib/github/types";
@@ -140,6 +140,7 @@ export function FilePane({
       doneLabel="Viewed"
       doneTitle="Mark as viewed (V)"
       onToggleDone={onToggleViewed}
+      slow={actions.isSlow({ type: "viewed", path: file.path, viewed: true })}
       commits={commits && { ...commits, note: "Comments go on the latest code." }}
       notice={fallback}
       onNavigateChange={onNavigateChange}
@@ -191,6 +192,8 @@ interface FileFrameProps {
   doneTitle: string;
   /** Absent when the file can't be marked done. */
   onToggleDone?: () => void;
+  /** Marking it done is slow to arrive, which turns its checkmark into a spinner. */
+  slow?: boolean;
   /** Null for all the changes. */
   commits: (ShownCommits & { note?: string }) | null;
   /** A warning to show when the loaded diff has none of its own. */
@@ -209,6 +212,7 @@ export function FileFrame({
   doneLabel,
   doneTitle,
   onToggleDone,
+  slow = false,
   commits,
   notice: fallback,
   onNavigateChange,
@@ -261,10 +265,12 @@ export function FileFrame({
               <span
                 className={cn(
                   "flex size-3 items-center justify-center rounded-[3px] border",
-                  isDone ? "border-accent bg-accent text-accent-fg" : "border-fg-3",
+                  slow ? "border-transparent" : isDone ? "border-accent bg-accent text-accent-fg" : "border-fg-3",
                 )}
               >
-                {isDone && <Check size={9} strokeWidth={3.5} />}
+                <SlowSwap slow={slow} size={12}>
+                  {isDone && <Check size={9} strokeWidth={3.5} />}
+                </SlowSwap>
               </span>
               {doneLabel}
             </Button>

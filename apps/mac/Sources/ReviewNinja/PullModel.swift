@@ -359,11 +359,11 @@ final class PullModel {
         let path = file.path
         // A rename stages the path it came from too, so the index has the move rather than a copy.
         let paths = [path] + (file.previousPath.map { [$0] } ?? [])
-        optimistic("viewed:\(path)") { [weak self] applying in
-            guard let self else { return }
-            if applying == staged { viewedPaths.insert(path) } else { viewedPaths.remove(path) }
-        } action: { [weak self] in
-            try await Checkout.stage(in: folder, paths: paths, staged: staged)
+        turn(.viewed(path: path, staged), current: isViewed(path)) { [weak self] on in
+            if on { self?.viewedPaths.insert(path) } else { self?.viewedPaths.remove(path) }
+        } send: { change in
+            try await Checkout.stage(in: folder, paths: paths, staged: change.toggle?.on == true)
+        } done: { [weak self] in
             self?.reload()
         }
     }
@@ -617,15 +617,12 @@ final class PullModel {
         }
         seenThreads = (seenThreads ?? []).union(new.threads.map(\.id))
         detail = new
+        viewedPaths = Set(new.files.filter(\.viewed).map(\.path))
+        // Changes still on their way to GitHub are newer than what it just reported.
+        for change in unsent.values { change.show(change.on) }
         runLinesCache = [:]
         loadLaterFiles()
-        if !isSession { app.visit(new.summary) }
-        // A viewed toggle still on its way to GitHub is newer than what GitHub just reported.
-        var viewed = Set(new.files.filter(\.viewed).map(\.path))
-        for path in new.files.map(\.path) where busy.contains("viewed:\(path)") {
-            if viewedPaths.contains(path) { viewed.insert(path) } else { viewed.remove(path) }
-        }
-        viewedPaths = viewed
+        if let summary = detail?.summary, !isSession { app.visit(summary) }
         listFiles()
         restorePlace()
         rememberPlace()
@@ -1595,24 +1592,6 @@ final class PullModel {
         busy.contains(id)
     }
 
-    /// Runs an action whose result is only knowable from GitHub, then reloads.
-    private func perform(_ id: String, _ action: @escaping () async throws -> Void) async -> Bool {
-        guard !busy.contains(id) else { return false }
-        busy.insert(id)
-        defer { busy.remove(id) }
-        do {
-            try await action()
-        } catch {
-            Logger.pull.error("\(id, privacy: .public) failed: \(error)")
-            app.handleAuthFailure(error)
-            app.showToast(error.localizedDescription)
-            return false
-        }
-        Logger.pull.info("\(id, privacy: .public) done")
-        await load()
-        return true
-    }
-
     func submitNewComment(publish: Bool) async {
         guard case .file(let path) = selection, let composer, case .ready(let diff, _) = diffState(for: path) else {
             return
@@ -1642,13 +1621,9 @@ final class PullModel {
                 target = .line(end, side: anchor.side)
             }
         }
-        let client = client
-        let ref = ref
         let headPath = run?.headPath ?? path
-        let sent = await perform("composer") {
-            try await client.addThread(ref, path: headPath, target: target, body: body, publish: publish)
-        }
-        if sent {
+        let change = PullChange.addThread(path: headPath, target: target, body: body, publish: publish)
+        if await send(change, id: "composer") {
             drafts[key] = nil
             closeComposer()
         }
@@ -1659,9 +1634,7 @@ final class PullModel {
         let key = "comment"
         let body = (drafts[key] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !body.isEmpty else { return }
-        let client = client
-        let ref = ref
-        if await perform(key, { try await client.comment(ref, body: body) }) {
+        if await send(.comment(body: body), id: key) {
             drafts[key] = nil
         }
     }
@@ -1670,54 +1643,25 @@ final class PullModel {
         let key = "reply:\(thread.id)"
         let body = (drafts[key] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !body.isEmpty else { return }
-        let client = client
-        let ref = ref
-        let sent = await perform(key) {
-            try await client.reply(ref, threadID: thread.id, body: body, publish: publish)
-        }
-        if sent {
+        if await send(.reply(threadID: thread.id, body: body, publish: publish), id: key) {
             drafts[key] = nil
             replyingTo.remove(thread.id)
         }
     }
 
     func delete(_ comment: ReviewComment) async {
-        let client = client
-        _ = await perform("delete:\(comment.id)") { try await client.deleteComment(id: comment.id) }
-    }
-
-    /// Applies a change locally first and reverses it if GitHub refuses. The
-    /// reversal is its own change rather than a restored snapshot, so it cannot
-    /// undo anything else that happened in the meantime.
-    private func optimistic(_ id: String, change: @escaping (Bool) -> Void, action: @escaping () async throws -> Void) {
-        guard !busy.contains(id) else { return }
-        busy.insert(id)
-        change(true)
-        Task {
-            defer { busy.remove(id) }
-            do {
-                try await action()
-            } catch {
-                Logger.pull.error("\(id, privacy: .public) failed: \(error)")
-                change(false)
-                app.handleAuthFailure(error)
-                app.showToast(error.localizedDescription)
-            }
-        }
+        _ = await send(.deleteComment(id: comment.id), id: "delete:\(comment.id)")
     }
 
     func setResolved(_ thread: ReviewThread, _ resolved: Bool) {
-        let client = client
         // A conversation that was just resolved gets out of the way; reopening shows it.
         threadExpanded[thread.id] = !resolved
-        optimistic("resolve:\(thread.id)") { [weak self] applying in
-            let value = applying ? resolved : !resolved
-            guard let self, let index = self.detail?.threads.firstIndex(where: { $0.id == thread.id }) else { return }
-            self.detail?.threads[index].isResolved = value
-            self.detail?.threads[index].viewerCanResolve = !value
-            self.detail?.threads[index].viewerCanUnresolve = value
-        } action: {
-            try await client.setResolved(threadID: thread.id, resolved)
+        let current = detail?.threads.first { $0.id == thread.id }?.isResolved ?? thread.isResolved
+        send(.resolved(threadID: thread.id, resolved), current: current) { [weak self] on in
+            guard let self, let index = detail?.threads.firstIndex(where: { $0.id == thread.id }) else { return }
+            detail?.threads[index].isResolved = on
+            detail?.threads[index].viewerCanResolve = !on
+            detail?.threads[index].viewerCanUnresolve = on
         }
     }
 
@@ -1730,17 +1674,103 @@ final class PullModel {
             if let file = file(at: path) { setStaged(file, viewed, folder: folder) }
             return
         }
+        send(.viewed(path: path, viewed), current: isViewed(path)) { [weak self] on in
+            if on { self?.viewedPaths.insert(path) } else { self?.viewedPaths.remove(path) }
+        }
+    }
+
+    // MARK: Changes on GitHub
+
+    /// On/off changes on their way, by key: which way was asked for last, and how to show it. Every load is shown
+    /// with them on top.
+    @ObservationIgnored private var unsent: [String: (on: Bool, show: (Bool) -> Void)] = [:]
+    /// The one-off change sent last, which the next waits for, so that they reach GitHub in the order they were
+    /// made: a comment added just before submitting the review is in it.
+    @ObservationIgnored private var lastOneOff: Task<Void, Never>?
+    /// On/off changes that have been on their way long enough to show it, which a quick one never does.
+    private(set) var slow: Set<String> = []
+    private static let slowAfter = Duration.seconds(2)
+
+    func isSlow(_ change: PullChange) -> Bool {
+        change.toggle.map { slow.contains($0.key) } ?? false
+    }
+
+    /// Shows an on/off change at once, then sends it to GitHub, one request at a time per key. Changes made while
+    /// one is out go in the next, as the latest only, so quick toggles end where the last one left them. If a
+    /// request fails, what it changed goes back to what GitHub has. `current` is what is showing before the change.
+    private func send(_ change: PullChange, current: Bool, show: @escaping (Bool) -> Void) {
         let client = client
         let ref = ref
-        optimistic("viewed:\(path)") { [weak self] applying in
-            if applying == viewed {
-                self?.viewedPaths.insert(path)
-            } else {
-                self?.viewedPaths.remove(path)
-            }
-        } action: {
-            try await client.setViewed(ref, path: path, viewed)
+        turn(change, current: current, show: show) { try await client.send($0, to: ref) } done: { [weak self] in
+            await self?.app.invalidate(change.affects, for: ref)
         }
+    }
+
+    /// `send` with a way of sending of its own, for changes that go to a checkout rather than to GitHub.
+    private func turn(
+        _ change: PullChange, current: Bool, show: @escaping (Bool) -> Void,
+        send: @escaping (PullChange) async throws -> Void, done: @escaping () async -> Void
+    ) {
+        guard let (key, on) = change.toggle else { return }
+        unsent[key] = (on, show)
+        show(on)
+        guard !busy.contains(key) else { return }
+        busy.insert(key)
+        let slowly = Task {
+            try? await Task.sleep(for: Self.slowAfter)
+            if !Task.isCancelled { slow.insert(key) }
+        }
+        Task {
+            let (sent, error) = await sendLatest(
+                from: current, wanted: { unsent[key]?.on ?? current }, send: { try await send(change.turned($0)) })
+            slowly.cancel()
+            slow.remove(key)
+            unsent[key] = nil
+            busy.remove(key)
+            if let error {
+                Logger.pull.error("\(key, privacy: .public) failed: \(error)")
+                show(sent)
+                app.handleAuthFailure(error)
+                app.showToast(error.localizedDescription)
+            }
+            if sent != current { await done() }
+        }
+    }
+
+    /// Sends a change whose result only GitHub can tell, after any sent before it, then loads again what it affects.
+    /// Returns whether GitHub took it. `id` names it while it is out, which keeps it from being sent twice.
+    private func send(_ change: PullChange, id: String) async -> Bool {
+        guard !busy.contains(id) else { return false }
+        busy.insert(id)
+        defer { busy.remove(id) }
+        let client = client
+        let ref = ref
+        let previous = lastOneOff
+        let request = Task { () -> (any Error)? in
+            await previous?.value
+            do {
+                try await client.send(change, to: ref)
+                return nil
+            } catch {
+                return error
+            }
+        }
+        lastOneOff = Task { _ = await request.value }
+        if let error = await request.value {
+            Logger.pull.error("\(id, privacy: .public) failed: \(error)")
+            app.handleAuthFailure(error)
+            app.showToast(error.localizedDescription)
+            return false
+        }
+        Logger.pull.info("\(id, privacy: .public) done")
+        await app.invalidate(change.affects, for: ref)
+        return true
+    }
+
+    /// Loads again the pull request and how it can merge, as far as `records` asks.
+    func loadAgain(_ records: Set<Record>) async {
+        if records.contains(.pull) { await load() }
+        if records.contains(.mergeOptions), detail?.headerAction == .merge { await loadMergeOptions() }
     }
 
     /// Marks the current file viewed and, with `advance`, moves on to the next one still to review.
@@ -1762,17 +1792,11 @@ final class PullModel {
     }
 
     func submitReview(_ event: ReviewEvent, body: String) async -> Bool {
-        let client = client
-        let ref = ref
-        let sent = await perform("review") { try await client.submitReview(ref, event: event, body: body) }
-        if sent { app.refreshInbox() }
-        return sent
+        await send(.submitReview(event, body: body), id: "review")
     }
 
     func discardReview() async -> Bool {
-        let client = client
-        let ref = ref
-        return await perform("review") { try await client.discardReview(ref) }
+        await send(.discardReview, id: "review")
     }
 
     // MARK: Merging
@@ -1803,46 +1827,23 @@ final class PullModel {
 
     func merge(_ method: MergeMethod) async -> Bool {
         guard let headOid = detail?.headOid else { return false }
-        let client = client
-        let ref = ref
-        let merged = await perform("merge") { try await client.merge(ref, method: method, headOid: headOid) }
-        if merged {
-            mergeOptions = nil
-            app.refreshInbox()
-        }
+        let merged = await send(.merge(method, headOid: headOid), id: "merge")
+        if merged { mergeOptions = nil }
         return merged
     }
 
     // MARK: Closing and drafts
 
     func setClosed(_ closed: Bool) {
-        let client = client
-        let ref = ref
-        optimistic("state") { [weak self] applying in
-            self?.detail?.summary.state = applying == closed ? .closed : .open
-        } action: { [weak self] in
-            try await client.setClosed(ref, closed)
-            await self?.stateChanged()
+        send(.closed(closed), current: detail?.summary.state == .closed) { [weak self] on in
+            self?.detail?.summary.state = on ? .closed : .open
         }
     }
 
     func setDraft(_ draft: Bool) {
-        let client = client
-        let ref = ref
-        optimistic("state") { [weak self] applying in
-            self?.detail?.summary.isDraft = applying == draft
-        } action: { [weak self] in
-            try await client.setDraft(ref, draft)
-            await self?.stateChanged()
+        send(.draft(draft), current: detail?.summary.isDraft == true) { [weak self] on in
+            self?.detail?.summary.isDraft = on
         }
-    }
-
-    /// The inbox and whether it can merge change with it, and so may the timeline.
-    private func stateChanged() async {
-        await load()
-        app.refreshInbox()
-        app.refreshSaved()
-        if detail?.headerAction == .merge { await loadMergeOptions() }
     }
 
     var viewedCount: Int {

@@ -490,6 +490,7 @@ function PullWorkspace({
   const showingFile = tab === "changes";
 
   const changeState = usePullStateChange();
+  const stateSlow = actions.isSlow({ type: "closed", closed: true }) || actions.isSlow({ type: "draft", draft: true });
   const stateCommands = useMemo<Command[]>(
     () =>
       stateActions(pull).map(({ label, action }) => ({
@@ -717,6 +718,7 @@ function PullWorkspace({
     <div className="flex h-full min-w-0 flex-col">
       <PullHeader
         pull={pull}
+        stateSlow={stateSlow}
         prefs={prefs}
         refreshing={refreshing}
         pinned={pinned}
@@ -778,6 +780,7 @@ function PullWorkspace({
                 filterRef={filter}
                 onSelect={(path) => open(path)}
                 onToggleViewed={toggleViewed}
+                isSlow={(file) => actions.isSlow({ type: "viewed", path: file.path, viewed: true })}
                 onHover={(file) => !isPending && prefetchFile(client, pullRef, revision, file)}
               />
             </div>
@@ -841,6 +844,7 @@ function PullWorkspace({
                   ? () => toggleViewed(pendingSelected)
                   : undefined
               }
+              slow={actions.isSlow({ type: "viewed", path: pendingSelected.path, viewed: true })}
               onNavigateChange={stepChange}
             />
           ) : selectedFile ? (
@@ -898,6 +902,7 @@ function PullWorkspace({
               onOpenCommits={openCommits}
               onComment={actions.comment}
               stateMenu={stateMenu}
+              stateSlow={stateSlow}
             />
           )}
         </div>

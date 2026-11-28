@@ -864,6 +864,9 @@ export function DiffView({
     }
   };
 
+  // Brings the virtualizer's measurements up to date, which the ruler reads.
+  const contentHeight = virtualizer.getTotalSize();
+
   return (
     <div className="relative flex min-h-0 flex-1">
       <div
@@ -884,7 +887,7 @@ export function DiffView({
         </span>
         <div
           className="relative"
-          style={{ height: virtualizer.getTotalSize(), minWidth: contentWidth ?? "100%" }}
+          style={{ height: contentHeight, minWidth: contentWidth ?? "100%" }}
         >
           {virtualizer.getVirtualItems().map((virtual) => {
             const item = items[virtual.index];
@@ -908,9 +911,13 @@ export function DiffView({
       <OverviewRuler
         items={items}
         hiddenThreads={layout.collapsedThreads}
-        onJump={(index) => {
+        total={contentHeight}
+        measurements={virtualizer.measurementsCache}
+        onJump={(offset) => {
+          const target = virtualizer.getVirtualItemForOffset(offset);
+          if (!target) return;
           forgetCursor();
-          virtualizer.scrollToIndex(index, { align: "center" });
+          virtualizer.scrollToIndex(target.index, { align: "center" });
         }}
       />
       {find && (
@@ -992,30 +999,32 @@ type Mark = "add" | "del" | "both" | "thread";
 
 /**
  * A map of the whole file beside the scrollbar: where the changes and
- * conversations are, however long the file is. Clicking jumps there.
+ * conversations are, however long the file is. Marks sit where their rows are
+ * in the scrolled content, as the scrollbar measures it, so they line up with
+ * its thumb. Clicking jumps there.
  */
 const OverviewRuler = memo(function OverviewRuler({
   items,
   hiddenThreads,
+  measurements,
+  total,
   onJump,
 }: {
   items: DisplayItem[];
   /** Conversations shown only as a gutter mark, by row. */
   hiddenThreads: ReadonlyMap<number, unknown>;
-  onJump: (index: number) => void;
+  /** Where each item starts and ends in the scrolled content, measured or estimated. */
+  measurements: readonly { start: number; end: number }[];
+  /** The height of the scrolled content. */
+  total: number;
+  /** Called with the place in the scrolled content that was clicked. */
+  onJump: (offset: number) => void;
 }) {
-  const marks = useMemo(() => {
-    const total = items.length;
-    const out: { top: number; height: number; mark: Mark }[] = [];
+  const runs = useMemo(() => {
+    const out: { start: number; end: number; mark: Mark }[] = [];
     let run: { start: number; end: number; mark: Mark } | null = null;
     const flush = () => {
-      if (run) {
-        out.push({
-          top: (run.start / total) * 100,
-          height: ((run.end - run.start) / total) * 100,
-          mark: run.mark,
-        });
-      }
+      if (run) out.push(run);
       run = null;
     };
     items.forEach((item, index) => {
@@ -1042,13 +1051,23 @@ const OverviewRuler = memo(function OverviewRuler({
     return out;
   }, [items, hiddenThreads]);
 
+  const marks = useMemo(() => {
+    if (total <= 0) return [];
+    return runs.flatMap((run) => {
+      const first = measurements[run.start];
+      const last = measurements[run.end - 1];
+      if (!first || !last) return [];
+      return [{ top: (first.start / total) * 100, height: ((last.end - first.start) / total) * 100, mark: run.mark }];
+    });
+  }, [runs, measurements, total]);
+
   return (
     <div
       className="relative w-3 shrink-0 border-l border-line-soft bg-panel"
       onMouseDown={(event) => {
         const box = event.currentTarget.getBoundingClientRect();
         const fraction = (event.clientY - box.top) / box.height;
-        onJump(Math.min(items.length - 1, Math.max(0, Math.floor(fraction * items.length))));
+        onJump(Math.min(total - 1, Math.max(0, fraction * total)));
       }}
     >
       {marks.map((mark) => (

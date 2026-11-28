@@ -570,29 +570,45 @@ final class AppModel {
     /// Closes or reopens a pull request. The open one shows the change at once; elsewhere it follows from GitHub.
     func setClosed(_ pull: PullSummary, _ closed: Bool) {
         if let open = self.pull, open.ref == pull.ref { return open.setClosed(closed) }
-        changeState(of: pull) { try await $0.setClosed(pull.ref, closed) }
+        changeState(of: pull, .closed(closed), current: pull.state == .closed)
     }
 
     /// Makes a pull request a draft, or ready for review, as `setClosed` does.
     func setDraft(_ pull: PullSummary, _ draft: Bool) {
         if let open = self.pull, open.ref == pull.ref { return open.setDraft(draft) }
-        changeState(of: pull) { try await $0.setDraft(pull.ref, draft) }
+        changeState(of: pull, .draft(draft), current: pull.isDraft)
     }
 
-    private func changeState(of pull: PullSummary, _ change: @escaping (GitHubClient) async throws -> Void) {
-        guard let client else { return }
+    /// Which way each state change on a pull request that isn't open was asked for last, while it is on its way.
+    @ObservationIgnored private var stateChanges: [String: Bool] = [:]
+
+    /// Sends the latest of quick changes only, one at a time, as the open pull request does.
+    private func changeState(of pull: PullSummary, _ change: PullChange, current: Bool) {
+        guard let client, let (key, on) = change.toggle else { return }
+        let id = "\(pull.id) \(key)"
+        let sending = stateChanges[id] != nil
+        stateChanges[id] = on
+        guard !sending else { return }
         Task {
-            do {
-                try await change(client)
-            } catch {
+            let (sent, error) = await sendLatest(from: current, wanted: { stateChanges[id] ?? current }) {
+                try await client.send(change.turned($0), to: pull.ref)
+            }
+            stateChanges[id] = nil
+            if let error {
                 Logger.session.error("Could not change the state of \(pull.ref): \(error)")
                 handleAuthFailure(error)
                 showToast(error.localizedDescription)
-                return
             }
-            refreshInbox()
-            refreshSaved()
+            if sent != current { await invalidate(change.affects, for: pull.ref) }
         }
+    }
+
+    /// Loads again what a change to a pull request on GitHub made out of date: the lists, and the pull request
+    /// itself if it is the one open.
+    func invalidate(_ records: Set<Record>, for ref: PullRef) async {
+        if records.contains(.inbox) { refreshInbox() }
+        if records.contains(.saved) { refreshSaved() }
+        if let pull, pull.ref == ref { await pull.loadAgain(records) }
     }
 
     /// Brings pinned and recent pull requests up to date; any GitHub cannot find stay as they were.

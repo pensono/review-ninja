@@ -9,6 +9,16 @@ import { useCallback, useMemo } from "react";
 
 import { ApiFailure, api, keys } from "@/lib/api";
 import { buildFileDiff, type DiffInput, type FileDiff } from "@/lib/diff/model";
+import {
+  affects,
+  isOn,
+  isOnIn,
+  toggleKey,
+  turned,
+  withToggle,
+  type PullRecord,
+  type PullToggle,
+} from "@/lib/github/changes";
 import type {
   ChangedFile,
   DiffSide,
@@ -21,6 +31,7 @@ import type {
   PullTags,
   ReviewEvent,
 } from "@/lib/github/types";
+import { inOrder, toggle, useSlow, withUnsent } from "@/lib/send";
 import { showToast } from "@/lib/toast";
 
 const PULL_STALE_MS = 30_000;
@@ -28,7 +39,7 @@ const PULL_STALE_MS = 30_000;
 export function pullQueryOptions(ref: PullRef) {
   return {
     queryKey: keys.pull(ref),
-    queryFn: () => api.pull(ref),
+    queryFn: async () => withUnsent(keys.pull(ref), await api.pull(ref)),
     staleTime: PULL_STALE_MS,
   };
 }
@@ -306,10 +317,57 @@ export interface PullActions {
   setViewed(path: string, viewed: boolean): Promise<void>;
   submitReview(event: ReviewEvent, body: string): Promise<void>;
   discardReview(): Promise<void>;
+  /** Whether a change that turns what `toggle` turns, either way, is slow to reach GitHub. */
+  isSlow(toggle: PullToggle): boolean;
 }
 
 function describe(error: unknown): string {
   return error instanceof ApiFailure ? error.message : "Something went wrong";
+}
+
+/** Loads again what a change to `ref` on GitHub made out of date. */
+function invalidate(client: QueryClient, ref: PullRef, records: PullRecord[]) {
+  const queryKeys: Record<PullRecord, QueryKey> = {
+    pull: keys.pull(ref),
+    "merge-options": keys.mergeOptions(ref),
+    inbox: keys.inbox,
+  };
+  return Promise.all(records.map((record) => client.invalidateQueries({ queryKey: queryKeys[record] })));
+}
+
+/** Shows an on/off change at once and sends it on, as `toggle` does. */
+async function sendToggle(client: QueryClient, ref: PullRef, action: PullToggle) {
+  const queryKey = keys.pull(ref);
+  const pull = client.getQueryData<PullDetail>(queryKey);
+  const on = isOn(action);
+  try {
+    const changed = await toggle<PullDetail>(client, {
+      queryKey,
+      key: toggleKey(action),
+      on,
+      current: pull ? isOnIn(pull, action) : !on,
+      show: (pull, on) => withToggle(pull, turned(action, on)),
+      send: (on) => api.act(ref, turned(action, on)),
+    });
+    if (changed) await invalidate(client, ref, affects(action));
+  } catch (error) {
+    showToast(describe(error), "error");
+    throw error;
+  }
+}
+
+/**
+ * Sends a change whose result only GitHub can tell, after any sent to the same pull request before it, so that a
+ * comment added just before submitting the review is in it. Then loads again what it made out of date.
+ */
+async function sendOnce(client: QueryClient, ref: PullRef, action: PullAction) {
+  try {
+    await inOrder(`${ref.owner}/${ref.repo}#${ref.number}`, () => api.act(ref, action));
+  } catch (error) {
+    showToast(describe(error), "error");
+    throw error;
+  }
+  await invalidate(client, ref, affects(action));
 }
 
 /**
@@ -318,121 +376,31 @@ function describe(error: unknown): string {
  */
 export function usePullStateChange(): (ref: PullRef, action: PullStateAction) => Promise<void> {
   const client = useQueryClient();
-  return useCallback(
-    async (ref, action) => {
-      const queryKey = keys.pull(ref);
-      const on = action.type === "closed" ? action.closed : action.draft;
-      const apply = (value: boolean) => (pull: PullDetail | undefined) =>
-        pull &&
-        (action.type === "closed"
-          ? { ...pull, state: value ? ("CLOSED" as const) : ("OPEN" as const) }
-          : { ...pull, isDraft: value });
-      // A reload already in flight would overwrite the local change with older data.
-      await client.cancelQueries({ queryKey });
-      client.setQueryData<PullDetail>(queryKey, apply(on));
-      try {
-        await api.act(ref, action);
-      } catch (error) {
-        client.setQueryData<PullDetail>(queryKey, apply(!on));
-        showToast(describe(error), "error");
-        throw error;
-      }
-      void client.invalidateQueries({ queryKey });
-      void client.invalidateQueries({ queryKey: keys.inbox });
-      void client.invalidateQueries({ queryKey: keys.mergeOptions(ref) });
-    },
-    [client],
-  );
+  return useCallback((ref, action) => sendToggle(client, ref, action), [client]);
 }
 
 export function usePullActions(ref: PullRef): PullActions {
   const client = useQueryClient();
-  const changeState = usePullStateChange();
+  const slow = useSlow(keys.pull(ref));
 
   return useMemo(() => {
-    const queryKey = keys.pull(ref);
-    const patch = (apply: (pull: PullDetail) => PullDetail) =>
-      client.setQueryData<PullDetail>(queryKey, (pull) => pull && apply(pull));
-
-    /** Runs an action whose result is only knowable from GitHub, then reloads. */
-    const thenReload = async (action: PullAction) => {
-      try {
-        await api.act(ref, action);
-      } catch (error) {
-        showToast(describe(error), "error");
-        throw error;
-      }
-      await client.invalidateQueries({ queryKey });
-    };
-
-    /**
-     * Applies a change locally first and reverses it if GitHub refuses. The
-     * reversal is its own patch rather than a restored snapshot, so it cannot
-     * undo other changes made in the meantime.
-     */
-    const optimistic = async (
-      action: PullAction,
-      apply: (pull: PullDetail) => PullDetail,
-      revert: (pull: PullDetail) => PullDetail,
-    ) => {
-      // A reload already in flight would overwrite the local change with older data.
-      await client.cancelQueries({ queryKey });
-      patch(apply);
-      try {
-        await api.act(ref, action);
-      } catch (error) {
-        patch(revert);
-        showToast(describe(error), "error");
-        throw error;
-      }
-    };
-
-    const withViewed = (path: string, viewed: boolean) => (pull: PullDetail) => ({
-      ...pull,
-      files: pull.files.map((file) =>
-        file.path === path ? { ...file, viewed: viewed ? ("VIEWED" as const) : ("UNVIEWED" as const) } : file,
-      ),
-    });
-    const withResolved = (threadId: string, resolved: boolean) => (pull: PullDetail) => ({
-      ...pull,
-      threads: pull.threads.map((thread) =>
-        thread.id === threadId
-          ? {
-              ...thread,
-              isResolved: resolved,
-              viewerCanResolve: !resolved,
-              viewerCanUnresolve: resolved,
-            }
-          : thread,
-      ),
-    });
-
+    const once = (action: PullAction) => sendOnce(client, ref, action);
+    const turn = (action: PullToggle) => sendToggle(client, ref, action);
     return {
-      addThread: (thread) => thenReload({ type: "add-thread", ...thread }),
-      reply: (threadId, body, publish) => thenReload({ type: "reply", threadId, body, publish }),
-      comment: (body) => thenReload({ type: "comment", body }),
-      merge: async (method, headOid) => {
-        await thenReload({ type: "merge", method, headOid });
-        void client.invalidateQueries({ queryKey: keys.inbox });
-      },
-      setClosed: (closed) => changeState(ref, { type: "closed", closed }),
-      setDraft: (draft) => changeState(ref, { type: "draft", draft }),
-      deleteComment: (commentId) => thenReload({ type: "delete-comment", commentId }),
-      setResolved: (threadId, resolved) =>
-        optimistic(
-          { type: "resolve", threadId, resolved },
-          withResolved(threadId, resolved),
-          withResolved(threadId, !resolved),
-        ),
-      setViewed: (path, viewed) =>
-        optimistic({ type: "viewed", path, viewed }, withViewed(path, viewed), withViewed(path, !viewed)),
-      submitReview: async (event, body) => {
-        await thenReload({ type: "submit-review", event, body });
-        void client.invalidateQueries({ queryKey: keys.inbox });
-      },
-      discardReview: () => thenReload({ type: "discard-review" }),
+      addThread: (thread) => once({ type: "add-thread", ...thread }),
+      reply: (threadId, body, publish) => once({ type: "reply", threadId, body, publish }),
+      comment: (body) => once({ type: "comment", body }),
+      merge: (method, headOid) => once({ type: "merge", method, headOid }),
+      setClosed: (closed) => turn({ type: "closed", closed }),
+      setDraft: (draft) => turn({ type: "draft", draft }),
+      deleteComment: (commentId) => once({ type: "delete-comment", commentId }),
+      setResolved: (threadId, resolved) => turn({ type: "resolve", threadId, resolved }),
+      setViewed: (path, viewed) => turn({ type: "viewed", path, viewed }),
+      submitReview: (event, body) => once({ type: "submit-review", event, body }),
+      discardReview: () => once({ type: "discard-review" }),
+      isSlow: (toggle) => slow(toggleKey(toggle)),
     };
-  }, [client, ref, changeState]);
+  }, [client, ref, slow]);
 }
 
 /** Comments the viewer has written but not yet submitted. */

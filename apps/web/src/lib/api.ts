@@ -52,6 +52,11 @@ function json(method: string, body: unknown): RequestInit {
   return { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
 }
 
+/** A change already shows as made; one that won't arrive should be taken back soon, not when the browser gives up. */
+function change(body: unknown): RequestInit {
+  return { ...json("POST", body), signal: AbortSignal.timeout(20_000) };
+}
+
 function pullPath(ref: PullRef): string {
   return `/api/pulls/${ref.owner}/${ref.repo}/${ref.number}`;
 }
@@ -94,7 +99,7 @@ export const api = {
   compare: (ref: PullRef, base: string, head: string) =>
     request<CompareResult>(`${pullPath(ref)}/compare?${new URLSearchParams({ base, head })}`),
   act: (ref: PullRef, action: PullAction) =>
-    request<{ ok: true }>(`${pullPath(ref)}/actions`, json("POST", action)),
+    request<{ ok: true }>(`${pullPath(ref)}/actions`, change(action)),
   mergeOptions: (ref: PullRef) => request<MergeOptions>(`${pullPath(ref)}/merge-options`),
   /** Searches the whole repository at `sha`. */
   search: (ref: PullRef, sha: string, query: SearchQuery, context: number) => {
@@ -124,7 +129,7 @@ export const api = {
     const query = new URLSearchParams({ path, side: typeof side === "object" ? side.oid : side });
     return request<FileContent>(`/api/sessions/${id}/file?${query}`);
   },
-  stage: (id: string, body: StageRequest) => request<{ ok: true }>(`/api/sessions/${id}/stage`, json("POST", body)),
+  stage: (id: string, body: StageRequest) => request<{ ok: true }>(`/api/sessions/${id}/stage`, change(body)),
 };
 
 export const keys = {

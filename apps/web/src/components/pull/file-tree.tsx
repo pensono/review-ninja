@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
 
+import { SlowSwap } from "@/components/ui";
 import { fileKind, type FileKind } from "@/lib/file-kind";
 import type { ChangedFile, FileStatus } from "@/lib/github/types";
 import { flattenTree, type TreeNode } from "@/lib/tree";
@@ -89,6 +90,8 @@ interface FileTreeProps {
   filterRef: Ref<HTMLInputElement>;
   onSelect: (path: string) => void;
   onToggleViewed: (file: ChangedFile) => void;
+  /** Whether marking a file done is slow to arrive, which turns its checkmark into a spinner. */
+  isSlow?: (file: ChangedFile) => boolean;
   onHover: (file: ChangedFile) => void;
 }
 
@@ -103,6 +106,7 @@ export function FileTree({
   filterRef,
   onSelect,
   onToggleViewed,
+  isSlow,
   onHover,
 }: FileTreeProps) {
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set());
@@ -140,6 +144,7 @@ export function FileTree({
 
   const fileRow = (file: ChangedFile, depth: number, label: string, detail?: string) => {
     const isViewed = file.viewed === "VIEWED";
+    const slow = isSlow?.(file) ?? false;
     const threads = openThreads.get(file.path) ?? 0;
     return (
       <div
@@ -178,12 +183,16 @@ export function FileTree({
             }}
             className={cn(
               "flex size-4 items-center justify-center rounded border",
-              isViewed
-                ? "border-transparent bg-accent text-accent-fg"
-                : "border-line text-transparent opacity-0 group-hover:opacity-100 hover:border-fg-3",
+              slow
+                ? "border-transparent text-fg-3"
+                : isViewed
+                  ? "border-transparent bg-accent text-accent-fg"
+                  : "border-line text-transparent opacity-0 group-hover:opacity-100 hover:border-fg-3",
             )}
           >
-            <Check size={11} strokeWidth={3} />
+            <SlowSwap slow={slow} size={12}>
+              <Check size={11} strokeWidth={3} />
+            </SlowSwap>
           </button>
           <StatusBadge status={file.status} />
         </span>

@@ -5,6 +5,7 @@ import { ApiFailure, api, keys } from "@/lib/api";
 import type { FileContent, PullDetail } from "@/lib/github/types";
 import { useDiffOfSides, type FileDiffState } from "@/lib/pull-hooks";
 import type { FileSide, SessionChanges, SessionFile, SessionShown } from "@/lib/sessions";
+import { toggle, useSlow, withUnsent } from "@/lib/send";
 import { showToast } from "@/lib/toast";
 
 /** The sessions pinned in Cursor. Pins change rarely, so they are looked at now and then. */
@@ -40,7 +41,7 @@ export function useSessionChanges(id: string, shown: SessionShown, enabled = tru
   return useQuery({
     enabled,
     queryKey: keys.sessionChangesIn(id, shown),
-    queryFn: () => api.sessionChanges(id, shown),
+    queryFn: async () => withUnsent(keys.sessionChanges(id), await api.sessionChanges(id, shown)),
     staleTime: 0,
     refetchInterval: CHANGES_INTERVAL,
     placeholderData: keepPreviousData,
@@ -81,43 +82,44 @@ function describe(error: unknown): string {
   return error instanceof ApiFailure ? error.message : "Something went wrong";
 }
 
-/**
- * Stages files, or takes them out of the index. Shown at once; taken back if git refuses. A rename stages the path
- * it came from too, so the index has the move rather than a copy.
- */
+/** A rename stages the path it came from too, so the index has the move rather than a copy. */
+function stagedPaths(files: SessionFile[]): string[] {
+  return [...new Set(files.flatMap((file) => (file.previousPath ? [file.path, file.previousPath] : [file.path])))];
+}
+
+/** Whether staging a file, or taking it out of the index, is slow to finish. */
+export function useSlowStaging(id: string): (file: SessionFile) => boolean {
+  const slow = useSlow(keys.sessionChanges(id));
+  return useCallback((file) => slow(stagedPaths([file]).join("\n")), [slow]);
+}
+
+/** Stages files, or takes them out of the index. Shown at once; taken back if git refuses. */
 export function useStage(id: string): (files: SessionFile[], staged: boolean) => Promise<void> {
   const client = useQueryClient();
   return useCallback(
     async (files, staged) => {
-      const paths = [
-        ...new Set(files.flatMap((file) => (file.previousPath ? [file.path, file.previousPath] : [file.path]))),
-      ];
+      const paths = stagedPaths(files);
       const queryKey = keys.sessionChanges(id);
       const touched = new Set(files.map((file) => file.path));
-      const apply = (value: boolean) =>
-        client.setQueriesData<SessionChanges>({ queryKey }, (changes) =>
-          changes
-            ? {
-                ...changes,
-                files: changes.files.map((file) =>
-                  touched.has(file.path)
-                    ? { ...file, viewed: value ? ("VIEWED" as const) : ("UNVIEWED" as const), staged: value }
-                    : file,
-                ),
-              }
-            : changes,
-        );
-      // A look at the changes already on its way would undo the change with what git said before it.
-      await client.cancelQueries({ queryKey });
-      apply(staged);
       try {
-        await api.stage(id, { paths, staged });
+        const changed = await toggle<SessionChanges>(client, {
+          queryKey,
+          key: paths.join("\n"),
+          on: staged,
+          current: files.every((file) => file.staged),
+          show: (changes, on) => ({
+            ...changes,
+            files: changes.files.map((file) =>
+              touched.has(file.path) ? { ...file, viewed: on ? "VIEWED" : "UNVIEWED", staged: on } : file,
+            ),
+          }),
+          send: (on) => api.stage(id, { paths, staged: on }),
+        });
+        if (changed) void client.invalidateQueries({ queryKey });
       } catch (error) {
-        apply(!staged);
+        void client.invalidateQueries({ queryKey });
         showToast(describe(error), "error");
         throw error;
-      } finally {
-        void client.invalidateQueries({ queryKey });
       }
     },
     [client, id],

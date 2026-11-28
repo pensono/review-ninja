@@ -4,7 +4,7 @@ import DOMPurify from "dompurify";
 import { Check, ChevronRight, MessageSquare, Trash2 } from "lucide-react";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
-import { Ago, Avatar, Button, IconButton, Kbd } from "@/components/ui";
+import { Ago, Avatar, Button, IconButton, Kbd, SlowSwap, Spinner } from "@/components/ui";
 import { CODEX_LOGIN } from "@/lib/github/bots";
 import type { ReviewComment, ReviewThread } from "@/lib/github/types";
 import { usePrefs } from "@/lib/prefs";
@@ -327,21 +327,15 @@ export const ThreadCard = memo(function ThreadCard({
   const setExpanded = (value: boolean) => onExpandedChange?.(thread.id, value);
   const draftKey = `reply:${thread.id}`;
   const [replying, setReplying] = useState(() => hasDraft(draftKey));
-  const [resolving, setResolving] = useState(false);
-
   const first = thread.comments[0];
   const canToggleResolved = thread.isResolved ? thread.viewerCanUnresolve : thread.viewerCanResolve;
+  const resolveSlow = actions.isSlow({ type: "resolve", threadId: thread.id, resolved: true });
 
   const toggleResolved = () => {
-    setResolving(true);
     const next = !thread.isResolved;
-    actions
-      .setResolved(thread.id, next)
-      .then(() => {
-        if (next) setExpanded(false);
-      })
-      .catch(() => {})
-      .finally(() => setResolving(false));
+    // A conversation that was just resolved gets out of the way.
+    if (next) setExpanded(false);
+    actions.setResolved(thread.id, next).catch(() => {});
   };
 
   if (expanded === false) {
@@ -354,7 +348,9 @@ export const ThreadCard = memo(function ThreadCard({
         <ChevronRight size={13} className="shrink-0 text-fg-3" />
         {thread.isResolved ? (
           <>
-            <Check size={13} className="shrink-0 text-add" />
+            <SlowSwap slow={resolveSlow} size={13}>
+              <Check size={13} className="shrink-0 text-add" />
+            </SlowSwap>
             <span className="shrink-0 font-medium">Resolved</span>
           </>
         ) : (
@@ -428,7 +424,8 @@ export const ThreadCard = memo(function ThreadCard({
               </button>
             )}
             {canToggleResolved && (
-              <Button size="md" className="ml-auto" busy={resolving} onClick={toggleResolved}>
+              <Button size="md" className="ml-auto" onClick={toggleResolved}>
+                {resolveSlow && <Spinner size={12} />}
                 {thread.isResolved ? "Unresolve" : "Resolve"}
               </Button>
             )}

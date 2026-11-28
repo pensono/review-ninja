@@ -11,6 +11,7 @@ import {
   type MenuItem,
   PullStateIcon,
   ReviewStateIcon,
+  SlowSwap,
   useAnchoredMenu,
 } from "@/components/ui";
 import { collapsedByDefault } from "@/lib/github/activity";
@@ -228,15 +229,19 @@ interface OverviewProps {
   onComment: (body: string) => Promise<void>;
   /** Closing it or changing whether it is a draft, opened from its state; plain text without any. */
   stateMenu: MenuItem[];
+  /** A change from `stateMenu` is slow to reach GitHub. */
+  stateSlow: boolean;
 }
 
 /** The pull request's state, which opens what can change it. */
-function StateBadge({ pull, menu }: { pull: PullDetail; menu: MenuItem[] }) {
+function StateBadge({ pull, menu, slow }: { pull: PullDetail; menu: MenuItem[]; slow: boolean }) {
   const anchored = useAnchoredMenu("left");
   const badge = "flex h-6 items-center gap-1.5 rounded-full border border-line px-2 text-xs font-medium";
   const content = (
     <>
-      <PullStateIcon state={pull.state} isDraft={pull.isDraft} size={13} />
+      <SlowSwap slow={slow} size={13}>
+        <PullStateIcon state={pull.state} isDraft={pull.isDraft} size={13} />
+      </SlowSwap>
       {stateLabel(pull)}
     </>
   );
@@ -262,12 +267,12 @@ function StateBadge({ pull, menu }: { pull: PullDetail; menu: MenuItem[] }) {
 }
 
 /** The pull request's description, status and discussion: what to read before the code. */
-export function Overview({ pull, onOpenThread, onOpenCommits, onComment, stateMenu }: OverviewProps) {
+export function Overview({ pull, onOpenThread, onOpenCommits, onComment, stateMenu, stateSlow }: OverviewProps) {
   return (
     <div className="h-full overflow-y-auto bg-bg">
       <div className="mx-auto max-w-[820px] px-8 pt-8 pb-[50vh]">
         <div className="flex items-center gap-2 text-fg-2">
-          <StateBadge pull={pull} menu={stateMenu} />
+          <StateBadge pull={pull} menu={stateMenu} slow={stateSlow} />
           <span className="selectable">
             {pull.owner}/{pull.repo} #{pull.number}
           </span>

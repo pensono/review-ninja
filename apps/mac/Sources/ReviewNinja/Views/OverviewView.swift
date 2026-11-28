@@ -82,7 +82,9 @@ struct OverviewView: View {
     /// `changeable` when it opens what can change the state, which a chevron says.
     private func stateBadge(changeable: Bool) -> some View {
         HStack(spacing: 5) {
-            PullStateIcon(state: detail.summary.state, isDraft: detail.summary.isDraft)
+            SlowSwap(slow: model.isSlow(.closed(true)) || model.isSlow(.draft(true))) {
+                PullStateIcon(state: detail.summary.state, isDraft: detail.summary.isDraft)
+            }
             Text(stateLabel)
             if changeable {
                 Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold)).foregroundStyle(.secondary)

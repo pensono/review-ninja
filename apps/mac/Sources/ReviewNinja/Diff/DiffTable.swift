@@ -73,6 +73,7 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
     private let tableView = NSTableView()
     private let scrollBar = HorizontalScrollBar()
     private let splitHandle = SplitHandleView()
+    private let ruler = OverviewRulerView()
     private let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("diff"))
 
     private var items: [DisplayItem] = []
@@ -189,12 +190,20 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
             self?.setSplit(0.5)
             self?.parent.onSplitChange(0.5)
         }
+        ruler.tableView = tableView
+        ruler.scrollView = scrollView
+        ruler.onJump = { [weak self] item in
+            self?.changeCursor = nil
+            self?.scroll(toItem: item, centered: true)
+        }
         container.splitHandle = splitHandle
         container.scrollView = scrollView
         container.scrollBar = scrollBar
+        container.ruler = ruler
         container.addSubview(scrollView)
         container.addSubview(scrollBar)
         container.addSubview(splitHandle)
+        container.addSubview(ruler)
 
         let clip = scrollView.contentView
         clip.postsBoundsChangedNotifications = true
@@ -203,6 +212,10 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
             self, selector: #selector(clipBoundsChanged), name: NSView.boundsDidChangeNotification, object: clip)
         NotificationCenter.default.addObserver(
             self, selector: #selector(clipFrameChanged), name: NSView.frameDidChangeNotification, object: clip)
+        // Rows change height as conversations are measured and lines wrap, which moves every mark below them.
+        tableView.postsFrameChangedNotifications = true
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(tableFrameChanged), name: NSView.frameDidChangeNotification, object: tableView)
         parent.model.diffNavigator = self
         // A request made for whatever was showing before is not for this table.
         appliedReveal = parent.revealRequest?.id
@@ -284,6 +297,7 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
         activeItem = nil
         updateColumnWidth()
         tableView.reloadData()
+        ruler.update(items: items, hiddenThreads: parent.layout.collapsedThreads)
         if let anchor { restore(anchor) }
 
         let composer = items.firstIndex { if case .composer = $0 { true } else { false } }
@@ -461,6 +475,11 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
         for row in visible.location..<NSMaxRange(visible) {
             (tableView.view(atColumn: 0, row: row, makeIfNecessary: false) as? CodeRowView)?.refreshHover()
         }
+    }
+
+    @objc private func tableFrameChanged() {
+        // The table settles its row heights while the window draws, when asking for another draw does nothing.
+        DispatchQueue.main.async { [weak self] in self?.ruler.needsDisplay = true }
     }
 
     @objc private func clipFrameChanged() {
@@ -1057,6 +1076,7 @@ final class DiffContainerView: NSView, NSMenuItemValidation {
     /// Where the halves of split view meet, or nil in unified view.
     var splitPosition: (() -> CGFloat?)?
     weak var splitHandle: NSView?
+    weak var ruler: NSView?
 
     override var isFlipped: Bool { true }
 
@@ -1096,9 +1116,13 @@ final class DiffContainerView: NSView, NSMenuItemValidation {
 
     override func layout() {
         super.layout()
-        scrollView?.frame = bounds
+        let rulerWidth = ruler == nil ? 0 : OverviewRulerView.width
+        let width = max(0, bounds.width - rulerWidth)
+        scrollView?.frame = NSRect(x: 0, y: 0, width: width, height: bounds.height)
+        ruler?.frame = NSRect(x: width, y: 0, width: rulerWidth, height: bounds.height)
+        ruler?.needsDisplay = true
         let height = HorizontalScrollBar.height
-        scrollBar?.frame = NSRect(x: 0, y: bounds.height - height, width: max(0, bounds.width - 16), height: height)
+        scrollBar?.frame = NSRect(x: 0, y: bounds.height - height, width: max(0, width - 16), height: height)
         if let splitHandle {
             let x = splitPosition?()
             splitHandle.isHidden = x == nil

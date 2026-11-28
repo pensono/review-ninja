@@ -25,6 +25,7 @@ import {
   type MenuItem,
   PullStateIcon,
   reviewDecisionLabel,
+  SlowSwap,
   Spinner,
   useAnchoredMenu,
 } from "@/components/ui";
@@ -43,6 +44,8 @@ export type PullTab = "overview" | "changes" | "comments" | "preview";
 
 interface PullHeaderProps {
   pull: PullDetail;
+  /** Closing it or changing whether it is a draft is slow to reach GitHub. */
+  stateSlow: boolean;
   prefs: Prefs;
   refreshing: boolean;
   pinned: boolean;
@@ -346,6 +349,7 @@ export function PageHeader({
 
 export function PullHeader({
   pull,
+  stateSlow,
   prefs,
   refreshing,
   pinned,
@@ -372,7 +376,9 @@ export function PullHeader({
       prefs={prefs}
       title={
         <>
-          <PullStateIcon state={pull.state} isDraft={pull.isDraft} />
+          <SlowSwap slow={stateSlow} size={14}>
+            <PullStateIcon state={pull.state} isDraft={pull.isDraft} />
+          </SlowSwap>
           <h1 className="selectable truncate text-sm font-semibold">{pull.title}</h1>
           <span className="shrink-0 text-sm text-fg-3">#{pull.number}</span>
           <button

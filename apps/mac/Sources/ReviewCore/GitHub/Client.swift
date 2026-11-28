@@ -230,6 +230,8 @@ public struct GitHubClient: Sendable {
         request.httpBody = try Self.graphqlBody(query, variables: variables)
 
         let isMutation = query.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("mutation")
+        // A change already shows as made; one that won't reach GitHub should be taken back soon, not after a minute.
+        if isMutation { request.timeoutInterval = 20 }
         let operation = Self.operationName(query)
         let (data, _) = try await send(request, keep: !isMutation, operation: operation)
         let envelope: GraphQLEnvelope<T>

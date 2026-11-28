@@ -16,7 +16,13 @@ import { narrowed, rangeLabel, type CommitRange } from "@/lib/commits";
 import type { ChangedFile, ReviewThread } from "@/lib/github/types";
 import { useProvidePaletteFiles } from "@/lib/palette";
 import { setPrefs, usePrefs, type Prefs } from "@/lib/prefs";
-import { useSessionChanges, useSessionFileDiff, useSessions, useStage } from "@/lib/session-hooks";
+import {
+  useSessionChanges,
+  useSessionFileDiff,
+  useSessions,
+  useSlowStaging,
+  useStage,
+} from "@/lib/session-hooks";
 import {
   STAGED,
   UNSTAGED,
@@ -151,6 +157,7 @@ function SessionWorkspace({ session, folder }: { session: CursorSession; folder:
   const preset = "preset" in shown ? shown.preset : null;
   const changes = useSessionChanges(session.id, shown);
   const stage = useStage(session.id);
+  const slowStaging = useSlowStaging(session.id);
   const data = changes.data;
   const commits = useMemo(() => data?.commits ?? [], [data]);
   const range = useMemo<CommitRange | null>(() => {
@@ -377,6 +384,7 @@ function SessionWorkspace({ session, folder }: { session: CursorSession; folder:
         doneLabel="Staged"
         doneTitle="Stage (V)"
         onToggleDone={() => toggleStaged(selectedFile)}
+        slow={slowStaging(selectedFile)}
         onNavigateChange={stepChange}
       />
     );
@@ -412,6 +420,10 @@ function SessionWorkspace({ session, folder }: { session: CursorSession; folder:
             onToggleViewed={(file: ChangedFile) => {
               const found = byPath.get(file.path);
               if (found) toggleStaged(found, false);
+            }}
+            isSlow={(file: ChangedFile) => {
+              const found = byPath.get(file.path);
+              return found ? slowStaging(found) : false;
             }}
             onHover={() => {}}
           />
@@ -456,6 +468,7 @@ export function LocalFilePane({
   doneLabel,
   doneTitle,
   onToggleDone,
+  slow,
   onNavigateChange,
 }: {
   id: string;
@@ -472,6 +485,7 @@ export function LocalFilePane({
   doneLabel: string;
   doneTitle: string;
   onToggleDone?: () => void;
+  slow?: boolean;
   onNavigateChange: (direction: 1 | -1) => void;
 }) {
   const state = useSessionFileDiff(id, changes, file);
@@ -482,6 +496,7 @@ export function LocalFilePane({
       doneLabel={doneLabel}
       doneTitle={doneTitle}
       onToggleDone={onToggleDone}
+      slow={slow}
       commits={commits}
       onNavigateChange={onNavigateChange}
     >

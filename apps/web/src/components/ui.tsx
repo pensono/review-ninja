@@ -63,6 +63,22 @@ export function Spinner({ size = 14, className }: { size?: number; className?: s
   return <LoaderCircle size={size} className={cn("spin text-fg-3", className)} aria-label="Loading" />;
 }
 
+/**
+ * `children`, such as a checkmark, turning into a spinner in their color while a change to them is slow to arrive.
+ * They keep their space, so nothing around them moves.
+ */
+export function SlowSwap({ slow, size, children }: { slow: boolean; size: number; children: ReactNode }) {
+  const swap = "transition-[opacity,scale] duration-300 ease-[cubic-bezier(0.34,1.56,0.64,1)]";
+  return (
+    <span className="relative inline-flex shrink-0 items-center justify-center">
+      <span className={cn("inline-flex", swap, slow && "scale-40 opacity-0")}>{children}</span>
+      <span className={cn("absolute inline-flex", swap, !slow && "scale-40 opacity-0")} aria-hidden={!slow}>
+        <LoaderCircle size={size} className="spin" aria-label="Sending" />
+      </span>
+    </span>
+  );
+}
+
 interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   /**
    * `merge` and `bypass` are the solid green and red of merging, and of merging past the rules. `warn` is the

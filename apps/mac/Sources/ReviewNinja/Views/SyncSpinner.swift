@@ -34,3 +34,26 @@ struct SyncSpinner: View {
         }
     }
 }
+
+/// `content`, such as a checkmark, that turns into a spinner while a change to it is slow to reach GitHub. It keeps
+/// the content's space, so nothing around it moves.
+struct SlowSwap<Content: View>: View {
+    var slow: Bool
+    var size: ControlSize = .mini
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        content
+            .opacity(slow ? 0 : 1)
+            .scaleEffect(slow ? 0.4 : 1)
+            .overlay {
+                if slow {
+                    ProgressView()
+                        .controlSize(size)
+                        .transition(.scale(scale: 0.4).combined(with: .opacity))
+                        .accessibilityLabel("Sending to GitHub")
+                }
+            }
+            .animation(.spring(duration: 0.3, bounce: 0.3), value: slow)
+    }
+}

@@ -231,7 +231,11 @@ struct ThreadCard: View {
             HStack(spacing: 6) {
                 Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold)).foregroundStyle(.tertiary)
                 if thread.isResolved {
-                    Image(systemName: "checkmark").font(.system(size: 10, weight: .semibold)).foregroundStyle(Color.diffAdd)
+                    SlowSwap(slow: model.isSlow(.resolved(threadID: thread.id, true))) {
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(Color.diffAdd)
+                    }
                     Text("Resolved").fontWeight(.medium)
                 } else {
                     Image(systemName: "text.bubble").font(.system(size: 10, weight: .semibold)).foregroundStyle(.tint)
@@ -320,10 +324,10 @@ struct ThreadCard: View {
                     Spacer()
                 }
                 if thread.isResolved ? thread.viewerCanUnresolve : thread.viewerCanResolve {
+                    if model.isSlow(.resolved(threadID: thread.id, true)) { ProgressView().controlSize(.small) }
                     Button(thread.isResolved ? "Unresolve" : "Resolve") {
                         model.setResolved(thread, !thread.isResolved)
                     }
-                    .disabled(model.isBusy("resolve:\(thread.id)"))
                 }
             }
         }

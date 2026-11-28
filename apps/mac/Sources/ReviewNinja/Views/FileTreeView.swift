@@ -104,8 +104,11 @@ private struct FileRow: View {
                     .font(.system(size: 10))
                     .foregroundStyle(.secondary)
             }
-            if viewed {
-                Image(systemName: "checkmark").font(.system(size: 9, weight: .bold)).foregroundStyle(.tertiary)
+            let slow = model.isSlow(.viewed(path: file.path, viewed))
+            if viewed || slow {
+                SlowSwap(slow: slow) {
+                    Image(systemName: "checkmark").font(.system(size: 9, weight: .bold)).foregroundStyle(.tertiary)
+                }
             }
             StatusBadge(status: file.status)
         }

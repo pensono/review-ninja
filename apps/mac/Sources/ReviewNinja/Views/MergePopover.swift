@@ -87,7 +87,6 @@ struct PullStateButtons: View {
                 Button(closed ? "Close Pull Request" : "Reopen Pull Request") { app.setClosed(pull, closed) }
             }
         }
-        .disabled(app.pull?.ref == pull.ref && app.pull?.isBusy("state") == true)
     }
 
     static func available(_ pull: PullSummary?) -> Bool {
@@ -180,7 +179,7 @@ struct MergePopover: View {
 
         HStack(spacing: 8) {
             Spacer()
-            if busy { ProgressView().controlSize(.small) }
+            if busy || model.isSlow(.draft(false)) { ProgressView().controlSize(.small) }
             Button("Cancel", action: onClose)
             let allowed =
                 switch readiness {
@@ -193,7 +192,6 @@ struct MergePopover: View {
                 Button("Ready for Review") { model.setDraft(false) }
                     .keyboardShortcut(.return, modifiers: .command)
                     .buttonStyle(.borderedProminent)
-                    .disabled(model.isBusy("state"))
             } else {
                 Button(chosen?.action ?? "Merge") {
                     guard let chosen else { return }

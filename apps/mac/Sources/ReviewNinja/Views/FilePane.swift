@@ -1,80 +1,6 @@
 import ReviewCore
 import SwiftUI
 
-/// A map of the whole file beside the scroller: where the changes and
-/// conversations are, however long the file is. Clicking jumps there.
-private struct OverviewRuler: View {
-    let items: [DisplayItem]
-    /// Conversations shown only as a gutter mark, by row.
-    let hiddenThreads: [Int: [ReviewThread]]
-    let onJump: (Int) -> Void
-
-    private enum Mark { case add, del, both, thread }
-
-    private var marks: [(start: Int, end: Int, mark: Mark)] {
-        var out: [(Int, Int, Mark)] = []
-        for (index, item) in items.enumerated() {
-            let mark: Mark?
-            switch item {
-            case .thread: mark = .thread
-            case .line(let cell) where hiddenThreads[cell.index] != nil: mark = .thread
-            case .line(let cell): mark = cell.row.kind == .add ? .add : cell.row.kind == .del ? .del : nil
-            case .pair(let left, let right):
-                if [left, right].contains(where: { $0.map { hiddenThreads[$0.index] != nil } ?? false }) {
-                    mark = .thread
-                } else if left?.index == right?.index {
-                    mark = nil
-                } else {
-                    mark = left != nil && right != nil ? .both : left != nil ? .del : .add
-                }
-            default: mark = nil
-            }
-            guard let mark else { continue }
-            if let last = out.last, last.1 == index, last.2 == mark {
-                out[out.count - 1].1 = index + 1
-            } else {
-                out.append((index, index + 1, mark))
-            }
-        }
-        return out
-    }
-
-    var body: some View {
-        GeometryReader { geometry in
-            Canvas { context, size in
-                let total = CGFloat(max(1, items.count))
-                for mark in marks {
-                    let y = CGFloat(mark.start) / total * size.height
-                    let height = max(2, CGFloat(mark.end - mark.start) / total * size.height)
-                    switch mark.mark {
-                    case .add:
-                        context.fill(Path(CGRect(x: 3, y: y, width: size.width - 6, height: height)), with: .color(.diffAdd))
-                    case .del:
-                        context.fill(Path(CGRect(x: 3, y: y, width: size.width - 6, height: height)), with: .color(.diffDel))
-                    case .both:
-                        let half = (size.width - 6) / 2
-                        context.fill(Path(CGRect(x: 3, y: y, width: half, height: height)), with: .color(.diffDel))
-                        context.fill(Path(CGRect(x: 3 + half, y: y, width: half, height: height)), with: .color(.diffAdd))
-                    case .thread:
-                        context.fill(
-                            Path(roundedRect: CGRect(x: 1, y: y, width: size.width - 2, height: max(3, height)), cornerRadius: 1.5),
-                            with: .color(.accentColor))
-                    }
-                }
-            }
-            .contentShape(Rectangle())
-            .onTapGesture { location in
-                guard !items.isEmpty else { return }
-                let fraction = location.y / max(1, geometry.size.height)
-                onJump(min(items.count - 1, max(0, Int(fraction * CGFloat(items.count)))))
-            }
-        }
-        .frame(width: 12)
-        .background(Color.panel)
-        .overlay(alignment: .leading) { Divider() }
-    }
-}
-
 struct Notice: View {
     let symbol: String
     let title: String
@@ -160,10 +86,15 @@ struct FilePane: View {
             } else {
                 DiffStat(additions: file.additions, deletions: file.deletions)
                 if model.isInPull(file.path) {
-                    Toggle(isOn: Binding(get: { model.isViewed(file.path) }, set: { model.setViewed(file.path, $0) })) {
-                        Text(model.isSession ? "Staged" : "Viewed")
+                    let label = model.isSession ? "Staged" : "Viewed"
+                    let viewed = Binding(get: { model.isViewed(file.path) }, set: { model.setViewed(file.path, $0) })
+                    // The box alone turns into a spinner, so the label is beside it rather than in it.
+                    HStack(spacing: 4) {
+                        SlowSwap(slow: model.isSlow(.viewed(path: file.path, viewed.wrappedValue))) {
+                            Toggle(label, isOn: viewed).toggleStyle(.checkbox).labelsHidden()
+                        }
+                        Text(label).onTapGesture { viewed.wrappedValue.toggle() }.accessibilityHidden(true)
                     }
-                    .toggleStyle(.checkbox)
                     .controlSize(.small)
                     .help(model.isSession ? "Stage this file once reviewed (V)" : "Mark this file as viewed (V)")
                 }
@@ -226,9 +157,6 @@ struct FilePane: View {
                 )
                 // A different file or a rebuilt diff gets a fresh table, with nothing left over.
                 .id(id)
-                OverviewRuler(items: layout.items, hiddenThreads: layout.collapsedThreads) {
-                    model.requestScroll(.item($0))
-                }
             }
             .overlay(alignment: .topTrailing) {
                 if model.find != nil {
