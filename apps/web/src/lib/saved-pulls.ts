@@ -58,6 +58,15 @@ export function withPinToggled(saved: SavedPulls, pull: PullSummary): SavedPulls
   return { ...saved, pinned };
 }
 
+/** Moves a pin to before the one now at `to`, or to the end when `to` is past the last. */
+export function withPinMoved(saved: SavedPulls, id: string, to: number): SavedPulls {
+  const from = saved.pinned.findIndex((p) => p.id === id);
+  if (from < 0) return saved;
+  const pinned = saved.pinned.filter((p) => p.id !== id);
+  pinned.splice(to > from ? to - 1 : to, 0, saved.pinned[from]);
+  return { ...saved, pinned };
+}
+
 /** Replaces remembered summaries with fresher ones, leaving any GitHub did not return. */
 export function withFresh(saved: SavedPulls, fresh: readonly PullSummary[]): SavedPulls {
   const byId = new Map(fresh.map((p) => [p.id, p]));
@@ -121,6 +130,10 @@ export function visitPull(pull: PullSummary) {
 
 export function togglePin(pull: PullSummary) {
   save(withPinToggled(load(), pull));
+}
+
+export function movePin(id: string, to: number) {
+  save(withPinMoved(load(), id, to));
 }
 
 /** Removes pinned and recent pull requests, for when the user signs out. */

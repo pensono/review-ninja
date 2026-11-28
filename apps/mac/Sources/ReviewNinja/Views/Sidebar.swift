@@ -4,17 +4,22 @@ import SwiftUI
 struct PullStateIcon: View {
     let state: PullState
     let isDraft: Bool
+    var emphasized = false
 
     var body: some View {
         // The symbol's own name means nothing to someone who cannot see it.
         switch state {
         case .merged:
-            Image(systemName: "arrow.triangle.merge").foregroundStyle(Color.merged).accessibilityLabel("Merged")
+            Image(systemName: "arrow.triangle.merge")
+                .foregroundStyle(emphasized ? Color.white : Color.merged)
+                .accessibilityLabel("Merged")
         case .closed:
-            Image(systemName: "xmark.circle").foregroundStyle(Color.diffDel).accessibilityLabel("Closed")
+            Image(systemName: "xmark.circle")
+                .foregroundStyle(emphasized ? Color.white : Color.diffDel)
+                .accessibilityLabel("Closed")
         case .open:
             Image(systemName: "arrow.triangle.pull")
-                .foregroundStyle(isDraft ? Color.secondary : Color.diffAdd)
+                .foregroundStyle(emphasized ? Color.white : isDraft ? Color.secondary : Color.diffAdd)
                 .accessibilityLabel(isDraft ? "Draft" : "Open")
         }
     }
@@ -52,15 +57,19 @@ struct DiffStat: View {
 /// Approved or changes requested; nothing while a review is still needed.
 private struct ReviewBadge: View {
     let decision: ReviewDecision?
+    var emphasized = false
 
     var body: some View {
         if let (label, color) = style {
             Text(label)
                 .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(color)
+                .foregroundStyle(emphasized ? Color.white : color)
                 .padding(.horizontal, 4)
                 .padding(.vertical, 1)
-                .background(color.opacity(0.15), in: RoundedRectangle(cornerRadius: 3))
+                .background(
+                    emphasized ? Color.white.opacity(0.2) : color.opacity(0.15),
+                    in: RoundedRectangle(cornerRadius: 3)
+                )
                 .fixedSize()
         }
     }
@@ -77,6 +86,7 @@ private struct ReviewBadge: View {
 /// Checks that need attention, failing or still running; passing checks stay quiet.
 private struct ChecksBadge: View {
     let state: CheckState?
+    var emphasized = false
 
     var body: some View {
         if let (symbol, color, meaning) = style {
@@ -84,7 +94,7 @@ private struct ChecksBadge: View {
                 Image(systemName: symbol).font(.system(size: 8, weight: .bold))
                 Text("Checks")
             }
-            .foregroundStyle(color)
+            .foregroundStyle(emphasized ? Color.white : color)
             .fixedSize()
             .help(meaning)
             .accessibilityElement(children: .ignore)
@@ -103,17 +113,20 @@ private struct ChecksBadge: View {
 
 private struct PullRow: View {
     let pull: PullSummary
+    var emphasized = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 6) {
-                PullStateIcon(state: pull.state, isDraft: pull.isDraft)
+                PullStateIcon(state: pull.state, isDraft: pull.isDraft, emphasized: emphasized)
                     .font(.system(size: 11, weight: .medium))
                     .frame(width: 14)
-                Text(pull.title).lineLimit(1)
+                Text(pull.title)
+                    .lineLimit(1)
+                    .foregroundStyle(emphasized ? Color.white : Color.primary)
                 Spacer(minLength: 0)
-                ReviewBadge(decision: pull.reviewDecision)
-                ChecksBadge(state: pull.checkState)
+                ReviewBadge(decision: pull.reviewDecision, emphasized: emphasized)
+                ChecksBadge(state: pull.checkState, emphasized: emphasized)
                     .font(.system(size: 11))
             }
             HStack(spacing: 5) {
@@ -129,10 +142,9 @@ private struct PullRow: View {
                     .frame(width: 26, alignment: .trailing)
             }
             .font(.system(size: 11))
-            .foregroundStyle(.secondary)
+            .foregroundStyle(emphasized ? AnyShapeStyle(Color.white.opacity(0.8)) : AnyShapeStyle(.secondary))
             .padding(.leading, 20)
         }
-        .padding(.vertical, 2)
         // One element per pull request: an inbox of a hundred is then a hundred
         // stops for VoiceOver, not six hundred.
         .accessibilityElement(children: .combine)
@@ -143,6 +155,7 @@ private struct PullRow: View {
 /// A session pinned in Cursor, read from this Mac's checkout of it.
 private struct SessionRow: View {
     let session: CursorSession
+    var emphasized = false
 
     private var place: String {
         if session.isCloud { return "Runs in the cloud" }
@@ -154,14 +167,15 @@ private struct SessionRow: View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 6) {
                 Image(systemName: session.isCloud ? "cloud" : "display")
-                    // A sidebar list would otherwise shade the screen in, outweighing the pull requests' icons.
                     .symbolVariant(.none)
                     .symbolRenderingMode(.monochrome)
                     .font(.system(size: 11, weight: .light))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(emphasized ? AnyShapeStyle(Color.white.opacity(0.85)) : AnyShapeStyle(.secondary))
                     .frame(width: 14)
                     .accessibilityHidden(true)
-                Text(session.name).lineLimit(1)
+                Text(session.name)
+                    .lineLimit(1)
+                    .foregroundStyle(emphasized ? Color.white : Color.primary)
             }
             HStack(spacing: 5) {
                 Text(place).lineLimit(1).truncationMode(.middle)
@@ -173,13 +187,43 @@ private struct SessionRow: View {
                 }
             }
             .font(.system(size: 11))
-            .foregroundStyle(.secondary)
+            .foregroundStyle(emphasized ? AnyShapeStyle(Color.white.opacity(0.8)) : AnyShapeStyle(.secondary))
             .padding(.leading, 20)
         }
-        .padding(.vertical, 2)
         .accessibilityElement(children: .combine)
         .help(session.folder.map { "\(session.name) — \($0)" } ?? session.name)
     }
+}
+
+private struct SidebarRowTransition: Transition {
+    func body(content: Content, phase: TransitionPhase) -> some View {
+        content
+            .opacity(phase.isIdentity ? 1 : 0)
+            .scaleEffect(phase.isIdentity ? 1 : 0.97, anchor: .top)
+            .offset(y: phase == .willAppear ? -4 : 0)
+    }
+}
+
+/// A pinned row being dragged: the order when it started, the order it would be dropped in, and how far the
+/// pointer has moved.
+private struct PinDrag: Equatable {
+    var id: String
+    var start: [String]
+    var order: [String]
+    var translation: CGFloat
+}
+
+private struct PinRowHeights: PreferenceKey {
+    static let defaultValue: [String: CGFloat] = [:]
+
+    static func reduce(value: inout [String: CGFloat], nextValue: () -> [String: CGFloat]) {
+        value.merge(nextValue()) { $1 }
+    }
+}
+
+private struct SidebarRowKey: Hashable {
+    var section: String
+    var ref: PullRef
 }
 
 private enum SidebarItem: Identifiable {
@@ -190,6 +234,13 @@ private enum SidebarItem: Identifiable {
         switch self {
         case .pull(let pull): pull.ref
         case .session(let session): .session(session.id)
+        }
+    }
+
+    var pullID: String? {
+        switch self {
+        case .pull(let pull): pull.id
+        case .session: nil
         }
     }
 
@@ -226,7 +277,17 @@ struct Sidebar: View {
     @Bindable var app: AppModel
     @State private var expanded: Set<String> = []
     @State private var hoveredHeader: String?
+    @State private var hoveredRow: SidebarRowKey?
+    @State private var pinDrag: PinDrag?
+    @State private var pinHeights: [String: CGFloat] = [:]
+    @FocusState private var sidebarFocused: Bool
     @Environment(\.openSettings) private var openSettings
+    @Environment(\.controlActiveState) private var activeState
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private static let pinnedSpace = "sidebar-pinned"
+    private static let rowSpacing: CGFloat = 2
+    private static let reorderAnimation = Animation.snappy(duration: 0.2)
 
     private var filter: String { app.inboxFilter.trimmingCharacters(in: .whitespaces) }
 
@@ -293,31 +354,145 @@ struct Sidebar: View {
         Button("Hide Section") { app.setSectionHidden(section.id, true) }
     }
 
+    private func sidebarRow(_ item: SidebarItem, in section: String, dragging: Bool = false) -> some View {
+        let key = SidebarRowKey(section: section, ref: item.id)
+        let selected = app.pull?.ref == item.id
+        let emphasized = selected && sidebarFocused && activeState != .inactive && !dragging
+        let hovered = hoveredRow == key && !selected && !dragging && pinDrag == nil
+        return Group {
+            switch item {
+            case .pull(let pull):
+                PullRow(pull: pull, emphasized: emphasized)
+            case .session(let session):
+                SessionRow(session: session, emphasized: emphasized)
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background {
+            if dragging {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(Color(nsColor: .controlBackgroundColor))
+                    .shadow(color: .black.opacity(0.25), radius: 6, y: 2)
+            } else if emphasized {
+                RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.accentColor)
+            } else if selected {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(Color(nsColor: .unemphasizedSelectedContentBackgroundColor))
+            } else if hovered {
+                RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.primary.opacity(0.05))
+            }
+        }
+        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .onTapGesture {
+            sidebarFocused = true
+            app.open(item.id)
+        }
+        .onHover { inside in
+            if inside {
+                hoveredRow = key
+            } else if hoveredRow == key {
+                hoveredRow = nil
+            }
+        }
+        .contextMenu { rowMenu(item) }
+        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+        .accessibilityAction {
+            sidebarFocused = true
+            app.open(item.id)
+        }
+    }
+
     @ViewBuilder
-    private func row(_ item: SidebarItem) -> some View {
+    private func rowMenu(_ item: SidebarItem) -> some View {
         switch item {
         case .pull(let pull):
-            PullRow(pull: pull)
-                .tag(pull.ref)
-                .contextMenu {
-                    let pinned = app.saved.isPinned(pull.id)
-                    Button(pinned ? "Unpin" : "Pin", systemImage: pinned ? "pin.slash" : "pin") { app.togglePin(pull) }
-                    if PullStateButtons.available(pull) {
-                        Divider()
-                        PullStateButtons(app: app, pull: pull)
-                    }
-                }
+            let pinned = app.saved.isPinned(pull.id)
+            Button(pinned ? "Unpin" : "Pin", systemImage: pinned ? "pin.slash" : "pin") { app.togglePin(pull) }
+            if PullStateButtons.available(pull) {
+                Divider()
+                PullStateButtons(app: app, pull: pull)
+            }
         case .session(let session):
-            SessionRow(session: session)
-                .tag(item.id)
-                .contextMenu {
-                    if let folder = session.folder {
-                        Button("Show in Finder", systemImage: "folder") {
-                            NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: folder)
-                        }
-                    }
+            if let folder = session.folder {
+                Button("Show in Finder", systemImage: "folder") {
+                    NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: folder)
                 }
+            }
         }
+    }
+
+    private func pinTop(of id: String, in order: [String]) -> CGFloat {
+        order.prefix { $0 != id }.reduce(0) { $0 + (pinHeights[$1] ?? 0) + Self.rowSpacing }
+    }
+
+    /// How far the dragged pin sits from its place in the order so far, keeping it under the pointer and within
+    /// the pinned section.
+    private func pinOffset(of drag: PinDrag) -> CGFloat {
+        let count = drag.start.count
+        let total =
+            drag.start.reduce(0) { $0 + (pinHeights[$1] ?? 0) }
+            + CGFloat(max(0, count - 1)) * Self.rowSpacing
+        let height = pinHeights[drag.id] ?? 0
+        let wanted = pinTop(of: drag.id, in: drag.start) + drag.translation
+        let clamped = min(max(wanted, 0), max(0, total - height))
+        return clamped - pinTop(of: drag.id, in: drag.order)
+    }
+
+    private func pinDragGesture(_ id: String, ids: [String]) -> some Gesture {
+        DragGesture(minimumDistance: 6, coordinateSpace: .named(Self.pinnedSpace))
+            .onChanged { value in
+                guard ids.count > 1 else { return }
+                var current = pinDrag ?? PinDrag(id: id, start: ids, order: ids, translation: 0)
+                current.translation = value.translation.height
+                let height = pinHeights[id] ?? 0
+                let center = pinTop(of: id, in: current.start) + current.translation + height / 2
+                let stepHeights = pinHeights.mapValues { Double($0 + Self.rowSpacing) }
+                let order = dragOrder(current.start, moving: id, center: center, heights: stepHeights)
+                if order == current.order {
+                    pinDrag = current
+                } else {
+                    current.order = order
+                    withAnimation(reduceMotion ? nil : Self.reorderAnimation) { pinDrag = current }
+                }
+            }
+            .onEnded { _ in
+                guard let current = pinDrag else { return }
+                if current.order != current.start { app.reorderPins(current.order) }
+                withAnimation(reduceMotion ? nil : Self.reorderAnimation) { pinDrag = nil }
+            }
+    }
+
+    /// Pinned rows laid out in one coordinate space so a dragged pin can float over the others as they slide aside.
+    private func pinnedRows(_ items: [SidebarItem]) -> some View {
+        let byID = Dictionary(uniqueKeysWithValues: items.compactMap { item in item.pullID.map { ($0, item) } })
+        let ids = items.compactMap(\.pullID)
+        let order: [String] =
+            if let drag = pinDrag {
+                drag.order.filter { byID[$0] != nil } + ids.filter { !drag.order.contains($0) }
+            } else {
+                ids
+            }
+        return VStack(alignment: .leading, spacing: Self.rowSpacing) {
+            ForEach(order, id: \.self) { id in
+                if let item = byID[id] {
+                    let dragging = pinDrag?.id == id
+                    sidebarRow(item, in: "pinned", dragging: dragging)
+                        .background {
+                            GeometryReader { geometry in
+                                Color.clear.preference(key: PinRowHeights.self, value: [id: geometry.size.height])
+                            }
+                        }
+                        .offset(y: pinDrag.map { dragging ? pinOffset(of: $0) : 0 } ?? 0)
+                        .zIndex(dragging ? 1 : 0)
+                        .gesture(pinDragGesture(id, ids: ids))
+                        .transition(SidebarRowTransition())
+                }
+            }
+        }
+        .coordinateSpace(name: Self.pinnedSpace)
+        .onPreferenceChange(PinRowHeights.self) { pinHeights = $0 }
     }
 
     private func shows(_ section: SidebarSection) -> Bool {
@@ -328,78 +503,139 @@ struct Sidebar: View {
         return !(empty || unmatched)
     }
 
+    private func displayedItems(of section: SidebarSection) -> (items: [SidebarItem], limited: Bool, total: Int) {
+        let alone = section.id == app.sidebarSection
+        let items = filtered(section.items ?? [])
+        // Filtering already narrows the list, so every match shows.
+        let limited = !alone && filter.isEmpty && items.count > sectionRows
+        let shown = limited && !expanded.contains(section.id) ? Array(items.prefix(sectionRows)) : items
+        return (shown, limited, items.count)
+    }
+
+    private func sectionView(
+        _ section: SidebarSection, alone: Bool, listed: Set<String>, isTop: Bool
+    ) -> some View {
+        let (shownItems, limited, total) = displayedItems(of: section)
+        let isExpanded = expanded.contains(section.id)
+        return VStack(alignment: .leading, spacing: Self.rowSpacing) {
+            HStack {
+                Text(section.title)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                if isTop {
+                    SyncSpinner(
+                        active: app.inboxLoading || app.savedLoading, delay: .milliseconds(300),
+                        immediate: app.sidebarRefreshAsked, size: .mini, keepsSpace: false
+                    )
+                    .help("Refreshing")
+                }
+                Spacer()
+                Button(alone ? "Show All" : "Show Only") {
+                    app.setSidebarSection(alone ? nil : section.id)
+                }
+                .buttonStyle(.plain)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .opacity(alone || hoveredHeader == section.id ? 1 : 0)
+                .help(alone ? "Show every section" : "Show only this section, with all it has")
+            }
+            .padding(.horizontal, 8)
+            .padding(.bottom, 2)
+            .contentShape(Rectangle())
+            .contextMenu { headerMenu(section, alone: alone, listed: listed) }
+            .onHover { inside in
+                if inside {
+                    hoveredHeader = section.id
+                } else if hoveredHeader == section.id {
+                    hoveredHeader = nil
+                }
+            }
+
+            if section.id == "pinned", filter.isEmpty {
+                pinnedRows(shownItems)
+            } else {
+                ForEach(shownItems) { item in
+                    sidebarRow(item, in: section.id)
+                        .transition(SidebarRowTransition())
+                }
+            }
+
+            if limited {
+                Button(isExpanded ? "Show Fewer" : "Show \(total - sectionRows) More") {
+                    withAnimation(reduceMotion ? nil : AppModel.sidebarAnimation) {
+                        if isExpanded { expanded.remove(section.id) } else { expanded.insert(section.id) }
+                    }
+                }
+                .buttonStyle(.plain)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 8)
+                .padding(.top, 4)
+            }
+            if section.needsSetup {
+                Button("Choose what counts in Settings…") { editSection(section.id) }
+                    .buttonStyle(.plain)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+            } else if let error = section.error {
+                Text(error)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+            } else if total == 0 {
+                Text(section.items == nil ? "Loading…" : "Nothing here")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+            }
+        }
+    }
+
+    private func moveSelection(by delta: Int, in shownSections: [SidebarSection]) -> KeyPress.Result {
+        let refs = shownSections.filter(shows).flatMap { displayedItems(of: $0).items.map(\.id) }
+        guard !refs.isEmpty else { return .ignored }
+        if let current = app.pull?.ref, let index = refs.firstIndex(of: current) {
+            let next = min(max(index + delta, 0), refs.count - 1)
+            if next != index { app.open(refs[next]) }
+        } else {
+            app.open(delta > 0 ? refs.first : refs.last)
+        }
+        return .handled
+    }
+
     var body: some View {
         let all = sections
         let shownSections = all.first { $0.id == app.sidebarSection }.map { [$0] } ?? all
         // Sections left out while empty are not a step when moving another past them.
         let listed = Set(all.filter { !($0.hideEmpty && $0.items?.isEmpty == true) }.map(\.id))
         let top = shownSections.first(where: shows)?.id
-        List(selection: Binding(get: { app.pull?.ref }, set: { app.open($0) })) {
-            ForEach(shownSections) { section in
-                let alone = section.id == app.sidebarSection
-                let items = filtered(section.items ?? [])
-                if shows(section) {
-                    // Filtering already narrows the list, so every match shows.
-                    let limited = !alone && filter.isEmpty && items.count > sectionRows
-                    let isExpanded = expanded.contains(section.id)
-                    Section {
-                        ForEach(limited && !isExpanded ? Array(items.prefix(sectionRows)) : items) { row($0) }
-                        if limited {
-                            Button(isExpanded ? "Show Fewer" : "Show \(items.count - sectionRows) More") {
-                                if isExpanded { expanded.remove(section.id) } else { expanded.insert(section.id) }
-                            }
-                            .buttonStyle(.plain)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        }
-                        if section.needsSetup {
-                            Button("Choose what counts in Settings…") { editSection(section.id) }
-                                .buttonStyle(.plain)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        } else if let error = section.error {
-                            Text(error).font(.caption).foregroundStyle(.secondary)
-                        } else if items.isEmpty {
-                            Text(section.items == nil ? "Loading…" : "Nothing here")
-                                .font(.caption)
-                                .foregroundStyle(.tertiary)
-                        }
-                    } header: {
-                        HStack {
-                            Text(section.title)
-                            if section.id == top {
-                                SyncSpinner(
-                                    active: app.inboxLoading || app.savedLoading, delay: .milliseconds(300),
-                                    immediate: app.sidebarRefreshAsked, size: .mini, keepsSpace: false
-                                )
-                                .help("Refreshing")
-                            }
-                            Spacer()
-                            Button(alone ? "Show All" : "Show Only") {
-                                app.setSidebarSection(alone ? nil : section.id)
-                            }
-                            .buttonStyle(.plain)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .opacity(alone || hoveredHeader == section.id ? 1 : 0)
-                            .help(alone ? "Show every section" : "Show only this section, with all it has")
-                        }
-                        // In line with the end of the rows rather than the edge of the list.
-                        .padding(.trailing, 10)
-                        .contentShape(Rectangle())
-                        .contextMenu { headerMenu(section, alone: alone, listed: listed) }
-                        .onHover { inside in
-                            if inside {
-                                hoveredHeader = section.id
-                            } else if hoveredHeader == section.id {
-                                hoveredHeader = nil
-                            }
-                        }
+        // ScrollView rather than List: on macOS, List ignores SwiftUI row animations and jumps rows in and out.
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                ForEach(shownSections) { section in
+                    if shows(section) {
+                        sectionView(
+                            section, alone: section.id == app.sidebarSection, listed: listed, isTop: section.id == top
+                        )
+                        .transition(.opacity)
                     }
                 }
             }
+            .padding(.horizontal, 10)
+            .padding(.top, 4)
+            .padding(.bottom, 10)
         }
-        .listStyle(.sidebar)
+        .focusable()
+        .focusEffectDisabled()
+        .focused($sidebarFocused)
+        .onKeyPress(.upArrow) { moveSelection(by: -1, in: shownSections) }
+        .onKeyPress(.downArrow) { moveSelection(by: 1, in: shownSections) }
+        .onChange(of: filter) { if !filter.isEmpty { pinDrag = nil } }
+        .onChange(of: activeState) { if activeState == .inactive { pinDrag = nil } }
         .searchable(text: $app.inboxFilter, placement: .sidebar, prompt: "Filter")
         // Cursor can't tell anyone when a session is pinned, so look now and then.
         .task {

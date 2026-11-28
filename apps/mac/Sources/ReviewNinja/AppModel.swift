@@ -1,6 +1,7 @@
 import AppKit
 import Observation
 import ReviewCore
+import SwiftUI
 import os
 
 /// Everything the window shows: who is signed in, the inbox, and the open pull request.
@@ -612,7 +613,7 @@ final class AppModel {
         do {
             let section = try await fetch(client)
             guard isCurrent() else { return }
-            inbox[id] = section
+            withSidebarAnimation(if: inbox[id] != nil) { inbox[id] = section }
             inboxErrors[id] = nil
         } catch {
             Logger.session.error("Could not load the inbox section \(id, privacy: .public): \(error)")
@@ -631,10 +632,26 @@ final class AppModel {
         setSaved(saved.togglingPin(pull))
     }
 
-    private func setSaved(_ new: SavedPulls) {
+    func reorderPins(_ order: [String]) {
+        // The drag gesture already animated the rows into `order`.
+        setSaved(saved.reorderingPins(order), animated: false)
+    }
+
+    private func setSaved(_ new: SavedPulls, animated: Bool = true) {
         guard new != saved else { return }
-        saved = new
+        withSidebarAnimation(if: animated) { saved = new }
         defaults.set(try? JSONEncoder().encode(new), forKey: "savedPulls")
+    }
+
+    static let sidebarAnimation = Animation.snappy(duration: 0.25)
+
+    /// Animates sidebar additions, removals, and pins while leaving initial loads and reduced motion un-animated.
+    private func withSidebarAnimation(if animated: Bool = true, _ change: () -> Void) {
+        if animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            withAnimation(Self.sidebarAnimation, change)
+        } else {
+            change()
+        }
     }
 
     /// Closes or reopens a pull request. The open one shows the change at once; elsewhere it follows from GitHub.
@@ -756,7 +773,7 @@ final class AppModel {
         guard !hiddenSections.contains(Self.cursorSectionID) else { return }
         Task {
             let found = await Task.detached(priority: .utility) { CursorStore.pinnedSessions() }.value
-            if found != sessions { sessions = found }
+            if found != sessions { withSidebarAnimation(if: sessions != nil) { sessions = found } }
         }
     }
 

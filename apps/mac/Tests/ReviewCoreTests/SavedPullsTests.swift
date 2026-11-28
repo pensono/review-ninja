@@ -24,6 +24,14 @@ private func pull(_ id: String, _ title: String? = nil) -> PullSummary {
         #expect(saved.togglingPin(pull("a")).pinned.map(\.id) == ["b"])
     }
 
+    @Test func reordersPinnedPullRequests() {
+        let saved = SavedPulls(pinned: ["a", "b", "c", "d"].map { pull($0) })
+        #expect(saved.reorderingPins(["c", "a", "b", "d"]).pinned.map(\.id) == ["c", "a", "b", "d"])
+        // A collapsed list only drags among its shown prefix, leaving the rest in order behind it.
+        #expect(saved.reorderingPins(["b", "a"]).pinned.map(\.id) == ["b", "a", "c", "d"])
+        #expect(saved.reorderingPins(["missing", "d", "a"]).pinned.map(\.id) == ["d", "a", "b", "c"])
+    }
+
     @Test func replacesSummariesGitHubReturnedAndKeepsTheRest() {
         let saved = SavedPulls(pinned: [pull("a", "old")], recent: [pull("b", "old"), pull("a", "old")])
             .refreshed(with: [pull("a", "new")])

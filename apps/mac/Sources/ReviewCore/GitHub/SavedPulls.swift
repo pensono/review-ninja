@@ -49,6 +49,14 @@ public struct SavedPulls: Codable, Equatable, Sendable {
         SavedPulls(pinned: isPinned(pull.id) ? pinned.filter { $0.id != pull.id } : pinned + [pull], recent: recent)
     }
 
+    /// Places the pinned pull requests with these ids first, in this order, leaving any others after them.
+    public func reorderingPins(_ order: [String]) -> SavedPulls {
+        let byID = Dictionary(pinned.map { ($0.id, $0) }, uniquingKeysWith: { $1 })
+        let placed = order.compactMap { byID[$0] }
+        let seen = Set(placed.map(\.id))
+        return SavedPulls(pinned: placed + pinned.filter { !seen.contains($0.id) }, recent: recent)
+    }
+
     /// Replaces remembered summaries with fresher ones, leaving any GitHub did not return.
     public func refreshed(with fresh: [PullSummary]) -> SavedPulls {
         let byID = Dictionary(fresh.map { ($0.id, $0) }, uniquingKeysWith: { $1 })

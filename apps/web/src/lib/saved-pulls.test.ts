@@ -7,6 +7,7 @@ import {
   summaryOf,
   withFresh,
   withoutPinned,
+  withPinMoved,
   withPinToggled,
   withVisit,
   type SavedPulls,
@@ -52,6 +53,17 @@ describe("withPinToggled", () => {
     const pinned = withPinToggled(withPinToggled(empty, pull("a")), pull("b"));
     expect(ids(pinned.pinned)).toEqual(["a", "b"]);
     expect(ids(withPinToggled(pinned, pull("a")).pinned)).toEqual(["b"]);
+  });
+});
+
+describe("withPinMoved", () => {
+  const saved: SavedPulls = { pinned: ["a", "b", "c", "d"].map((id) => pull(id)), recent: [] };
+  it("moves a pin to before the one at the place given", () => {
+    expect(ids(withPinMoved(saved, "a", 3).pinned)).toEqual(["b", "c", "a", "d"]);
+    expect(ids(withPinMoved(saved, "d", 0).pinned)).toEqual(["d", "a", "b", "c"]);
+    expect(ids(withPinMoved(saved, "b", 4).pinned)).toEqual(["a", "c", "d", "b"]);
+    expect(ids(withPinMoved(saved, "b", 1).pinned)).toEqual(["a", "b", "c", "d"]);
+    expect(withPinMoved(saved, "z", 0)).toBe(saved);
   });
 });
 

@@ -18,7 +18,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Fragment, useCallback, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useMemo, useState, type ReactNode } from "react";
 
 import { showSettings } from "@/components/settings-dialog";
 import { Ago, Avatar, ContextMenu, IconButton, PullStateIcon, Spinner, type MenuItem } from "@/components/ui";
@@ -29,7 +29,7 @@ import { useInbox } from "@/lib/inbox";
 import { setPrefs, usePrefs } from "@/lib/prefs";
 import { pullQueryOptions, usePullStateChange } from "@/lib/pull-hooks";
 import { forgetPlaces } from "@/lib/pull-places";
-import { forgetSavedPulls, shownRecents, togglePin, useSavedPulls, withoutPinned } from "@/lib/saved-pulls";
+import { forgetSavedPulls, movePin, shownRecents, togglePin, useSavedPulls, withoutPinned } from "@/lib/saved-pulls";
 import { CURSOR_SECTION, moveSection, orderSections } from "@/lib/sections";
 import { useSessions } from "@/lib/session-hooks";
 import { sessionHref, type CursorSession } from "@/lib/sessions";
@@ -187,6 +187,119 @@ interface SectionRow {
 
 const NO_ROWS: SectionRow[] = [];
 
+/** A row on screen, perhaps still growing in or shrinking away. */
+interface ShownRow {
+  row: SectionRow;
+  phase: "enter" | "exit" | null;
+}
+
+/**
+ * Lays out the rows now listed among those shown before: new rows are marked to grow in, and rows that are gone
+ * stay where they were to shrink away, unless `animate` is false.
+ */
+function nextShown(shown: ShownRow[], rows: SectionRow[], animate: boolean): ShownRow[] {
+  const keys = new Set(rows.map((row) => row.key));
+  const before = new Map(shown.map((item) => [item.row.key, item]));
+  const leaving = new Map<string | null, ShownRow[]>();
+  let anchor: string | null = null;
+  for (const item of shown) {
+    if (keys.has(item.row.key)) anchor = item.row.key;
+    else if (animate) leaving.set(anchor, [...(leaving.get(anchor) ?? []), { row: item.row, phase: "exit" }]);
+  }
+  const next = [...(leaving.get(null) ?? [])];
+  for (const row of rows) {
+    const old = before.get(row.key);
+    const phase = !animate ? null : !old || old.phase === "exit" ? "enter" : old.phase;
+    next.push({ row, phase }, ...(leaving.get(row.key) ?? []));
+  }
+  return next;
+}
+
+/**
+ * A section's rows, which grow in as they arrive and shrink away as they leave, such as when one is pinned. With
+ * `onMove`, they can be dragged into a new order, given as the place among `rows` to move one before.
+ */
+function AnimatedRows({
+  rows,
+  filter,
+  onMove,
+}: {
+  rows: SectionRow[];
+  filter: string;
+  onMove?: (key: string, to: number) => void;
+}) {
+  const [shown, setShown] = useState<ShownRow[]>(() => rows.map((row) => ({ row, phase: null })));
+  const [drag, setDrag] = useState<{ key: string; to: number | null } | null>(null);
+  const keys = rows.map((row) => row.key).join("\n");
+  const [last, setLast] = useState({ keys, filter });
+  if (keys !== last.keys || filter !== last.filter) {
+    setLast({ keys, filter });
+    // Rows come and go at once as the filter narrows the list, which would otherwise ripple with every keystroke.
+    setShown(nextShown(shown, rows, filter === last.filter));
+  }
+  const current = new Map(rows.map((row) => [row.key, row]));
+  const settle = (key: string, phase: "enter" | "exit") =>
+    setShown((items) =>
+      phase === "exit"
+        ? items.filter((item) => item.row.key !== key || item.phase !== "exit")
+        : items.map((item) => (item.row.key === key && item.phase === "enter" ? { ...item, phase: null } : item)),
+    );
+  const from = drag ? rows.findIndex((row) => row.key === drag.key) : -1;
+  // Dropping a row just before or after itself leaves it where it is.
+  const dropAt = drag?.to != null && drag.to !== from && drag.to !== from + 1 ? drag.to : null;
+  return shown.map(({ row, phase }) => {
+    const index = phase === "exit" ? -1 : rows.findIndex((other) => other.key === row.key);
+    const movable = onMove && index >= 0;
+    return (
+      <div
+        key={row.key}
+        className={cn(
+          phase === "enter" ? "row-enter" : phase === "exit" ? "row-exit" : undefined,
+          movable && "relative",
+          drag?.key === row.key && "opacity-40",
+        )}
+        onAnimationEnd={(event) => {
+          if (phase && event.target === event.currentTarget) settle(row.key, phase);
+        }}
+        draggable={movable || undefined}
+        onDragStart={(event) => {
+          if (!movable) return;
+          const box = event.currentTarget.getBoundingClientRect();
+          // The whole row, rather than the link's address, follows the pointer.
+          event.dataTransfer.setDragImage(event.currentTarget, event.clientX - box.left, event.clientY - box.top);
+          event.dataTransfer.effectAllowed = "move";
+          setDrag({ key: row.key, to: null });
+        }}
+        onDragOver={(event) => {
+          if (!drag || !movable) return;
+          event.preventDefault();
+          event.dataTransfer.dropEffect = "move";
+          const box = event.currentTarget.getBoundingClientRect();
+          const to = event.clientY < box.top + box.height / 2 ? index : index + 1;
+          if (to !== drag.to) setDrag({ ...drag, to });
+        }}
+        onDrop={(event) => {
+          if (!drag || !movable) return;
+          event.preventDefault();
+          if (dropAt !== null) onMove(drag.key, dropAt);
+          setDrag(null);
+        }}
+        onDragEnd={() => setDrag(null)}
+      >
+        {(current.get(row.key) ?? row).render()}
+        {movable && (dropAt === index || (dropAt === rows.length && index === rows.length - 1)) && (
+          <div
+            className={cn(
+              "pointer-events-none absolute inset-x-1 h-0.5 rounded-full bg-accent",
+              dropAt === index ? "-top-px" : "-bottom-px",
+            )}
+          />
+        )}
+      </div>
+    );
+  });
+}
+
 /** Rows a section lists until asked for more. */
 const SECTION_ROWS = 7;
 
@@ -204,10 +317,12 @@ interface SectionData {
   hideEmpty?: boolean;
   /** Offered on a right click of the heading, after the items every section has. */
   actions?: MenuItem[];
+  /** Lets the rows be dragged into a new order. */
+  onMove?: (key: string, to: number) => void;
 }
 
 function Section({
-  section: { id, title, rows: all, total, error = null, needsSetup = false, hideEmpty = false, actions = [] },
+  section: { id, title, rows: all, total, error = null, needsSetup = false, hideEmpty = false, actions = [], onMove },
   alone,
   onAloneChange,
   filter,
@@ -228,7 +343,8 @@ function Section({
   );
   // While filtering, sections with no matches only add noise.
   if (filter && !alone && (rows.length === 0 || needsSetup)) return null;
-  if (hideEmpty && !alone && all?.length === 0) return null;
+  // Hidden rather than left out, so that the first row to arrive grows in.
+  const hidden = hideEmpty && !alone && all?.length === 0;
 
   // Filtering already narrows the list, so every match shows.
   const limited = !alone && !filter && rows.length > SECTION_ROWS;
@@ -241,7 +357,7 @@ function Section({
   ];
 
   return (
-    <div className="mb-3">
+    <div className="mb-3" hidden={hidden}>
       <div
         className="group flex h-6 items-center"
         onContextMenu={(event) => {
@@ -281,9 +397,8 @@ function Section({
       )}
       {open && !needsSetup && (
         <div className="mt-0.5 flex flex-col gap-px">
-          {shown.map((row) => (
-            <Fragment key={row.key}>{row.render()}</Fragment>
-          ))}
+          {/* While filtering, the rows' places are not the section's own. */}
+          {all && <AnimatedRows rows={shown} filter={filter} onMove={filter ? undefined : onMove} />}
           {limited && (
             <button
               type="button"
@@ -333,7 +448,7 @@ export function Sidebar({ session }: { session: Session }) {
     );
 
   const unordered: SectionData[] = [
-    { id: "pinned", title: "Pinned", rows: pullRows(saved.pinned), hideEmpty: true },
+    { id: "pinned", title: "Pinned", rows: pullRows(saved.pinned), hideEmpty: true, onMove: movePin },
     { id: "recents", title: "Recents", rows: pullRows(recents), hideEmpty: true },
     {
       id: CURSOR_SECTION.id,
