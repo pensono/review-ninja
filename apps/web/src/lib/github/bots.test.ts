@@ -140,7 +140,7 @@ describe("Supabase", () => {
 | Seeding        | ✅   | Sun, 22 Nov 2026 04:00:25 UTC   |`;
 
   it("summarizes the preview branch's status tables", () => {
-    const links = [{ label: "Branch", url: "https://supabase.com/dashboard/project/xyz" }];
+    const links = [{ label: "feature/x", url: "https://supabase.com/dashboard/project/xyz" }];
     expect(one([post("supabase", branch("✅"))])).toEqual({ status: "success", text: "Preview branch ready", links });
     expect(one([post("supabase", branch("⚠️"))])).toEqual({
       status: "warning",

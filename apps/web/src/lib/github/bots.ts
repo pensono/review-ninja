@@ -140,7 +140,8 @@ function readSupabase(body: string): Reading | null {
     else if (cell.includes("⚠")) warned.push(name);
     else if (!cell.includes("✅")) pending = true;
   }
-  const links = [{ label: "Branch", url: branch[2] }];
+  const branchName = branch[1].trim();
+  const links = [{ label: branchName || "Branch", url: branch[2] }];
   if (failed.length) return { status: "failure", text: `Preview branch failed: ${failed.join(", ")}`, links };
   if (pending) return { status: "pending", text: "Preview branch updating", links };
   if (warned.length) {

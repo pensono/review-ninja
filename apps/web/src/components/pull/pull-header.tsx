@@ -38,7 +38,7 @@ import { featuredReviewers, type FeaturedReviewers } from "@/lib/review";
 import { useDelayed } from "@/lib/use-delayed";
 import { cn } from "@/lib/util";
 
-import { BotDetail, BotFace, ChecksList, passingChecks, REVIEWING_BOTS, ReviewsDetail } from "./status";
+import { BotDetail, BotFace, ChecksList, passingChecks, PREVIEWABLE_BOTS, REVIEWING_BOTS, ReviewsDetail } from "./status";
 
 export type PullTab = "overview" | "changes" | "comments" | "preview";
 
@@ -50,7 +50,9 @@ interface PullHeaderProps {
   refreshing: boolean;
   pinned: boolean;
   tab: PullTab;
+  hasPreview?: boolean;
   onShowTab: (tab: PullTab) => void;
+  onOpenInPreview?: (url: string) => void;
   /** The status item whose popover is showing: `"checks"` or a bot's name. */
   statusOpen: string | null;
   onStatusOpenChange: (item: string | null) => void;
@@ -255,10 +257,12 @@ function StatusItems({
   pull,
   open,
   onOpenChange,
+  onOpenInPreview,
 }: {
   pull: PullDetail;
   open: string | null;
   onOpenChange: (item: string | null) => void;
+  onOpenInPreview?: (url: string) => void;
 }) {
   const toggle = (item: string) => (next: boolean) => onOpenChange(next ? item : open === item ? null : open);
   const reviewing = pull.bots.filter((bot) => REVIEWING_BOTS.has(bot.name));
@@ -311,7 +315,10 @@ function StatusItems({
               </CornerBadge>
             }
           >
-            <BotDetail bot={bot} />
+            <BotDetail
+              bot={bot}
+              onOpenInPreview={PREVIEWABLE_BOTS.has(bot.name) ? onOpenInPreview : undefined}
+            />
           </StatusItem>
         );
       })}
@@ -354,7 +361,9 @@ export function PullHeader({
   refreshing,
   pinned,
   tab,
+  hasPreview,
   onShowTab,
+  onOpenInPreview,
   statusOpen,
   onStatusOpenChange,
   reviewOpen,
@@ -418,7 +427,7 @@ export function PullHeader({
             { id: "overview", label: "Overview", count: null, title: "Overview (G)" },
             { id: "changes", label: "Changes", count: pull.changedFiles, title: "Changes (G)" },
             { id: "comments", label: "Comments", count: null, title: "Comments on the code (M)" },
-            ...(pull.previewPages.length > 0
+            ...((hasPreview ?? pull.previewPages.length > 0)
               ? [{ id: "preview", label: "Preview", count: null, title: "Browse the deployment (B)" } as const]
               : []),
           ] as const
@@ -450,7 +459,12 @@ export function PullHeader({
         </div>
       )}
 
-      <StatusItems pull={pull} open={statusOpen} onOpenChange={onStatusOpenChange} />
+      <StatusItems
+        pull={pull}
+        open={statusOpen}
+        onOpenChange={onStatusOpenChange}
+        onOpenInPreview={onOpenInPreview}
+      />
 
       <div className="mx-1.5 h-4 w-px bg-line" />
 

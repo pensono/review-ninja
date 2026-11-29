@@ -188,6 +188,7 @@ export function PreviewPane({
   initial,
   onChange,
   newTab,
+  openUrl,
   visible,
 }: {
   pages: PreviewPage[];
@@ -196,6 +197,8 @@ export function PreviewPane({
   onChange: (tabs: PreviewTabs) => void;
   /** Counts the requests for a new tab made elsewhere, such as by ⌘T. */
   newTab: number;
+  /** Opens a specific URL in a matching existing tab or a new tab. */
+  openUrl?: { id: number; url: string } | null;
   /** Whether the Preview tab is in front, rather than kept loaded behind the code. */
   visible: boolean;
 }) {
@@ -226,6 +229,20 @@ export function PreviewPane({
   if (newTab !== handledNewTab) {
     setHandledNewTab(newTab);
     addTab();
+  }
+  const [handledOpenUrl, setHandledOpenUrl] = useState(0);
+  if (openUrl && openUrl.id !== handledOpenUrl) {
+    setHandledOpenUrl(openUrl.id);
+    setState((s) => {
+      const existing = s.tabs.find((t) => sameURL(tabURL(t), openUrl.url));
+      if (existing) return { ...s, active: existing.id };
+      return {
+        tabs: [...s.tabs, { id: s.next, stack: [openUrl.url], index: 0, reloads: 0 }],
+        active: s.next,
+        next: s.next + 1,
+      };
+    });
+    setTypingIn(null);
   }
 
   const closeTab = useCallback(

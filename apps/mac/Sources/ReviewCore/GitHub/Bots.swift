@@ -165,7 +165,8 @@ private func readSupabase(_ body: String, _: Int) -> Reading? {
             pending = true
         }
     }
-    let links = [BotLink(label: "Branch", url: branchURL)]
+    let branchName = String(branch.output.1).trimmingCharacters(in: .whitespaces)
+    let links = [BotLink(label: branchName.isEmpty ? "Branch" : branchName, url: branchURL)]
     if !failed.isEmpty {
         return Reading(status: .failure, text: "Preview branch failed: \(failed.joined(separator: ", "))", links: links)
     }

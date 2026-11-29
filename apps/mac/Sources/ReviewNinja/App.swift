@@ -248,7 +248,7 @@ struct AppCommands: Commands {
                 .keyboardShortcut("r")
             Button("New Preview Tab") { app.pull?.newPreviewTab() }
                 .keyboardShortcut("t")
-                .disabled(app.pull?.detail?.previewPages.isEmpty != false)
+                .disabled(app.pull?.hasPreview != true)
         }
         CommandGroup(after: .textEditing) {
             Divider()

@@ -416,7 +416,8 @@ function PullWorkspace({
   }
 
   const tab = tabOf(target.path);
-  const hasPreview = pull.previewPages.length > 0;
+  const [previewOpened, setPreviewOpened] = useState(false);
+  const hasPreview = pull.previewPages.length > 0 || previewOpened;
   const showTab = useCallback(
     (next: PullTab) => {
       if (next === "overview") open(OVERVIEW);
@@ -432,6 +433,15 @@ function PullWorkspace({
   );
 
   const [rememberedPreview] = useState(() => previewTabs({ owner, repo, number }));
+  const openInPreview = useCallback(
+    (url: string) => {
+      setStatusOpen(null);
+      setPreviewOpened(true);
+      previewPool.requestOpenUrl(previewKey({ owner, repo, number }), pull.previewPages, rememberedPreview, url);
+      open(PREVIEW);
+    },
+    [owner, repo, number, pull.previewPages, rememberedPreview, open],
+  );
 
   // Load all files' contents, diffs, sticky scopes, and syntax highlights once the Changes tab is open.
   const stickyModel = prefs.stickySignatures ? prefs.stickyModel : null;
@@ -838,7 +848,9 @@ function PullWorkspace({
         refreshing={refreshing}
         pinned={pinned}
         tab={tab}
+        hasPreview={hasPreview}
         onShowTab={showTab}
+        onOpenInPreview={openInPreview}
         statusOpen={statusOpen}
         onStatusOpenChange={setStatusOpen}
         reviewOpen={reviewing}

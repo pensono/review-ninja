@@ -246,6 +246,16 @@ final class PreviewTabs {
         select(browsers.count - 1)
     }
 
+    /// Opens `url` in an existing tab already showing it, or in a new preview tab.
+    func open(_ url: URL) {
+        if let existing = browsers.firstIndex(where: { samePage($0.url, url) }) {
+            select(existing)
+            return
+        }
+        browsers.append(makeBrowser(url))
+        select(browsers.count - 1)
+    }
+
     func select(_ index: Int) {
         active = index
         current.start()

@@ -29,6 +29,7 @@ export interface PreviewPoolEntry {
   pages: PreviewPage[];
   initial: PreviewTabs | null;
   newTab: number;
+  openUrl: { id: number; url: string } | null;
   tabCount: number;
   lastAccessedAt: number;
   accessTick: number;
@@ -57,6 +58,7 @@ export class PreviewPool {
   private readonly listeners = new Set<() => void>();
   private snapshot: readonly PreviewPoolEntry[] = [];
   private tick = 0;
+  private openUrlSeq = 0;
 
   constructor(options: PreviewPoolOptions = {}) {
     const deviceMem =
@@ -105,7 +107,7 @@ export class PreviewPool {
     const active = this.entries.get(key);
     if (active) {
       this.tick += 1;
-      const pagesChanged = !samePages(active.pages, pages);
+      const pagesChanged = pages.length > 0 && !samePages(active.pages, pages);
       active.lastAccessedAt = currentTime;
       active.accessTick = this.tick;
       if (pagesChanged) {
@@ -120,6 +122,7 @@ export class PreviewPool {
         pages,
         initial,
         newTab: 0,
+        openUrl: null,
         tabCount: initialTabs,
         lastAccessedAt: currentTime,
         accessTick: this.tick,
@@ -137,6 +140,20 @@ export class PreviewPool {
     const entry = this.entries.get(key);
     if (!entry) return;
     entry.newTab += 1;
+    entry.lastAccessedAt = this.now();
+    this.tick += 1;
+    entry.accessTick = this.tick;
+    this.emit();
+  }
+
+  /** Opens `url` in `key`'s preview pane (reusing an existing tab on that URL or adding one), mounting it first if needed. */
+  requestOpenUrl(key: string, pages: PreviewPage[], initial: PreviewTabs | null, url: string): void {
+    const resolvedPages = pages.length > 0 ? pages : [{ label: url, url }];
+    this.open(key, resolvedPages, initial, key);
+    const entry = this.entries.get(key);
+    if (!entry) return;
+    this.openUrlSeq += 1;
+    entry.openUrl = { id: this.openUrlSeq, url };
     entry.lastAccessedAt = this.now();
     this.tick += 1;
     entry.accessTick = this.tick;

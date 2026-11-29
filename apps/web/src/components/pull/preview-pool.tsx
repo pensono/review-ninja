@@ -105,7 +105,14 @@ export function PreviewPoolHost() {
                 : undefined
             }
           >
-            <PooledPreviewPane entryKey={entry.key} pages={entry.pages} initial={entry.initial} newTab={entry.newTab} visible={visible} />
+            <PooledPreviewPane
+              entryKey={entry.key}
+              pages={entry.pages}
+              initial={entry.initial}
+              newTab={entry.newTab}
+              openUrl={entry.openUrl}
+              visible={visible}
+            />
           </div>
         );
       })}
@@ -118,12 +125,14 @@ function PooledPreviewPane({
   pages,
   initial,
   newTab,
+  openUrl,
   visible,
 }: {
   entryKey: string;
   pages: PreviewPage[];
   initial: PreviewTabs | null;
   newTab: number;
+  openUrl: { id: number; url: string } | null;
   visible: boolean;
 }) {
   const handleChange = useCallback(
@@ -141,6 +150,7 @@ function PooledPreviewPane({
       initial={initial}
       onChange={handleChange}
       newTab={newTab}
+      openUrl={openUrl}
       visible={visible}
     />
   );

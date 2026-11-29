@@ -368,7 +368,7 @@ private struct PullView: View {
                 Text("Overview").tag(PullTab.overview)
                 Text("Changes").tag(PullTab.changes)
                 Text("Comments").tag(PullTab.comments)
-                if model.detail?.previewPages.isEmpty == false {
+                if model.hasPreview {
                     Text("Preview").tag(PullTab.preview)
                 }
             }

@@ -1181,11 +1181,30 @@ final class PullModel {
         }
     }
 
+    /// Whether this pull request has opened a preview tab (even without a Vercel deployment).
+    private(set) var openedPreview = false
+
+    /// Whether the Preview tab can be shown for this pull request.
+    var hasPreview: Bool {
+        !isSession && (detail?.previewPages.isEmpty == false || openedPreview || app.cachedPreviewTabs(for: ref) != nil)
+    }
+
     /// The Preview tab's browsers, made on first need, at the pages they showed last time, and retained in the app's
     /// in-memory preview cache so switching pull requests keeps them alive until they age out or hit the memory cap.
     var previewTabs: PreviewTabs? {
+        if let cached = app.cachedPreviewTabs(for: ref) { return cached }
         guard let home = detail?.previewPages.first?.url else { return nil }
         return app.previewTabs(for: ref, home: home)
+    }
+
+    func openInPreview(_ url: URL) {
+        guard !isSession else { return }
+        let home = detail?.previewPages.first?.url ?? url
+        let tabs = app.previewTabs(for: ref, home: home)
+        tabs.open(url)
+        openedPreview = true
+        statusOpen = nil
+        select(.preview)
     }
 
     func newPreviewTab() {

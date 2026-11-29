@@ -61,8 +61,11 @@ function TimeAgo({ at, className }: { at: string; className?: string }) {
   );
 }
 
+/** Automations whose popover links open in the Preview tab by default. */
+export const PREVIEWABLE_BOTS = new Set(["Supabase", "Vercel"]);
+
 /** One automation's summary, as its header button shows it. */
-export function BotDetail({ bot }: { bot: BotSummary }) {
+export function BotDetail({ bot, onOpenInPreview }: { bot: BotSummary; onOpenInPreview?: (url: string) => void }) {
   const Logo = BOT_LOGOS[bot.name];
   // The status and links line up with the name, past the logo.
   const indent = Logo ? "pl-[22px]" : "";
@@ -93,16 +96,39 @@ export function BotDetail({ bot }: { bot: BotSummary }) {
       {bot.links.length > 0 && (
         <div className={cn("flex flex-col gap-1.5", indent)}>
           {bot.links.map((link) => (
-            <div key={link.url} className="flex items-center gap-3">
-              <a
-                href={link.url}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="truncate text-accent hover:underline"
-              >
-                {link.label}
-              </a>
-              {link.at && <TimeAgo at={link.at} className="ml-auto shrink-0" />}
+            <div key={link.url} className="flex items-center gap-1.5">
+              {onOpenInPreview ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => onOpenInPreview(link.url)}
+                    title="Open in Preview"
+                    className="min-w-0 truncate text-left text-accent hover:underline"
+                  >
+                    {link.label}
+                  </button>
+                  <a
+                    href={link.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    title="Open in a new tab"
+                    aria-label={`Open ${link.label} in a new tab`}
+                    className="shrink-0 text-fg-3 hover:text-fg"
+                  >
+                    <ExternalLink size={11} />
+                  </a>
+                </>
+              ) : (
+                <a
+                  href={link.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="truncate text-accent hover:underline"
+                >
+                  {link.label}
+                </a>
+              )}
+              {link.at && <TimeAgo at={link.at} className="ml-auto shrink-0 pl-2" />}
             </div>
           ))}
         </div>

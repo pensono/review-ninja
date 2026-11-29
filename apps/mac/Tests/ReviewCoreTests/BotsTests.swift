@@ -124,7 +124,7 @@ private func one(_ posts: [BotPost], openFindings: Int = 0) throws -> BotSummary
     @Test func summarizesThePreviewBranchTables() throws {
         let ready = try one([post("supabase", branch("✅"))])
         #expect(ready.text == "Preview branch ready")
-        #expect(ready.links == [BotLink(label: "Branch", url: URL(string: "https://supabase.com/dashboard/project/xyz")!)])
+        #expect(ready.links == [BotLink(label: "feature/x", url: URL(string: "https://supabase.com/dashboard/project/xyz")!)])
         let warned = try one([post("supabase", branch("⚠️"))])
         #expect(warned.status == .warning)
         #expect(warned.text == "Preview branch has warnings: Migrations")

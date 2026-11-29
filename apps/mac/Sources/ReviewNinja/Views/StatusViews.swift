@@ -162,9 +162,13 @@ struct BotList: View {
     }
 }
 
+/// Automations whose popover links open in the Preview tab by default.
+private let previewableBots: Set<String> = ["Supabase", "Vercel"]
+
 /// One automation's summary, as its toolbar button shows it.
 struct BotDetail: View {
     let bot: BotSummary
+    var onOpenInPreview: ((URL) -> Void)? = nil
     @FocusState private var focusedLink: URL?
 
     var body: some View {
@@ -199,12 +203,35 @@ struct BotDetail: View {
             if !bot.links.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
                     ForEach(bot.links, id: \.url) { link in
-                        HStack(spacing: 12) {
-                            Link(link.label, destination: link.url)
-                                .lineLimit(1)
+                        HStack(spacing: 6) {
+                            if let onOpenInPreview {
+                                Button {
+                                    onOpenInPreview(link.url)
+                                } label: {
+                                    Text(link.label)
+                                        .lineLimit(1)
+                                        .foregroundStyle(Color.accentColor)
+                                }
+                                .buttonStyle(.plain)
                                 .focused($focusedLink, equals: link.url)
+                                .help("Open in Preview")
                                 .handCursor()
-                            Spacer(minLength: 0)
+                                Link(destination: link.url) {
+                                    Image(systemName: "arrow.up.right.square")
+                                        .font(.system(size: 11))
+                                }
+                                .foregroundStyle(.tertiary)
+                                .focusEffectDisabled()
+                                .help("Open in Browser")
+                                .accessibilityLabel("Open \(link.label) in Browser")
+                                .handCursor()
+                            } else {
+                                Link(link.label, destination: link.url)
+                                    .lineLimit(1)
+                                    .focused($focusedLink, equals: link.url)
+                                    .handCursor()
+                            }
+                            Spacer(minLength: 6)
                             if let date = link.date {
                                 Ago(date, phrase: true).foregroundStyle(.tertiary)
                             }
@@ -341,7 +368,9 @@ struct StatusItems: View {
                     }
                     .cornerBadge(bot.status == .failure || bot.status == .warning ? bot.status : nil)
                 } details: {
-                    BotDetail(bot: bot)
+                    BotDetail(
+                        bot: bot,
+                        onOpenInPreview: previewableBots.contains(bot.name) ? { model.openInPreview($0) } : nil)
                 }
             }
         }
