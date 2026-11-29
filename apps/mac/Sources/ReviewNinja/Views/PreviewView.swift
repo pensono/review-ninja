@@ -17,6 +17,8 @@ final class PreviewBrowser: NSObject, WKNavigationDelegate, WKUIDelegate {
     private(set) var failure: (url: URL, message: String)?
     @ObservationIgnored private var observations: [NSKeyValueObservation] = []
     @ObservationIgnored private var started = false
+    /// Whether this tab has loaded a page into its web view yet.
+    var isLoaded: Bool { started }
     /// Called when the page showing changes.
     @ObservationIgnored var onNavigate: (() -> Void)?
 
@@ -76,6 +78,15 @@ final class PreviewBrowser: NSObject, WKNavigationDelegate, WKUIDelegate {
         if let failure { load(failure.url) } else { webView.reload() }
     }
 
+    func tearDown() {
+        onNavigate = nil
+        observations.removeAll()
+        webView.stopLoading()
+        webView.navigationDelegate = nil
+        webView.uiDelegate = nil
+        webView.removeFromSuperview()
+    }
+
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         failure = nil
     }
@@ -115,7 +126,7 @@ final class PreviewTabs {
     /// Counts the new tabs, whose address is selected, ready to type over.
     private(set) var added = 0
     /// Where new tabs open: the pull request's first deployment.
-    @ObservationIgnored let home: URL
+    @ObservationIgnored var home: URL
     /// Called with what to restore next time, whenever a tab is opened, closed, chosen, or moves to another page.
     @ObservationIgnored var onChange: ((AppModel.PullPlace.Preview) -> Void)?
 
@@ -127,6 +138,12 @@ final class PreviewTabs {
     }
 
     var current: PreviewBrowser { browsers[active] }
+
+    var loadedTabCount: Int { browsers.filter(\.isLoaded).count }
+
+    var estimatedMemoryBytes: UInt64 {
+        UInt64(loadedTabCount) * PreviewTabCache<PullRef, PreviewTabs>.estimatedBytesPerLoadedTab
+    }
 
     func add() {
         browsers.append(makeBrowser(home))
@@ -142,10 +159,17 @@ final class PreviewTabs {
 
     func close(_ index: Int) {
         guard browsers.count > 1, browsers.indices.contains(index) else { return }
-        browsers.remove(at: index)
+        let removed = browsers.remove(at: index)
+        removed.tearDown()
         if index < active || active == browsers.count { active -= 1 }
         current.start()
         changed()
+    }
+
+    func tearDown() {
+        onChange = nil
+        for browser in browsers { browser.tearDown() }
+        browsers.removeAll()
     }
 
     private func makeBrowser(_ url: URL) -> PreviewBrowser {

@@ -1,4 +1,5 @@
 import AppKit
+import Darwin.Mach
 import Observation
 import ReviewCore
 import SwiftUI
@@ -143,6 +144,94 @@ final class AppModel {
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.pull?.rememberScroll() }
         }
+        startPreviewCacheMaintenance()
+    }
+
+    /// Live preview tabs kept in memory across pull request switches, bounded by age and memory cap.
+    @ObservationIgnored private lazy var previewCache: PreviewTabCache<PullRef, PreviewTabs> = PreviewTabCache(
+        baselineBytes: { Self.processMemoryFootprint() },
+        costBytes: { $0.estimatedMemoryBytes },
+        onEvict: { ref, tabs in
+            Logger.session.info("Evicted cached preview tabs for \(ref.description, privacy: .public)")
+            tabs.tearDown()
+        }
+    )
+    @ObservationIgnored private var memoryPressureSource: DispatchSourceMemoryPressure?
+    @ObservationIgnored private var previewSweepTask: Task<Void, Never>?
+
+    private func startPreviewCacheMaintenance() {
+        let pressure = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
+        pressure.setEventHandler { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                let event = pressure.data
+                if event.contains(.critical) {
+                    self.prunePreviewCache(memoryCapOverride: 0)
+                } else if event.contains(.warning) {
+                    self.prunePreviewCache(memoryCapOverride: self.previewCache.memoryCapBytes / 2)
+                }
+            }
+        }
+        pressure.resume()
+        memoryPressureSource = pressure
+
+        NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.prunePreviewCache() }
+        }
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.prunePreviewCache() }
+        }
+        previewSweepTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(15 * 60))
+                if Task.isCancelled { break }
+                self?.prunePreviewCache()
+            }
+        }
+    }
+
+    private static func processMemoryFootprint() -> UInt64 {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
+        let result = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+            }
+        }
+        return result == KERN_SUCCESS ? info.phys_footprint : 0
+    }
+
+    func previewTabs(for ref: PullRef, home: URL) -> PreviewTabs {
+        if let cached = previewCache.get(ref, activeKey: pull?.ref ?? ref) {
+            cached.home = home
+            return cached
+        }
+        let saved = place(for: ref)?.preview
+        let tabs = PreviewTabs(urls: saved?.urls ?? [], active: saved?.active ?? 0, home: home)
+        tabs.onChange = { [weak self] preview in
+            self?.rememberPreview(preview, for: ref)
+            self?.previewCache.touch(ref, activeKey: self?.pull?.ref)
+        }
+        previewCache.set(tabs, for: ref, activeKey: pull?.ref ?? ref)
+        return tabs
+    }
+
+    func cachedPreviewTabs(for ref: PullRef) -> PreviewTabs? {
+        previewCache.peek(ref)
+    }
+
+    func rememberPreview(_ preview: PullPlace.Preview, for ref: PullRef) {
+        var current = place(for: ref) ?? .init(tab: .preview, file: pull?.ref == ref ? pull?.lastFile : nil)
+        current.preview = preview
+        remember(current, for: ref)
+    }
+
+    private func prunePreviewCache(memoryCapOverride: UInt64? = nil) {
+        previewCache.prune(excluding: pull?.ref, memoryCapOverride: memoryCapOverride)
     }
 
     /// How the token was found last time, which is assumed to find the same token now.
@@ -628,6 +717,7 @@ final class AppModel {
     private func forgetSession() {
         client = nil
         pull = nil
+        previewCache.removeAll()
         inbox = [:]
         inboxErrors = [:]
         suggestionCache = [:]
@@ -898,11 +988,14 @@ final class AppModel {
     // MARK: Pull request
 
     func open(_ ref: PullRef?) {
+        let outgoing = pull?.ref
         guard let ref, viewer != nil else {
+            if let outgoing { previewCache.touch(outgoing, activeKey: nil) }
             pull = nil
             return
         }
         if pull?.ref == ref { return }
+        if let outgoing { previewCache.touch(outgoing, activeKey: ref) }
         if let id = ref.sessionID {
             openSession(id)
             return

@@ -1,9 +1,10 @@
 "use client";
 
 import { X } from "lucide-react";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { CommandPalette } from "@/components/command-palette";
+import { PreviewPoolHost, PreviewPoolProvider } from "@/components/pull/preview-pool";
 import { Resizer } from "@/components/resizer";
 import { registerSettingsOpener, SettingsDialog, type SettingsTarget } from "@/components/settings-dialog";
 import { ShortcutsHelp } from "@/components/shortcuts-help";
@@ -46,6 +47,7 @@ function Toaster() {
 /** The application frame: pull request list on the left, the current route on the right. */
 export function Shell({ session, children }: { session: Session; children: ReactNode }) {
   const prefs = usePrefs();
+  const mainRef = useRef<HTMLElement>(null);
   const [palette, setPalette] = useState<PaletteMode | null>(null);
   const [help, setHelp] = useState(false);
   const [settings, setSettings] = useState<SettingsTarget | null>(null);
@@ -131,7 +133,12 @@ export function Shell({ session, children }: { session: Session; children: React
           />
         </>
       )}
-      <main className="min-w-0 flex-1">{children}</main>
+      <PreviewPoolProvider containerRef={mainRef}>
+        <main ref={mainRef} className="relative min-w-0 flex-1">
+          {children}
+          <PreviewPoolHost />
+        </main>
+      </PreviewPoolProvider>
       {palette && <CommandPalette mode={palette} onClose={() => setPalette(null)} />}
       {help && <ShortcutsHelp onClose={() => setHelp(false)} />}
       {settings && <SettingsDialog target={settings} onClose={() => setSettings(null)} />}

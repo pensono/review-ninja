@@ -35,14 +35,15 @@ import {
   usePullStateChange,
   useWatchPull,
 } from "@/lib/pull-hooks";
-import { previewTabs, pullPlace, rememberPlace, rememberPreviewTabs, type PreviewTabs } from "@/lib/pull-places";
+import { previewPool } from "@/lib/preview-cache";
+import { previewTabs, pullPlace, rememberPlace } from "@/lib/pull-places";
 import { togglePin, usePinned, visitPull } from "@/lib/saved-pulls";
 import type { SearchQuery } from "@/lib/search";
 import { useSessionChanges, useSessionForPull, useSessions } from "@/lib/session-hooks";
 import { STAGED, isLocalChange, sessionForPull, type SessionFile, type SessionShown } from "@/lib/sessions";
 import { showToast } from "@/lib/toast";
 import { buildTree, filesInTreeOrder } from "@/lib/tree";
-import { cn, selectedText } from "@/lib/util";
+import { selectedText } from "@/lib/util";
 
 import { LocalFilePane } from "../session/session-view";
 
@@ -53,7 +54,7 @@ import { FilePane, UnchangedFilePane, type ShownCommits } from "./file-pane";
 import { FileTree } from "./file-tree";
 import { MergePopover } from "./merge-popover";
 import { Overview } from "./overview";
-import { PreviewPane } from "./preview-pane";
+import { PreviewSlot, previewKey } from "./preview-pool";
 import { PullHeader, type PullTab } from "./pull-header";
 import { ReviewPopover } from "./review-popover";
 import { SearchPanel, type SearchHit } from "./search-panel";
@@ -382,15 +383,7 @@ function PullWorkspace({
     [open, tab, ordered, hasPreview],
   );
 
-  // The preview stays loaded once opened, so a look at the code doesn't reload the page.
-  const [previewOpened, setPreviewOpened] = useState(tab === "preview");
-  if (tab === "preview" && !previewOpened) setPreviewOpened(true);
   const [rememberedPreview] = useState(() => previewTabs({ owner, repo, number }));
-  const rememberPreview = useCallback(
-    (tabs: PreviewTabs) => rememberPreviewTabs({ owner, repo, number }, tabs),
-    [owner, repo, number],
-  );
-  const [newPreviewTab, setNewPreviewTab] = useState(0);
 
   // Load the files the reviewer is most likely to open next.
   useEffect(() => {
@@ -606,7 +599,7 @@ function PullWorkspace({
               shortcut: mod("t"),
               run: () => {
                 showTab("preview");
-                setNewPreviewTab((count) => count + 1);
+                previewPool.requestNewTab(previewKey({ owner, repo, number }), pull.previewPages, rememberedPreview);
               },
             },
           ]
@@ -701,7 +694,26 @@ function PullWorkspace({
         run: () => diffView.current?.clearSelection(),
       },
     ],
-    [stepFile, stepChange, tab, showTab, toggleViewed, selectedFile, prefs, pull, pinned, openSearch, searchOpen, showingFile, statusOpen, hasPreview],
+    [
+      stepFile,
+      stepChange,
+      tab,
+      showTab,
+      toggleViewed,
+      selectedFile,
+      prefs,
+      pull,
+      pinned,
+      openSearch,
+      searchOpen,
+      showingFile,
+      statusOpen,
+      hasPreview,
+      owner,
+      repo,
+      number,
+      rememberedPreview,
+    ],
   );
   useCommands(commands);
 
@@ -802,16 +814,13 @@ function PullWorkspace({
           </>
         )}
         <div className="relative min-w-0 flex-1">
-          {previewOpened && hasPreview && (
-            <div className={cn("absolute inset-0", tab !== "preview" && "hidden")}>
-              <PreviewPane
-                pages={pull.previewPages}
-                initial={rememberedPreview}
-                onChange={rememberPreview}
-                newTab={newPreviewTab}
-                visible={tab === "preview"}
-              />
-            </div>
+          {hasPreview && (
+            <PreviewSlot
+              pullRef={pullRef}
+              pages={pull.previewPages}
+              initial={rememberedPreview}
+              visible={tab === "preview"}
+            />
           )}
           {tab === "preview" ? null : tab === "changes" && compare.error ? (
             <div className="flex h-full items-center justify-center p-8 text-center text-fg-2">

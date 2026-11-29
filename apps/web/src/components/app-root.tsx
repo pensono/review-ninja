@@ -9,6 +9,7 @@ import { SignIn } from "@/components/sign-in";
 import { Button, Spinner } from "@/components/ui";
 import { ApiFailure, api, keys } from "@/lib/api";
 import { usePrefs } from "@/lib/prefs";
+import { clearPreviewPool } from "@/lib/preview-cache";
 import { claimAccount, forgetQueries, syncPersister } from "@/lib/sync";
 import { chosenTheme, themeVariables } from "@/lib/syntax-theme";
 
@@ -20,6 +21,7 @@ function getQueryClient(): QueryClient {
       onError: (error) => {
         // Any 401 means the session ended; re-checking it brings up the sign-in screen.
         if (error instanceof ApiFailure && error.status === 401) {
+          clearPreviewPool();
           void forgetQueries(keys.session);
           void queryClient?.invalidateQueries({ queryKey: keys.session });
         }

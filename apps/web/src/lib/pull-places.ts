@@ -1,4 +1,5 @@
 import type { PullRef } from "@/lib/github/types";
+import { clearPreviewPool } from "@/lib/preview-cache";
 
 /** Where the viewer was in a pull request, to return there when it opens again. */
 export interface PullPlace {
@@ -76,6 +77,7 @@ function save(all: Record<string, Stored>) {
 
 /** For when the user signs out. */
 export function forgetPlaces() {
+  clearPreviewPool();
   try {
     localStorage.removeItem(STORAGE_KEY);
   } catch {

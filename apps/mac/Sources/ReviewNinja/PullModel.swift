@@ -265,7 +265,7 @@ final class PullModel {
     private(set) var busy: Set<String> = []
 
     /// The file the changes return to after a visit to another tab.
-    @ObservationIgnored private var lastFile: String?
+    @ObservationIgnored private(set) var lastFile: String?
     @ObservationIgnored var initialPosition: InitialPosition = .automatic
     @ObservationIgnored var scrollMemory: [String: CGFloat] = [:]
     @ObservationIgnored weak var diffNavigator: DiffNavigating?
@@ -537,7 +537,7 @@ final class PullModel {
         guard !isSession else { return }
         reloadAsked = true
         if detail?.headerAction == .merge { Task { await loadMergeOptions() } }
-        if selection == .preview { storedTabs?.current.reload() }
+        if selection == .preview { app.cachedPreviewTabs(for: ref)?.current.reload() }
     }
 
     /// A reload asked for while one is running, such as when signing in finishes, runs once that one is done.
@@ -1048,18 +1048,12 @@ final class PullModel {
         }
     }
 
-    /// The Preview tab's browsers, made on first need, at the pages they showed last time, and kept so the pages
-    /// survive a look at the code.
+    /// The Preview tab's browsers, made on first need, at the pages they showed last time, and retained in the app's
+    /// in-memory preview cache so switching pull requests keeps them alive until they age out or hit the memory cap.
     var previewTabs: PreviewTabs? {
-        if let storedTabs { return storedTabs }
         guard let home = detail?.previewPages.first?.url else { return nil }
-        let saved = app.place(for: ref)?.preview
-        let tabs = PreviewTabs(urls: saved?.urls ?? [], active: saved?.active ?? 0, home: home)
-        tabs.onChange = { [weak self] preview in self?.rememberPreview(preview) }
-        storedTabs = tabs
-        return tabs
+        return app.previewTabs(for: ref, home: home)
     }
-    @ObservationIgnored private var storedTabs: PreviewTabs?
 
     func newPreviewTab() {
         guard let previewTabs else { return }
@@ -1069,15 +1063,11 @@ final class PullModel {
 
     /// Closes the preview tab in front, if the preview is showing and has another. Returns whether it did.
     func closePreviewTab() -> Bool {
-        guard selection == .preview, let storedTabs, storedTabs.browsers.count > 1 else { return false }
-        storedTabs.close(storedTabs.active)
+        guard selection == .preview, let tabs = app.cachedPreviewTabs(for: ref), tabs.browsers.count > 1 else {
+            return false
+        }
+        tabs.close(tabs.active)
         return true
-    }
-
-    private func rememberPreview(_ preview: AppModel.PullPlace.Preview) {
-        var place = app.place(for: ref) ?? .init(tab: .preview, file: lastFile)
-        place.preview = preview
-        app.remember(place, for: ref)
     }
 
     /// Moves to the next or previous file. Returns false at either end.
