@@ -43,13 +43,14 @@ enum CommentsFilter: CaseIterable, Hashable {
     }
 }
 
-/// Which changes are listed. A Cursor session has no review, so only the first two.
+/// Which changes are listed. A Cursor session has no review, so only the first.
 enum ChangePreset: CaseIterable, Hashable {
-    case all, unreviewed, sinceReview
+    case all, prCommits, unreviewed, sinceReview
 
     var label: String {
         switch self {
-        case .all: "All Commits"
+        case .all: "All Changes"
+        case .prCommits: "PR Commits"
         case .unreviewed: "Unreviewed"
         case .sinceReview: "Since my Last Review"
         }
@@ -479,6 +480,12 @@ final class PullModel {
         return (localChanges.uncommittedCount, localChanges.stagedCount, localChanges.unstagedCount)
     }
 
+    /// Whether an attached local checkout has unpushed commits or uncommitted changes on top of GitHub's PR head.
+    private var hasLocalPendingChanges: Bool {
+        guard !isSession, pending != nil, let localChanges else { return false }
+        return unpushedFrom != nil || localChanges.uncommittedCount > 0
+    }
+
     /// Whether all uncommitted changes (both staged and unstaged) are currently selected.
     var isUncommittedSelected: Bool {
         if isSession, sessionShown == .uncommitted { return true }
@@ -593,11 +600,22 @@ final class PullModel {
         localShown = shown
         localStagedPaths = Set(changes.files.filter(\.file.viewed).map(\.file.path))
         for change in unsent.values { change.show(change.on) }
+        if !isSession, !prCommitsOnly, commitRange == nil, unreviewedPaths == nil {
+            if hasLocalPendingChanges, pendingShown == nil {
+                showPending(.all)
+                return
+            }
+            if !hasLocalPendingChanges, pendingShown == .all {
+                showCommits(nil)
+                return
+            }
+        }
         if pendingShown != nil { listFiles() }
     }
 
     private func showPending(_ shown: SessionShown) {
         guard shown != pendingShown else { return }
+        prCommitsOnly = false
         unreviewedPaths = nil
         clearCommits()
         pendingShown = shown
@@ -936,6 +954,7 @@ final class PullModel {
     /// Shows the changes of a run of commits, or of the whole pull request for nil.
     func showCommits(_ range: CommitRange?) {
         guard let detail else { return }
+        if range != nil { prCommitsOnly = false }
         unreviewedPaths = nil
         let next = narrowed(
             range.flatMap { rangeRevision(detail.commits, $0) != nil ? $0 : nil }, commits: detail.commits,
@@ -973,6 +992,8 @@ final class PullModel {
     /// While only unreviewed files are listed: those that were when that was chosen, so a file viewed on the way
     /// stays, checked, and reads as done.
     private(set) var unreviewedPaths: Set<String>?
+    /// True when the reviewer explicitly chose `PR Commits` (only commits pushed to GitHub).
+    private(set) var prCommitsOnly = false
 
     private var pushedSinceReview: PushedSince? {
         guard let detail, let reviewed = detail.viewerReviewedOid else { return nil }
@@ -988,8 +1009,12 @@ final class PullModel {
             case .commits: return nil
             }
         }
+        if pendingShown == .all { return .all }
         if pendingShown != nil { return nil }
-        guard let commitRange else { return unreviewedPaths == nil ? .all : .unreviewed }
+        guard let commitRange else {
+            if unreviewedPaths != nil { return .unreviewed }
+            return prCommitsOnly ? .prCommits : .all
+        }
         if case .commits(let since) = pushedSinceReview, since == commitRange { return .sinceReview }
         return nil
     }
@@ -1008,7 +1033,9 @@ final class PullModel {
             let since = sessionChanges?.baseName.map { "since it left \($0)" } ?? "since its first commit"
             return "Everything on the branch \(since)"
         case (.unreviewed, true): return "Changes not committed yet, staged or not"
-        case (.all, false): return "Every change in the pull request"
+        case (.all, false):
+            return pending != nil ? "Every change, including local work" : "Every change in the pull request"
+        case (.prCommits, _): return "Only commits pushed to GitHub"
         case (.unreviewed, false): return "Files you haven't marked as viewed"
         case (.sinceReview, _): return "Commits pushed since your last review"
         }
@@ -1037,11 +1064,21 @@ final class PullModel {
         guard let detail else { return }
         switch preset {
         case .all:
+            prCommitsOnly = false
+            if hasLocalPendingChanges {
+                showPending(.all)
+            } else {
+                showCommits(nil)
+            }
+        case .prCommits:
+            prCommitsOnly = true
             showCommits(nil)
         case .unreviewed:
+            prCommitsOnly = false
             showCommits(nil)
             unreviewedPaths = Set(detail.files.map(\.path).filter { !viewedPaths.contains($0) })
         case .sinceReview:
+            prCommitsOnly = false
             if case .commits(let range) = pushedSinceReview { showCommits(range) }
         }
         listFiles()

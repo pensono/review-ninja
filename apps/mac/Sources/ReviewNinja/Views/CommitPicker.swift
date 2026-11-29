@@ -92,8 +92,11 @@ struct CommitPicker: View {
                             Text(model.label(for: option))
                                 .fontWeight(.medium)
                                 .foregroundStyle(reason == nil ? .primary : .tertiary)
-                            Text(model.help(for: option)).foregroundStyle(.secondary).lineLimit(1)
-                            Spacer(minLength: 0)
+                                .fixedSize()
+                            Text(model.help(for: option))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .frame(maxWidth: .infinity, alignment: .leading)
                         }
                         .help(model.help(for: option))
                     }
@@ -130,6 +133,7 @@ struct CommitPicker: View {
 
                     if let stagedIdx = stagedIndex, let unstagedIdx = unstagedIndex {
                         Divider().padding(.horizontal, 8).padding(.vertical, 4)
+                        sectionHeader("Local session")
                         uncommittedSection(range: range, stagedIndex: stagedIdx, unstagedIndex: unstagedIdx)
                     }
 
@@ -164,12 +168,15 @@ struct CommitPicker: View {
             Text(commit.shortOid)
                 .font(.system(size: 11, design: .monospaced))
                 .foregroundStyle(.secondary)
-            Text(commit.headline).lineLimit(1)
-            Spacer(minLength: 8)
+                .fixedSize()
             Avatar(actor: commit.author, size: 14)
+            Text(commit.headline)
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
             Ago(commit.date, phrase: true)
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
+                .monospacedDigit()
                 .fixedSize()
         }
     }
@@ -180,6 +187,7 @@ struct CommitPicker: View {
         let allUncommitted = model.isUncommittedSelected
         let stagedSelected = !allUncommitted && (range.map { stagedIndex >= $0.from && stagedIndex <= $0.to } ?? false)
         let unstagedSelected = !allUncommitted && (range.map { unstagedIndex >= $0.from && unstagedIndex <= $0.to } ?? false)
+        let showBreakdown = (counts?.total ?? 1) > 0 || stagedSelected || unstagedSelected
 
         row(selected: allUncommitted) {
             let shift = NSEvent.modifierFlags.contains(.shift)
@@ -198,59 +206,63 @@ struct CommitPicker: View {
             }
         }
 
-        VStack(alignment: .leading, spacing: 0) {
-            row(
-                selected: stagedSelected,
-                top: stagedIndex == range?.from || !unstagedSelected,
-                bottom: stagedIndex == range?.to || !unstagedSelected
-            ) {
-                pick(stagedIndex, extend: NSEvent.modifierFlags.contains(.shift))
-            } content: {
-                Text("Staged").lineLimit(1)
-                Spacer(minLength: 8)
-                if let counts {
-                    countBadge(counts.staged, emptyLabel: "None")
+        if showBreakdown {
+            VStack(alignment: .leading, spacing: 0) {
+                row(
+                    selected: stagedSelected,
+                    top: stagedIndex == range?.from || !unstagedSelected,
+                    bottom: stagedIndex == range?.to || !unstagedSelected
+                ) {
+                    pick(stagedIndex, extend: NSEvent.modifierFlags.contains(.shift))
+                } content: {
+                    Text("Staged").lineLimit(1)
+                    Spacer(minLength: 8)
+                    if let counts {
+                        countBadge(counts.staged, emptyLabel: "None")
+                    }
                 }
-            }
 
-            row(
-                selected: unstagedSelected,
-                top: unstagedIndex == range?.from || !stagedSelected,
-                bottom: unstagedIndex == range?.to || !stagedSelected
-            ) {
-                pick(unstagedIndex, extend: NSEvent.modifierFlags.contains(.shift))
-            } content: {
-                Text("Unstaged").lineLimit(1)
-                Spacer(minLength: 8)
-                if let counts {
-                    countBadge(counts.unstaged, emptyLabel: "None")
+                row(
+                    selected: unstagedSelected,
+                    top: unstagedIndex == range?.from || !stagedSelected,
+                    bottom: unstagedIndex == range?.to || !stagedSelected
+                ) {
+                    pick(unstagedIndex, extend: NSEvent.modifierFlags.contains(.shift))
+                } content: {
+                    Text("Unstaged").lineLimit(1)
+                    Spacer(minLength: 8)
+                    if let counts {
+                        countBadge(counts.unstaged, emptyLabel: "None")
+                    }
                 }
             }
-        }
-        .padding(.leading, 14)
-        .overlay(alignment: .leading) {
-            Rectangle()
-                .fill(Color.primary.opacity(0.1))
-                .frame(width: 1)
-                .padding(.leading, 8)
-                .padding(.vertical, 4)
+            .padding(.leading, 14)
+            .overlay(alignment: .leading) {
+                Rectangle()
+                    .fill(Color.primary.opacity(0.1))
+                    .frame(width: 1)
+                    .padding(.leading, 8)
+                    .padding(.vertical, 4)
+            }
         }
     }
 
     private func sectionHeader(
-        _ title: String, count: Int, actionTitle: String? = nil, action: (() -> Void)? = nil
+        _ title: String, count: Int? = nil, actionTitle: String? = nil, action: (() -> Void)? = nil
     ) -> some View {
         HStack(spacing: 6) {
             Text(title)
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(.secondary)
-            Text("\(count)")
-                .font(.system(size: 10.5, weight: .medium))
-                .foregroundStyle(.secondary)
-                .monospacedDigit()
-                .padding(.horizontal, 5)
-                .padding(.vertical, 1)
-                .background(Color.primary.opacity(0.07), in: Capsule())
+            if let count {
+                Text("\(count)")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1)
+                    .background(Color.primary.opacity(0.07), in: Capsule())
+            }
             Spacer(minLength: 8)
             if let actionTitle, let action {
                 Button(actionTitle, action: action)

@@ -19,19 +19,25 @@ export interface ChangePreset<Id extends string> {
   unavailable?: string;
 }
 
-export type PullPreset = "all" | "unreviewed" | "since-review";
+export type PullPreset = "all" | "pr-commits" | "unreviewed" | "since-review";
 
 /** `sinceReview` is what `rangeSince` found for the viewer's last review. */
 export function pullPresets(
   pull: PullDetail,
   sinceReview: CommitRange | "current" | null,
+  hasLocalCheckout = false,
 ): ChangePreset<PullPreset>[] {
   let unavailable: string | undefined;
   if (!pull.viewerReviewedOid) unavailable = "You haven't reviewed this pull request yet";
   else if (sinceReview === "current") unavailable = "Nothing has been pushed since your last review";
   else if (!sinceReview) unavailable = "The commit you last reviewed is no longer among this pull request's commits";
   return [
-    { id: "all", label: "All Commits", title: "Every change in the pull request" },
+    {
+      id: "all",
+      label: "All Changes",
+      title: hasLocalCheckout ? "Every change, including local work" : "Every change in the pull request",
+    },
+    { id: "pr-commits", label: "PR Commits", title: "Only commits pushed to GitHub" },
     { id: "unreviewed", label: "Unreviewed", title: "Files you haven't marked as viewed" },
     { id: "since-review", label: "Since my Last Review", title: "Commits pushed since your last review", unavailable },
   ];
@@ -121,7 +127,7 @@ export function CommitPicker<Preset extends string>({
   const shown = presets.find((option) => option.id === preset);
   const isDefaultAll = preset === presets[0]?.id && !allUncommittedSelected;
 
-  let buttonText = shown?.label ?? presets[0]?.label ?? "All Commits";
+  let buttonText = shown?.label ?? presets[0]?.label ?? "All Changes";
   if (allUncommittedSelected) {
     buttonText = "Uncommitted";
   } else if (!shown && range) {
@@ -157,9 +163,9 @@ export function CommitPicker<Preset extends string>({
         )}
       >
         <code className="shrink-0 font-mono text-[11px] text-fg-3">{commit.shortOid}</code>
-        <span className="min-w-0 flex-1 truncate">{commit.headline}</span>
         <Avatar src={commit.author?.avatarUrl} name={commit.author?.login ?? "ghost"} size={14} />
-        <span className="shrink-0 text-[11px] text-fg-3">
+        <span className="min-w-0 flex-1 truncate">{commit.headline}</span>
+        <span className="shrink-0 text-[11px] whitespace-nowrap text-fg-3 tabular-nums">
           <Ago at={commit.at} phrase />
         </span>
       </button>
@@ -170,6 +176,8 @@ export function CommitPicker<Preset extends string>({
     !allUncommittedSelected && range !== null && stagedIndex >= range.from && stagedIndex <= range.to;
   const unstagedSelected =
     !allUncommittedSelected && range !== null && unstagedIndex >= range.from && unstagedIndex <= range.to;
+  const showUncommittedBreakdown =
+    (uncommittedCounts?.total ?? 1) > 0 || stagedSelected || unstagedSelected;
 
   return (
     <div ref={root} className="relative">
@@ -273,6 +281,9 @@ export function CommitPicker<Preset extends string>({
             {hasUncommitted && (
               <>
                 <div role="separator" className="mx-2 my-1 h-px bg-line-soft" />
+                <div className="flex items-center gap-1.5 px-2 pt-0.5 pb-1 text-[11px] font-semibold text-fg-3">
+                  <span>Local session</span>
+                </div>
                 <button
                   type="button"
                   role="option"
@@ -308,57 +319,59 @@ export function CommitPicker<Preset extends string>({
                   )}
                 </button>
 
-                <div className="relative ml-2 border-l border-line-soft pl-2">
-                  <button
-                    type="button"
-                    role="option"
-                    aria-selected={stagedSelected}
-                    onClick={(event) => pick(stagedIndex, event.shiftKey)}
-                    className={cn(
-                      "flex h-8 w-full items-center gap-2 px-2 text-left",
-                      stagedSelected ? "bg-accent-soft" : "rounded-md hover:bg-hover",
-                      stagedSelected && (stagedIndex === range?.from || !unstagedSelected) && "rounded-t-md",
-                      stagedSelected && (stagedIndex === range?.to || !unstagedSelected) && "rounded-b-md",
-                    )}
-                  >
-                    <span className="min-w-0 flex-1 truncate">Staged</span>
-                    {uncommittedCounts && (
-                      <span
-                        className={cn(
-                          "shrink-0 text-[11px] tabular-nums",
-                          uncommittedCounts.staged === 0 ? "text-fg-3/70" : "text-fg-3",
-                        )}
-                      >
-                        {fileCountText(uncommittedCounts.staged, "None")}
-                      </span>
-                    )}
-                  </button>
+                {showUncommittedBreakdown && (
+                  <div className="relative ml-2 border-l border-line-soft pl-2">
+                    <button
+                      type="button"
+                      role="option"
+                      aria-selected={stagedSelected}
+                      onClick={(event) => pick(stagedIndex, event.shiftKey)}
+                      className={cn(
+                        "flex h-8 w-full items-center gap-2 px-2 text-left",
+                        stagedSelected ? "bg-accent-soft" : "rounded-md hover:bg-hover",
+                        stagedSelected && (stagedIndex === range?.from || !unstagedSelected) && "rounded-t-md",
+                        stagedSelected && (stagedIndex === range?.to || !unstagedSelected) && "rounded-b-md",
+                      )}
+                    >
+                      <span className="min-w-0 flex-1 truncate">Staged</span>
+                      {uncommittedCounts && (
+                        <span
+                          className={cn(
+                            "shrink-0 text-[11px] tabular-nums",
+                            uncommittedCounts.staged === 0 ? "text-fg-3/70" : "text-fg-3",
+                          )}
+                        >
+                          {fileCountText(uncommittedCounts.staged, "None")}
+                        </span>
+                      )}
+                    </button>
 
-                  <button
-                    type="button"
-                    role="option"
-                    aria-selected={unstagedSelected}
-                    onClick={(event) => pick(unstagedIndex, event.shiftKey)}
-                    className={cn(
-                      "flex h-8 w-full items-center gap-2 px-2 text-left",
-                      unstagedSelected ? "bg-accent-soft" : "rounded-md hover:bg-hover",
-                      unstagedSelected && (unstagedIndex === range?.from || !stagedSelected) && "rounded-t-md",
-                      unstagedSelected && (unstagedIndex === range?.to || !stagedSelected) && "rounded-b-md",
-                    )}
-                  >
-                    <span className="min-w-0 flex-1 truncate">Unstaged</span>
-                    {uncommittedCounts && (
-                      <span
-                        className={cn(
-                          "shrink-0 text-[11px] tabular-nums",
-                          uncommittedCounts.unstaged === 0 ? "text-fg-3/70" : "text-fg-3",
-                        )}
-                      >
-                        {fileCountText(uncommittedCounts.unstaged, "None")}
-                      </span>
-                    )}
-                  </button>
-                </div>
+                    <button
+                      type="button"
+                      role="option"
+                      aria-selected={unstagedSelected}
+                      onClick={(event) => pick(unstagedIndex, event.shiftKey)}
+                      className={cn(
+                        "flex h-8 w-full items-center gap-2 px-2 text-left",
+                        unstagedSelected ? "bg-accent-soft" : "rounded-md hover:bg-hover",
+                        unstagedSelected && (unstagedIndex === range?.from || !stagedSelected) && "rounded-t-md",
+                        unstagedSelected && (unstagedIndex === range?.to || !stagedSelected) && "rounded-b-md",
+                      )}
+                    >
+                      <span className="min-w-0 flex-1 truncate">Unstaged</span>
+                      {uncommittedCounts && (
+                        <span
+                          className={cn(
+                            "shrink-0 text-[11px] tabular-nums",
+                            uncommittedCounts.unstaged === 0 ? "text-fg-3/70" : "text-fg-3",
+                          )}
+                        >
+                          {fileCountText(uncommittedCounts.unstaged, "None")}
+                        </span>
+                      )}
+                    </button>
+                  </div>
+                )}
               </>
             )}
 

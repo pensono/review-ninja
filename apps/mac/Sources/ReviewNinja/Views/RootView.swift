@@ -309,7 +309,7 @@ private struct PullView: View {
 
     /// What to say when no files are listed.
     private var emptyNotice: (symbol: String, title: String, detail: String?, action: (String, () -> Void)?)? {
-        let showAll = ("Show All Commits", { model.choosePreset(.all) })
+        let showAll = ("Show All Changes", { model.choosePreset(.all) })
         if model.preset == .unreviewed {
             if model.isSession { return ("checkmark.circle", "Nothing is uncommitted", nil, showAll) }
             return ("checkmark.circle", "Nothing left to review", "Every file is marked as viewed.", showAll)

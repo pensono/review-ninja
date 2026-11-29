@@ -640,7 +640,7 @@ function nothingShown(shown: SessionShown, changes: SessionChanges): string {
 
 function sessionPresets(changes: SessionChanges | null): ChangePreset<SessionPreset>[] {
   const since = changes?.baseName ? `since it left ${changes.baseName}` : "since its first commit";
-  return [{ id: "all", label: "All Commits", title: `Everything on the branch ${since}` }];
+  return [{ id: "all", label: "All Changes", title: `Everything on the branch ${since}` }];
 }
 
 /** A file of a session's changes, read from its checkout. Replies go to Cursor when a session is provided. */

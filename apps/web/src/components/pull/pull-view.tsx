@@ -206,6 +206,11 @@ function PullWorkspace({
 
   // The run of commits whose changes are shown, as its URL parameter; null for the whole pull request.
   const [commitsParam, setCommitsParam] = useState(initial.commits);
+  // While only unreviewed files are listed: those that were when that was chosen, so a file marked viewed on
+  // the way stays, checked, and reads as done.
+  const [unreviewed, setUnreviewed] = useState<ReadonlySet<string> | null>(null);
+  // True when the reviewer explicitly chose `PR Commits` (only commits pushed to GitHub).
+  const [prCommitsOnly, setPrCommitsOnly] = useState(false);
 
   // A Cursor session at work on the branch may have changes on this computer that GitHub doesn't have yet. They
   // are listed after the pull request's commits, and a run reaching into them is read from the session's checkout.
@@ -219,7 +224,11 @@ function PullWorkspace({
       null;
     return match?.canSend ? match : null;
   }, [pull, sessionId, sessions.data]);
-  const pendingShown = sessionId === null ? null : pendingRun(commitsParam, pull.commits);
+  const [wantsAllLocal, setWantsAllLocal] = useState(false);
+  const pendingRangeShown = sessionId === null ? null : pendingRun(commitsParam, pull.commits);
+  const pendingShown: SessionShown | null =
+    pendingRangeShown ??
+    (sessionId && wantsAllLocal && !commitsParam && !unreviewed && !prCommitsOnly ? ALL_LOCAL : null);
   const showsUncommitted = Boolean(
     sessionId &&
       pendingShown &&
@@ -234,6 +243,14 @@ function PullWorkspace({
     () => (sessionId && local.data ? pendingCommits(pull.headRefOid, local.data.commits) : null),
     [sessionId, local.data, pull.headRefOid],
   );
+  const hasLocalPendingChanges = Boolean(
+    pending &&
+      local.data &&
+      (pending.some((commit) => !isLocalChange(commit.oid)) || local.data.uncommittedCount > 0),
+  );
+  if (wantsAllLocal !== hasLocalPendingChanges) {
+    setWantsAllLocal(hasLocalPendingChanges);
+  }
   const commits = useMemo(() => (pending ? [...pull.commits, ...pending] : pull.commits), [pull.commits, pending]);
   const pendingLoading =
     pendingShown !== null && !local.error && (sessionId === undefined || !local.data || local.isPlaceholderData);
@@ -244,7 +261,7 @@ function PullWorkspace({
     const shown = narrowed(parsed, pull.commits, pull.commitCount);
     return shown && rangeRevision(pull.commits, shown) ? shown : null;
   }, [commitsParam, commits, pull.commits, pull.commitCount]);
-  const isPending = range !== null && range.to >= pull.commits.length;
+  const isPending = (range !== null && range.to >= pull.commits.length) || pendingShown === ALL_LOCAL;
   const pullRange = isPending ? null : range;
   const rangeRev = useMemo(
     () => (pullRange ? rangeRevision(pull.commits, pullRange) : null),
@@ -263,9 +280,6 @@ function PullWorkspace({
     return local.data.files.map((file): SessionFile => ({ ...file, viewed: viewed.get(file.path) ?? "UNVIEWED" }));
   }, [isPending, showsUncommitted, local.data, local.isPlaceholderData, pull.files]);
 
-  // While only unreviewed files are listed: those that were when that was chosen, so a file marked viewed on
-  // the way stays, checked, and reads as done.
-  const [unreviewed, setUnreviewed] = useState<ReadonlySet<string> | null>(null);
   const files = useMemo((): ChangedFile[] => {
     if (isPending) return pendingFiles ?? [];
     if (!range) {
@@ -356,6 +370,7 @@ function PullWorkspace({
 
   const showCommits = useCallback(
     (next: CommitRange | null) => {
+      if (next !== null) setPrCommitsOnly(false);
       if (next && next.to >= pull.commits.length) setCommitsParam(rangeParam(commits, next));
       else {
         const shown = narrowed(next, pull.commits, pull.commitCount);
@@ -371,14 +386,15 @@ function PullWorkspace({
     () => (pull.viewerReviewedOid ? rangeSince(pull.commits, pull.viewerReviewedOid) : null),
     [pull.commits, pull.viewerReviewedOid],
   );
-  let preset: PullPreset | null = unreviewed ? "unreviewed" : "all";
+  let preset: PullPreset | null = unreviewed ? "unreviewed" : prCommitsOnly ? "pr-commits" : "all";
   if (range) {
     const since = typeof sinceReview === "object" ? sinceReview : null;
     preset = since && since.from === range.from && since.to === range.to ? "since-review" : null;
   }
-  const presets = useMemo(() => pullPresets(pull, sinceReview), [pull, sinceReview]);
+  const presets = useMemo(() => pullPresets(pull, sinceReview, pending !== null), [pull, sinceReview, pending]);
   const choosePreset = useCallback(
     (next: PullPreset) => {
+      setPrCommitsOnly(next === "pr-commits");
       showCommits(next === "since-review" && typeof sinceReview === "object" ? sinceReview : null);
       if (next === "unreviewed") {
         setUnreviewed(new Set(pull.files.filter((file) => file.viewed !== "VIEWED").map((file) => file.path)));
@@ -1114,6 +1130,7 @@ function PullWorkspace({
 const NO_THREADS: readonly ReviewThread[] = [];
 
 const UNCOMMITTED: SessionShown = { preset: "uncommitted" };
+const ALL_LOCAL: SessionShown = { preset: "all" };
 
 function nothingIn(commits: readonly PullCommit[], range: CommitRange): string {
   if (range.from === range.to && isLocalChange(commits[range.from].oid)) {
