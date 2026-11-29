@@ -24,8 +24,17 @@ public func firstChangeToShow(_ diff: FileDiff, skippingImports: Bool) -> Int? {
             old = ImportScanner()
             new = ImportScanner()
         }
-        let inOld = row.kind != .add && old.scan(row.text)
-        let inNew = row.kind != .del && new.scan(row.text)
+        let inOld: Bool
+        let inNew: Bool
+        if row.kind == .context, old.depth == new.depth {
+            let result = old.scan(row.text)
+            new.depth = old.depth
+            inOld = result
+            inNew = result
+        } else {
+            inOld = row.kind != .add && old.scan(row.text)
+            inNew = row.kind != .del && new.scan(row.text)
+        }
         guard row.kind != .context else { continue }
         if row.kind == .del ? inOld : inNew {
             imports += 1
@@ -44,7 +53,7 @@ public func firstChangeToShow(_ diff: FileDiff, skippingImports: Bool) -> Int? {
 /// Follows one side of a file line by line, telling which lines belong to statements that bring in other code.
 struct ImportScanner {
     /// Brackets left open by the statement under way, which continues until they close.
-    private var depth = 0
+    var depth = 0
 
     mutating func scan(_ line: String) -> Bool {
         let text = line.drop { $0 == " " || $0 == "\t" }
@@ -58,27 +67,46 @@ struct ImportScanner {
     }
 
     private func brackets(_ text: Substring) -> Int {
-        text.reduce(0) { count, char in
-            switch char {
-            case "{", "(": count + 1
-            case "}", ")": count - 1
-            default: count
+        var count = 0
+        for byte in text.utf8 {
+            switch byte {
+            case UInt8(ascii: "{"), UInt8(ascii: "("): count += 1
+            case UInt8(ascii: "}"), UInt8(ascii: ")"): count -= 1
+            default: break
             }
         }
+        return count
     }
 
     /// Whether a line begins an import in one of the languages commonly reviewed: JavaScript and TypeScript, Python,
     /// Swift, Go, Java, Kotlin, Rust, C and its relatives, C#, PHP, Ruby, and CSS.
     private func startsImport(_ text: Substring) -> Bool {
-        text.contains(#/^(?:@\w+\s+)*import[\s{]/#)
-            || text.contains(#/^from\s+[\w.]+\s+import\s/#)
-            || text.contains(#/^export\s+(?:type\s+)?(?:\*.*\bfrom\b|\{[^}]*\}\s*from\b|\{\s*$)/#)
-            || text.contains(#/^(?:const|let|var|local)\s+[^=]+=\s*require\b/#)
-            || text.contains(#/^(?:require|require_relative|require_once|include_once)\b/#)
-            || text.contains(#/^#\s*(?:include|import)\b/#)
-            || text.contains(#/^@(?:import|use|forward)\s/#)
-            || text.contains(#/^(?:pub(?:\([^)]*\))?\s+)?use\s+[\w:\\{]/#)
-            || text.contains(#/^extern\s+crate\s/#)
-            || text.contains(#/^(?:global\s+)?using\s+(?:static\s+)?[\w.]+(?:\s*=\s*[\w.<>,\s]+)?;/#)
+        guard let first = text.utf8.first else { return false }
+        switch first {
+        case UInt8(ascii: "i"):
+            return text.contains(#/^import[\s{]/#) || text.contains(#/^include_once\b/#)
+        case UInt8(ascii: "@"):
+            return text.contains(#/^(?:@\w+\s+)*import[\s{]/#) || text.contains(#/^@(?:import|use|forward)\s/#)
+        case UInt8(ascii: "f"):
+            return text.contains(#/^from\s+[\w.]+\s+import\s/#)
+        case UInt8(ascii: "e"):
+            return text.contains(#/^export\s+(?:type\s+)?(?:\*.*\bfrom\b|\{[^}]*\}\s*from\b|\{\s*$)/#)
+                || text.contains(#/^extern\s+crate\s/#)
+        case UInt8(ascii: "c"), UInt8(ascii: "l"), UInt8(ascii: "v"):
+            return text.contains(#/^(?:const|let|var|local)\s+[^=]+=\s*require\b/#)
+        case UInt8(ascii: "r"):
+            return text.contains(#/^(?:require|require_relative|require_once)\b/#)
+        case UInt8(ascii: "#"):
+            return text.contains(#/^#\s*(?:include|import)\b/#)
+        case UInt8(ascii: "p"):
+            return text.contains(#/^pub(?:\([^)]*\))?\s+use\s+[\w:\\{]/#)
+        case UInt8(ascii: "u"):
+            return text.contains(#/^use\s+[\w:\\{]/#)
+                || text.contains(#/^using\s+(?:static\s+)?[\w.]+(?:\s*=\s*[\w.<>,\s]+)?;/#)
+        case UInt8(ascii: "g"):
+            return text.contains(#/^global\s+using\s+(?:static\s+)?[\w.]+(?:\s*=\s*[\w.<>,\s]+)?;/#)
+        default:
+            return false
+        }
     }
 }

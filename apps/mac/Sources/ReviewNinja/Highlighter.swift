@@ -3,7 +3,7 @@ import Highlightr
 import ReviewCore
 
 /// The kinds of code in a diff, by row, with offsets within each row.
-final class DiffHighlight {
+final class DiffHighlight: Sendable {
     let rows: [[TokenRun]]
 
     init(rows: [[TokenRun]]) {
@@ -52,6 +52,12 @@ struct SyntaxColors: Equatable {
 
 /// Files longer than this are shown without syntax colors.
 private let maxHighlightLength = 1_500_000
+/// Background low-priority warming skips files larger than this so they don't clog the single JS queue
+/// ahead of the active file; opening them still highlights immediately at high priority.
+private let maxLowPriorityHighlightBytes = 250_000
+/// Above this size, deleted lines are highlighted using ±40-line context windows instead of re-tokenizing
+/// the entire old file a second time.
+private let windowedOldSideThresholdBytes = 200_000
 
 private let languagesByExtension: [String: String] = [
     "ts": "typescript", "tsx": "typescript", "mts": "typescript", "cts": "typescript",
@@ -85,10 +91,30 @@ private let languagesByName: [String: String] = [
     ".bashrc": "bash", ".zshrc": "bash", ".gitignore": "ini", ".editorconfig": "ini", ".npmrc": "ini",
 ]
 
+enum HighlightPriority: Sendable {
+    /// The file currently open on screen; jumps ahead of prefetched files and cancels older high-priority jobs.
+    case high
+    /// A neighboring file warmed ahead of time in the background.
+    case low
+}
+
+enum HighlightOutcome: Sendable {
+    case done(DiffHighlight?)
+    case cancelled
+}
+
 /// Finds the kinds of code in source text with highlight.js. All work happens on one background
 /// queue, because the JavaScript engine behind it is not thread-safe.
 final class SyntaxHighlighter: @unchecked Sendable {
     static let shared = SyntaxHighlighter()
+
+    private struct PendingJob {
+        var ticket: Int
+        var priority: HighlightPriority
+        var diff: FileDiff
+        var path: String
+        var continuation: CheckedContinuation<HighlightOutcome, Never>
+    }
 
     private let queue = DispatchQueue(label: "review-ninja.highlight", qos: .userInitiated)
     private var engine: Highlightr?
@@ -96,6 +122,11 @@ final class SyntaxHighlighter: @unchecked Sendable {
     /// Code blocks by line, keyed by language and code. An empty list means the language is unknown.
     private var blocks: [String: [[TokenRun]]] = [:]
     private let blocksLock = NSLock()
+    private let jobsLock = NSLock()
+    private var pendingHigh: [PendingJob] = []
+    private var pendingLow: [PendingJob] = []
+    private var nextTicket = 0
+    private var draining = false
 
     private func language(forFence fence: String) -> String? {
         let name = fence.lowercased()
@@ -124,13 +155,57 @@ final class SyntaxHighlighter: @unchecked Sendable {
         supported = Set(engine?.supportedLanguages() ?? [])
     }
 
-    /// Finds the kinds of code on each row of a diff. Returns nil when the file's language is
-    /// unknown or the file is too large.
-    func highlight(_ diff: FileDiff, path: String) async -> DiffHighlight? {
-        await withCheckedContinuation { continuation in
-            queue.async {
-                continuation.resume(returning: self.highlightNow(diff, path: path))
+    /// Finds the kinds of code on each row of a diff. Active (`.high`) requests jump ahead of
+    /// prefetched (`.low`) requests and cancel superseded `.high` jobs so rapid file switching never backs up.
+    func highlight(_ diff: FileDiff, path: String, priority: HighlightPriority = .high) async -> HighlightOutcome {
+        if priority == .low {
+            var bytes = 0
+            for row in diff.rows {
+                bytes += row.text.utf8.count + 1
+                if bytes > maxLowPriorityHighlightBytes { return .cancelled }
             }
+        }
+        return await withCheckedContinuation { continuation in
+            var dropped: [PendingJob] = []
+            var startDrain = false
+            jobsLock.withLock {
+                nextTicket += 1
+                let job = PendingJob(
+                    ticket: nextTicket, priority: priority, diff: diff, path: path, continuation: continuation)
+                switch priority {
+                case .high:
+                    // Any earlier high-priority job still waiting has been superseded by a newer file selection.
+                    dropped = pendingHigh
+                    pendingHigh = [job]
+                case .low:
+                    pendingLow.append(job)
+                    if pendingLow.count > 300 {
+                        dropped.append(pendingLow.removeFirst())
+                    }
+                }
+                if !draining {
+                    draining = true
+                    startDrain = true
+                }
+            }
+            for stale in dropped { stale.continuation.resume(returning: .cancelled) }
+            if startDrain {
+                queue.async { self.drainJobs() }
+            }
+        }
+    }
+
+    private func drainJobs() {
+        while true {
+            let next: PendingJob? = jobsLock.withLock {
+                if !pendingHigh.isEmpty { return pendingHigh.removeLast() }
+                if !pendingLow.isEmpty { return pendingLow.removeFirst() }
+                draining = false
+                return nil
+            }
+            guard let job = next else { return }
+            let result = highlightNow(job.diff, path: job.path)
+            job.continuation.resume(returning: .done(result))
         }
     }
 
@@ -180,9 +255,32 @@ final class SyntaxHighlighter: @unchecked Sendable {
         }
         for (index, runs) in zip(newSide, newLines) { rows[index] = runs }
         if diff.rows.contains(where: { $0.kind == .del }) {
-            // Deleted lines need the old file around them for the same reason.
+            // Deleted lines need the old file around them so multi-line constructs color accurately.
             let oldFile = diff.rows.indices.filter { diff.rows[$0].kind != .add }
-            if let oldLines = tokenLines(oldFile.map { diff.rows[$0].text }, language: language, with: engine) {
+            let oldBytes = oldFile.reduce(0) { $0 + diff.rows[$1].text.utf8.count + 1 }
+            if oldBytes > windowedOldSideThresholdBytes {
+                // For large files, tokenize only merged ±40-line windows around deletions instead of
+                // running highlight.js across the entire file a second time.
+                let pad = 40
+                var windows: [Range<Int>] = []
+                for (pos, rowIndex) in oldFile.enumerated() where diff.rows[rowIndex].kind == .del {
+                    let start = max(0, pos - pad)
+                    let end = min(oldFile.count, pos + pad + 1)
+                    if let last = windows.last, start <= last.upperBound {
+                        windows[windows.count - 1] = last.lowerBound..<max(last.upperBound, end)
+                    } else {
+                        windows.append(start..<end)
+                    }
+                }
+                for window in windows {
+                    let slice = oldFile[window]
+                    if let windowLines = tokenLines(slice.map { diff.rows[$0].text }, language: language, with: engine) {
+                        for (index, runs) in zip(slice, windowLines) where diff.rows[index].kind == .del {
+                            rows[index] = runs
+                        }
+                    }
+                }
+            } else if let oldLines = tokenLines(oldFile.map { diff.rows[$0].text }, language: language, with: engine) {
                 for (index, runs) in zip(oldFile, oldLines) where diff.rows[index].kind == .del { rows[index] = runs }
             }
         }

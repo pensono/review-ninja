@@ -34,12 +34,21 @@ import {
   usePullActions,
   usePullStateChange,
   useWatchPull,
+  warmPullFiles,
 } from "@/lib/pull-hooks";
 import { previewPool } from "@/lib/preview-cache";
 import { previewTabs, pullPlace, rememberPlace } from "@/lib/pull-places";
 import { togglePin, usePinned, visitPull } from "@/lib/saved-pulls";
 import type { SearchQuery } from "@/lib/search";
-import { useSessionChanges, useSessionForPull, useSessions, useSlowStaging, useStage } from "@/lib/session-hooks";
+import {
+  prefetchSessionFile,
+  useSessionChanges,
+  useSessionForPull,
+  useSessions,
+  useSlowStaging,
+  useStage,
+  warmSessionFiles,
+} from "@/lib/session-hooks";
 import { STAGED, UNSTAGED, isLocalChange, sessionForPull, type SessionFile, type SessionShown } from "@/lib/sessions";
 import { showToast } from "@/lib/toast";
 import { buildTree, filesInTreeOrder } from "@/lib/tree";
@@ -424,13 +433,35 @@ function PullWorkspace({
 
   const [rememberedPreview] = useState(() => previewTabs({ owner, repo, number }));
 
+  // Load all files' contents, diffs, sticky scopes, and syntax highlights once the Changes tab is open.
+  const stickyModel = prefs.stickySignatures ? prefs.stickyModel : null;
+  useEffect(() => {
+    if (tab !== "changes") return;
+    if (isPending) {
+      if (!sessionId || !local.data || !pendingFiles) return;
+      return warmSessionFiles(client, sessionId, local.data, pendingFiles, stickyModel);
+    }
+    return warmPullFiles(client, pullRef, revision, ordered, stickyModel);
+  }, [tab, client, pullRef, revision, ordered, isPending, sessionId, local.data, pendingFiles, stickyModel]);
+
   // Load the files the reviewer is most likely to open next.
   useEffect(() => {
-    if (isPending) return;
-    for (const file of ordered.slice(selectedIndex + 1, selectedIndex + 3)) {
+    const neighbors = [selectedIndex + 1, selectedIndex + 2, selectedIndex - 1]
+      .filter((index) => index >= 0 && index < ordered.length)
+      .map((index) => ordered[index]);
+    if (isPending) {
+      if (!sessionId || !local.data || !pendingFiles) return;
+      const byPath = new Map(pendingFiles.map((file) => [file.path, file]));
+      for (const file of neighbors) {
+        const localFile = byPath.get(file.path);
+        if (localFile) prefetchSessionFile(client, sessionId, local.data, localFile);
+      }
+      return;
+    }
+    for (const file of neighbors) {
       prefetchFile(client, pullRef, revision, file);
     }
-  }, [client, pullRef, revision, ordered, selectedIndex, isPending]);
+  }, [client, pullRef, revision, ordered, selectedIndex, isPending, sessionId, local.data, pendingFiles]);
 
   const stepFile = useCallback(
     (direction: 1 | -1, position: Position = null): boolean => {
@@ -891,7 +922,15 @@ function PullWorkspace({
                   }
                   return actions.isSlow({ type: "viewed", path: file.path, viewed: true });
                 }}
-                onHover={(file) => !isPending && prefetchFile(client, pullRef, revision, file)}
+                onHover={(file) => {
+                  if (isPending) {
+                    if (!sessionId || !local.data) return;
+                    const sessionFile = pendingFiles?.find((other) => other.path === file.path);
+                    if (sessionFile) prefetchSessionFile(client, sessionId, local.data, sessionFile);
+                  } else {
+                    prefetchFile(client, pullRef, revision, file);
+                  }
+                }}
               />
             </div>
             <Resizer

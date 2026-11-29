@@ -69,10 +69,24 @@ final class OverviewRulerView: NSView {
         let track = track
         let scale = (track.upperBound - track.lowerBound) / contentHeight
         let rows = tableView.numberOfRows
+        // When a huge file has hundreds or thousands of changed runs, coalesce runs that fall on the same
+        // pixel bucket so we don't query `tableView.rect(ofRow:)` or paint thousands of overlapping bars.
+        let coalesce = marks.count > 400
+        var lastPixelY: Int = Int.min
+        var lastMark: Mark?
         for (items, mark) in marks where items.upperBound <= rows {
+            if coalesce, mark != .thread {
+                // Fast approximate check before querying CoreGraphics/AppKit row rects for dense runs.
+                let approxY = Int((track.lowerBound + CGFloat(items.lowerBound) * Theme.lineHeight * scale).rounded(.down))
+                if approxY == lastPixelY && mark == lastMark { continue }
+            }
             let top = tableView.rect(ofRow: items.lowerBound).minY
             let bottom = tableView.rect(ofRow: items.upperBound - 1).maxY
             let y = track.lowerBound + top * scale
+            let pixelY = Int(y.rounded(.down))
+            if coalesce, mark != .thread, pixelY == lastPixelY, mark == lastMark { continue }
+            lastPixelY = pixelY
+            lastMark = mark
             let height = max(2, (bottom - top) * scale)
             let bar = NSRect(x: 3, y: y, width: bounds.width - 6, height: height)
             switch mark {

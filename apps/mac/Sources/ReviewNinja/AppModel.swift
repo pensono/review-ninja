@@ -441,6 +441,8 @@ final class AppModel {
 
     private static let placesKey = "pullPlaces"
     private static let placesKept = 100
+    @ObservationIgnored private var placesCache: [String: PullPlace]?
+    @ObservationIgnored private var placesSave: Task<Void, Never>?
 
     func place(for ref: PullRef) -> PullPlace? {
         places()[ref.description]
@@ -460,12 +462,30 @@ final class AppModel {
                 all[key] = nil
             }
         }
-        defaults.set(try? JSONEncoder().encode(all), forKey: Self.placesKey)
+        placesCache = all
+        // Coalesce writes so rapid file switching doesn't JSON-encode and flush UserDefaults on every click.
+        placesSave?.cancel()
+        placesSave = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(500))
+            guard !Task.isCancelled else { return }
+            self?.flushPlaces()
+        }
+    }
+
+    func flushPlaces() {
+        placesSave?.cancel()
+        placesSave = nil
+        guard let placesCache else { return }
+        defaults.set(try? JSONEncoder().encode(placesCache), forKey: Self.placesKey)
     }
 
     private func places() -> [String: PullPlace] {
-        defaults.data(forKey: Self.placesKey).flatMap { try? JSONDecoder().decode([String: PullPlace].self, from: $0) }
+        if let placesCache { return placesCache }
+        let loaded =
+            defaults.data(forKey: Self.placesKey).flatMap { try? JSONDecoder().decode([String: PullPlace].self, from: $0) }
             ?? [:]
+        placesCache = loaded
+        return loaded
     }
 
     // MARK: Sections

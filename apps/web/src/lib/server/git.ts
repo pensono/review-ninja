@@ -82,14 +82,32 @@ async function maybe(cwd: string, args: string[]): Promise<string | null> {
   }
 }
 
-/** The root of the checkout a folder is in. */
-export async function checkoutRoot(folder: string): Promise<string> {
+const rootCache = new Map<string, string>();
+
+/** The root of the checkout a folder is in, cached across reads so reading files avoids spawning git. */
+export async function checkoutRoot(folder: string, refresh = false): Promise<string> {
   try {
     await stat(folder);
   } catch {
+    rootCache.delete(folder);
     throw new GitError("This session's folder no longer exists.");
   }
-  return (await gitText(folder, ["rev-parse", "--show-toplevel"])).trim();
+  if (!refresh) {
+    const cached = rootCache.get(folder);
+    if (cached) {
+      try {
+        await stat(path.join(cached, ".git"));
+        return cached;
+      } catch {
+        rootCache.delete(folder);
+      }
+    }
+  }
+  const resolved = (await gitText(folder, ["rev-parse", "--show-toplevel"])).trim();
+  if (rootCache.size > 128) rootCache.clear();
+  rootCache.set(folder, resolved);
+  rootCache.set(resolved, resolved);
+  return resolved;
 }
 
 /** Whether a checkout has a branch out and a remote on GitHub for one of `repos`, given as "owner/repo". */
@@ -237,7 +255,7 @@ async function sides(
  * yet count wherever the working tree does.
  */
 export async function sessionChanges(folder: string, shown: SessionShown): Promise<SessionChanges> {
-  const root = await checkoutRoot(folder);
+  const root = await checkoutRoot(folder, true);
   const [branch, base, head, statusOutput] = await Promise.all([
     maybe(root, ["symbolic-ref", "--quiet", "--short", "HEAD"]),
     branchBase(root),

@@ -176,6 +176,7 @@ export function FilePane({
           ref={diffRef}
           path={file.path}
           diff={diff}
+          isPreview={state.status === "ready" && Boolean(state.preview)}
           threads={threads}
           pull={pull}
           pullRef={pullRef}
@@ -233,9 +234,9 @@ export function FileFrame({
 
   let notice: string | null = null;
   if (state.status === "ready") {
-    const { diff } = state;
+    const { diff, preview } = state;
     if (diff.rows.length === 0) notice = file.status === "renamed" ? "Renamed without changes." : "This file is empty.";
-    else if (diff.source === "hunks") {
+    else if (diff.source === "hunks" && !preview) {
       notice = "The rest of this file could not be loaded, so only the changed sections are shown.";
     } else if (diff.source === "content") {
       notice =

@@ -8,7 +8,10 @@ import {
 import { useCallback, useMemo } from "react";
 
 import { ApiFailure, api, keys } from "@/lib/api";
+import { firstChangeToShow } from "@/lib/diff/first-change";
 import { buildFileDiff, type DiffInput, type FileDiff } from "@/lib/diff/model";
+import { computeStickyScopes, type StickyModel } from "@/lib/diff/sticky-scopes";
+import { prefetchHighlight } from "@/lib/highlight/client";
 import {
   affects,
   isOn,
@@ -144,17 +147,22 @@ export function useCompare(ref: PullRef, revision: Revision | null) {
 
 /** Warms the cache for a file the user is likely to open next. */
 export function prefetchFile(client: QueryClient, ref: PullRef, revision: Revision, file: ChangedFile) {
-  if (file.status === "removed") return;
-  void client.prefetchQuery(fileQueryOptions(ref, file.path, revision.head));
+  if (file.status !== "removed") {
+    void client.prefetchQuery(fileQueryOptions(ref, file.path, revision.head));
+  }
+  const hasLineChanges = file.additions + file.deletions > 0;
+  if (file.status === "removed" || (file.patch === null && hasLineChanges && file.status !== "added")) {
+    void client.prefetchQuery(fileQueryOptions(ref, file.previousPath ?? file.path, revision.head, revision.base));
+  }
 }
 
-const DIFF_CACHE_SIZE = 60;
+const DIFF_CACHE_SIZE = 350;
 const diffCache = new Map<string, { input: DiffInput; diff: FileDiff | null }>();
 
 /**
  * Builds a diff, reusing the previous result for the same file and inputs.
- * Returning the identical object matters beyond speed: syntax tokens are
- * cached per diff object, so revisiting a file shows it fully coloured at once.
+ * Returning the identical object matters beyond speed: syntax tokens and sticky scopes
+ * are cached per diff object, so visiting a warmed file shows it fully coloured at once.
  */
 function cachedDiff(key: string, input: DiffInput): FileDiff | null {
   const hit = diffCache.get(key);
@@ -177,9 +185,120 @@ function cachedDiff(key: string, input: DiffInput): FileDiff | null {
   return diff;
 }
 
+/** Pre-builds a file's cached diff, sticky scopes, and low-priority highlight so opening it renders on frame 1. */
+export function prebuildFileDiff(
+  cacheKey: string,
+  file: ChangedFile,
+  headText: string | null,
+  baseText: string | null,
+  stickyModel: StickyModel | null,
+): void {
+  const key = baseText !== null ? `${cacheKey}:base` : `${cacheKey}:head`;
+  const diff = cachedDiff(key, {
+    status: file.status,
+    patch: file.patch,
+    headText,
+    baseText,
+  });
+  if (!diff || diff.rows.length === 0) return;
+  firstChangeToShow(diff, true);
+  if (stickyModel) computeStickyScopes(diff, file.path, stickyModel);
+  prefetchHighlight(file.path, diff);
+}
+
+/**
+ * Loads all files' contents for the Changes tab in parallel 15-file GraphQL batches, then pre-builds
+ * each file's diff, sticky scopes, and background syntax highlight so every first-time switch is instant.
+ */
+const warmedPullBatches = new Set<string>();
+
+export function warmPullFiles(
+  client: QueryClient,
+  ref: PullRef,
+  revision: Revision,
+  files: readonly ChangedFile[],
+  stickyModel: StickyModel | null,
+): () => void {
+  if (files.length === 0) return () => {};
+  const batchKey = `${ref.owner}/${ref.repo}@${revision.base}:${revision.head}:${files.length}:${files[0].path}`;
+  if (warmedPullBatches.has(batchKey)) return () => {};
+  warmedPullBatches.add(batchKey);
+
+  // Keep large or patchless files in smaller separate chunks so one multi-MB blob never stalls 14 small files.
+  const regular: ChangedFile[] = [];
+  const heavy: ChangedFile[] = [];
+  for (const file of files) {
+    if (file.patch === null || file.additions + file.deletions > 1000) heavy.push(file);
+    else regular.push(file);
+  }
+  const chunks: ChangedFile[][] = [];
+  for (let start = 0; start < regular.length; start += 15) {
+    chunks.push(regular.slice(start, start + 15));
+  }
+  for (let start = 0; start < heavy.length; start += 5) {
+    chunks.push(heavy.slice(start, start + 5));
+  }
+
+  let cancelled = false;
+  const runChunk = async (chunk: ChangedFile[]) => {
+    if (cancelled) return;
+    const toFetch = chunk
+      .filter((file) => file.status !== "removed" && !client.getQueryData(keys.file(ref, file.path, revision.head)))
+      .map((file) => file.path);
+    if (toFetch.length > 0) {
+      const results = await api.filesBatch(ref, revision.head, toFetch);
+      if (cancelled) return;
+      for (const [path, content] of Object.entries(results)) {
+        client.setQueryData(keys.file(ref, path, revision.head), content);
+      }
+    }
+    for (const file of chunk) {
+      if (cancelled) return;
+      const cacheKey = `${ref.owner}/${ref.repo}:${revision.base}:${revision.head}:${file.path}`;
+      const head =
+        file.status === "removed"
+          ? undefined
+          : client.getQueryData<FileContent>(keys.file(ref, file.path, revision.head));
+      const headText = head?.text ?? null;
+      const hasLineChanges = file.additions + file.deletions > 0;
+      if (file.status === "removed" || (file.patch === null && hasLineChanges && file.status !== "added")) {
+        void client.prefetchQuery(
+          fileQueryOptions(ref, file.previousPath ?? file.path, revision.head, revision.base),
+        );
+      }
+      // Skip synchronous main-thread prebuild for patchless files (which may invoke a slow Myers diff);
+      // their raw content is still warmed in TanStack Query.
+      if (file.patch !== null && (file.status === "removed" || head !== undefined)) {
+        prebuildFileDiff(cacheKey, file, headText, null, stickyModel);
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      }
+    }
+  };
+
+  void (async () => {
+    try {
+      let next = 0;
+      const workers = Array.from({ length: Math.min(3, chunks.length) }, async () => {
+        while (!cancelled && next < chunks.length) {
+          const chunk = chunks[next++];
+          await runChunk(chunk);
+        }
+      });
+      await Promise.all(workers);
+    } catch {
+      warmedPullBatches.delete(batchKey);
+    }
+  })();
+
+  return () => {
+    cancelled = true;
+    warmedPullBatches.delete(batchKey);
+  };
+}
+
 export type FileDiffState =
   | { status: "loading" }
-  | { status: "ready"; diff: FileDiff }
+  | { status: "ready"; diff: FileDiff; preview?: boolean }
   | { status: "unavailable"; reason: "binary" | "too-large" | "missing" }
   | { status: "error"; message: string };
 
@@ -218,6 +337,19 @@ export function useDiffOfSides(sides: FileSides, file: ChangedFile): FileDiffSta
 
   const { cacheKey } = sides;
 
+  const preview = useMemo(
+    () =>
+      !headSettled && file.patch !== null
+        ? cachedDiff(`${cacheKey}:preview`, {
+            status: file.status,
+            patch: file.patch,
+            headText: null,
+            baseText: null,
+          })
+        : null,
+    [headSettled, cacheKey, file.status, file.patch],
+  );
+
   const fromHead = useMemo(
     () =>
       headSettled
@@ -235,8 +367,10 @@ export function useDiffOfSides(sides: FileSides, file: ChangedFile): FileDiffSta
   const incomplete = fromHead === null || fromHead.source === "hunks" || fromHead.source === "content";
   // A rename or mode change with no line changes has no diff to recover.
   const hasLineChanges = file.additions + file.deletions > 0;
+  const needsBaseUpfront = file.patch === null && hasLineChanges && file.status !== "added";
   const wantsBase =
-    headSettled && incomplete && hasLineChanges && !headUnreadable && file.status !== "added";
+    needsBaseUpfront ||
+    (headSettled && incomplete && hasLineChanges && !headUnreadable && file.status !== "added");
   const base = useQuery({ ...sides.base, enabled: wantsBase });
   const baseText = base.data?.text ?? null;
 
@@ -253,7 +387,10 @@ export function useDiffOfSides(sides: FileSides, file: ChangedFile): FileDiffSta
     [wantsBase, cacheKey, baseText, file.status, file.patch, headText],
   );
 
-  if (!headSettled || (wantsBase && base.isPending)) return { status: "loading" };
+  if (!headSettled || (wantsBase && base.isPending)) {
+    if (preview && preview.rows.length > 0) return { status: "ready", diff: preview, preview: true };
+    return { status: "loading" };
+  }
 
   const diff = withBase ?? fromHead;
   if (diff && diff.rows.length > 0) return { status: "ready", diff };

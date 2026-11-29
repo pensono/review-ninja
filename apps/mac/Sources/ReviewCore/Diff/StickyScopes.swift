@@ -162,6 +162,15 @@ public func computeStickyScopes(
     let mode = languageMode(for: path)
 
     let gaps = Set(diff.gaps.map(\.beforeRow))
+    if diff.changes.isEmpty {
+        var rows: [SideRow] = []
+        rows.reserveCapacity(diff.rows.count)
+        for (index, row) in diff.rows.enumerated() {
+            rows.append(SideRow(index: index, text: row.text))
+        }
+        let scopes = scanSide(rows, gaps: gaps, mode: mode, model: model)
+        return StickyScopes(old: scopes, new: scopes)
+    }
     var oldRows: [SideRow] = []
     var newRows: [SideRow] = []
     oldRows.reserveCapacity(diff.rows.count)
@@ -268,55 +277,134 @@ private struct SignatureMatch {
     var requireArrowOrFunc: Bool = false
 }
 
+private let modifierKeywords: Set<Substring> = [
+    "export", "default", "public", "private", "protected", "internal", "fileprivate", "open", "package",
+    "static", "final", "abstract", "override", "virtual", "inline", "extern", "async", "mutating",
+    "nonmutating", "convenience", "required", "indirect", "readonly", "sealed", "partial", "unsafe",
+    "constexpr", "synchronized", "native", "strictfp", "volatile", "declare", "nonisolated", "distributed",
+    "consuming", "borrowing", "local", "friend", "explicit", "pub",
+]
+
+private let declarationKeywords: Set<Substring> = [
+    "class", "struct", "enum", "interface", "protocol", "actor", "extension", "trait", "impl",
+    "namespace", "module", "mod", "record", "object", "union", "service", "message", "function",
+    "func", "fn", "fun", "def", "sub", "init", "deinit", "subscript", "constructor",
+]
+
+private let objcDeclarationKeywords: Set<Substring> = ["@interface", "@implementation", "@protocol"]
+
+private func isASCIIIdentStart(_ byte: UInt8) -> Bool {
+    (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122) || byte == 95 || byte == 36
+}
+
+private func isASCIIIdentContinue(_ byte: UInt8) -> Bool {
+    isASCIIIdentStart(byte) || (byte >= 48 && byte <= 57)
+}
+
+private func trimASCIIWhitespace(_ text: String) -> Substring {
+    var start = text.startIndex
+    var end = text.endIndex
+    while start < end {
+        let b = text.utf8[start]
+        if b == 32 || b == 9 || b == 10 || b == 13 { start = text.utf8.index(after: start) } else { break }
+    }
+    while end > start {
+        let prev = text.utf8.index(before: end)
+        let b = text.utf8[prev]
+        if b == 32 || b == 9 || b == 10 || b == 13 { end = prev } else { break }
+    }
+    return text[start..<end]
+}
+
+/// Reads the leading ASCII identifier word (or `@word`), returning it and whether it is followed by a word boundary.
+private func leadingWord(of slice: Substring) -> (word: Substring, after: Substring.Index)? {
+    let utf8 = slice.utf8
+    guard let first = utf8.first, isASCIIIdentStart(first) else { return nil }
+    var idx = utf8.index(after: utf8.startIndex)
+    while idx < utf8.endIndex, isASCIIIdentContinue(utf8[idx]) {
+        idx = utf8.index(after: idx)
+    }
+    return (slice[..<idx], idx)
+}
+
 private func matchBraceSignature(_ codeLine: String, lang: BraceLang) -> SignatureMatch? {
-    let trimmed = codeLine.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !trimmed.isEmpty, !trimmed.hasPrefix("}"), !trimmed.hasPrefix(".") else { return nil }
+    let trimmed = trimASCIIWhitespace(codeLine)
+    guard let firstByte = trimmed.utf8.first,
+        firstByte != UInt8(ascii: "}"),
+        firstByte != UInt8(ascii: ".")
+    else { return nil }
 
     if lang == .shell {
         let isShellFunc = trimmed.contains(#/^(?:function\s+[A-Za-z_][\w-]*|[A-Za-z_][\w-]*\s*\(\s*\))/#)
         return isShellFunc ? SignatureMatch(parenDelta: 0) : nil
     }
 
-    var rest = trimmed[...]
-    if let m = rest.firstMatch(of: #/^(?:(?:@\w+(?:\([^)]*\))?|#\[[^\]]*\]|template\s*<[^>]*>)\s+)*/#) {
-        rest = rest[m.range.upperBound...]
+    var rest = trimmed
+    if firstByte == UInt8(ascii: "@") || firstByte == UInt8(ascii: "#") || rest.hasPrefix("template") {
+        if let m = rest.firstMatch(of: #/^(?:(?:@\w+(?:\([^)]*\))?|#\[[^\]]*\]|template\s*<[^>]*>)\s+)*/#) {
+            rest = rest[m.range.upperBound...]
+        }
     }
-    if let m = rest.firstMatch(
-        of: #/^(?:(?:export|default|public|private|protected|internal|fileprivate|open|package|static|final|abstract|override|virtual|inline|extern|async|mutating|nonmutating|convenience|required|indirect|readonly|sealed|partial|unsafe|constexpr|synchronized|native|strictfp|volatile|declare|nonisolated|distributed|consuming|borrowing|local|friend|explicit|pub(?:\([^)]*\))?)\s+)*/#
-    ) {
-        rest = rest[m.range.upperBound...]
+    // Strip leading modifiers in a fast loop without invoking regex on normal code lines.
+    while let (word, after) = leadingWord(of: rest), modifierKeywords.contains(word) {
+        var next = after
+        if word == "pub", next < rest.endIndex, rest.utf8[next] == UInt8(ascii: "(") {
+            guard let close = rest[next...].firstIndex(of: ")") else { break }
+            next = rest.index(after: close)
+        }
+        guard next < rest.endIndex else { break }
+        let wsStart = next
+        while next < rest.endIndex {
+            let b = rest.utf8[next]
+            if b == 32 || b == 9 { next = rest.utf8.index(after: next) } else { break }
+        }
+        guard next > wsStart else { break }
+        rest = rest[next...]
     }
-    guard !rest.isEmpty else { return nil }
+    guard let restFirst = rest.utf8.first else { return nil }
 
-    if rest.contains(
-        #/^(?:class|struct|enum|interface|protocol|actor|extension|trait|impl|namespace|module|mod|record|object|union|service|message|function|func|fn|fun|def|sub|init|deinit|subscript|constructor|@interface|@implementation|@protocol)\b/#
-    ) {
+    if restFirst == UInt8(ascii: "@") {
+        let afterAt = rest.utf8.index(after: rest.startIndex)
+        if let (_, end) = leadingWord(of: rest[afterAt...]), objcDeclarationKeywords.contains(rest[..<end]) {
+            return SignatureMatch(parenDelta: 0)
+        }
+    }
+
+    let firstIdent = leadingWord(of: rest)
+    if let (word, _) = firstIdent, declarationKeywords.contains(word) {
         return SignatureMatch(parenDelta: 0)
     }
 
     if lang == .js {
-        if rest.contains(#/^type\s+[A-Za-z_$][\w$]*(?:<[^>]*>)?\s*=/#) {
-            return SignatureMatch(parenDelta: 0)
-        }
-        if rest.contains(#/^(?:const|let|var)\s+[A-Za-z_$][\w$]*\b/#), let eq = rest.firstIndex(of: "=") {
-            let rhs = rest[eq...]
-            if rhs.contains(#/=\s*(?:React\.)?(?:memo|forwardRef|useCallback|useMemo|lazy)\s*\(/#) {
-                return SignatureMatch(parenDelta: 1, requireArrowOrFunc: true)
-            }
-            if rhs.contains("=>") || rhs.contains(#/\bfunction\b/#) {
-                return SignatureMatch(parenDelta: 0, requireArrowOrFunc: true)
-            }
-            if rhs.contains(#/=\s*\{/#) {
+        if let (word, _) = firstIdent {
+            if word == "type", rest.contains(#/^type\s+[A-Za-z_$][\w$]*(?:<[^>]*>)?\s*=/#) {
                 return SignatureMatch(parenDelta: 0)
             }
-            if rhs.contains(#/=\s*(?:async\s*)?\(/#) {
-                return SignatureMatch(parenDelta: 0, requireArrowOrFunc: true)
+            if (word == "const" || word == "let" || word == "var"),
+                let eq = rest.firstIndex(of: "="),
+                rest.contains(#/^(?:const|let|var)\s+[A-Za-z_$][\w$]*\b/#)
+            {
+                let rhs = rest[eq...]
+                if rhs.contains(#/=\s*(?:React\.)?(?:memo|forwardRef|useCallback|useMemo|lazy)\s*\(/#) {
+                    return SignatureMatch(parenDelta: 1, requireArrowOrFunc: true)
+                }
+                if rhs.contains("=>") || rhs.contains(#/\bfunction\b/#) {
+                    return SignatureMatch(parenDelta: 0, requireArrowOrFunc: true)
+                }
+                if rhs.contains(#/=\s*\{/#) {
+                    return SignatureMatch(parenDelta: 0)
+                }
+                if rhs.contains(#/=\s*(?:async\s*)?\(/#) {
+                    return SignatureMatch(parenDelta: 0, requireArrowOrFunc: true)
+                }
+                return nil
             }
-            return nil
         }
-        if rest.contains(
-            #/^(?:[A-Za-z_$][\w$]*|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\[[^\]]+\])\s*:\s*(?:\{|(?:async\s+)?(?:\(|[A-Za-z_$][\w$]*\s*=>|function\b))/#
-        ), let colon = rest.firstIndex(of: ":") {
+        if let colon = rest.firstIndex(of: ":"),
+            rest.contains(
+                #/^(?:[A-Za-z_$][\w$]*|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\[[^\]]+\])\s*:\s*(?:\{|(?:async\s+)?(?:\(|[A-Za-z_$][\w$]*\s*=>|function\b))/#
+            )
+        {
             let rhs = rest[rest.index(after: colon)...].drop { $0 == " " || $0 == "\t" }
             if rhs.hasPrefix("{") { return SignatureMatch(parenDelta: 0) }
             return SignatureMatch(parenDelta: 0, requireArrowOrFunc: true)
@@ -324,6 +412,7 @@ private func matchBraceSignature(_ codeLine: String, lang: BraceLang) -> Signatu
     }
 
     if lang == .swift {
+        guard let (word, _) = firstIdent, word == "var" else { return nil }
         let beforeBrace = rest.split(separator: "{", maxSplits: 1, omittingEmptySubsequences: false).first ?? rest
         if beforeBrace.contains(#/^var\s+[A-Za-z_][\w]*\s*:[^=]*$/#) {
             return SignatureMatch(parenDelta: 0)
@@ -334,13 +423,14 @@ private func matchBraceSignature(_ codeLine: String, lang: BraceLang) -> Signatu
     if lang == .js || lang == .cstyle {
         if let paren = rest.firstIndex(of: "(") {
             let beforeParen = rest[..<paren]
-            let firstWord = rest.firstMatch(of: #/^([A-Za-z_$][\w$]*)/#).map { String($0.1) }
+            let firstWord = firstIdent.map { String($0.word) }
+            if let firstWord, controlKeywords.contains(firstWord) { return nil }
             if !beforeParen.contains("="), !beforeParen.contains("."), !beforeParen.contains("?") {
                 if let match = rest.firstMatch(
                     of: #/^(?:(?:get|set|\*)\s+|(?:[\w:~<>*&\[\]]+\s+){1,3})?([A-Za-z_$~][\w$]*)\s*(?:<[^>]*>)?\s*\(/#
                 ) {
                     let name = String(match.1)
-                    if !controlKeywords.contains(name), firstWord == nil || !controlKeywords.contains(firstWord!) {
+                    if !controlKeywords.contains(name) {
                         if lang == .js, rest.contains("=>") || rest.contains(#/\bfunction\b/#) {
                             return SignatureMatch(parenDelta: 1, requireArrowOrFunc: true)
                         }
@@ -352,8 +442,8 @@ private func matchBraceSignature(_ codeLine: String, lang: BraceLang) -> Signatu
                 let firstWord,
                 !controlKeywords.contains(firstWord),
                 !beforeParen.contains("="),
-                rest.contains(#/^(?:await\s+)?[A-Za-z_$][\w$.?]*\s*(?:<[^>]*>)?\s*\(/#),
-                rest.contains("=>") || rest.contains(#/\bfunction\b/#)
+                rest.contains("=>") || rest.contains(#/\bfunction\b/#),
+                rest.contains(#/^(?:await\s+)?[A-Za-z_$][\w$.?]*\s*(?:<[^>]*>)?\s*\(/#)
             {
                 return SignatureMatch(parenDelta: 1, requireArrowOrFunc: true)
             }
@@ -1096,21 +1186,29 @@ public func activeStickyHeader(
 
     var active: [StickyScope] = []
     var lastEndBottom = Double.infinity
+    // Any scope whose endRow is <= an already-passed outer scope's endRow is also above slotY,
+    // so we can skip querying its rects completely.
+    var closedEndRow = -1
 
     for scope in scopes {
         if active.count >= maxLines { break }
+        if scope.endRow <= closedEndRow { continue }
 
         if let parent = active.last {
             if scope.headerRow > parent.endRow { break }
             if scope.headerRow <= parent.headerRow || scope.endRow > parent.endRow { continue }
         }
 
-        guard let startRect = rectForRow(scope.headerRow), let endRect = rectForRow(scope.endRow) else { continue }
-        if startRect.folded, endRect.folded, startRect.itemIndex == endRect.itemIndex { continue }
-
+        guard let startRect = rectForRow(scope.headerRow) else { continue }
         let slotY = scrollTop + Double(active.count) * rowHeight
         if startRect.top >= slotY { break }
-        if endRect.bottom <= slotY { continue }
+
+        guard let endRect = rectForRow(scope.endRow) else { continue }
+        if startRect.folded, endRect.folded, startRect.itemIndex == endRect.itemIndex { continue }
+        if endRect.bottom <= slotY {
+            if scope.endRow > closedEndRow { closedEndRow = scope.endRow }
+            continue
+        }
 
         active.append(scope)
         lastEndBottom = endRect.bottom

@@ -58,7 +58,7 @@ enum ChangePreset: CaseIterable, Hashable {
 
 enum FileDiffState {
     case loading
-    case ready(FileDiff, id: Int)
+    case ready(FileDiff, id: Int, isPreview: Bool = false)
     /// The file cannot be shown as text.
     case unavailable(String)
     case failed(String)
@@ -144,7 +144,53 @@ protocol DiffNavigating: AnyObject {
     func topVisibleRow() -> Int?
 }
 
-private struct LayoutKey: Equatable {
+/// Precomputed per-row column widths and initial change index for a diff, computed off the main thread
+/// so switching to even very large files avoids main-thread rescanning.
+struct DiffMetrics: Sendable {
+    var maxColumns: Int
+    /// Conservative upper bound on displayed columns for each row (exact for ASCII; counts each non-ASCII
+    /// scalar as 2 cells so short lines with symbols like `—` or `→` still skip CoreText wrapping).
+    var upperColumns: [Int]
+    var allDeleted: Bool
+    /// Precomputed result of `firstChangeToShow(diff, skippingImports: true)`.
+    var firstNonImportChange: Int?
+
+    static func compute(for diff: FileDiff, tabColumns: Int) -> DiffMetrics {
+        var maxColumns = 0
+        var upperColumns: [Int] = []
+        upperColumns.reserveCapacity(diff.rows.count)
+        var allDeleted = !diff.rows.isEmpty
+        for row in diff.rows {
+            if row.kind != .del { allDeleted = false }
+            var columns = 0
+            var upper = 0
+            for byte in row.text.utf8 {
+                if byte < 0x80 {
+                    let step = byte == 9 ? tabColumns - (columns % tabColumns) : 1
+                    columns += step
+                    upper += step
+                } else if (byte & 0xC0) != 0x80 {
+                    // UTF-8 leading byte for a non-ASCII scalar: at most 2 cells wide in monospace.
+                    columns += 1
+                    upper += 2
+                }
+            }
+            upperColumns.append(upper)
+            if columns > maxColumns { maxColumns = columns }
+        }
+        let firstNonImport = firstChangeToShow(diff, skippingImports: true)
+        return DiffMetrics(
+            maxColumns: min(2000, maxColumns), upperColumns: upperColumns, allDeleted: allDeleted,
+            firstNonImportChange: firstNonImport)
+    }
+}
+
+private struct StickyKey: Hashable {
+    var diffID: Int
+    var model: StickyScrollModel
+}
+
+private struct LayoutKey: Equatable, Sendable {
     var path: String
     var diffID: Int
     var mode: ViewMode
@@ -202,7 +248,12 @@ final class PullModel {
     /// Files fully staged in the pull request's local checkout, kept apart from `viewedPaths`.
     private(set) var localStagedPaths: Set<String> = []
     private(set) var diffStates: [String: FileDiffState] = [:]
-    private(set) var highlights: [String: DiffHighlight] = [:]
+    private(set) var highlights: [String: (diffID: Int, value: DiffHighlight)] = [:]
+
+    func highlight(for path: String, diffID: Int) -> DiffHighlight? {
+        guard let entry = highlights[path], entry.diffID == diffID else { return nil }
+        return entry.value
+    }
 
     private(set) var expandedFolds: [String: Set<Int>] = [:]
     private(set) var composer: ComposerPlacement?
@@ -278,8 +329,13 @@ final class PullModel {
     @ObservationIgnored private var restoring = false
     /// Files whose diffs could not be built from what was kept, to build again once GitHub can be asked.
     @ObservationIgnored private var unkeptDiffs: Set<String> = []
-    @ObservationIgnored private var layoutCache: (key: LayoutKey, layout: DiffLayout, version: Int)?
-    @ObservationIgnored private var highlightKeys: [String: String] = [:]
+    @ObservationIgnored private var layoutCache: [(key: LayoutKey, layout: DiffLayout, version: Int)] = []
+    @ObservationIgnored private var stickyCache: [StickyKey: StickyScopes] = [:]
+    @ObservationIgnored private var metricsCache: [Int: DiffMetrics] = [:]
+    @ObservationIgnored private var highlightKeys: [String: (key: String, token: Int, done: Bool)] = [:]
+    @ObservationIgnored private var inFlightDiffs: Set<String> = []
+    @ObservationIgnored private var warmTask: Task<Void, Never>?
+    @ObservationIgnored private var warmedKey: String?
 
     init(ref: PullRef, app: AppModel) {
         self.ref = ref
@@ -752,13 +808,15 @@ final class PullModel {
             treePaths = paths
             treeID += 1
         }
-        guard !isLoadingCommits, case .file(let path) = selection else { return }
+        guard !isLoadingCommits else { return }
+        if tab == .changes { warmFiles() }
+        guard case .file(let path) = selection else { return }
         if commitRange != nil || pendingShown != nil || unreviewedPaths != nil, file(at: path) == nil,
             let first = orderedFiles.first
         {
             select(.file(first.path))
         } else if let file = displayedFile(at: path) {
-            loadDiff(file)
+            loadDiff(file, showPreview: true)
         }
     }
 
@@ -766,6 +824,13 @@ final class PullModel {
         diffStates = [:]
         highlights = [:]
         highlightKeys = [:]
+        layoutCache = []
+        stickyCache = [:]
+        metricsCache = [:]
+        inFlightDiffs = []
+        warmTask?.cancel()
+        warmTask = nil
+        warmedKey = nil
     }
 
     /// The files the changes list: the pull request's, only those not yet viewed, or those of the commits on show.
@@ -1077,11 +1142,18 @@ final class PullModel {
         initialPosition = position
         if case .file(let path) = new { lastFile = path }
         if case .file(let path) = new, let file = displayedFile(at: path) {
-            loadDiff(file)
-            // The neighbor is the likeliest next stop; have it ready.
-            if let index = orderedFiles.firstIndex(where: { $0.path == path }), index + 1 < orderedFiles.count {
-                loadDiff(orderedFiles[index + 1])
+            loadDiff(file, showPreview: true)
+            if case .ready(let diff, let id, _) = diffStates[path] {
+                ensureHighlight(path: path, diff: diff, diffID: id, priority: .high)
             }
+            // Neighbors are the likeliest next stops; have their diffs and highlights ready.
+            if let index = orderedFiles.firstIndex(where: { $0.path == path }) {
+                for offset in [1, 2, -1] {
+                    let neighbor = index + offset
+                    if orderedFiles.indices.contains(neighbor) { loadDiff(orderedFiles[neighbor]) }
+                }
+            }
+            warmFiles()
         }
         rememberPlace()
     }
@@ -1213,28 +1285,252 @@ final class PullModel {
     /// Whether the changes on show come from a checkout on this Mac rather than from GitHub.
     var readsCheckout: Bool { isSession || pendingShown != nil }
 
-    private func loadDiff(_ file: ChangedFile) {
-        guard !isLoadingCommits, let revision, diffStates[file.path] == nil else { return }
-        let sources = contentSources(file, revision)
-        let cacheOnly = !readsCheckout && fixedClient.policy == .cacheOnly
-        let id = makeID()
-        let build = { @Sendable in
-            await Self.buildDiff(file, id: id, head: sources.head, base: sources.base)
-        }
-        if restoring, let state = waitForKept(build) {
-            finishDiff(state, of: file, cacheOnly: cacheOnly)
+    private struct BuiltDiff: Sendable {
+        var state: FileDiffState
+        var metrics: DiffMetrics?
+        var stickyModel: StickyScrollModel
+        var stickyScopes: StickyScopes?
+        var layoutKey: LayoutKey?
+        var layout: DiffLayout?
+    }
+
+    private func makeLayoutKey(for path: String, diffID: Int) -> LayoutKey {
+        let fileThreads = threads(for: path)
+        return LayoutKey(
+            path: path, diffID: diffID, mode: app.viewMode, collapse: app.collapseUnchanged,
+            folds: expandedFolds[path] ?? [], threads: fileThreads,
+            collapsedThreads: Set(fileThreads.filter { !isExpanded($0) }.map(\.id)),
+            composer: selection == .file(path) ? composer : nil)
+    }
+
+    /// Warms a file's diff and highlight ahead of time, e.g. when hovering its row in the file tree.
+    func prefetch(_ file: ChangedFile) {
+        loadDiff(file)
+    }
+
+    /// Loads all files' contents, diffs, layouts, sticky scopes, and syntax highlights in the background when the
+    /// Changes tab is open so switching to any file (including large files) for the first time is instant.
+    private func warmFiles() {
+        guard !isLoadingCommits, let revision, !orderedFiles.isEmpty else { return }
+        let key = "\(revision.base):\(revision.head):\(readsCheckout):\(orderedFiles.count):\(orderedFiles.first?.path ?? ""):\(orderedFiles.last?.path ?? "")"
+        guard warmedKey != key else { return }
+        warmedKey = key
+        warmTask?.cancel()
+        warmTask = nil
+
+        let filesToWarm = orderedFiles
+        let stickyModel = app.stickyModel
+        let computeSticky = app.stickySignatures
+        let tabColumns = Theme.tabColumns
+
+        if readsCheckout {
+            let sourcesByPath: [(file: ChangedFile, id: Int, layoutKey: LayoutKey, head: LoadContent, base: LoadContent)] =
+                filesToWarm.compactMap { file in
+                    guard diffStates[file.path] == nil, !inFlightDiffs.contains(file.path) else { return nil }
+                    let sources = contentSources(file, revision)
+                    let id = makeID()
+                    return (file, id, makeLayoutKey(for: file.path, diffID: id), sources.head, sources.base)
+                }
+            guard !sourcesByPath.isEmpty else { return }
+            warmTask = Task(priority: .utility) { [weak self] in
+                await withTaskGroup(of: (ChangedFile, BuiltDiff).self) { group in
+                    var nextIndex = 0
+                    let concurrency = 6
+                    while nextIndex < min(concurrency, sourcesByPath.count) {
+                        let entry = sourcesByPath[nextIndex]
+                        nextIndex += 1
+                        group.addTask {
+                            let built = await Self.buildDiff(
+                                entry.file, id: entry.id, head: entry.head, base: entry.base,
+                                stickyModel: stickyModel, computeSticky: computeSticky, tabColumns: tabColumns,
+                                layoutKey: entry.layoutKey)
+                            return (entry.file, built)
+                        }
+                    }
+                    for await (file, built) in group {
+                        guard !Task.isCancelled else { return }
+                        await MainActor.run {
+                            guard let self, self.revision == revision, self.patches[file.path] ?? nil == file.patch else { return }
+                            if case .ready(_, _, false) = self.diffStates[file.path] { return }
+                            self.finishDiff(built, of: file, cacheOnly: false)
+                        }
+                        if nextIndex < sourcesByPath.count {
+                            let entry = sourcesByPath[nextIndex]
+                            nextIndex += 1
+                            group.addTask {
+                                let built = await Self.buildDiff(
+                                    entry.file, id: entry.id, head: entry.head, base: entry.base,
+                                    stickyModel: stickyModel, computeSticky: computeSticky, tabColumns: tabColumns,
+                                    layoutKey: entry.layoutKey)
+                                return (entry.file, built)
+                            }
+                        }
+                    }
+                }
+            }
             return
         }
-        diffStates[file.path] = .loading
-        Task {
-            let state = await build()
-            // A reload, or other commits put on show, may have replaced the file while this was running.
-            guard self.revision == revision, patches[file.path] ?? nil == file.patch else { return }
-            finishDiff(state, of: file, cacheOnly: cacheOnly)
+
+        guard fixedClient.policy != .cacheOnly else { return }
+        let client = fixedClient
+        let pullRef = ref
+        typealias BatchEntry = (file: ChangedFile, id: Int, layoutKey: LayoutKey, head: LoadContent, base: LoadContent)
+        var regularEntries: [BatchEntry] = []
+        var heavyEntries: [BatchEntry] = []
+        for file in filesToWarm {
+            if case .ready(_, _, false) = diffStates[file.path] { continue }
+            let sources = contentSources(file, revision)
+            let id = makeID()
+            let entry: BatchEntry = (file, id, makeLayoutKey(for: file.path, diffID: id), sources.head, sources.base)
+            // Keep large or patchless files in smaller separate batches so one multi-MB blob never stalls 14 small files.
+            if file.patch == nil || file.additions + file.deletions > 1000 {
+                heavyEntries.append(entry)
+            } else {
+                regularEntries.append(entry)
+            }
+        }
+        guard !regularEntries.isEmpty || !heavyEntries.isEmpty else { return }
+
+        var chunks: [[BatchEntry]] = stride(from: 0, to: regularEntries.count, by: 15).map {
+            Array(regularEntries[$0..<min($0 + 15, regularEntries.count)])
+        }
+        chunks.append(
+            contentsOf: stride(from: 0, to: heavyEntries.count, by: 5).map {
+                Array(heavyEntries[$0..<min($0 + 5, heavyEntries.count)])
+            })
+
+        warmTask = Task(priority: .utility) { [weak self] in
+            // Run up to 3 GraphQL blob batches in parallel, then build each chunk's diffs, layouts & scopes off-main.
+            await withTaskGroup(of: Void.self) { group in
+                var nextChunk = 0
+                let maxConcurrentChunks = 3
+                func enqueueChunk(_ chunk: [BatchEntry]) {
+                    group.addTask {
+                        guard !Task.isCancelled else { return }
+                        let pathsToFetch = chunk
+                            .filter { $0.file.status != "removed" }
+                            .map(\.file.path)
+                            .filter { client.cachedFileContent(pullRef, path: $0, sha: revision.head) == nil }
+                        if !pathsToFetch.isEmpty {
+                            _ = try? await client.fileContents(pullRef, paths: pathsToFetch, sha: revision.head)
+                        }
+                        guard !Task.isCancelled else { return }
+                        for entry in chunk {
+                            guard !Task.isCancelled else { return }
+                            let built = await Self.buildDiff(
+                                entry.file, id: entry.id, head: entry.head, base: entry.base,
+                                stickyModel: stickyModel, computeSticky: computeSticky, tabColumns: tabColumns,
+                                layoutKey: entry.layoutKey)
+                            guard !Task.isCancelled else { return }
+                            await MainActor.run {
+                                guard let self, self.revision == revision,
+                                    self.patches[entry.file.path] ?? nil == entry.file.patch
+                                else { return }
+                                if case .ready(_, _, false) = self.diffStates[entry.file.path] { return }
+                                self.finishDiff(built, of: entry.file, cacheOnly: false)
+                            }
+                        }
+                    }
+                }
+                while nextChunk < min(maxConcurrentChunks, chunks.count) {
+                    enqueueChunk(chunks[nextChunk])
+                    nextChunk += 1
+                }
+                for await _ in group {
+                    if !Task.isCancelled, nextChunk < chunks.count {
+                        enqueueChunk(chunks[nextChunk])
+                        nextChunk += 1
+                    }
+                }
+            }
         }
     }
 
-    private func finishDiff(_ state: FileDiffState, of file: ChangedFile, cacheOnly: Bool) {
+    private func loadDiff(_ file: ChangedFile, showPreview: Bool = false) {
+        guard !isLoadingCommits, let revision else { return }
+        switch diffStates[file.path] {
+        case .ready(_, _, false), .unavailable, .failed:
+            return
+        default:
+            break
+        }
+
+        // Fast path: when head content is already in memory and small enough (~<800 lines),
+        // build diff + metrics + scopes + layout synchronously so first-time switches render complete on frame 1.
+        if !readsCheckout, file.status != "removed", let patch = file.patch,
+            let cachedHead = fixedClient.cachedFileContent(ref, path: file.path, sha: revision.head),
+            let headText = cachedHead.text, headText.utf8.count <= 30_000,
+            let full = buildFileDiff(status: file.status, patch: patch, headText: headText, baseText: nil),
+            full.source == .patch, !full.rows.isEmpty
+        {
+            let id = makeID()
+            let layoutKey = makeLayoutKey(for: file.path, diffID: id)
+            let layout = buildLayout(
+                diff: full, mode: layoutKey.mode, collapseUnchanged: layoutKey.collapse,
+                expandedFolds: layoutKey.folds, threads: layoutKey.threads,
+                collapsedThreads: layoutKey.collapsedThreads, composer: layoutKey.composer)
+            let scopes = app.stickySignatures
+                ? computeStickyScopes(full, path: file.path, model: app.stickyModel)
+                : nil
+            let built = BuiltDiff(
+                state: .ready(full, id: id, isPreview: false),
+                metrics: DiffMetrics.compute(for: full, tabColumns: Theme.tabColumns),
+                stickyModel: app.stickyModel,
+                stickyScopes: scopes,
+                layoutKey: layoutKey,
+                layout: layout)
+            inFlightDiffs.remove(file.path)
+            finishDiff(built, of: file, cacheOnly: false)
+            return
+        }
+
+        // Show the already-available patch hunks immediately while full file content loads in the background,
+        // avoiding a spinner and keeping DiffTable mounted.
+        if showPreview, let patch = file.patch {
+            let alreadyPreviewing: Bool =
+                if case .ready(_, _, true) = diffStates[file.path] { true } else { false }
+            if !alreadyPreviewing,
+                let preview = buildFileDiff(status: file.status, patch: patch, headText: nil, baseText: nil),
+                !preview.rows.isEmpty
+            {
+                let previewID = makeID()
+                diffStates[file.path] = .ready(preview, id: previewID, isPreview: true)
+            }
+        }
+
+        guard !inFlightDiffs.contains(file.path) else { return }
+        let sources = contentSources(file, revision)
+        let cacheOnly = !readsCheckout && fixedClient.policy == .cacheOnly
+        let stickyModel = app.stickyModel
+        let computeSticky = app.stickySignatures
+        let tabColumns = Theme.tabColumns
+        let id = makeID()
+        let layoutKey = makeLayoutKey(for: file.path, diffID: id)
+        let build = { @Sendable in
+            await Self.buildDiff(
+                file, id: id, head: sources.head, base: sources.base,
+                stickyModel: stickyModel, computeSticky: computeSticky, tabColumns: tabColumns,
+                layoutKey: layoutKey)
+        }
+        if restoring, let built = waitForKept(build) {
+            finishDiff(built, of: file, cacheOnly: cacheOnly)
+            return
+        }
+        if diffStates[file.path] == nil {
+            diffStates[file.path] = .loading
+        }
+        inFlightDiffs.insert(file.path)
+        Task {
+            let built = await build()
+            inFlightDiffs.remove(file.path)
+            // A reload, or other commits put on show, may have replaced the file while this was running.
+            guard self.revision == revision, patches[file.path] ?? nil == file.patch else { return }
+            finishDiff(built, of: file, cacheOnly: cacheOnly)
+        }
+    }
+
+    private func finishDiff(_ built: BuiltDiff, of file: ChangedFile, cacheOnly: Bool) {
+        let state = built.state
         if case .failed = state, cacheOnly {
             // Not everything needed was kept; it is built again once GitHub can be asked.
             diffStates[file.path] = .loading
@@ -1242,26 +1538,71 @@ final class PullModel {
             return
         }
         if case .failed(let message) = state { Logger.pull.error("Could not show \(file.path): \(message)") }
-        diffStates[file.path] = state
-        if case .ready(let diff, _) = state { diffDidLoad(path: file.path, diff: diff) }
+        if case .ready(let diff, let id, _) = state {
+            if let metrics = built.metrics {
+                if metricsCache.count >= 512 { metricsCache.removeAll(keepingCapacity: true) }
+                metricsCache[id] = metrics
+            }
+            if let scopes = built.stickyScopes {
+                if stickyCache.count >= 512 { stickyCache.removeAll(keepingCapacity: true) }
+                stickyCache[StickyKey(diffID: id, model: built.stickyModel)] = scopes
+            }
+            if let layoutKey = built.layoutKey, let layout = built.layout {
+                layoutCache.append((layoutKey, layout, makeID()))
+                if layoutCache.count > 256 { layoutCache.removeFirst() }
+            }
+            if highlights[file.path]?.diffID != id {
+                highlights[file.path] = nil
+            }
+            diffStates[file.path] = state
+            diffDidLoad(path: file.path, diff: diff)
+            let priority: HighlightPriority = selection == .file(file.path) ? .high : .low
+            ensureHighlight(path: file.path, diff: diff, diffID: id, priority: priority)
+        } else {
+            diffStates[file.path] = state
+        }
     }
 
     func retryDiff(_ file: ChangedFile) {
+        inFlightDiffs.remove(file.path)
         diffStates[file.path] = nil
-        loadDiff(file)
+        loadDiff(file, showPreview: selection == .file(file.path))
     }
 
     /// Loads what is needed to show a changed file and builds its diff.
     ///
     /// The head file plus GitHub's patch is enough in the common case. The base
     /// file is fetched only when that fails: GitHub sent no patch, or the file
-    /// was deleted without one.
+    /// was deleted without one. When no patch was provided at all, both sides
+    /// are fetched in parallel.
     private nonisolated static func buildDiff(
-        _ file: ChangedFile, id: Int, head: LoadContent, base: LoadContent
-    ) async -> FileDiffState {
+        _ file: ChangedFile, id: Int, head: LoadContent, base: LoadContent,
+        stickyModel: StickyScrollModel, computeSticky: Bool, tabColumns: Int,
+        layoutKey: LayoutKey? = nil
+    ) async -> BuiltDiff {
         var headContent: FileContent?
+        var baseContent: FileContent?
         var failure: Error?
-        if file.status != "removed" {
+        // A rename or mode change with no line changes has no diff to recover.
+        let hasLineChanges = file.additions + file.deletions > 0
+        let needsBaseUpfront = file.patch == nil && hasLineChanges && file.status != "added"
+
+        if file.status != "removed", needsBaseUpfront {
+            async let headFetch: Result<FileContent, Error> = {
+                do { return .success(try await head()) } catch { return .failure(error) }
+            }()
+            async let baseFetch: Result<FileContent, Error> = {
+                do { return .success(try await base()) } catch { return .failure(error) }
+            }()
+            switch await headFetch {
+            case .success(let content): headContent = content
+            case .failure(let error): failure = error
+            }
+            switch await baseFetch {
+            case .success(let content): baseContent = content
+            case .failure(let error): failure = failure ?? error
+            }
+        } else if file.status != "removed" {
             do {
                 headContent = try await head()
             } catch {
@@ -1269,14 +1610,12 @@ final class PullModel {
             }
         }
         let headText = headContent?.text
-        var diff = buildFileDiff(status: file.status, patch: file.patch, headText: headText, baseText: nil)
+        var diff = buildFileDiff(
+            status: file.status, patch: file.patch, headText: headText, baseText: baseContent?.text)
 
-        var baseContent: FileContent?
         let headUnreadable = headContent?.reason == .binary || headContent?.reason == .tooLarge
         let incomplete = diff == nil || diff?.source == .hunks || diff?.source == .content
-        // A rename or mode change with no line changes has no diff to recover.
-        let hasLineChanges = file.additions + file.deletions > 0
-        if incomplete, hasLineChanges, !headUnreadable, file.status != "added" {
+        if baseContent == nil, incomplete, hasLineChanges, !headUnreadable, file.status != "added" {
             do {
                 baseContent = try await base()
                 if let baseText = baseContent?.text {
@@ -1289,15 +1628,61 @@ final class PullModel {
             }
         }
 
-        if let diff, !diff.rows.isEmpty { return .ready(diff, id: id) }
+        if let diff, !diff.rows.isEmpty {
+            let metrics = DiffMetrics.compute(for: diff, tabColumns: tabColumns)
+            let scopes = computeSticky ? computeStickyScopes(diff, path: file.path, model: stickyModel) : nil
+            let layout = layoutKey.map { key in
+                buildLayout(
+                    diff: diff, mode: key.mode, collapseUnchanged: key.collapse, expandedFolds: key.folds,
+                    threads: key.threads, collapsedThreads: key.collapsedThreads, composer: key.composer)
+            }
+            return BuiltDiff(
+                state: .ready(diff, id: id), metrics: metrics, stickyModel: stickyModel, stickyScopes: scopes,
+                layoutKey: layoutKey, layout: layout)
+        }
         switch headContent?.reason ?? baseContent?.reason {
-        case .binary: return .unavailable("Binary file")
-        case .tooLarge: return .unavailable("This file is too large to show")
-        case .missing: return .unavailable("This file's content is not available")
+        case .binary:
+            return BuiltDiff(
+                state: .unavailable("Binary file"), metrics: nil, stickyModel: stickyModel, stickyScopes: nil,
+                layoutKey: nil, layout: nil)
+        case .tooLarge:
+            return BuiltDiff(
+                state: .unavailable("This file is too large to show"), metrics: nil, stickyModel: stickyModel,
+                stickyScopes: nil, layoutKey: nil, layout: nil)
+        case .missing:
+            return BuiltDiff(
+                state: .unavailable("This file's content is not available"), metrics: nil, stickyModel: stickyModel,
+                stickyScopes: nil, layoutKey: nil, layout: nil)
         case nil: break
         }
-        if let failure { return .failed(failure.localizedDescription) }
-        return .ready(diff ?? .empty, id: id)
+        if let failure {
+            return BuiltDiff(
+                state: .failed(failure.localizedDescription), metrics: nil, stickyModel: stickyModel, stickyScopes: nil,
+                layoutKey: nil, layout: nil)
+        }
+        return BuiltDiff(
+            state: .ready(diff ?? .empty, id: id), metrics: nil, stickyModel: stickyModel, stickyScopes: nil,
+            layoutKey: nil, layout: nil)
+    }
+
+    /// Precomputed column metrics for a diff, cached by diff ID.
+    func metrics(for diff: FileDiff, diffID: Int) -> DiffMetrics {
+        if let cached = metricsCache[diffID] { return cached }
+        let computed = DiffMetrics.compute(for: diff, tabColumns: Theme.tabColumns)
+        if metricsCache.count >= 512 { metricsCache.removeAll(keepingCapacity: true) }
+        metricsCache[diffID] = computed
+        return computed
+    }
+
+    /// Enclosing scopes for sticky headers, cached by diff ID and model.
+    func stickyScopes(for path: String, diff: FileDiff, diffID: Int) -> StickyScopes {
+        guard app.stickySignatures else { return .empty }
+        let key = StickyKey(diffID: diffID, model: app.stickyModel)
+        if let cached = stickyCache[key] { return cached }
+        let computed = computeStickyScopes(diff, path: path, model: app.stickyModel)
+        if stickyCache.count >= 512 { stickyCache.removeAll(keepingCapacity: true) }
+        stickyCache[key] = computed
+        return computed
     }
 
     /// The rows to display for a file, rebuilt only when something they depend on changes.
@@ -1307,12 +1692,20 @@ final class PullModel {
             path: path, diffID: diffID, mode: app.viewMode, collapse: app.collapseUnchanged,
             folds: expandedFolds[path] ?? [], threads: threads,
             collapsedThreads: Set(threads.filter { !isExpanded($0) }.map(\.id)), composer: composer)
-        if let cached = layoutCache, cached.key == key { return (cached.layout, cached.version) }
+        if let index = layoutCache.firstIndex(where: { $0.key == key }) {
+            let entry = layoutCache[index]
+            if index != layoutCache.count - 1 {
+                layoutCache.remove(at: index)
+                layoutCache.append(entry)
+            }
+            return (entry.layout, entry.version)
+        }
         let layout = buildLayout(
             diff: diff, mode: key.mode, collapseUnchanged: key.collapse, expandedFolds: key.folds,
             threads: key.threads, collapsedThreads: key.collapsedThreads, composer: key.composer)
         let version = makeID()
-        layoutCache = (key, layout, version)
+        layoutCache.append((key, layout, version))
+        if layoutCache.count > 256 { layoutCache.removeFirst() }
         return (layout, version)
     }
 
@@ -1321,14 +1714,24 @@ final class PullModel {
         expandedFolds[path, default: []].insert(id)
     }
 
-    func ensureHighlight(path: String, diff: FileDiff, diffID: Int) {
+    func ensureHighlight(path: String, diff: FileDiff, diffID: Int, priority: HighlightPriority = .high) {
         let key = "\(diffID)"
-        guard highlightKeys[path] != key else { return }
-        highlightKeys[path] = key
+        if let existing = highlightKeys[path], existing.key == key {
+            if existing.done || priority == .low { return }
+        }
+        let token = makeID()
+        highlightKeys[path] = (key, token, false)
         Task {
-            let result = await SyntaxHighlighter.shared.highlight(diff, path: path)
-            guard highlightKeys[path] == key else { return }
-            highlights[path] = result
+            let outcome = await SyntaxHighlighter.shared.highlight(diff, path: path, priority: priority)
+            guard let current = highlightKeys[path], current.key == key else { return }
+            switch outcome {
+            case .done(let result):
+                highlightKeys[path] = (key, token, true)
+                highlights[path] = result.map { (diffID, $0) }
+            case .cancelled:
+                // Only clear if no newer request for this path superseded us.
+                if current.token == token, !current.done { highlightKeys[path] = nil }
+            }
         }
     }
 
@@ -1350,7 +1753,7 @@ final class PullModel {
 
     /// Matches of the find query in the open file, and which one is current.
     func findHighlights() -> FindHighlights? {
-        guard let find, case .file(let path) = selection, case .ready(let diff, let id) = diffState(for: path) else {
+        guard let find, case .file(let path) = selection, case .ready(let diff, let id, _) = diffState(for: path) else {
             return nil
         }
         var value: FindHighlights
@@ -1570,7 +1973,7 @@ final class PullModel {
         select(.file(path), position: .line(line))
         guard let start else { return }
         lastFindQuery = query
-        if case .ready(let diff, _) = diffState(for: path), let row = diff.rows.firstIndex(where: { $0.newLine == line }) {
+        if case .ready(let diff, _, _) = diffState(for: path), let row = diff.rows.firstIndex(where: { $0.newLine == line }) {
             find = FindState(query: query, row: row, start: start)
             revealCurrentMatch()
         } else {
@@ -1749,7 +2152,7 @@ final class PullModel {
     }
 
     func submitNewComment(publish: Bool) async {
-        guard case .file(let path) = selection, let composer, case .ready(let diff, _) = diffState(for: path) else {
+        guard case .file(let path) = selection, let composer, case .ready(let diff, _, _) = diffState(for: path) else {
             return
         }
         let key = newCommentDraftKey
@@ -1789,7 +2192,7 @@ final class PullModel {
     /// via the Cloud Agents API for `bc-*` sessions (when an API key is set) or via Cursor Desktop Bridge.
     func submitToCursor() async {
         guard let session = cursorSession, case .file(let path) = selection, let composer,
-            case .ready(let diff, _) = diffState(for: path)
+            case .ready(let diff, _, _) = diffState(for: path)
         else {
             return
         }

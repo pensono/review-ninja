@@ -3,10 +3,14 @@ import ReviewCore
 import SwiftUI
 
 /// The diff of one file: every line of it, in a table that only builds the rows on screen.
-struct DiffTable: NSViewRepresentable {
+struct DiffTable: NSViewRepresentable, Equatable {
     let model: PullModel
     let path: String
     let diff: FileDiff
+    let diffID: Int
+    let isPreview: Bool
+    let metrics: DiffMetrics
+    let stickyScopes: StickyScopes
     let layout: DiffLayout
     let layoutVersion: Int
     let mode: ViewMode
@@ -27,6 +31,28 @@ struct DiffTable: NSViewRepresentable {
     let splitRatio: CGFloat
     /// Called once the user finishes dragging the line between the halves of split view.
     let onSplitChange: (CGFloat) -> Void
+
+    static func == (lhs: DiffTable, rhs: DiffTable) -> Bool {
+        lhs.model === rhs.model
+            && lhs.path == rhs.path
+            && lhs.diffID == rhs.diffID
+            && lhs.isPreview == rhs.isPreview
+            && lhs.layoutVersion == rhs.layoutVersion
+            && lhs.mode == rhs.mode
+            && lhs.wrap == rhs.wrap
+            && lhs.skipImports == rhs.skipImports
+            && lhs.stickySignatures == rhs.stickySignatures
+            && lhs.stickyModel == rhs.stickyModel
+            && lhs.stickyMaxLines == rhs.stickyMaxLines
+            && lhs.stickyScrollWithEditor == rhs.stickyScrollWithEditor
+            && lhs.selection == rhs.selection
+            && lhs.highlight === rhs.highlight
+            && lhs.syntax == rhs.syntax
+            && lhs.scrollRequest?.id == rhs.scrollRequest?.id
+            && lhs.find == rhs.find
+            && lhs.revealRequest?.id == rhs.revealRequest?.id
+            && lhs.splitRatio == rhs.splitRatio
+    }
 
     func makeCoordinator() -> DiffCoordinator {
         DiffCoordinator(self)
@@ -64,15 +90,6 @@ struct TextSelection: Equatable {
     var end: TextPoint { max(anchor, head) }
 }
 
-/// Columns a line occupies, counting a tab as up to the tab size.
-private func visualLength(_ text: String) -> Int {
-    var columns = 0
-    for unit in text.utf16 {
-        columns += unit == 9 ? Theme.tabColumns - (columns % Theme.tabColumns) : 1
-    }
-    return columns
-}
-
 @MainActor
 final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate, DiffNavigating {
     private var parent: DiffTable
@@ -87,19 +104,24 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
 
     private var items: [DisplayItem] = []
     private var stickyScopes: StickyScopes
-    private let allDeleted: Bool
-    private var rowToVisual: [(itemIndex: Int, folded: Bool)?] = []
+    private var allDeleted: Bool
+    /// Populated only when the current layout contains folds; otherwise `parent.layout.rowToItem` is read directly.
+    private var foldedRowToVisual: [(itemIndex: Int, folded: Bool)?]?
     private var pendingStickyJump: (row: Int, slotIndex: Int)?
     /// How far the code is scrolled sideways. The gutter stays put.
     private(set) var hOffset: CGFloat = 0
-    private let maxColumns: Int
+    private var maxColumns: Int
     private var heights: [String: CGFloat] = [:]
     private var texts: [Int: NSAttributedString] = [:]
     private var lines: [Int: CTLine] = [:]
-    /// Columns of each plain row, which fits when wrapped if it is no wider than
-    /// the space for code. Nil for rows with other text, which must be measured.
-    private let plainColumns: [Int?]
+    /// Conservative upper bound on displayed columns per row: any row whose bound fits the code width
+    /// is guaranteed to occupy one line without invoking CoreText.
+    private var upperColumns: [Int]
     private var wrapped: [WrapKey: [VisualLine]] = [:]
+    /// Exact wrapped line counts discovered lazily when CoreText typesets visible rows.
+    private var measuredLineCounts: [WrapKey: Int] = [:]
+    private var pendingHeightItems = IndexSet()
+    private var heightFlushScheduled = false
 
     private(set) var textSelection: TextSelection?
     /// What a double or triple click selected, which dragging then extends by words or lines.
@@ -122,6 +144,7 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
     private(set) var splitRatio: CGFloat
     private var draggingSplit = false
 
+    private var appliedDiffID: Int
     private var appliedLayoutVersion: Int?
     private var appliedHighlight: ObjectIdentifier?
     private var appliedSelection: LineSelection?
@@ -149,15 +172,12 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
 
     init(_ parent: DiffTable) {
         self.parent = parent
+        appliedDiffID = parent.diffID
         splitRatio = parent.splitRatio
-        let columns = parent.diff.rows.map { visualLength($0.text) }
-        // Very long lines are usually generated; scrolling to their end is not worth the width.
-        maxColumns = min(2000, columns.max() ?? 0)
-        plainColumns = zip(parent.diff.rows, columns).map { row, columns in
-            row.text.utf8.allSatisfy { $0 < 0x80 } ? columns : nil
-        }
-        stickyScopes = computeStickyScopes(parent.diff, path: parent.path, model: parent.stickyModel)
-        allDeleted = !parent.diff.rows.isEmpty && parent.diff.rows.allSatisfy { $0.kind == .del }
+        maxColumns = parent.metrics.maxColumns
+        upperColumns = parent.metrics.upperColumns
+        stickyScopes = parent.stickyScopes
+        allDeleted = parent.metrics.allDeleted
         super.init()
 
         tableView.addTableColumn(column)
@@ -251,6 +271,7 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
 
     private var clip: NSClipView { scrollView.contentView }
     private var viewportWidth: CGFloat { clip.bounds.width }
+    var currentDiffID: Int { appliedDiffID }
     var model: PullModel { parent.model }
     var mode: ViewMode { parent.mode }
     var stickyScrollWithEditor: Bool { parent.stickyScrollWithEditor }
@@ -258,6 +279,7 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
     // MARK: Updates
 
     func update(_ new: DiffTable) {
+        let diffChanged = new.diffID != appliedDiffID
         let modeChanged = new.mode != parent.mode
         let wrapChanged = new.wrap != parent.wrap
         let syntaxChanged = new.syntax != parent.syntax
@@ -270,42 +292,84 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
         parent = new
         model.diffNavigator = self
 
-        if stickyModelChanged {
-            stickyScopes = computeStickyScopes(new.diff, path: new.path, model: new.stickyModel)
-        }
-
         let highlightID = new.highlight.map(ObjectIdentifier.init)
-        if highlightID != appliedHighlight || syntaxChanged {
+        if diffChanged {
+            // Reuse the table view and its row pool across files rather than tearing down AppKit views.
+            appliedDiffID = new.diffID
+            let live = tableView.rows(in: tableView.visibleRect)
+            if live.length > 0 {
+                for row in live.location..<NSMaxRange(live) {
+                    (tableView.view(atColumn: 0, row: row, makeIfNecessary: false) as? CodeRowView)?
+                        .invalidateForDiffChange()
+                }
+            }
+            stickyView.update(mode: new.mode, unified: .empty, splitLeft: .empty, splitRight: .empty)
+            widthSettled?.cancel()
+            widthSettled = nil
+            maxColumns = new.metrics.maxColumns
+            upperColumns = new.metrics.upperColumns
+            allDeleted = new.metrics.allDeleted
+            stickyScopes = new.stickyScopes
+            pendingStickyJump = nil
+            hOffset = 0
+            texts.removeAll(keepingCapacity: true)
+            lines.removeAll(keepingCapacity: true)
+            wrapped.removeAll(keepingCapacity: true)
+            measuredLineCounts.removeAll(keepingCapacity: true)
+            pendingHeightItems.removeAll()
+            heights.removeAll(keepingCapacity: true)
+            textSelection = nil
+            selectionUnit = nil
+            lineDrag = nil
+            findHighlights = nil
+            sameText.removeAll(keepingCapacity: true)
+            appliedFind = nil
+            appliedReveal = new.revealRequest?.id
+            pendingReveal = nil
+            appliedLayoutVersion = nil
             appliedHighlight = highlightID
-            texts.removeAll()
-            lines.removeAll()
-            wrapped.removeAll()
-            redrawVisibleRows()
-            stickyView.needsDisplay = true
+            appliedSelection = new.selection
+            appliedScrollRequest = nil
+            positioned = false
+            hadComposer = false
+            activeItem = nil
+            changeCursor = nil
+        } else {
+            stickyScopes = new.stickyScopes
+            if highlightID != appliedHighlight || syntaxChanged {
+                appliedHighlight = highlightID
+                texts.removeAll(keepingCapacity: true)
+                lines.removeAll(keepingCapacity: true)
+                wrapped.removeAll(keepingCapacity: true)
+                redrawVisibleRows()
+                stickyView.needsDisplay = true
+            }
         }
         if appliedLayoutVersion != new.layoutVersion {
             appliedLayoutVersion = new.layoutVersion
             applyLayout()
         }
-        if modeChanged {
+        if !diffChanged, modeChanged {
             // Each side of a split view is selected separately, so a selection does not carry over.
             textSelection = nil
             textSelectionChanged()
             setHOffset(hOffset)
             container.needsLayout = true
             updateStickyHeader()
-        } else if stickyChanged {
+        } else if modeChanged {
+            container.needsLayout = true
+        } else if !diffChanged, stickyChanged {
             updateStickyHeader()
         }
-        if stickyScrollChanged {
+        if stickyScrollChanged || diffChanged {
             stickyView.needsDisplay = true
         }
-        if wrapChanged || (modeChanged && new.wrap) {
+        if !diffChanged, wrapChanged || (modeChanged && new.wrap) {
             setHOffset(hOffset)
             rewrap()
         }
         if !draggingSplit, new.splitRatio != splitRatio { setSplit(new.splitRatio) }
-        if appliedSelection != new.selection {
+        if !diffChanged, appliedSelection != new.selection {
             appliedSelection = new.selection
             redrawVisibleRows()
         }
@@ -349,7 +413,8 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
             restore(anchor)
         }
 
-        let composer = items.firstIndex { if case .composer = $0 { true } else { false } }
+        let composer =
+            model.composer == nil ? nil : items.firstIndex { if case .composer = $0 { true } else { false } }
         if let composer, !hadComposer, positioned {
             // Give the new comment box room, so it is not opened half off screen.
             let rect = tableView.rect(ofRow: composer)
@@ -365,6 +430,11 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
     }
 
     private func rebuildRowToVisual() {
+        let hasFolds = items.contains { if case .fold = $0 { true } else { false } }
+        guard hasFolds else {
+            foldedRowToVisual = nil
+            return
+        }
         let count = parent.diff.rows.count
         var mapping = [(itemIndex: Int, folded: Bool)?](repeating: nil, count: count)
         let rowToItem = parent.layout.rowToItem
@@ -378,7 +448,7 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
                 mapping[row] = (itemIndex, true)
             }
         }
-        rowToVisual = mapping
+        foldedRowToVisual = mapping
     }
 
     func diffRow(at index: Int) -> DiffRow? {
@@ -394,13 +464,25 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
         }
         let scrollTop = Double(clip.bounds.minY)
         let rowHeight = Double(Theme.lineHeight)
+        let foldedMap = foldedRowToVisual
+        let rowToItem = parent.layout.rowToItem
         let rectForRow: (Int) -> StickyRowRect? = { [self] row in
-            guard rowToVisual.indices.contains(row), let entry = rowToVisual[row],
-                items.indices.contains(entry.itemIndex)
-            else { return nil }
-            let rect = tableView.rect(ofRow: entry.itemIndex)
+            let itemIndex: Int
+            let folded: Bool
+            if let foldedMap {
+                guard foldedMap.indices.contains(row), let entry = foldedMap[row] else { return nil }
+                itemIndex = entry.itemIndex
+                folded = entry.folded
+            } else {
+                guard rowToItem.indices.contains(row) else { return nil }
+                itemIndex = rowToItem[row]
+                guard itemIndex != -1 else { return nil }
+                folded = false
+            }
+            guard items.indices.contains(itemIndex) else { return nil }
+            let rect = tableView.rect(ofRow: itemIndex)
             return StickyRowRect(
-                top: Double(rect.minY), bottom: Double(rect.maxY), itemIndex: entry.itemIndex, folded: entry.folded)
+                top: Double(rect.minY), bottom: Double(rect.maxY), itemIndex: itemIndex, folded: folded)
         }
 
         let maxLines = clampStickyMaxLines(parent.stickyMaxLines)
@@ -496,8 +578,13 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
             show(position)
         } else if let remembered = model.scrollMemory[parent.path] {
             scroll(toY: remembered)
-        } else if let change = firstChangeToShow(parent.diff, skippingImports: parent.skipImports) {
+        } else if let change = parent.skipImports
+            ? parent.metrics.firstNonImportChange
+            : (parent.diff.changes.isEmpty ? nil : 0)
+        {
             center(change: change)
+        } else {
+            scroll(toY: 0)
         }
     }
 
@@ -631,7 +718,7 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
     }
 
     @objc private func clipBoundsChanged() {
-        if positioned { model.scrollMemory[parent.path] = clip.bounds.minY }
+        if positioned, !parent.isPreview { model.scrollMemory[parent.path] = clip.bounds.minY }
         updateStickyHeader()
         let visible = tableView.rows(in: tableView.visibleRect)
         for row in visible.location..<NSMaxRange(visible) {
@@ -692,7 +779,9 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
 
     /// Lines of code wrap to a new number of lines when their space changes.
     private func rewrap() {
-        wrapped.removeAll()
+        wrapped.removeAll(keepingCapacity: true)
+        measuredLineCounts.removeAll(keepingCapacity: true)
+        pendingHeightItems.removeAll()
         guard !items.isEmpty else { return }
         let anchor = positioned ? captureAnchor() : nil
         noteHeights(IndexSet(integersIn: 0..<items.count))
@@ -849,13 +938,14 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
     /// A line of code with its syntax colors and the parts that changed marked.
     func text(for rowIndex: Int) -> NSAttributedString {
         if let cached = texts[rowIndex] { return cached }
+        guard parent.diff.rows.indices.contains(rowIndex) else { return NSAttributedString() }
         let row = parent.diff.rows[rowIndex]
         let text = NSMutableAttributedString(
             string: row.text,
             attributes: [.font: Theme.codeFont, .foregroundColor: NSColor.labelColor, .paragraphStyle: paragraphStyle])
         let length = text.length
-        if let runs = parent.highlight?.rows[rowIndex] {
-            for run in runs where NSMaxRange(run.range) <= length {
+        if let highlight = parent.highlight, highlight.rows.indices.contains(rowIndex) {
+            for run in highlight.rows[rowIndex] where NSMaxRange(run.range) <= length {
                 guard let color = parent.syntax.color(run.kind) else { continue }
                 text.addAttribute(.foregroundColor, value: color, range: run.range)
             }
@@ -887,7 +977,8 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
     }
 
     private func length(_ row: Int) -> Int {
-        parent.diff.rows[row].text.utf16.count
+        guard parent.diff.rows.indices.contains(row) else { return 0 }
+        return parent.diff.rows[row].text.utf16.count
     }
 
     // MARK: Wrapping
@@ -917,12 +1008,79 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
     }
 
     private func fits(_ row: Int, _ width: CGFloat) -> Bool {
-        guard let columns = plainColumns[row] else { return false }
-        return CGFloat(columns) * Theme.charWidth <= width
+        guard upperColumns.indices.contains(row) else { return true }
+        return CGFloat(upperColumns[row]) * Theme.charWidth <= width
+    }
+
+    /// Fast pure-UTF8 monospace word-wrap line count used by `heightOfRow` for off-screen rows so opening
+    /// large files never runs CoreText `CTTypesetter` across thousands of unseen lines.
+    private static func estimateWrappedLineCount(_ text: String, maxColumns: Int, tabColumns: Int) -> Int {
+        guard maxColumns > 0 else { return 1 }
+        var lines = 1
+        var col = 0
+        var lastBreakCol = 0
+        for byte in text.utf8 {
+            let step: Int
+            let breakAfter: Bool
+            if byte < 0x80 {
+                if byte == 9 {
+                    step = tabColumns - (col % tabColumns)
+                    breakAfter = true
+                } else {
+                    step = 1
+                    breakAfter = byte == 32 || byte == 45 || byte == 47 || byte == 44 || byte == 59
+                }
+            } else if (byte & 0xC0) != 0x80 {
+                step = 1
+                breakAfter = false
+            } else {
+                continue
+            }
+            if col + step > maxColumns {
+                lines += 1
+                if lastBreakCol > 0 && lastBreakCol < col {
+                    col = (col - lastBreakCol) + step
+                } else {
+                    col = step
+                }
+                lastBreakCol = 0
+            } else {
+                col += step
+            }
+            if breakAfter { lastBreakCol = col }
+        }
+        return lines
+    }
+
+    private func scheduleHeightCorrection(forDiffRow row: Int) {
+        let rowToItem = parent.layout.rowToItem
+        guard rowToItem.indices.contains(row) else { return }
+        let itemIndex = rowToItem[row]
+        guard itemIndex != -1 else { return }
+        pendingHeightItems.insert(itemIndex)
+        guard !heightFlushScheduled else { return }
+        heightFlushScheduled = true
+        let expectedDiffID = appliedDiffID
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.heightFlushScheduled = false
+            guard self.appliedDiffID == expectedDiffID, !self.pendingHeightItems.isEmpty else {
+                self.pendingHeightItems.removeAll()
+                return
+            }
+            let changed = self.pendingHeightItems
+            self.pendingHeightItems.removeAll()
+            let valid = changed.filteredIndexSet { self.items.indices.contains($0) }
+            guard !valid.isEmpty else { return }
+            let anchor = self.positioned ? self.captureAnchor() : nil
+            self.noteHeights(valid)
+            if let anchor { self.restore(anchor) }
+        }
     }
 
     /// A row's code as drawn: one line, or several when long lines wrap.
     func visualLines(_ row: Int, in half: DiffSide?) -> [VisualLine] {
+        guard parent.diff.rows.indices.contains(row) else { return [] }
         let width = wrapWidth(half)
         guard parent.wrap, !fits(row, width) else {
             return [VisualLine(range: 0..<length(row), line: line(for: row))]
@@ -939,14 +1097,31 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
             result.append(VisualLine(range: start..<end, line: line))
             start = end
         } while start < length
+        let maxCols = max(8, Int(floor(width / Theme.charWidth)))
+        let previous =
+            measuredLineCounts[key]
+            ?? Self.estimateWrappedLineCount(
+                parent.diff.rows[row].text, maxColumns: maxCols, tabColumns: Theme.tabColumns)
+        if measuredLineCounts.count > 8000 { measuredLineCounts.removeAll(keepingCapacity: true) }
+        measuredLineCounts[key] = result.count
+        if result.count != previous {
+            scheduleHeightCorrection(forDiffRow: row)
+        }
         if wrapped.count > 4000 { wrapped.removeAll(keepingCapacity: true) }
         wrapped[key] = result
         return result
     }
 
     private func lineCount(_ cell: DiffCell?, in half: DiffSide?) -> Int {
-        guard parent.wrap, let cell, !fits(cell.index, wrapWidth(half)) else { return 1 }
-        return visualLines(cell.index, in: half).count
+        guard parent.wrap, let cell, parent.diff.rows.indices.contains(cell.index) else { return 1 }
+        let width = wrapWidth(half)
+        if fits(cell.index, width) { return 1 }
+        let key = WrapKey(row: cell.index, width: Int(width))
+        if let measured = measuredLineCounts[key] { return measured }
+        if let cached = wrapped[key] { return cached.count }
+        let maxCols = max(8, Int(floor(width / Theme.charWidth)))
+        return Self.estimateWrappedLineCount(
+            parent.diff.rows[cell.index].text, maxColumns: maxCols, tabColumns: Theme.tabColumns)
     }
 
     // MARK: Text selection
@@ -1205,7 +1380,7 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
                     view.identifier = Self.codeID
                     return view
                 }()
-            view.configure(item: item, index: row, coordinator: self)
+            view.configure(item: item, index: row, diffID: appliedDiffID, coordinator: self)
             return view
         }
 

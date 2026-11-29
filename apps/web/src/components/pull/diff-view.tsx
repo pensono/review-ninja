@@ -81,6 +81,9 @@ interface FindState {
 
 /** The last query used in any file, to start the next find with. */
 let lastFindQuery: SearchQuery = EMPTY_QUERY;
+/** Last measured diff viewport & character width, avoiding a layout double-render on every file switch. */
+let lastViewport = { width: 0, height: 0 };
+let lastCharWidth = 7.2;
 
 function rowForLine(rows: DiffRow[], line: number): number {
   return Math.max(0, rows.findIndex((row) => row.newLine === line));
@@ -121,6 +124,8 @@ interface DiffViewProps {
   ref?: Ref<DiffViewHandle>;
   path: string;
   diff: FileDiff;
+  /** True while showing an instant patch-only preview before full file content arrives. */
+  isPreview?: boolean;
   threads: readonly ReviewThread[];
   /** The pull request the file is in, which takes its comments; without one the file takes none. */
   pull?: PullDetail;
@@ -170,16 +175,39 @@ function validRange(rows: DiffRow[], side: DiffSide, a: number, b: number, allow
 
 /** Columns a line occupies, counting a tab as up to the tab size. */
 function visualLength(text: string): number {
-  if (!text.includes("\t")) return text.length;
-  let columns = 0;
-  for (const char of text) columns += char === "\t" ? 4 - (columns % 4) : 1;
+  const firstTab = text.indexOf("\t");
+  if (firstTab === -1) return text.length;
+  let columns = firstTab;
+  for (let i = firstTab; i < text.length; i++) {
+    columns += text.charCodeAt(i) === 9 ? 4 - (columns % 4) : 1;
+  }
   return columns;
+}
+
+const visualLengthsCache = new WeakMap<FileDiff, { lengths: Uint32Array; max: number }>();
+
+/** Precomputed per-row visual widths and max width for a diff, cached by `FileDiff` identity. */
+function getVisualLengths(diff: FileDiff): { lengths: Uint32Array; max: number } {
+  const hit = visualLengthsCache.get(diff);
+  if (hit) return hit;
+  const rows = diff.rows;
+  const lengths = new Uint32Array(rows.length);
+  let max = 0;
+  for (let i = 0; i < rows.length; i++) {
+    const len = visualLength(rows[i].text);
+    lengths[i] = len;
+    if (len > max) max = len;
+  }
+  const value = { lengths, max };
+  visualLengthsCache.set(diff, value);
+  return value;
 }
 
 export function DiffView({
   ref,
   path,
   diff,
+  isPreview = false,
   threads,
   pull,
   pullRef,
@@ -196,8 +224,8 @@ export function DiffView({
   const allowAllLines = Boolean(cursorSession);
   const readOnly = githubReadOnly && !cursorSession;
   const scroller = useRef<HTMLDivElement>(null);
-  const [viewport, setViewport] = useState({ width: 0, height: 0 });
-  const [charWidth, setCharWidth] = useState(7.2);
+  const [viewport, setViewport] = useState(lastViewport);
+  const [charWidth, setCharWidth] = useState(lastCharWidth);
   const probe = useRef<HTMLSpanElement>(null);
 
   const [expandedFolds, setExpandedFolds] = useState<ReadonlySet<number>>(() => new Set());
@@ -259,11 +287,22 @@ export function DiffView({
   useLayoutEffect(() => {
     const element = scroller.current;
     if (!element) return;
-    const measure = () => setViewport({ width: element.clientWidth, height: element.clientHeight });
+    const measure = () => {
+      const width = element.clientWidth;
+      const height = element.clientHeight;
+      lastViewport = { width, height };
+      setViewport((prev) => (prev.width === width && prev.height === height ? prev : { width, height }));
+    };
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(element);
-    if (probe.current) setCharWidth(probe.current.getBoundingClientRect().width / 100);
+    if (probe.current) {
+      const next = probe.current.getBoundingClientRect().width / 100;
+      if (next > 0) {
+        lastCharWidth = next;
+        setCharWidth((prev) => (prev === next ? prev : next));
+      }
+    }
     return () => observer.disconnect();
   }, []);
 
@@ -276,7 +315,17 @@ export function DiffView({
   const allDeleted = useMemo(() => diff.rows.length > 0 && diff.rows.every((r) => r.kind === "del"), [diff.rows]);
   const hasStickyScopes = stickyScopes.new.length > 0 || stickyScopes.old.length > 0;
 
-  const rowToVisual = useMemo(() => {
+  const visualMetrics = useMemo(() => getVisualLengths(diff), [diff]);
+
+  const foldedRowToVisual = useMemo(() => {
+    let hasFolds = false;
+    for (let i = 0; i < items.length; i++) {
+      if (items[i].type === "fold") {
+        hasFolds = true;
+        break;
+      }
+    }
+    if (!hasFolds) return null;
     const out: Array<{ itemIndex: number; folded: boolean } | undefined> = new Array(diff.rows.length);
     for (let i = 0; i < diff.rows.length; i++) {
       const item = layout.rowToItem[i];
@@ -315,12 +364,12 @@ export function DiffView({
       switch (item.type) {
         case "line":
           return wrapping
-            ? Math.max(1, Math.ceil(visualLength(item.cell.row.text) / columns.right)) * ROW_HEIGHT
+            ? Math.max(1, Math.ceil(visualMetrics.lengths[item.cell.index] / columns.right)) * ROW_HEIGHT
             : ROW_HEIGHT;
         case "pair": {
           const lines = Math.max(
-            item.left ? Math.ceil(visualLength(item.left.row.text) / columns.left) : 0,
-            item.right ? Math.ceil(visualLength(item.right.row.text) / columns.right) : 0,
+            item.left ? Math.ceil(visualMetrics.lengths[item.left.index] / columns.left) : 0,
+            item.right ? Math.ceil(visualMetrics.lengths[item.right.index] / columns.right) : 0,
           );
           return Math.max(1, lines) * ROW_HEIGHT;
         }
@@ -333,7 +382,7 @@ export function DiffView({
           return 170;
       }
     },
-    [items, wrapping, columns],
+    [items, wrapping, columns, visualMetrics],
   );
 
   // TanStack Virtual keeps its instance stable while returning fresh values each render.
@@ -356,10 +405,8 @@ export function DiffView({
   // The width to scroll sideways through when lines do not wrap.
   const contentWidth = useMemo(() => {
     if (wrapping) return undefined;
-    let longest = 0;
-    for (const row of diff.rows) longest = Math.max(longest, visualLength(row.text));
-    return LINE_NUMBER_WIDTH * 2 + MARK_WIDTH + CODE_PADDING + Math.ceil(longest * charWidth) + 8;
-  }, [wrapping, diff, charWidth]);
+    return LINE_NUMBER_WIDTH * 2 + MARK_WIDTH + CODE_PADDING + Math.ceil(visualMetrics.max * charWidth) + 8;
+  }, [wrapping, visualMetrics, charWidth]);
 
   // ---- Navigation ---------------------------------------------------------
 
@@ -500,10 +547,12 @@ export function DiffView({
 
   // Position the view once per file: where the user left it, else at a
   // requested conversation, line or change, else with its first change in the middle.
-  const positioned = useRef(false);
+  // When upgrading from an instant patch preview to the full diff, reposition once more on the full file.
+  const positioned = useRef<"none" | "preview" | "full">("none");
   useEffect(() => {
-    if (positioned.current || viewport.height === 0) return;
-    positioned.current = true;
+    const targetStage = isPreview ? "preview" : "full";
+    if (positioned.current === targetStage || positioned.current === "full" || viewport.height === 0) return;
+    positioned.current = targetStage;
 
     if (initialPosition && typeof initialPosition === "object") {
       if ("threadId" in initialPosition) {
@@ -525,6 +574,7 @@ export function DiffView({
     centered.current = firstChangeToShow(diff, skipImports);
     if (centered.current !== null) centerChange(centered.current);
   }, [
+    isPreview,
     viewport.height,
     initialPosition,
     items,
@@ -573,10 +623,9 @@ export function DiffView({
     }
   }, [findQuery]);
 
-  const rowTexts = useMemo(() => diff.rows.map((row) => row.text), [diff.rows]);
   const matches = useMemo(
-    () => (compiled.re ? findInLines(rowTexts, compiled.re).slice(0, MAX_FIND_MATCHES) : []),
-    [compiled.re, rowTexts],
+    () => (compiled.re ? findInLines(diff.rows.map((row) => row.text), compiled.re).slice(0, MAX_FIND_MATCHES) : []),
+    [compiled.re, diff.rows],
   );
 
   const findAt = find?.at ?? null;
@@ -1056,18 +1105,28 @@ export function DiffView({
   }, [layout.rowToItem, jumpToStickyRow]);
 
   const rectForRow = (rowIndex: number): StickyRowRect | null => {
-    const entry = rowToVisual[rowIndex];
-    if (!entry) return null;
-    const measured = virtualizer.measurementsCache[entry.itemIndex];
-    if (measured) {
-      return { top: measured.start, bottom: measured.end, itemIndex: entry.itemIndex, folded: entry.folded };
+    let itemIndex: number;
+    let folded: boolean;
+    if (foldedRowToVisual) {
+      const entry = foldedRowToVisual[rowIndex];
+      if (!entry) return null;
+      itemIndex = entry.itemIndex;
+      folded = entry.folded;
+    } else {
+      itemIndex = layout.rowToItem[rowIndex] ?? -1;
+      if (itemIndex === -1) return null;
+      folded = false;
     }
-    const top = entry.itemIndex * ROW_HEIGHT;
+    const measured = virtualizer.measurementsCache[itemIndex];
+    if (measured) {
+      return { top: measured.start, bottom: measured.end, itemIndex, folded };
+    }
+    const top = itemIndex * ROW_HEIGHT;
     return {
       top,
-      bottom: top + (entry.folded ? BAND_HEIGHT : ROW_HEIGHT),
-      itemIndex: entry.itemIndex,
-      folded: entry.folded,
+      bottom: top + (folded ? BAND_HEIGHT : ROW_HEIGHT),
+      itemIndex,
+      folded,
     };
   };
 
@@ -1154,7 +1213,7 @@ export function DiffView({
         }}
         onScroll={(event) => {
           const top = event.currentTarget.scrollTop;
-          scrollMemory.set(path, top);
+          if (!isPreview) scrollMemory.set(path, top);
           if (hasStickyScopes) setScrollTop(top);
         }}
       >
@@ -1352,12 +1411,22 @@ const OverviewRuler = memo(function OverviewRuler({
 
   const marks = useMemo(() => {
     if (total <= 0) return [];
-    return runs.flatMap((run) => {
+    const out: { top: number; height: number; mark: Mark }[] = [];
+    const coalesce = runs.length > 300;
+    for (const run of runs) {
       const first = measurements[run.start];
       const last = measurements[run.end - 1];
-      if (!first || !last) return [];
-      return [{ top: (first.start / total) * 100, height: ((last.end - first.start) / total) * 100, mark: run.mark }];
-    });
+      if (!first || !last) continue;
+      const top = (first.start / total) * 100;
+      const height = ((last.end - first.start) / total) * 100;
+      const prev = out[out.length - 1];
+      if (coalesce && run.mark !== "thread" && prev && prev.mark === run.mark && top - (prev.top + prev.height) < 0.15) {
+        prev.height = Math.max(prev.height, top + height - prev.top);
+      } else {
+        out.push({ top, height, mark: run.mark });
+      }
+    }
+    return out;
   }, [runs, measurements, total]);
 
   return (

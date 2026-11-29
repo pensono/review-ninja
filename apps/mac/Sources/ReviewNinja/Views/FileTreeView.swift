@@ -113,6 +113,9 @@ private struct FileRow: View {
             StatusBadge(status: file.status)
         }
         .help(file.previousPath.map { "\($0) → \(file.path)" } ?? file.path)
+        .onHover { hovering in
+            if hovering { model.prefetch(file) }
+        }
     }
 }
 

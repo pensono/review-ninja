@@ -160,26 +160,46 @@ interface SideRow {
   text: string;
 }
 
+const stickyCache = new WeakMap<FileDiff, Map<string, StickyScopes>>();
+
 /**
  * Computes enclosing sticky scopes for both sides of `diff`, following VS Code's fallback cascade
  * (`outline -> folding -> indentation`) and resetting cleanly across partial-diff gaps.
+ * Memoized per `FileDiff` reference so revisiting a cached file is instant.
  */
 export function computeStickyScopes(diff: FileDiff, path: string, model: StickyModel = "outline"): StickyScopes {
   if (diff.rows.length === 0) return { old: [], new: [] };
 
+  const key = `${model}:${path}`;
+  let byModel = stickyCache.get(diff);
+  const hit = byModel?.get(key);
+  if (hit) return hit;
+
   const mode = languageMode(path);
   const gaps = new Set(diff.gaps.map((g) => g.beforeRow));
-  const oldRows: SideRow[] = [];
-  const newRows: SideRow[] = [];
-  diff.rows.forEach((row: DiffRow, index: number) => {
-    if (row.kind !== "add") oldRows.push({ index, text: row.text });
-    if (row.kind !== "del") newRows.push({ index, text: row.text });
-  });
-
-  return {
-    old: scanSide(oldRows, gaps, mode, model),
-    new: scanSide(newRows, gaps, mode, model),
-  };
+  let result: StickyScopes;
+  if (diff.changes.length === 0) {
+    const rows: SideRow[] = diff.rows.map((row, index) => ({ index, text: row.text }));
+    const scopes = scanSide(rows, gaps, mode, model);
+    result = { old: scopes, new: scopes };
+  } else {
+    const oldRows: SideRow[] = [];
+    const newRows: SideRow[] = [];
+    diff.rows.forEach((row: DiffRow, index: number) => {
+      if (row.kind !== "add") oldRows.push({ index, text: row.text });
+      if (row.kind !== "del") newRows.push({ index, text: row.text });
+    });
+    result = {
+      old: scanSide(oldRows, gaps, mode, model),
+      new: scanSide(newRows, gaps, mode, model),
+    };
+  }
+  if (!byModel) {
+    byModel = new Map();
+    stickyCache.set(diff, byModel);
+  }
+  byModel.set(key, result);
+  return result;
 }
 
 function scanSide(rows: SideRow[], gaps: Set<number>, mode: LanguageMode, model: StickyModel): StickyScope[] {
@@ -313,9 +333,6 @@ const CONTROL_KEYWORDS = new Set([
   "export",
 ]);
 
-const MODIFIERS_RE =
-  /^(?:(?:export|default|public|private|protected|internal|fileprivate|open|package|static|final|abstract|override|virtual|inline|extern|async|mutating|nonmutating|convenience|required|indirect|readonly|sealed|partial|unsafe|constexpr|synchronized|native|strictfp|volatile|declare|nonisolated|distributed|consuming|borrowing|local|friend|explicit|pub(?:\([^)]*\))?)\s+)*/;
-
 const LEADING_ATTRS_RE = /^(?:(?:@\w+(?:\([^)]*\))?|#\[[^\]]*\]|template\s*<[^>]*>)\s+)*/;
 
 const DECLARATION_KEYWORD_RE =
@@ -345,30 +362,142 @@ interface SignatureMatch {
   requireArrowOrFunc?: boolean;
 }
 
+const MODIFIER_KEYWORDS = new Set([
+  "export",
+  "default",
+  "public",
+  "private",
+  "protected",
+  "internal",
+  "fileprivate",
+  "open",
+  "package",
+  "static",
+  "final",
+  "abstract",
+  "override",
+  "virtual",
+  "inline",
+  "extern",
+  "async",
+  "mutating",
+  "nonmutating",
+  "convenience",
+  "required",
+  "indirect",
+  "readonly",
+  "sealed",
+  "partial",
+  "unsafe",
+  "constexpr",
+  "synchronized",
+  "native",
+  "strictfp",
+  "volatile",
+  "declare",
+  "nonisolated",
+  "distributed",
+  "consuming",
+  "borrowing",
+  "local",
+  "friend",
+  "explicit",
+  "pub",
+]);
+
+const DECLARATION_KEYWORDS = new Set([
+  "class",
+  "struct",
+  "enum",
+  "interface",
+  "protocol",
+  "actor",
+  "extension",
+  "trait",
+  "impl",
+  "namespace",
+  "module",
+  "mod",
+  "record",
+  "object",
+  "union",
+  "service",
+  "message",
+  "function",
+  "func",
+  "fn",
+  "fun",
+  "def",
+  "sub",
+  "init",
+  "deinit",
+  "subscript",
+  "constructor",
+]);
+
+function isIdentStart(c: number): boolean {
+  return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95 || c === 36;
+}
+
+function isIdentContinue(c: number): boolean {
+  return isIdentStart(c) || (c >= 48 && c <= 57);
+}
+
+function leadingIdent(text: string): [string, number] | null {
+  if (text.length === 0 || !isIdentStart(text.charCodeAt(0))) return null;
+  let i = 1;
+  while (i < text.length && isIdentContinue(text.charCodeAt(i))) i++;
+  return [text.slice(0, i), i];
+}
+
 function matchBraceSignature(codeLine: string, lang: BraceLang): SignatureMatch | null {
   const trimmed = codeLine.trim();
-  if (!trimmed || trimmed.startsWith("}") || trimmed.startsWith(".")) return null;
+  if (!trimmed) return null;
+  const firstCode = trimmed.charCodeAt(0);
+  if (firstCode === 125 /* '}' */ || firstCode === 46 /* '.' */) return null;
 
   if (lang === "shell") {
     return SHELL_FUNC_RE.test(trimmed) ? { parenDelta: 0 } : null;
   }
 
-  const withoutAttrs = trimmed.replace(LEADING_ATTRS_RE, "");
-  const withoutMods = withoutAttrs.replace(MODIFIERS_RE, "");
-  if (!withoutMods) return null;
+  let rest = trimmed;
+  if (firstCode === 64 /* '@' */ || firstCode === 35 /* '#' */ || rest.startsWith("template")) {
+    rest = rest.replace(LEADING_ATTRS_RE, "");
+  }
+  while (true) {
+    const ident = leadingIdent(rest);
+    if (!ident || !MODIFIER_KEYWORDS.has(ident[0])) break;
+    let next = ident[1];
+    if (ident[0] === "pub" && rest.charCodeAt(next) === 40 /* '(' */) {
+      const close = rest.indexOf(")", next + 1);
+      if (close === -1) break;
+      next = close + 1;
+    }
+    const wsStart = next;
+    while (next < rest.length && (rest.charCodeAt(next) === 32 || rest.charCodeAt(next) === 9)) next++;
+    if (next === wsStart) break;
+    rest = rest.slice(next);
+  }
+  if (!rest) return null;
 
-  if (DECLARATION_KEYWORD_RE.test(withoutMods)) {
+  if (rest.charCodeAt(0) === 64 /* '@' */ && DECLARATION_KEYWORD_RE.test(rest)) {
+    return { parenDelta: 0 };
+  }
+
+  const firstIdent = leadingIdent(rest);
+  const firstWord = firstIdent?.[0];
+  if (firstWord && DECLARATION_KEYWORDS.has(firstWord)) {
     return { parenDelta: 0 };
   }
 
   if (lang === "js") {
-    if (TS_TYPE_OBJECT_RE.test(withoutMods)) {
+    if (firstWord === "type" && TS_TYPE_OBJECT_RE.test(rest)) {
       return { parenDelta: 0 };
     }
-    if (JS_VAR_DECL_RE.test(withoutMods)) {
-      const eq = withoutMods.indexOf("=");
+    if ((firstWord === "const" || firstWord === "let" || firstWord === "var") && JS_VAR_DECL_RE.test(rest)) {
+      const eq = rest.indexOf("=");
       if (eq !== -1) {
-        const rhs = withoutMods.slice(eq);
+        const rhs = rest.slice(eq);
         const wrapped = /=\s*(?:React\.)?(?:memo|forwardRef|useCallback|useMemo|lazy)\s*\(/.test(rhs);
         if (wrapped) {
           return { parenDelta: 1, requireArrowOrFunc: true };
@@ -388,16 +517,17 @@ function matchBraceSignature(codeLine: string, lang: BraceLang): SignatureMatch 
       return null;
     }
     // Named object properties with block/function values (`foo: { ... }`, `onClick: () => {`).
-    if (JS_OBJECT_PROP_RE.test(withoutMods)) {
-      const colon = withoutMods.indexOf(":");
-      const rhs = withoutMods.slice(colon + 1).trimStart();
+    const colon = rest.indexOf(":");
+    if (colon !== -1 && JS_OBJECT_PROP_RE.test(rest)) {
+      const rhs = rest.slice(colon + 1).trimStart();
       if (rhs.startsWith("{")) return { parenDelta: 0 };
       return { parenDelta: 0, requireArrowOrFunc: true };
     }
   }
 
   if (lang === "swift") {
-    const beforeBrace = withoutMods.split("{", 1)[0];
+    if (firstWord !== "var") return null;
+    const beforeBrace = rest.split("{", 1)[0];
     if (SWIFT_COMPUTED_PROP_RE.test(beforeBrace)) {
       return { parenDelta: 0 };
     }
@@ -406,21 +536,18 @@ function matchBraceSignature(codeLine: string, lang: BraceLang): SignatureMatch 
 
   if (lang === "js" || lang === "cstyle") {
     // Keyword-less methods (`render() {`, `async fetchData(...) {`, `int main(...) {`).
-    const paren = withoutMods.indexOf("(");
+    const paren = rest.indexOf("(");
     if (paren !== -1) {
-      const beforeParen = withoutMods.slice(0, paren);
-      const firstWord = /^([A-Za-z_$][\w$]*)/.exec(withoutMods)?.[1];
+      if (firstWord && CONTROL_KEYWORDS.has(firstWord)) return null;
+      const beforeParen = rest.slice(0, paren);
       if (!beforeParen.includes("=") && !beforeParen.includes(".") && !beforeParen.includes("?")) {
-        const match = KEYWORDLESS_METHOD_RE.exec(withoutMods);
-        if (match && !CONTROL_KEYWORDS.has(match[1]) && (!firstWord || !CONTROL_KEYWORDS.has(firstWord))) {
+        const match = KEYWORDLESS_METHOD_RE.exec(rest);
+        if (match && !CONTROL_KEYWORDS.has(match[1])) {
           // In JS/TS, a call with an inline arrow/function callback (`describe("...", () => {`, `useEffect(() => {`)
           // opens its body `{` inside the outer `(...)` (`parenDelta = 1`).
-          if (lang === "js" && (withoutMods.includes("=>") || /\bfunction\b/.test(withoutMods))) {
+          if (lang === "js" && (rest.includes("=>") || /\bfunction\b/.test(rest))) {
             return { parenDelta: 1, requireArrowOrFunc: true };
           }
-          // Multi-line call with no `)` on this line (e.g. `useEffect(\n  () => {` or `describe(\n  "foo", () => {`)
-          // vs multi-line method declaration (`async fetchData(\n  opts,\n): Promise<void> {`):
-          // handled seamlessly by allowing either `parenDelta = 0` (method) or `parenDelta = 1` with `=>`/`function`!
           return { parenDelta: 0 };
         }
       }
@@ -428,10 +555,9 @@ function matchBraceSignature(codeLine: string, lang: BraceLang): SignatureMatch 
       if (
         lang === "js" &&
         firstWord &&
-        !CONTROL_KEYWORDS.has(firstWord) &&
         !beforeParen.includes("=") &&
-        JS_CALL_CALLBACK_RE.test(withoutMods) &&
-        (withoutMods.includes("=>") || /\bfunction\b/.test(withoutMods))
+        (rest.includes("=>") || /\bfunction\b/.test(rest)) &&
+        JS_CALL_CALLBACK_RE.test(rest)
       ) {
         return { parenDelta: 1, requireArrowOrFunc: true };
       }
@@ -1135,9 +1261,11 @@ export function activeStickyHeader(
 
   const active: StickyScope[] = [];
   let lastEndBottom = Infinity;
+  let closedEndRow = -1;
 
   for (const scope of scopes) {
     if (active.length >= maxLines) break;
+    if (scope.endRow <= closedEndRow) continue;
 
     if (active.length > 0) {
       const parent = active[active.length - 1];
@@ -1146,14 +1274,18 @@ export function activeStickyHeader(
     }
 
     const startRect = rectForRow(scope.headerRow);
-    const endRect = rectForRow(scope.endRow);
-    if (!startRect || !endRect) continue;
-
-    if (startRect.folded && endRect.folded && startRect.itemIndex === endRect.itemIndex) continue;
+    if (!startRect) continue;
 
     const slotY = scrollTop + active.length * rowHeight;
     if (startRect.top >= slotY) break;
-    if (endRect.bottom <= slotY) continue;
+
+    const endRect = rectForRow(scope.endRow);
+    if (!endRect) continue;
+    if (startRect.folded && endRect.folded && startRect.itemIndex === endRect.itemIndex) continue;
+    if (endRect.bottom <= slotY) {
+      if (scope.endRow > closedEndRow) closedEndRow = scope.endRow;
+      continue;
+    }
 
     active.push(scope);
     lastEndBottom = endRect.bottom;

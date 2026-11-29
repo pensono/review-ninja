@@ -158,22 +158,24 @@ export function buildLayout(input: LayoutInput): Layout {
   const { diff, mode } = input;
   const composer = input.composer === "file" ? null : input.composer;
   const { rows } = diff;
-  const index = indexRows(diff);
 
-  // Group anchored threads by the row they follow.
+  // Group anchored threads by the row they follow. Only index line numbers when threads exist.
   const threadsByRow = new Map<number, ReviewThread[]>();
   const collapsedThreads = new Map<number, ReviewThread[]>();
   const unanchored: ReviewThread[] = [];
-  for (const thread of input.threads) {
-    const row = threadRow(diff, thread, index);
-    if (row === -1) {
-      unanchored.push(thread);
-      continue;
+  if (input.threads.length > 0) {
+    const index = indexRows(diff);
+    for (const thread of input.threads) {
+      const row = threadRow(diff, thread, index);
+      if (row === -1) {
+        unanchored.push(thread);
+        continue;
+      }
+      const byRow = input.collapsedThreads?.has(thread.id) ? collapsedThreads : threadsByRow;
+      const list = byRow.get(row);
+      if (list) list.push(thread);
+      else byRow.set(row, [thread]);
     }
-    const byRow = input.collapsedThreads?.has(thread.id) ? collapsedThreads : threadsByRow;
-    const list = byRow.get(row);
-    if (list) list.push(thread);
-    else byRow.set(row, [thread]);
   }
 
   // Rows that must stay visible when collapsing: changes and anything with a

@@ -1,5 +1,6 @@
 "use client";
 
+import { useQueryClient } from "@tanstack/react-query";
 import { Bot, Copy, FileText, MessageSquarePlus, Pin } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
 
@@ -21,12 +22,14 @@ import { setPrefs, usePrefs, type Prefs } from "@/lib/prefs";
 import { togglePinSession, useSessionPinned, visitSession } from "@/lib/saved-pulls";
 import type { SearchQuery } from "@/lib/search";
 import {
+  prefetchSessionFile,
   useSessionChanges,
   useSessionFileDiff,
   useSessionUnchangedFile,
   useSessions,
   useSlowStaging,
   useStage,
+  warmSessionFiles,
 } from "@/lib/session-hooks";
 import {
   STAGED,
@@ -209,11 +212,32 @@ function SessionWorkspace({ session, folder }: { session: CursorSession; folder:
     path: new URLSearchParams(window.location.search).get("file"),
     position: null,
   }));
+  const client = useQueryClient();
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState<SearchQuery>(EMPTY_QUERY);
   const [searchFocus, setSearchFocus] = useState(0);
   const selectedIndex = ordered.findIndex((file) => file.path === target.path);
   const selectedFile = selectedIndex === -1 ? undefined : byPath.get(ordered[selectedIndex].path);
+
+  // Load all session files' contents, diffs, sticky scopes, and syntax highlights once changes load.
+  const stickyModel = prefs.stickySignatures ? prefs.stickyModel : null;
+  useEffect(() => {
+    if (!data) return;
+    const all = ordered
+      .map((file) => byPath.get(file.path))
+      .filter((file): file is SessionFile => file !== undefined);
+    return warmSessionFiles(client, session.id, data, all, stickyModel);
+  }, [client, session.id, data, ordered, byPath, stickyModel]);
+
+  // Load neighboring files ahead of time so stepping through files with J/K or clicks is instant.
+  useEffect(() => {
+    if (!data) return;
+    for (const index of [selectedIndex + 1, selectedIndex + 2, selectedIndex - 1]) {
+      if (index < 0 || index >= ordered.length) continue;
+      const neighbor = byPath.get(ordered[index].path);
+      if (neighbor) prefetchSessionFile(client, session.id, data, neighbor);
+    }
+  }, [client, session.id, data, ordered, selectedIndex, byPath]);
 
   // When the open file drops off the list, the one that takes its place opens (unless it was
   // explicitly opened from repository search as an unchanged file).
@@ -566,7 +590,11 @@ function SessionWorkspace({ session, folder }: { session: CursorSession; folder:
               const found = byPath.get(file.path);
               return found ? slowStaging(found) : false;
             }}
-            onHover={() => {}}
+            onHover={(file: ChangedFile) => {
+              if (!data) return;
+              const found = byPath.get(file.path);
+              if (found) prefetchSessionFile(client, session.id, data, found);
+            }}
           />
         </div>
         <Resizer width={prefs.treeWidth} min={180} max={520} onResize={(treeWidth) => setPrefs({ treeWidth })} />
@@ -684,6 +712,7 @@ export function LocalFilePane({
           ref={diffRef}
           path={file.path}
           diff={state.diff}
+          isPreview={Boolean(state.preview)}
           threads={NO_THREADS}
           pullRef={pullRef}
           cursorSession={cursorSession}

@@ -17,6 +17,9 @@ final class CodeRowView: NSView {
     private weak var coordinator: DiffCoordinator?
     private var item: DisplayItem?
     private var itemIndex = 0
+    /// The diff this row view was configured for; guards against AppKit drawing stale row views
+    /// between `reloadData()` and the next layout pass when the table is reused across files.
+    private var diffID = -1
     /// Where the pointer is, for showing the add-comment button.
     private var hover: NSPoint?
     private var tracking: NSTrackingArea?
@@ -24,9 +27,30 @@ final class CodeRowView: NSView {
     override var isFlipped: Bool { true }
     override var isOpaque: Bool { true }
 
-    func configure(item: DisplayItem, index: Int, coordinator: DiffCoordinator) {
+    private var isCurrent: Bool {
+        guard let coordinator, item != nil else { return false }
+        return coordinator.currentDiffID == diffID
+    }
+
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        item = nil
+        diffID = -1
+        hover = nil
+        lineElements = nil
+    }
+
+    func invalidateForDiffChange() {
+        item = nil
+        diffID = -1
+        hover = nil
+        lineElements = nil
+    }
+
+    func configure(item: DisplayItem, index: Int, diffID: Int, coordinator: DiffCoordinator) {
         self.item = item
         self.itemIndex = index
+        self.diffID = diffID
         self.coordinator = coordinator
         hover = nil
         lineElements = nil
@@ -40,7 +64,7 @@ final class CodeRowView: NSView {
     /// The hidden conversations the row marks, and where. In split view each
     /// half marks those on its own side.
     private var threadMarks: [(rect: NSRect, threads: [ReviewThread])] {
-        guard let coordinator, let item else { return [] }
+        guard isCurrent, let coordinator, let item else { return [] }
         let markRect = { (rect: NSRect) in NSRect(x: rect.minX + 2, y: 0, width: 12, height: Theme.lineHeight) }
         var marks: [(rect: NSRect, threads: [ReviewThread])] = []
         switch item {
@@ -122,6 +146,7 @@ final class CodeRowView: NSView {
     }
 
     override func accessibilityChildren() -> [Any]? {
+        guard isCurrent else { return [] }
         let split = coordinator?.splitRatio
         if let lineElements, split == elementsSplit { return lineElements }
         elementsSplit = split
@@ -176,7 +201,7 @@ final class CodeRowView: NSView {
 
     /// The cell under a point, if it is one that can be selected and commented on.
     private func hit(at point: NSPoint) -> Hit? {
-        guard let item else { return nil }
+        guard isCurrent, let item else { return nil }
         let cell: DiffCell
         let side: DiffSide
         let origin: CGFloat
@@ -236,7 +261,11 @@ final class CodeRowView: NSView {
     // MARK: Drawing
 
     override func draw(_ dirtyRect: NSRect) {
-        guard let coordinator, let item else { return }
+        guard isCurrent, let coordinator, let item else {
+            Theme.background.setFill()
+            dirtyRect.fill()
+            return
+        }
         let hovered = hover.flatMap(hit)
 
         switch item {
@@ -474,7 +503,7 @@ final class CodeRowView: NSView {
     /// Scrolling moves rows under a still pointer without sending them mouse
     /// events, so the table asks the rows on screen to check where it is.
     func refreshHover() {
-        guard let window, window.isKeyWindow else { return setHover(nil) }
+        guard isCurrent, let window, window.isKeyWindow else { return setHover(nil) }
         let point = convert(window.mouseLocationOutsideOfEventStream, from: nil)
         setHover(bounds.contains(point) ? point : nil)
     }

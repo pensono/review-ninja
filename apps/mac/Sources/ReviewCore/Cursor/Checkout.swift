@@ -138,13 +138,27 @@ public enum Checkout {
         return output?.isEmpty == false ? output : nil
     }
 
-    /// The root of the checkout a folder is in.
-    static func root(of folder: String) throws -> String {
+    private static let rootCacheLock = NSLock()
+    private static nonisolated(unsafe) var rootCache: [String: String] = [:]
+
+    /// The root of the checkout a folder is in, cached across reads so reading files avoids spawning git.
+    static func root(of folder: String, refresh: Bool = false) throws -> String {
         var isDirectory: ObjCBool = false
         guard FileManager.default.fileExists(atPath: folder, isDirectory: &isDirectory), isDirectory.boolValue else {
+            rootCacheLock.withLock { _ = rootCache.removeValue(forKey: folder) }
             throw GitError(message: "This session's folder no longer exists.")
         }
-        return try text(folder, ["rev-parse", "--show-toplevel"]).trimmingCharacters(in: .whitespacesAndNewlines)
+        if !refresh, let cached = rootCacheLock.withLock({ rootCache[folder] }) {
+            let gitEntry = (cached as NSString).appendingPathComponent(".git")
+            if FileManager.default.fileExists(atPath: gitEntry) { return cached }
+        }
+        let resolved = try text(folder, ["rev-parse", "--show-toplevel"]).trimmingCharacters(in: .whitespacesAndNewlines)
+        rootCacheLock.withLock {
+            if rootCache.count > 128 { rootCache.removeAll() }
+            rootCache[folder] = resolved
+            rootCache[resolved] = resolved
+        }
+        return resolved
     }
 
     /// The branch the work is compared with, and where the work left it.
@@ -282,7 +296,7 @@ public enum Checkout {
     }
 
     static func changesNow(in folder: String, shown: SessionShown) throws -> SessionChanges {
-        let root = try root(of: folder)
+        let root = try root(of: folder, refresh: true)
         let branch = maybe(root, ["symbolic-ref", "--quiet", "--short", "HEAD"])
         let base = branchBase(root)
         let head = maybe(root, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])

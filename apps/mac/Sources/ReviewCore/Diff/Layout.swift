@@ -78,6 +78,8 @@ struct RowIndex {
     var byNewLine: [Int: Int] = [:]
 
     init(_ diff: FileDiff) {
+        byOldLine.reserveCapacity(diff.rows.count)
+        byNewLine.reserveCapacity(diff.rows.count)
         for (i, row) in diff.rows.enumerated() {
             if let line = row.oldLine { byOldLine[line] = i }
             if let line = row.newLine { byNewLine[line] = i }
@@ -168,22 +170,24 @@ public func buildLayout(
     composer: ComposerPlacement? = nil
 ) -> DiffLayout {
     let rows = diff.rows
-    let index = RowIndex(diff)
     var anchor: ComposerAnchor?
     if case .line(let value) = composer { anchor = value }
 
-    // Group anchored threads by the row they follow.
+    // Group anchored threads by the row they follow. Only build the line-number index when threads exist.
     var threadsByRow: [Int: [ReviewThread]] = [:]
     var layout = DiffLayout()
-    for thread in threads {
-        if let row = index.row(of: thread) {
-            if collapsedThreads.contains(thread.id) {
-                layout.collapsedThreads[row, default: []].append(thread)
+    if !threads.isEmpty {
+        let index = RowIndex(diff)
+        for thread in threads {
+            if let row = index.row(of: thread) {
+                if collapsedThreads.contains(thread.id) {
+                    layout.collapsedThreads[row, default: []].append(thread)
+                } else {
+                    threadsByRow[row, default: []].append(thread)
+                }
             } else {
-                threadsByRow[row, default: []].append(thread)
+                layout.unanchored.append(thread)
             }
-        } else {
-            layout.unanchored.append(thread)
         }
     }
 

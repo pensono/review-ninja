@@ -4,10 +4,16 @@ import SwiftUI
 import WebKit
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    var onTerminate: (() -> Void)?
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Run from the command line there is no bundle to say this is a regular app.
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        onTerminate?()
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -26,6 +32,7 @@ struct ReviewNinjaApp: App {
         Window("Review Ninja", id: "main") {
             RootView(app: app, quickOpen: quickOpen)
                 .task {
+                    delegate.onTerminate = { [app] in app.flushPlaces() }
                     keys.install(app: app, quickOpen: quickOpen)
                     await app.start()
                 }

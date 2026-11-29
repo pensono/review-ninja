@@ -1,10 +1,11 @@
-import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useCallback, useMemo } from "react";
 
 import { ApiFailure, api, keys } from "@/lib/api";
 import { buildFileDiff } from "@/lib/diff/model";
+import type { StickyModel } from "@/lib/diff/sticky-scopes";
 import type { FileContent, PullDetail } from "@/lib/github/types";
-import { useDiffOfSides, type FileDiffState } from "@/lib/pull-hooks";
+import { prebuildFileDiff, useDiffOfSides, type FileDiffState } from "@/lib/pull-hooks";
 import type { FileSide, SessionChanges, SessionFile, SessionShown } from "@/lib/sessions";
 import { toggle, useSlow, withUnsent } from "@/lib/send";
 import { showToast } from "@/lib/toast";
@@ -55,14 +56,73 @@ function sideKey(side: FileSide): string {
 }
 
 function sessionFileQuery(id: string, path: string, side: FileSide, version: string) {
-  // A commit's files never change; the working tree's and the index's change with the file's version.
+  // A commit's files never change; the working tree's and the index's change with the file's version,
+  // which is already part of the query key, so a given key's content is immutable.
   const fixed = typeof side === "object";
   return {
     queryKey: keys.sessionFile(id, path, sideKey(side), fixed ? "" : version),
     queryFn: (): Promise<FileContent> => api.sessionFile(id, path, side),
-    staleTime: fixed ? Infinity : 0,
+    staleTime: version === "unchanged" ? 0 : Infinity,
     gcTime: 10 * 60_000,
     meta: { persist: false },
+  };
+}
+
+/** Warms the cache for a local session file the user is likely to open next. */
+export function prefetchSessionFile(client: QueryClient, id: string, changes: SessionChanges, file: SessionFile) {
+  if (file.status !== "removed") {
+    void client.prefetchQuery(sessionFileQuery(id, file.path, changes.head, file.version));
+  }
+  const hasLineChanges = file.additions + file.deletions > 0;
+  if (file.status === "removed" || (file.patch === null && hasLineChanges && file.status !== "added")) {
+    void client.prefetchQuery(
+      sessionFileQuery(id, file.previousPath ?? file.path, changes.base, `${file.version}:${file.staged}`),
+    );
+  }
+}
+
+/**
+ * Loads all local/session files' contents with bounded concurrency, then pre-builds their diffs,
+ * sticky scopes, and low-priority highlights so switching to any file for the first time is instant.
+ */
+export function warmSessionFiles(
+  client: QueryClient,
+  id: string,
+  changes: SessionChanges,
+  files: readonly SessionFile[],
+  stickyModel: StickyModel | null,
+): () => void {
+  if (files.length === 0) return () => {};
+  let cancelled = false;
+  let next = 0;
+
+  const warmOne = async (file: SessionFile) => {
+    if (cancelled) return;
+    const { base, head } = changes;
+    const headQuery = sessionFileQuery(id, file.path, head, file.version);
+    const hasLineChanges = file.additions + file.deletions > 0;
+    const needsBase = file.status === "removed" || (file.patch === null && hasLineChanges && file.status !== "added");
+    const baseQuery = sessionFileQuery(id, file.previousPath ?? file.path, base, `${file.version}:${file.staged}`);
+
+    const [headContent, baseContent] = await Promise.all([
+      file.status === "removed" ? Promise.resolve(undefined) : client.ensureQueryData(headQuery).catch(() => undefined),
+      needsBase ? client.ensureQueryData(baseQuery).catch(() => undefined) : Promise.resolve(undefined),
+    ]);
+    if (cancelled) return;
+    const cacheKey = `session:${id}:${sideKey(base)}:${sideKey(head)}:${file.path}:${file.version}`;
+    prebuildFileDiff(cacheKey, file, headContent?.text ?? null, baseContent?.text ?? null, stickyModel);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  };
+
+  const workers = Array.from({ length: Math.min(6, files.length) }, async () => {
+    while (!cancelled && next < files.length) {
+      await warmOne(files[next++]);
+    }
+  });
+  void Promise.all(workers);
+
+  return () => {
+    cancelled = true;
   };
 }
 

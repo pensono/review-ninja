@@ -98,6 +98,8 @@ export const api = {
   /** The files changed by the commits after `base` up to and including `head`. */
   compare: (ref: PullRef, base: string, head: string) =>
     request<CompareResult>(`${pullPath(ref)}/compare?${new URLSearchParams({ base, head })}`),
+  filesBatch: (ref: PullRef, sha: string, paths: string[]) =>
+    request<Record<string, FileContent>>(`${pullPath(ref)}/file`, change({ sha, paths })),
   act: (ref: PullRef, action: PullAction) =>
     request<{ ok: true }>(`${pullPath(ref)}/actions`, change(action)),
   mergeOptions: (ref: PullRef) => request<MergeOptions>(`${pullPath(ref)}/merge-options`),

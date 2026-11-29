@@ -711,6 +711,66 @@ export async function fetchFileContent(
   return { text: new TextDecoder("utf-8").decode(bytes), reason: null };
 }
 
+interface BatchBlobObject {
+  text?: string | null;
+  byteSize?: number | null;
+  isBinary?: boolean | null;
+}
+
+/**
+ * Loads multiple files' text at a commit in a single GraphQL request per chunk, avoiding
+ * one-by-one REST round-trips when warming a pull request's files.
+ */
+export async function fetchFileContents(
+  token: string,
+  repo: { owner: string; repo: string },
+  paths: readonly string[],
+  sha: string,
+): Promise<Record<string, FileContent>> {
+  const results: Record<string, FileContent> = {};
+  const chunkSize = 15;
+  for (let start = 0; start < paths.length; start += chunkSize) {
+    const chunk = paths.slice(start, start + chunkSize);
+    const varDecls = ["$owner: String!", "$repo: String!"];
+    const fields: string[] = [];
+    const variables: Record<string, string> = { owner: repo.owner, repo: repo.repo };
+    chunk.forEach((filePath, index) => {
+      varDecls.push(`$e${index}: String!`);
+      fields.push(`f${index}: object(expression: $e${index}) { ... on Blob { text byteSize isBinary } }`);
+      variables[`e${index}`] = `${sha}:${filePath}`;
+    });
+    const query = `query BatchBlobs(${varDecls.join(", ")}) {
+      repository(owner: $owner, name: $repo) {
+        ${fields.join("\n        ")}
+      }
+    }`;
+    const data = await graphql<{ repository: Record<string, BatchBlobObject | null> | null }>(
+      token,
+      query,
+      variables,
+    );
+    const blobs = data.repository;
+    if (!blobs) continue;
+    chunk.forEach((filePath, index) => {
+      const alias = `f${index}`;
+      if (!(alias in blobs)) return;
+      const blob = blobs[alias];
+      if (blob === null) {
+        results[filePath] = { text: null, reason: "missing" };
+      } else if (blob.isBinary) {
+        results[filePath] = { text: null, reason: "binary" };
+      } else if (typeof blob.byteSize === "number" && blob.byteSize > MAX_TEXT_BYTES) {
+        results[filePath] = { text: null, reason: "too-large" };
+      } else if (typeof blob.text === "string") {
+        results[filePath] = { text: blob.text, reason: null };
+      } else if (blob.byteSize === 0) {
+        results[filePath] = { text: "", reason: null };
+      }
+    });
+  }
+  return results;
+}
+
 /** Git's own heuristic: a NUL byte in the first 8000 bytes means binary. */
 export function isBinary(bytes: Uint8Array): boolean {
   const limit = Math.min(bytes.byteLength, 8000);

@@ -126,21 +126,23 @@ struct FilePane: View {
             Notice(
                 symbol: "exclamationmark.triangle", title: "Could not load this file", detail: message,
                 action: ("Try Again", { model.retryDiff(file) }))
-        case .ready(let diff, let id):
+        case .ready(let diff, let id, let isPreview):
             if diff.rows.isEmpty {
                 Notice(
                     symbol: "doc", title: file.status == "renamed" ? "Renamed without changes" : "No changes to show")
             } else {
-                ready(diff, id: id)
+                ready(diff, id: id, isPreview: isPreview)
             }
         }
     }
 
-    private func ready(_ diff: FileDiff, id: Int) -> some View {
+    private func ready(_ diff: FileDiff, id: Int, isPreview: Bool) -> some View {
         let (layout, version) = model.layout(for: file.path, diff: diff, diffID: id)
+        let metrics = model.metrics(for: diff, diffID: id)
+        let stickyScopes = model.stickyScopes(for: file.path, diff: diff, diffID: id)
         let dark = colorScheme == .dark
         return VStack(spacing: 0) {
-            if !isUnchanged, let note = sourceNote(diff.source) {
+            if !isUnchanged, !isPreview, let note = sourceNote(diff.source) {
                 Text(note)
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
@@ -152,17 +154,17 @@ struct FilePane: View {
             }
             HStack(spacing: 0) {
                 DiffTable(
-                    model: model, path: file.path, diff: diff, layout: layout, layoutVersion: version,
+                    model: model, path: file.path, diff: diff, diffID: id, isPreview: isPreview, metrics: metrics,
+                    stickyScopes: stickyScopes, layout: layout, layoutVersion: version,
                     mode: app.viewMode, wrap: app.wrapLines, skipImports: app.skipImports,
                     stickySignatures: app.stickySignatures, stickyModel: app.stickyModel,
                     stickyMaxLines: app.stickyMaxLines, stickyScrollWithEditor: app.stickyScrollWithEditor,
                     selection: model.lineSelection,
-                    highlight: model.highlights[file.path], syntax: app.syntaxColors(dark: dark),
+                    highlight: model.highlight(for: file.path, diffID: id), syntax: app.syntaxColors(dark: dark),
                     scrollRequest: model.scrollRequest, find: model.find, revealRequest: model.revealRequest,
                     splitRatio: app.splitRatio, onSplitChange: { app.setSplitRatio($0) }
                 )
-                // A different file or a rebuilt diff gets a fresh table, with nothing left over.
-                .id(id)
+                .equatable()
             }
             .overlay(alignment: .topTrailing) {
                 if model.find != nil {
@@ -171,7 +173,7 @@ struct FilePane: View {
             }
         }
         .task(id: id) {
-            model.ensureHighlight(path: file.path, diff: diff, diffID: id)
+            model.ensureHighlight(path: file.path, diff: diff, diffID: id, priority: .high)
         }
     }
 

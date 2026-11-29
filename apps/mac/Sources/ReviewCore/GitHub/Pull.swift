@@ -652,10 +652,139 @@ extension GitHubClient {
         await MergeBaseCache.shared.set(key, sha)
         return sha
     }
+}
 
-    /// Loads a file's text at a commit. Content at a commit SHA never changes, so
-    /// callers may cache the result indefinitely.
+private final class FileContentCache: @unchecked Sendable {
+    static let shared = FileContentCache()
+    private let lock = NSLock()
+    private var entries: [String: FileContent] = [:]
+    private var order: [String] = []
+    private static let maxEntries = 512
+
+    private func key(_ ref: PullRef, path: String, sha: String) -> String {
+        "\(ref.owner)/\(ref.repo)@\(sha):\(path)"
+    }
+
+    func get(_ ref: PullRef, path: String, sha: String) -> FileContent? {
+        lock.withLock { entries[key(ref, path: path, sha: sha)] }
+    }
+
+    func set(_ ref: PullRef, path: String, sha: String, value: FileContent) {
+        let k = key(ref, path: path, sha: sha)
+        lock.withLock {
+            if entries[k] == nil {
+                order.append(k)
+                if order.count > Self.maxEntries {
+                    let oldest = order.removeFirst()
+                    entries.removeValue(forKey: oldest)
+                }
+            }
+            entries[k] = value
+        }
+    }
+}
+
+private struct BatchBlobResponse: Decodable {
+    struct BlobObject: Decodable {
+        var text: String?
+        var byteSize: Int?
+        var isBinary: Bool?
+    }
+    struct DynamicKey: CodingKey {
+        var stringValue: String
+        var intValue: Int? { nil }
+        init?(stringValue: String) { self.stringValue = stringValue }
+        init?(intValue: Int) { nil }
+    }
+    struct Repo: Decodable {
+        var blobs: [String: BlobObject?]
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: DynamicKey.self)
+            var result: [String: BlobObject?] = [:]
+            for key in container.allKeys {
+                result[key.stringValue] = try container.decodeIfPresent(BlobObject.self, forKey: key)
+            }
+            blobs = result
+        }
+    }
+    var repository: Repo?
+}
+
+extension GitHubClient {
+    /// Returns a file's cached content synchronously if already warmed in memory.
+    public func cachedFileContent(_ ref: PullRef, path: String, sha: String) -> FileContent? {
+        FileContentCache.shared.get(ref, path: path, sha: sha)
+    }
+
+    /// Loads multiple files' text at a commit in a single GraphQL request per chunk, warming the in-memory cache.
+    @discardableResult
+    public func fileContents(_ ref: PullRef, paths: [String], sha: String) async throws -> [String: FileContent] {
+        var results: [String: FileContent] = [:]
+        var missing: [String] = []
+        for path in paths {
+            if let cached = FileContentCache.shared.get(ref, path: path, sha: sha) {
+                results[path] = cached
+            } else {
+                missing.append(path)
+            }
+        }
+        guard !missing.isEmpty else { return results }
+
+        let chunkSize = 15
+        for start in stride(from: 0, to: missing.count, by: chunkSize) {
+            let chunk = Array(missing[start..<min(start + chunkSize, missing.count)])
+            var varDecls = ["$owner: String!", "$repo: String!"]
+            var fields: [String] = []
+            var variables: [String: JSON] = ["owner": .string(ref.owner), "repo": .string(ref.repo)]
+            for (index, path) in chunk.enumerated() {
+                varDecls.append("$e\(index): String!")
+                fields.append("f\(index): object(expression: $e\(index)) { ... on Blob { text byteSize isBinary } }")
+                variables["e\(index)"] = .string("\(sha):\(path)")
+            }
+            let query = """
+                query BatchBlobs(\(varDecls.joined(separator: ", "))) {
+                  repository(owner: $owner, name: $repo) {
+                    \(fields.joined(separator: "\n    "))
+                  }
+                }
+                """
+            let response = try await graphql(query, variables: variables, as: BatchBlobResponse.self, allowMissing: true)
+            guard let blobs = response.repository?.blobs else { continue }
+            for (index, path) in chunk.enumerated() {
+                let alias = "f\(index)"
+                guard let entry = blobs[alias] else { continue }
+                let resolved: FileContent?
+                if let blob = entry {
+                    if blob.isBinary == true {
+                        resolved = FileContent(text: nil, reason: .binary)
+                    } else if let size = blob.byteSize, size > maxTextBytes {
+                        resolved = FileContent(text: nil, reason: .tooLarge)
+                    } else if let text = blob.text {
+                        resolved = FileContent(text: text, reason: nil)
+                    } else if blob.byteSize == 0 {
+                        resolved = FileContent(text: "", reason: nil)
+                    } else {
+                        // Non-UTF8 or non-blob (e.g. submodule); leave uncached so REST handles it.
+                        resolved = nil
+                    }
+                } else {
+                    resolved = FileContent(text: nil, reason: .missing)
+                }
+                if let resolved {
+                    FileContentCache.shared.set(ref, path: path, sha: sha, value: resolved)
+                    results[path] = resolved
+                }
+            }
+        }
+        return results
+    }
+}
+
+/// Loads a file's text at a commit. Content at a commit SHA never changes, so
+/// callers may cache the result indefinitely.
+extension GitHubClient {
     public func fileContent(_ ref: PullRef, path: String, sha: String) async throws -> FileContent {
+        if let cached = FileContentCache.shared.get(ref, path: path, sha: sha) { return cached }
         let data: Data
         let response: HTTPURLResponse
         do {
@@ -663,21 +792,31 @@ extension GitHubClient {
                 "/repos/\(ref.owner)/\(ref.repo)/contents/\(Self.encodePath(path))?ref=\(sha)",
                 accept: "application/vnd.github.raw+json")
         } catch let error as GitHubError where error.status == 404 {
-            return FileContent(text: nil, reason: .missing)
+            let missing = FileContent(text: nil, reason: .missing)
+            FileContentCache.shared.set(ref, path: path, sha: sha, value: missing)
+            return missing
         } catch let error as GitHubError
             where error.status == 403 && error.message.localizedCaseInsensitiveContains("too large")
         {
             // GitHub answers 403 for blobs over its size limit.
-            return FileContent(text: nil, reason: .tooLarge)
+            let large = FileContent(text: nil, reason: .tooLarge)
+            FileContentCache.shared.set(ref, path: path, sha: sha, value: large)
+            return large
         }
 
         // Submodules and directories come back as JSON descriptions rather than file bytes.
+        let result: FileContent
         if response.value(forHTTPHeaderField: "Content-Type")?.contains("application/json") == true {
-            return FileContent(text: nil, reason: .missing)
+            result = FileContent(text: nil, reason: .missing)
+        } else if data.count > maxTextBytes {
+            result = FileContent(text: nil, reason: .tooLarge)
+        } else if isBinary(data) {
+            result = FileContent(text: nil, reason: .binary)
+        } else {
+            result = FileContent(text: String(decoding: data, as: UTF8.self), reason: nil)
         }
-        if data.count > maxTextBytes { return FileContent(text: nil, reason: .tooLarge) }
-        if isBinary(data) { return FileContent(text: nil, reason: .binary) }
-        return FileContent(text: String(decoding: data, as: UTF8.self), reason: nil)
+        FileContentCache.shared.set(ref, path: path, sha: sha, value: result)
+        return result
     }
 }
 
