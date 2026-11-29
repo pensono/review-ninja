@@ -163,4 +163,31 @@ public struct SavedPulls: Codable, Equatable, Sendable {
         }
         return SavedPulls(pinned: pinned.map(update), recent: recent.map(update))
     }
+
+    /// Promotes any pinned or recent Cursor session whose branch now has an open pull request in `pulls`,
+    /// keeping the session's position and dropping duplicates if that pull request is already listed.
+    public func coalescingSessions(with pulls: [PullSummary]) -> SavedPulls {
+        let open = pulls.filter { $0.state == .open && $0.headRefName != nil }
+        guard !open.isEmpty else { return self }
+
+        func coalesce(_ items: [SavedItem]) -> [SavedItem] {
+            var seen: Set<String> = []
+            var out: [SavedItem] = []
+            out.reserveCapacity(items.count)
+            for item in items {
+                let resolved: SavedItem
+                if case .session(let session) = item, let match = open.first(where: { session.matches($0) }) {
+                    resolved = .pull(match)
+                } else {
+                    resolved = item
+                }
+                if seen.insert(resolved.id).inserted {
+                    out.append(resolved)
+                }
+            }
+            return out
+        }
+
+        return SavedPulls(pinned: coalesce(pinned), recent: coalesce(recent))
+    }
 }

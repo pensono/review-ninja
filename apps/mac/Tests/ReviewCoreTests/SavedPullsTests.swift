@@ -76,6 +76,40 @@ private func pull(_ id: String, _ title: String? = nil) -> PullSummary {
         #expect(try JSONDecoder().decode(SavedPulls.self, from: data) == refreshed)
     }
 
+    @Test func coalescesPinnedAndRecentSessionsIntoMatchingOpenPullRequests() {
+        let session = CursorSession(
+            id: "s1", name: "Column IDs", project: "regbase-research",
+            branch: "cursor/custom-column-ids", repos: ["regbase/regbase-research"])
+        let otherSession = CursorSession(
+            id: "s2", name: "Unrelated", project: "regbase-research",
+            branch: "other-branch", repos: ["regbase/regbase-research"])
+        let pr = PullSummary(
+            id: "pr1479", ref: PullRef(owner: "regbase", repo: "regbase-research", number: 1479),
+            title: "Store custom project columns under stable col_* IDs", url: nil, state: .open,
+            isDraft: false, author: nil, createdAt: .distantPast, updatedAt: .distantPast,
+            reviewDecision: nil, checkState: nil, headRefName: "cursor/custom-column-ids")
+        let merged = PullSummary(
+            id: "pr999", ref: PullRef(owner: "regbase", repo: "regbase-research", number: 999),
+            title: "Old merged", url: nil, state: .merged,
+            isDraft: false, author: nil, createdAt: .distantPast, updatedAt: .distantPast,
+            reviewDecision: nil, checkState: nil, headRefName: "other-branch")
+
+        // Preserves pin position and promotes both pinned and recent entries.
+        let saved = SavedPulls(
+            pinned: [.pull(pull("a")), .session(session), .session(otherSession)],
+            recent: [.session(session), .pull(pull("b"))])
+        let coalesced = saved.coalescingSessions(with: [pr, merged])
+        #expect(coalesced.pinned.map(\.id) == ["a", "pr1479", otherSession.savedID])
+        #expect(coalesced.recent.map(\.id) == ["pr1479", "b"])
+        #expect(coalesced.shownRecents.map(\.id) == ["b"])
+
+        // Deduplicates when both the session and the PR are already pinned (in either order).
+        let bothBefore = SavedPulls(pinned: [.pull(pr), .session(session)]).coalescingSessions(with: [pr])
+        #expect(bothBefore.pinned.map(\.id) == ["pr1479"])
+        let bothAfter = SavedPulls(pinned: [.session(session), .pull(pr)]).coalescingSessions(with: [pr])
+        #expect(bothAfter.pinned.map(\.id) == ["pr1479"])
+    }
+
     @Test func survivesASaveAndLoad() throws {
         let saved = SavedPulls(pinned: [pull("a")], recent: [pull("b")])
         let data = try JSONEncoder().encode(saved)

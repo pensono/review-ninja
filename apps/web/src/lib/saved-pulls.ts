@@ -3,7 +3,7 @@ import { useMemo, useSyncExternalStore } from "react";
 
 import { api, keys } from "@/lib/api";
 import type { PullSummary } from "@/lib/github/types";
-import { sessionSavedId, type CursorSession } from "@/lib/sessions";
+import { sessionMatchesPull, sessionSavedId, type CursorSession } from "@/lib/sessions";
 
 /** A Cursor session remembered alongside pull requests in Pinned or Recents. */
 export interface SavedSession {
@@ -117,6 +117,40 @@ export function withFreshSessions(saved: SavedPulls, fresh: readonly CursorSessi
   return changed ? { pinned, recent } : saved;
 }
 
+/**
+ * Promotes any pinned or recent Cursor session whose branch now has an open pull request in `pulls`,
+ * keeping the session's position and dropping duplicates if that pull request is already listed.
+ */
+export function withSessionsCoalesced(saved: SavedPulls, pulls: readonly PullSummary[]): SavedPulls {
+  const open = pulls.filter((p) => p.state === "OPEN" && p.headRefName);
+  if (open.length === 0) return saved;
+  let changed = false;
+  const coalesce = (items: readonly SavedItem[]): SavedItem[] => {
+    const seen = new Set<string>();
+    const out: SavedItem[] = [];
+    for (const item of items) {
+      let resolved = item;
+      if (isSavedSession(item)) {
+        const match = open.find((p) => sessionMatchesPull(item.session, p));
+        if (match) {
+          resolved = summaryOf(match);
+          changed = true;
+        }
+      }
+      if (!seen.has(resolved.id)) {
+        seen.add(resolved.id);
+        out.push(resolved);
+      } else {
+        changed = true;
+      }
+    }
+    return out;
+  };
+  const pinned = coalesce(saved.pinned);
+  const recent = coalesce(saved.recent);
+  return changed ? { pinned, recent } : saved;
+}
+
 /** An inbox section's pull requests without the pinned ones, which are already listed above it. */
 export function withoutPinned(
   saved: SavedPulls,
@@ -178,7 +212,7 @@ function subscribe(listener: () => void) {
 }
 
 export function visitPull(pull: PullSummary) {
-  save(withVisit(load(), pull));
+  save(withSessionsCoalesced(withVisit(load(), pull), [pull]));
 }
 
 export function visitSession(session: CursorSession) {
@@ -195,6 +229,10 @@ export function togglePinSession(session: CursorSession) {
 
 export function refreshSavedSessions(sessions: readonly CursorSession[]) {
   save(withFreshSessions(load(), sessions));
+}
+
+export function coalesceSavedSessions(pulls: readonly PullSummary[]) {
+  save(withSessionsCoalesced(load(), pulls));
 }
 
 export function movePin(id: string, to: number) {

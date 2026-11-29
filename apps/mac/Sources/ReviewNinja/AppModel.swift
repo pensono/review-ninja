@@ -680,12 +680,16 @@ final class AppModel {
     ) async {
         if inbox[id] == nil, let section = try? await fetch(kept), inbox[id] == nil, isCurrent() {
             inbox[id] = section
+            coalesceSavedSessions(animated: false)
         }
         guard let client else { return }
         do {
             let section = try await fetch(client)
             guard isCurrent() else { return }
-            withSidebarAnimation(if: inbox[id] != nil) { inbox[id] = section }
+            withSidebarAnimation(if: inbox[id] != nil) {
+                inbox[id] = section
+                coalesceSavedSessions(animated: false)
+            }
             inboxErrors[id] = nil
         } catch {
             Logger.session.error("Could not load the inbox section \(id, privacy: .public): \(error)")
@@ -697,11 +701,11 @@ final class AppModel {
     // MARK: Pinned and recent
 
     func visit(_ pull: PullSummary) {
-        setSaved(saved.visiting(pull))
+        setSaved(saved.visiting(pull).coalescingSessions(with: [pull]))
     }
 
     func visit(_ session: CursorSession) {
-        setSaved(saved.visiting(session))
+        setSaved(saved.visiting(session).coalescingSessions(with: knownPulls))
     }
 
     func togglePin(_ pull: PullSummary) {
@@ -787,7 +791,7 @@ final class AppModel {
         Task {
             do {
                 let fresh = try await client.summaries(ids)
-                setSaved(saved.refreshed(with: fresh))
+                setSaved(saved.refreshed(with: fresh).coalescingSessions(with: knownPulls + fresh))
             } catch {
                 Logger.session.error("Could not refresh pinned and recent pull requests: \(error)")
                 handleAuthFailure(error)
@@ -875,8 +879,12 @@ final class AppModel {
             }.value
             desktopBridgeAvailable = bridge
             if found != sessions { withSidebarAnimation(if: sessions != nil) { sessions = found } }
-            setSaved(saved.refreshed(withSessions: found), animated: false)
+            setSaved(saved.refreshed(withSessions: found).coalescingSessions(with: knownPulls), animated: false)
         }
+    }
+
+    private func coalesceSavedSessions(animated: Bool = true) {
+        setSaved(saved.coalescingSessions(with: knownPulls), animated: animated)
     }
 
     private func openSession(_ id: String) {

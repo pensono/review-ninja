@@ -30,6 +30,7 @@ import { setPrefs, usePrefs } from "@/lib/prefs";
 import { pullQueryOptions, usePullStateChange } from "@/lib/pull-hooks";
 import { forgetPlaces } from "@/lib/pull-places";
 import {
+  coalesceSavedSessions,
   forgetSavedPulls,
   isSavedSession,
   movePin,
@@ -481,6 +482,9 @@ export function Sidebar({ session }: { session: Session }) {
     ],
     [saved.pinned, saved.recent, inbox.sections],
   );
+  useEffect(() => {
+    if (allPulls.length > 0) coalesceSavedSessions(allPulls);
+  }, [allPulls, sessions.data]);
   const inDevelopment = useMemo(
     () => (sessions.data ? withoutPinnedSessions(saved, sessionsWithoutPull(sessions.data, allPulls)) : undefined),
     [sessions.data, saved, allPulls],

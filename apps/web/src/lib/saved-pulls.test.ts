@@ -14,6 +14,7 @@ import {
   withoutPinnedSessions,
   withPinMoved,
   withPinToggled,
+  withSessionsCoalesced,
   withVisit,
   type SavedItem,
   type SavedPulls,
@@ -151,6 +152,54 @@ describe("Cursor sessions in saved pulls and PR matching", () => {
     expect(sessionsWithoutPull([byRemote, onMerged, localOnly], [openPr, mergedPr]).map((s) => s.id)).toEqual([
       "s3",
       "s4",
+    ]);
+  });
+
+  it("coalesces pinned and recent sessions into matching open pull requests", () => {
+    const matched = session("s1", "Column IDs", {
+      project: "regbase-research",
+      branch: "cursor/custom-column-ids",
+      repos: ["regbase/regbase-research"],
+    });
+    const other = session("s2", "Unrelated", {
+      project: "regbase-research",
+      branch: "other-branch",
+      repos: ["regbase/regbase-research"],
+    });
+    const pr: PullSummary = {
+      ...pull("pr1479", "Store custom project columns under stable col_* IDs"),
+      owner: "regbase",
+      repo: "regbase-research",
+      number: 1479,
+      headRefName: "cursor/custom-column-ids",
+    };
+    const merged: PullSummary = {
+      ...pull("pr999", "Old merged"),
+      owner: "regbase",
+      repo: "regbase-research",
+      number: 999,
+      state: "MERGED",
+      headRefName: "other-branch",
+    };
+
+    const saved: SavedPulls = {
+      pinned: [pull("a"), savedSessionOf(matched), savedSessionOf(other)],
+      recent: [savedSessionOf(matched), pull("b")],
+    };
+    const coalesced = withSessionsCoalesced(saved, [pr, merged]);
+    expect(ids(coalesced.pinned)).toEqual(["a", "pr1479", "session:s2"]);
+    expect(ids(coalesced.recent)).toEqual(["pr1479", "b"]);
+    expect(ids(shownRecents(coalesced))).toEqual(["b"]);
+
+    // Returns the same reference when nothing matches, avoiding unnecessary saves/re-renders.
+    expect(withSessionsCoalesced(coalesced, [pr, merged])).toBe(coalesced);
+
+    // Deduplicates when both the session and the PR are already pinned (in either order).
+    expect(ids(withSessionsCoalesced({ pinned: [pr, savedSessionOf(matched)], recent: [] }, [pr]).pinned)).toEqual([
+      "pr1479",
+    ]);
+    expect(ids(withSessionsCoalesced({ pinned: [savedSessionOf(matched), pr], recent: [] }, [pr]).pinned)).toEqual([
+      "pr1479",
     ]);
   });
 });
