@@ -44,6 +44,7 @@ jobs:
         run: |
           ./scripts/bundle.sh
           codesign --verify --deep --strict "dist/Review Ninja.app"
+          ./scripts/dmg.sh "dist/Review-Ninja.dmg"
           ditto -c -k --keepParent "dist/Review Ninja.app" "dist/Review-Ninja-${{ steps.version.outputs.version }}.zip"
 
       - name: Publish
@@ -51,7 +52,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.version.outputs.version }}
         run: |
-          gh release create "mac-v$VERSION" "dist/Review-Ninja-$VERSION.zip" \
+          gh release create "mac-v$VERSION" \
+            "dist/Review-Ninja.dmg" \
+            "dist/Review-Ninja-$VERSION.zip" \
             --prerelease \
             --target "$GITHUB_SHA" \
             --title "Review Ninja $VERSION" \

@@ -3,6 +3,8 @@ import { ArrowRight } from "lucide-react";
 import { ClosingPoster, HeroStage } from "@/components/instrument-sections";
 import { NinjaMark } from "@/components/ninja-mark";
 
+const DOWNLOAD_URL = "/download";
+
 const PILLARS = [
   {
     title: "Whole-repo context",
@@ -59,7 +61,7 @@ export default function HomePage() {
               GitHub
             </a>
             <a
-              href="#download"
+              href={DOWNLOAD_URL}
               className="inline-flex items-center gap-1.5 rounded-full bg-visor px-3.5 py-1.5 text-[12.5px] font-medium text-[#14171f] transition-opacity hover:opacity-90"
             >
               Download

@@ -5,6 +5,8 @@ import { ArrowRight } from "lucide-react";
 import { InteractiveWorkbench } from "@/components/interactive-workbench";
 import { VisorEmblem } from "@/components/ninja-mark";
 
+const DOWNLOAD_URL = "/download";
+
 export function HeroStage() {
   return (
     <section className="border-b border-rule">
@@ -28,7 +30,7 @@ export function HeroStage() {
             </p>
             <div className="mt-7 flex flex-wrap items-center gap-3">
               <a
-                href="#download"
+                href={DOWNLOAD_URL}
                 className="inline-flex items-center gap-2 rounded-full bg-visor px-5 py-2.5 text-[13.5px] font-medium text-[#14171f] transition-opacity hover:opacity-90"
               >
                 Download for macOS
@@ -70,7 +72,7 @@ export function ClosingPoster() {
             </p>
             <div className="mt-8 flex flex-wrap items-center gap-3">
               <a
-                href="https://github.com/pensono/review-ninja/releases"
+                href={DOWNLOAD_URL}
                 className="inline-flex items-center gap-2 rounded-full bg-visor px-5 py-2.5 text-[14px] font-medium text-[#14171f] transition-opacity hover:opacity-90"
               >
                 Download for macOS
