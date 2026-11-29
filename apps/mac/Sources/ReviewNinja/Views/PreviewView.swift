@@ -117,6 +117,28 @@ final class PreviewBrowser: NSObject, WKNavigationDelegate, WKUIDelegate {
     }
 }
 
+enum PreviewViewport: String, CaseIterable {
+    case desktop
+    case mobile
+}
+
+struct PreviewDevice: Identifiable, Hashable {
+    let id: String
+    let name: String
+    let width: CGFloat
+    let height: CGFloat
+
+    static let presets: [PreviewDevice] = [
+        PreviewDevice(id: "iphone-se", name: "iPhone SE", width: 375, height: 667),
+        PreviewDevice(id: "iphone-16", name: "iPhone 16", width: 393, height: 852),
+        PreviewDevice(id: "iphone-16-pro-max", name: "iPhone 16 Pro Max", width: 440, height: 956),
+        PreviewDevice(id: "pixel-9", name: "Pixel 9", width: 412, height: 915),
+        PreviewDevice(id: "ipad-mini", name: "iPad Mini", width: 768, height: 1024),
+    ]
+
+    static let defaultPreset = presets[1]
+}
+
 /// The Preview tab's own tabs, each a browser of its own.
 @MainActor
 @Observable
@@ -125,6 +147,18 @@ final class PreviewTabs {
     private(set) var active = 0
     /// Counts the new tabs, whose address is selected, ready to type over.
     private(set) var added = 0
+    /// Whether the preview fills the pane or renders at a phone-sized viewport.
+    var viewport: PreviewViewport = .desktop
+    /// The selected device size when `viewport == .mobile`.
+    var device: PreviewDevice = .defaultPreset
+    /// Whether the mobile viewport is rotated to landscape orientation.
+    var landscape = false
+
+    var mobileSize: CGSize {
+        landscape
+            ? CGSize(width: device.height, height: device.width)
+            : CGSize(width: device.width, height: device.height)
+    }
     /// Where new tabs open: the pull request's first deployment.
     @ObservationIgnored var home: URL
     /// Called with what to restore next time, whenever a tab is opened, closed, chosen, or moves to another page.
@@ -301,8 +335,27 @@ struct PreviewView: View {
                 }
                 Divider()
             }
-            WebViewHost(webView: browser.webView)
-                .overlay { if let failure = browser.failure { failed(failure.message) } }
+            ZStack {
+                if tabs.viewport == .mobile {
+                    Color(nsColor: .underPageBackgroundColor)
+                }
+                WebViewHost(webView: browser.webView)
+                    .overlay { if let failure = browser.failure { failed(failure.message) } }
+                    .clipShape(RoundedRectangle(cornerRadius: tabs.viewport == .mobile ? 12 : 0))
+                    .overlay {
+                        if tabs.viewport == .mobile {
+                            RoundedRectangle(cornerRadius: 12)
+                                .strokeBorder(Color(nsColor: .separatorColor))
+                        }
+                    }
+                    .shadow(color: tabs.viewport == .mobile ? .black.opacity(0.14) : .clear, radius: 12, y: 4)
+                    .frame(
+                        maxWidth: tabs.viewport == .mobile ? tabs.mobileSize.width : .infinity,
+                        maxHeight: tabs.viewport == .mobile ? tabs.mobileSize.height : .infinity)
+                    .padding(tabs.viewport == .mobile ? 16 : 0)
+                    .animation(.easeInOut(duration: 0.22), value: tabs.mobileSize)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .onAppear { address = browser.url?.absoluteString ?? "" }
         .onChange(of: browser.url) { _, url in
@@ -358,10 +411,74 @@ struct PreviewView: View {
                 .frame(height: 24)
                 .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 5))
                 .overlay { RoundedRectangle(cornerRadius: 5).strokeBorder(Color(nsColor: .separatorColor)) }
+            HStack(spacing: 2) {
+                Button {
+                    tabs.viewport = .desktop
+                } label: {
+                    Image(systemName: "desktopcomputer")
+                        .frame(width: 24, height: 24)
+                        .background(
+                            tabs.viewport == .desktop ? Color.primary.opacity(0.1) : .clear,
+                            in: RoundedRectangle(cornerRadius: 5))
+                        .foregroundStyle(tabs.viewport == .desktop ? .primary : .secondary)
+                }
+                .help("Desktop View")
+                .accessibilityLabel("Desktop View")
+
+                if tabs.viewport == .mobile {
+                    Menu {
+                        Toggle("Landscape", isOn: Bindable(tabs).landscape)
+                        Divider()
+                        Picker("Device", selection: Bindable(tabs).device) {
+                            ForEach(PreviewDevice.presets) { preset in
+                                let width = Int(tabs.landscape ? preset.height : preset.width)
+                                let height = Int(tabs.landscape ? preset.width : preset.height)
+                                Text("\(preset.name)  \(width)×\(height)").tag(preset)
+                            }
+                        }
+                        .pickerStyle(.inline)
+                        .labelsHidden()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "iphone")
+                                .frame(width: 14, height: 14)
+                                .rotationEffect(.degrees(tabs.landscape ? -90 : 0))
+                                .animation(.easeInOut(duration: 0.2), value: tabs.landscape)
+                            Text(tabs.device.name)
+                                .font(.system(size: 11.5, weight: .medium))
+                                .lineLimit(1)
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 9, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.horizontal, 7)
+                        .frame(height: 24)
+                        .background(Color.primary.opacity(0.1), in: RoundedRectangle(cornerRadius: 5))
+                        .foregroundStyle(.primary)
+                    }
+                    .menuStyle(.button)
+                    .buttonStyle(.plain)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .help("Select Mobile Device")
+                    .accessibilityLabel("Mobile Device: \(tabs.device.name)\(tabs.landscape ? ", Landscape" : "")")
+                } else {
+                    Button {
+                        tabs.viewport = .mobile
+                    } label: {
+                        Image(systemName: "iphone")
+                            .frame(width: 24, height: 24)
+                            .foregroundStyle(.secondary)
+                    }
+                    .help("Mobile View")
+                    .accessibilityLabel("Mobile View")
+                }
+            }
+            .animation(.easeInOut(duration: 0.15), value: tabs.viewport)
             Button {
                 if let url = browser.url { NSWorkspace.shared.open(url) }
             } label: {
-                Image(systemName: "safari")
+                Image(systemName: "arrow.up.right.square")
             }
             .help("Open in Browser")
             .accessibilityLabel("Open in Browser")
