@@ -485,6 +485,8 @@ public struct PullDetail: Sendable, Equatable {
     public var viewerLatestReview: ReviewState?
     /// The head commit when the viewer last submitted a review.
     public var viewerReviewedOid: String? = nil
+    /// When the viewer submitted that review.
+    public var viewerReviewedAt: Date? = nil
     public var files: [ChangedFile]
     public var filesTruncated: Bool
     public var threads: [ReviewThread]

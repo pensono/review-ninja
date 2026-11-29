@@ -1,7 +1,7 @@
 "use client";
 
 import { ChevronDown, GitCommitHorizontal } from "lucide-react";
-import { useRef, useState } from "react";
+import { Fragment, useRef, useState } from "react";
 
 import { Ago, Avatar } from "@/components/ui";
 import { rangeLabel, type CommitRange } from "@/lib/commits";
@@ -64,6 +64,12 @@ interface CommitPickerProps<Preset extends string> {
   unpushedFrom?: number | null;
   /** Section heading for already-pushed commits when unpushed or uncommitted items also appear. */
   pushedLabel?: string;
+  /** Head commit SHA when the viewer last submitted a review, if any. */
+  reviewedOid?: string | null;
+  /** ISO timestamp when the viewer last submitted that review. */
+  reviewedAt?: string | null;
+  /** Called when clicking the last-reviewed marker while newer commits follow it. */
+  onSelectSinceReview?: () => void;
   /** File counts for uncommitted / staged / unstaged when a local checkout is attached. */
   uncommittedCounts?: UncommittedCounts | null;
   /** Whether all uncommitted changes (both staged and unstaged) are currently selected. */
@@ -90,6 +96,9 @@ export function CommitPicker<Preset extends string>({
   onChange,
   unpushedFrom,
   pushedLabel = "In pull request",
+  reviewedOid,
+  reviewedAt,
+  onSelectSinceReview,
   uncommittedCounts,
   uncommittedSelected,
   onSelectUncommitted,
@@ -119,6 +128,7 @@ export function CommitPicker<Preset extends string>({
   const unpushedStart = hasUnpushed ? unpushedFrom : firstLocal;
   const unpushedCount = hasUnpushed ? firstLocal - unpushedStart : 0;
   const pushedEnd = unpushedStart;
+  const reviewedIndex = reviewedOid ? commits.slice(0, pushedEnd).findIndex((commit) => commit.oid === reviewedOid) : -1;
 
   const allUncommittedSelected =
     Boolean(uncommittedSelected) ||
@@ -148,6 +158,8 @@ export function CommitPicker<Preset extends string>({
 
   const renderCommitRow = (commit: PullCommit, index: number) => {
     const selected = range !== null && index >= range.from && index <= range.to;
+    const splitAbove = reviewedIndex !== -1 && index === reviewedIndex + 1;
+    const splitBelow = index === reviewedIndex;
     return (
       <button
         key={commit.oid}
@@ -158,8 +170,8 @@ export function CommitPicker<Preset extends string>({
         className={cn(
           "flex h-8 w-full items-center gap-2 px-2 text-left",
           selected ? "bg-accent-soft" : "rounded-md hover:bg-hover",
-          selected && index === range?.from && "rounded-t-md",
-          selected && index === range?.to && "rounded-b-md",
+          selected && (index === range?.from || splitAbove) && "rounded-t-md",
+          selected && (index === range?.to || splitBelow) && "rounded-b-md",
         )}
       >
         <code className="shrink-0 font-mono text-[11px] text-fg-3">{commit.shortOid}</code>
@@ -170,6 +182,43 @@ export function CommitPicker<Preset extends string>({
         </span>
       </button>
     );
+  };
+
+  const renderLastReviewedMarker = (hasNewer: boolean) => {
+    const label = (
+      <>
+        <span className="h-px flex-1 bg-accent/30" />
+        <span className="shrink-0 text-[11px] font-medium whitespace-nowrap text-accent">
+          Last reviewed
+          {reviewedAt && (
+            <>
+              {" "}
+              <Ago at={reviewedAt} phrase />
+            </>
+          )}
+        </span>
+        <span className="h-px flex-1 bg-accent/30" />
+      </>
+    );
+
+    if (hasNewer && onSelectSinceReview) {
+      return (
+        <button
+          type="button"
+          title="Show commits since your last review"
+          onClick={() => {
+            onSelectSinceReview();
+            setAnchor(null);
+            setOpen(false);
+          }}
+          className="flex w-full items-center gap-1.5 rounded-md px-2 py-1 hover:bg-hover"
+        >
+          {label}
+        </button>
+      );
+    }
+
+    return <div className="flex items-center gap-1.5 px-2 py-1">{label}</div>;
   };
 
   const stagedSelected =
@@ -244,7 +293,12 @@ export function CommitPicker<Preset extends string>({
                     Only the latest {firstLocal} commits can be chosen.
                   </div>
                 )}
-                {commits.slice(0, pushedEnd).map((commit, index) => renderCommitRow(commit, index))}
+                {commits.slice(0, pushedEnd).map((commit, index) => (
+                  <Fragment key={commit.oid}>
+                    {renderCommitRow(commit, index)}
+                    {index === reviewedIndex && renderLastReviewedMarker(index + 1 < pushedEnd)}
+                  </Fragment>
+                ))}
               </>
             )}
 

@@ -913,6 +913,9 @@ function PullWorkspace({
                       pending?.some((commit) => !isLocalChange(commit.oid)) ? pull.commits.length : null
                     }
                     pushedLabel="In pull request"
+                    reviewedOid={pull.viewerReviewedOid}
+                    reviewedAt={pull.viewerReviewedAt}
+                    onSelectSinceReview={() => choosePreset("since-review")}
                     uncommittedCounts={
                       pending && local.data
                         ? {

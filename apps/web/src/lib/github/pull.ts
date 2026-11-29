@@ -586,6 +586,8 @@ export async function fetchPull(token: string, ref: PullRef): Promise<PullDetail
     openCodexFindings,
   );
 
+  const lastViewerReview = pull.reviews.nodes.findLast((r) => r.viewerDidAuthor && r.commit);
+
   return {
     ...summary(pull),
     additions: pull.additions,
@@ -607,7 +609,8 @@ export async function fetchPull(token: string, ref: PullRef): Promise<PullDetail
     viewerHasReviewed: !!pull.viewerLatestReview && pull.viewerLatestReview.state !== "PENDING",
     viewerLatestReview:
       pull.viewerLatestReview && pull.viewerLatestReview.state !== "PENDING" ? pull.viewerLatestReview.state : null,
-    viewerReviewedOid: pull.reviews.nodes.findLast((r) => r.viewerDidAuthor && r.commit)?.commit?.oid ?? null,
+    viewerReviewedOid: lastViewerReview?.commit?.oid ?? null,
+    viewerReviewedAt: lastViewerReview?.submittedAt ?? null,
     files,
     filesTruncated: pull.changedFiles > files.length,
     threads,

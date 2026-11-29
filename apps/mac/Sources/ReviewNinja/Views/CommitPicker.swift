@@ -19,6 +19,10 @@ struct CommitPicker: View {
         return start..<firstLocal
     }
     private var pushedEnd: Int { unpushedRange?.lowerBound ?? firstLocal }
+    private var reviewedIndex: Int? {
+        guard !model.isSession, let oid = model.detail?.viewerReviewedOid else { return nil }
+        return commits[0..<pushedEnd].firstIndex { $0.oid == oid }
+    }
 
     var body: some View {
         let range = model.pickedRange
@@ -109,8 +113,12 @@ struct CommitPicker: View {
                         if firstLocal < model.pickableTotal - localCount {
                             caption("Only the latest \(firstLocal) commits can be chosen.")
                         }
+                        let reviewed = reviewedIndex
                         ForEach(0..<pushedEnd, id: \.self) { index in
-                            commitRow(index: index, commit: commits[index], range: range)
+                            commitRow(index: index, commit: commits[index], range: range, reviewedIndex: reviewed)
+                            if index == reviewed {
+                                lastReviewedMarker(hasNewer: index + 1 < pushedEnd)
+                            }
                         }
                     }
 
@@ -160,9 +168,17 @@ struct CommitPicker: View {
     }
 
     @ViewBuilder
-    private func commitRow(index: Int, commit: PullCommit, range: CommitRange?) -> some View {
+    private func commitRow(
+        index: Int, commit: PullCommit, range: CommitRange?, reviewedIndex: Int? = nil
+    ) -> some View {
         let selected = range.map { index >= $0.from && index <= $0.to } ?? false
-        row(selected: selected, top: index == range?.from, bottom: index == range?.to) {
+        let splitAbove = reviewedIndex.map { index == $0 + 1 } ?? false
+        let splitBelow = reviewedIndex == index
+        row(
+            selected: selected,
+            top: index == range?.from || splitAbove,
+            bottom: index == range?.to || splitBelow
+        ) {
             pick(index, extend: NSEvent.modifierFlags.contains(.shift))
         } content: {
             Text(commit.shortOid)
@@ -178,6 +194,39 @@ struct CommitPicker: View {
                 .foregroundStyle(.secondary)
                 .monospacedDigit()
                 .fixedSize()
+        }
+    }
+
+    @ViewBuilder
+    private func lastReviewedMarker(hasNewer: Bool) -> some View {
+        let content = HStack(spacing: 6) {
+            Rectangle().fill(Color.accentColor.opacity(0.3)).frame(height: 1)
+            HStack(spacing: 3) {
+                Text("Last reviewed")
+                if let reviewedAt = model.detail?.viewerReviewedAt {
+                    Ago(reviewedAt, phrase: true)
+                }
+            }
+            .font(.system(size: 11, weight: .medium))
+            .foregroundStyle(Color.accentColor)
+            .fixedSize()
+            Rectangle().fill(Color.accentColor.opacity(0.3)).frame(height: 1)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+
+        if hasNewer {
+            Button {
+                anchor = nil
+                model.choosePreset(.sinceReview)
+                open = false
+            } label: {
+                content.contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Show commits since your last review")
+        } else {
+            content
         }
     }
 

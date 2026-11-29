@@ -593,6 +593,8 @@ extension GitHubClient {
                 pull.headRefName
             }
 
+        let lastViewerReview = pull.reviews.nodes.last { $0.viewerDidAuthor == true && $0.commit != nil }
+
         return PullDetail(
             summary: combined.summary.summary,
             additions: pull.additions,
@@ -610,7 +612,8 @@ extension GitHubClient {
             viewerHasReviewed: pull.viewerLatestReview.map { $0.state != "PENDING" } ?? false,
             viewerLatestReview: pull.viewerLatestReview.flatMap { ReviewState(rawValue: $0.state) }
                 .flatMap { $0 == .pending ? nil : $0 },
-            viewerReviewedOid: pull.reviews.nodes.last { $0.viewerDidAuthor == true && $0.commit != nil }?.commit?.oid,
+            viewerReviewedOid: lastViewerReview?.commit?.oid,
+            viewerReviewedAt: lastViewerReview?.submittedAt,
             files: files,
             filesTruncated: pull.changedFiles > files.count,
             threads: threads,
