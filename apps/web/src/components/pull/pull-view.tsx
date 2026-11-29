@@ -39,8 +39,8 @@ import { previewPool } from "@/lib/preview-cache";
 import { previewTabs, pullPlace, rememberPlace } from "@/lib/pull-places";
 import { togglePin, usePinned, visitPull } from "@/lib/saved-pulls";
 import type { SearchQuery } from "@/lib/search";
-import { useSessionChanges, useSessionForPull, useSessions } from "@/lib/session-hooks";
-import { STAGED, isLocalChange, sessionForPull, type SessionFile, type SessionShown } from "@/lib/sessions";
+import { useSessionChanges, useSessionForPull, useSessions, useSlowStaging, useStage } from "@/lib/session-hooks";
+import { STAGED, UNSTAGED, isLocalChange, sessionForPull, type SessionFile, type SessionShown } from "@/lib/sessions";
 import { showToast } from "@/lib/toast";
 import { buildTree, filesInTreeOrder } from "@/lib/tree";
 import { selectedText } from "@/lib/util";
@@ -51,13 +51,20 @@ import { CommentsView, type CommentsHandle, type CommentsPlace } from "./comment
 import { CommitPicker, pullPresets, type PullPreset } from "./commit-picker";
 import type { DiffViewHandle, InitialPosition, RevealTarget } from "./diff-view";
 import { FilePane, UnchangedFilePane, type ShownCommits } from "./file-pane";
-import { FileTree } from "./file-tree";
+import { FileTree, type TreeWords } from "./file-tree";
 import { MergePopover } from "./merge-popover";
 import { Overview } from "./overview";
 import { PreviewSlot, previewKey } from "./preview-pool";
 import { PullHeader, type PullTab } from "./pull-header";
 import { ReviewPopover } from "./review-popover";
 import { SearchPanel, type SearchHit } from "./search-panel";
+
+const STAGED_WORDS: TreeWords = {
+  done: "Staged",
+  mark: "Stage",
+  unmark: "Unstage",
+  changedSince: "Changed since you staged it",
+};
 
 function reviewCommandTitle(pull: PullDetail): string {
   const action = headerAction(pull);
@@ -204,7 +211,16 @@ function PullWorkspace({
     return match?.canSend ? match : null;
   }, [pull, sessionId, sessions.data]);
   const pendingShown = sessionId === null ? null : pendingRun(commitsParam, pull.commits);
+  const showsUncommitted = Boolean(
+    sessionId &&
+      pendingShown &&
+      ("preset" in pendingShown
+        ? pendingShown.preset === "uncommitted"
+        : pendingShown.to === STAGED || pendingShown.to === UNSTAGED),
+  );
   const local = useSessionChanges(sessionId ?? "", pendingShown ?? UNCOMMITTED, Boolean(sessionId));
+  const stage = useStage(sessionId ?? "");
+  const slowStaging = useSlowStaging(sessionId ?? "");
   const pending = useMemo(
     () => (sessionId && local.data ? pendingCommits(pull.headRefOid, local.data.commits) : null),
     [sessionId, local.data, pull.headRefOid],
@@ -233,9 +249,10 @@ function PullWorkspace({
 
   const pendingFiles = useMemo(() => {
     if (!isPending || !local.data || local.isPlaceholderData) return null;
+    if (showsUncommitted) return local.data.files;
     const viewed = new Map(pull.files.map((file) => [file.path, file.viewed]));
     return local.data.files.map((file): SessionFile => ({ ...file, viewed: viewed.get(file.path) ?? "UNVIEWED" }));
-  }, [isPending, local.data, local.isPlaceholderData, pull.files]);
+  }, [isPending, showsUncommitted, local.data, local.isPlaceholderData, pull.files]);
 
   // While only unreviewed files are listed: those that were when that was chosen, so a file marked viewed on
   // the way stays, checked, and reads as done.
@@ -256,6 +273,8 @@ function PullWorkspace({
   const changedByPath = useMemo(() => new Map(files.map((file) => [file.path, file])), [files]);
   const selectedIndex = ordered.findIndex((file) => file.path === target.path);
   const selectedFile: ChangedFile | undefined = ordered[selectedIndex];
+  const pendingSelected =
+    isPending && selectedFile ? (pendingFiles?.find((file) => file.path === selectedFile.path) ?? null) : null;
 
   // A run of commits has lines of its own. Conversations and comments are on the pull
   // request's head, so they are carried over by the changes after the run.
@@ -367,6 +386,26 @@ function PullWorkspace({
     }
   }
 
+  // If staging or unstaging removes the open file from a Staged/Unstaged list, move to the neighbouring file.
+  const [wasInUncommitted, setWasInUncommitted] = useState(false);
+  const [lastUncommittedIndex, setLastUncommittedIndex] = useState(0);
+  if (showsUncommitted && selectedIndex !== -1) {
+    if (!wasInUncommitted) setWasInUncommitted(true);
+    if (selectedIndex !== lastUncommittedIndex) setLastUncommittedIndex(selectedIndex);
+  } else if (!showsUncommitted && wasInUncommitted) {
+    setWasInUncommitted(false);
+  }
+  if (
+    showsUncommitted &&
+    !rangeLoading &&
+    wasInUncommitted &&
+    tabOf(target.path) === "changes" &&
+    selectedIndex === -1 &&
+    ordered.length > 0
+  ) {
+    setTarget({ path: ordered[Math.min(lastUncommittedIndex, ordered.length - 1)].path, position: null });
+  }
+
   const tab = tabOf(target.path);
   const hasPreview = pull.previewPages.length > 0;
   const showTab = useCallback(
@@ -438,6 +477,20 @@ function PullWorkspace({
     [actions, pull.files, target.path, ordered, selectedIndex, open],
   );
 
+  const toggleStaged = useCallback(
+    (file: SessionFile, advance = true) => {
+      if (!sessionId) return;
+      const staging = file.viewed !== "VIEWED";
+      stage([file], staging).catch(() => {});
+      // Staging the open file means "done here": move to the next one still to review.
+      if (advance && staging && file.path === target.path) {
+        const next = ordered.slice(selectedIndex + 1).find((other) => other.viewed !== "VIEWED");
+        if (next) open(next.path);
+      }
+    },
+    [sessionId, stage, target.path, ordered, selectedIndex, open],
+  );
+
   const openSearch = useCallback(() => {
     const seed = selectedText();
     if (seed !== null) setSearchQuery((query) => ({ ...query, text: seed }));
@@ -452,6 +505,7 @@ function PullWorkspace({
       else {
         // A file already viewed is listed again, rather than shown as one the pull request doesn't change.
         if (unreviewed && !changedByPath.has(hit.path)) setUnreviewed(null);
+        if (!changedByPath.has(hit.path)) setWasInUncommitted(false);
         open(hit.path, position);
       }
     },
@@ -624,17 +678,25 @@ function PullWorkspace({
       },
       {
         id: "file.viewed",
-        title: "Toggle viewed, then go to the next unviewed file",
+        title: showsUncommitted
+          ? "Toggle staged, then go to the next unstaged file"
+          : "Toggle viewed, then go to the next unviewed file",
         group: "Review",
         shortcut: key("v"),
-        run: () => selectedFile && toggleViewed(selectedFile),
+        run: () =>
+          showsUncommitted
+            ? pendingSelected && toggleStaged(pendingSelected)
+            : selectedFile && toggleViewed(selectedFile),
       },
       {
         id: "file.viewed.stay",
-        title: "Toggle viewed",
+        title: showsUncommitted ? "Toggle staged" : "Toggle viewed",
         group: "Review",
         shortcut: key(" "),
-        run: () => selectedFile && toggleViewed(selectedFile, false),
+        run: () =>
+          showsUncommitted
+            ? pendingSelected && toggleStaged(pendingSelected, false)
+            : selectedFile && toggleViewed(selectedFile, false),
       },
       {
         id: "comment",
@@ -699,8 +761,11 @@ function PullWorkspace({
       stepChange,
       tab,
       showTab,
+      showsUncommitted,
       toggleViewed,
+      toggleStaged,
       selectedFile,
+      pendingSelected,
       prefs,
       pull,
       pinned,
@@ -721,8 +786,6 @@ function PullWorkspace({
     () => (range ? { label: rangeLabel(commits, range), onShowAll: () => showCommits(null) } : null),
     [range, commits, showCommits],
   );
-  const pendingSelected =
-    isPending && selectedFile ? pendingFiles?.find((file) => file.path === selectedFile.path) : null;
   let treeNote: string | null = null;
   if (isPending && local.data?.truncated) {
     treeNote = `Showing the first ${files.length} files.`;
@@ -776,6 +839,7 @@ function PullWorkspace({
             <div style={{ width: prefs.treeWidth }} className="shrink-0">
               <FileTree
                 files={files}
+                words={showsUncommitted ? STAGED_WORDS : undefined}
                 note={treeNote}
                 header={
                   <CommitPicker
@@ -786,7 +850,19 @@ function PullWorkspace({
                     total={pull.commitCount + (pending?.length ?? 0)}
                     range={range}
                     onChange={showCommits}
-                    pendingFrom={pending?.length ? pull.commits.length : undefined}
+                    unpushedFrom={
+                      pending?.some((commit) => !isLocalChange(commit.oid)) ? pull.commits.length : null
+                    }
+                    pushedLabel="In pull request"
+                    uncommittedCounts={
+                      pending && local.data
+                        ? {
+                            total: local.data.uncommittedCount,
+                            staged: local.data.stagedCount,
+                            unstaged: local.data.unstagedCount,
+                          }
+                        : null
+                    }
                     note={
                       sessionId && local.data && !pending
                         ? "A Cursor session works on this branch, but its checkout doesn't have the latest " +
@@ -800,8 +876,21 @@ function PullWorkspace({
                 openThreads={openThreads}
                 filterRef={filter}
                 onSelect={(path) => open(path)}
-                onToggleViewed={toggleViewed}
-                isSlow={(file) => actions.isSlow({ type: "viewed", path: file.path, viewed: true })}
+                onToggleViewed={(file) => {
+                  if (showsUncommitted) {
+                    const sessionFile = pendingFiles?.find((other) => other.path === file.path);
+                    if (sessionFile) toggleStaged(sessionFile);
+                  } else {
+                    toggleViewed(file);
+                  }
+                }}
+                isSlow={(file) => {
+                  if (showsUncommitted) {
+                    const sessionFile = pendingFiles?.find((other) => other.path === file.path);
+                    return sessionFile ? slowStaging(sessionFile) : false;
+                  }
+                  return actions.isSlow({ type: "viewed", path: file.path, viewed: true });
+                }}
                 onHover={(file) => !isPending && prefetchFile(client, pullRef, revision, file)}
               />
             </div>
@@ -864,14 +953,20 @@ function PullWorkspace({
               diffRef={diffView}
               initialPosition={target.position}
               scrollMemory={scrollMemory}
-              doneLabel="Viewed"
-              doneTitle="Mark as viewed (V)"
+              doneLabel={showsUncommitted ? "Staged" : "Viewed"}
+              doneTitle={showsUncommitted ? "Stage (V)" : "Mark as viewed (V)"}
               onToggleDone={
-                pull.files.some((file) => file.path === pendingSelected.path)
-                  ? () => toggleViewed(pendingSelected)
-                  : undefined
+                showsUncommitted
+                  ? () => toggleStaged(pendingSelected)
+                  : pull.files.some((file) => file.path === pendingSelected.path)
+                    ? () => toggleViewed(pendingSelected)
+                    : undefined
               }
-              slow={actions.isSlow({ type: "viewed", path: pendingSelected.path, viewed: true })}
+              slow={
+                showsUncommitted
+                  ? slowStaging(pendingSelected)
+                  : actions.isSlow({ type: "viewed", path: pendingSelected.path, viewed: true })
+              }
               onNavigateChange={stepChange}
               onCommentOnFile={() => diffView.current?.commentOnFile()}
             />

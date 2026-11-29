@@ -123,7 +123,7 @@ private struct FileMenu: View {
 
     var body: some View {
         let viewed = model.isViewed(file.path)
-        if model.isSession {
+        if model.stagesFiles {
             Button(viewed ? "Unstage" : "Stage") { model.setViewed(file.path, !viewed) }
         } else {
             Button(viewed ? "Mark as Not Viewed" : "Mark as Viewed") { model.setViewed(file.path, !viewed) }
@@ -147,9 +147,9 @@ private struct FolderMenu: View {
     let model: PullModel
 
     var body: some View {
-        let files = Self.files(in: node).filter { model.isSession || model.isInPull($0.path) }
+        let files = Self.files(in: node).filter { model.stagesFiles || model.isInPull($0.path) }
         let allViewed = files.allSatisfy { model.isViewed($0.path) }
-        let title = model.isSession
+        let title = model.stagesFiles
             ? (allViewed ? "Unstage All" : "Stage All")
             : (allViewed ? "Mark All as Not Viewed" : "Mark All as Viewed")
         Button(title) {
@@ -269,12 +269,13 @@ struct FileTreeView: View {
             .padding(.horizontal, 10)
             .frame(height: 30)
 
-            if let files = model.detail?.files, !files.isEmpty {
+            let progressFiles = model.showsUncommitted ? model.files : (model.detail?.files ?? [])
+            if !progressFiles.isEmpty {
                 HStack(spacing: 8) {
-                    ProgressView(value: Double(model.viewedCount), total: Double(files.count))
+                    ProgressView(value: Double(model.viewedCount), total: Double(progressFiles.count))
                         .progressViewStyle(.linear)
                         .controlSize(.small)
-                    Text("\(model.viewedCount)/\(files.count) \(model.isSession ? "staged" : "viewed")")
+                    Text("\(model.viewedCount)/\(progressFiles.count) \(model.stagesFiles ? "staged" : "viewed")")
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                         .monospacedDigit()

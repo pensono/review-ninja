@@ -41,6 +41,14 @@ public struct SessionChanges: Equatable, Sendable {
     public var commits: [PullCommit]
     /// The length `commits` would have with every commit of the branch, more when it holds only the latest.
     public var commitCount: Int
+    /// Index into `commits` where commits made locally but not yet pushed to upstream begin, or nil when none.
+    public var unpushedFrom: Int?
+    /// Files with any uncommitted change (staged, unstaged, or untracked).
+    public var uncommittedCount: Int
+    /// Files with staged changes in the index.
+    public var stagedCount: Int
+    /// Files with unstaged or untracked changes in the working tree.
+    public var unstagedCount: Int
     /// What the files' changes are between.
     public var base: FileSide
     public var head: FileSide
@@ -195,6 +203,27 @@ public enum Checkout {
         return (parseLog(log), Int(count.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0)
     }
 
+    /// Index in `commits` where local commits not yet pushed to upstream begin, or nil when all are pushed.
+    private static func unpushedStart(
+        _ root: String, branch: String?, base: String, head: String?, commits: [PullCommit]
+    ) -> Int? {
+        guard !commits.isEmpty, let head else { return nil }
+        let upstream =
+            maybe(root, ["rev-parse", "--verify", "--quiet", "@{upstream}^{commit}"])
+            ?? branch.flatMap { maybe(root, ["rev-parse", "--verify", "--quiet", "refs/remotes/origin/\($0)^{commit}"]) }
+        guard let upstream else { return 0 }
+        if upstream == head { return nil }
+        guard let shared = maybe(root, ["merge-base", head, upstream]) else { return 0 }
+        if shared == head { return nil }
+        if let index = commits.firstIndex(where: { $0.oid == shared }) {
+            let next = index + 1
+            return next < commits.count ? next : nil
+        }
+        if shared == base { return 0 }
+        let oldestIsPushed = (try? run(root, ["merge-base", "--is-ancestor", commits[0].oid, upstream])) != nil
+        return oldestIsPushed ? nil : 0
+    }
+
     private static func localCommits(_ commits: [PullCommit], head: String?) -> [PullCommit] {
         func local(_ oid: String, _ headline: String, parent: String) -> PullCommit {
             PullCommit(oid: oid, shortOid: oid, headline: headline, date: .distantPast, parentOid: parent)
@@ -285,10 +314,17 @@ public enum Checkout {
         let untracked =
             compared.head == .worktree ? status.filter { $0.worktree == "?" && !listed.contains($0.path) } : []
         let added = untracked.prefix(max(0, maxFiles - tracked.count)).compactMap { Self.untracked(root, $0) }
+        let unpushedFrom = unpushedStart(root, branch: branch, base: base.oid, head: head, commits: commits)
+        let stagedCount = status.filter(\.isStaged).count
+        let unstagedCount = status.filter(\.isUnstaged).count
+        let uncommittedCount = status.filter { $0.isStaged || $0.isUnstaged }.count
         return SessionChanges(
             folder: root, branch: branch, baseName: base.name, baseOid: base.oid,
-            commits: localCommits(commits, head: head), commitCount: commitCount + 2, base: compared.base,
-            head: compared.head, files: tracked + added, truncated: counts.count + untracked.count > maxFiles)
+            commits: localCommits(commits, head: head), commitCount: commitCount + 2,
+            unpushedFrom: unpushedFrom, uncommittedCount: uncommittedCount,
+            stagedCount: stagedCount, unstagedCount: unstagedCount,
+            base: compared.base, head: compared.head, files: tracked + added,
+            truncated: counts.count + untracked.count > maxFiles)
     }
 
     static func content(_ data: Data) -> FileContent {

@@ -1,12 +1,12 @@
 "use client";
 
-import { ChevronDown, FilePen, GitCommitHorizontal } from "lucide-react";
-import { Fragment, useRef, useState } from "react";
+import { ChevronDown, GitCommitHorizontal } from "lucide-react";
+import { useRef, useState } from "react";
 
 import { Ago, Avatar } from "@/components/ui";
 import { rangeLabel, type CommitRange } from "@/lib/commits";
 import type { PullCommit, PullDetail } from "@/lib/github/types";
-import { isLocalChange } from "@/lib/sessions";
+import { STAGED, UNSTAGED, isLocalChange } from "@/lib/sessions";
 import { cn } from "@/lib/util";
 
 import { useDismiss } from "./pull-header";
@@ -37,6 +37,12 @@ export function pullPresets(
   ];
 }
 
+export interface UncommittedCounts {
+  total: number;
+  staged: number;
+  unstaged: number;
+}
+
 interface CommitPickerProps<Preset extends string> {
   presets: readonly ChangePreset<Preset>[];
   /** The preset on show; null for a run of commits chosen here. */
@@ -48,13 +54,26 @@ interface CommitPickerProps<Preset extends string> {
   total: number;
   range: CommitRange | null;
   onChange: (range: CommitRange) => void;
-  /** Where a pull request's commits end and the changes pending on this computer begin, when there are any. */
-  pendingFrom?: number;
+  /** Index into `commits` where commits made locally but not yet pushed start, when there are any. */
+  unpushedFrom?: number | null;
+  /** Section heading for already-pushed commits when unpushed or uncommitted items also appear. */
+  pushedLabel?: string;
+  /** File counts for uncommitted / staged / unstaged when a local checkout is attached. */
+  uncommittedCounts?: UncommittedCounts | null;
+  /** Whether all uncommitted changes (both staged and unstaged) are currently selected. */
+  uncommittedSelected?: boolean;
+  /** Called when clicking the parent Uncommitted row (without Shift). */
+  onSelectUncommitted?: () => void;
   /** Said at the end of the list. */
   note?: string | null;
 }
 
-/** Chooses which changes are shown: a preset, one commit's, or a run of commits'. */
+function fileCountText(count: number, emptyLabel: string): string {
+  if (count === 0) return emptyLabel;
+  return `${count} ${count === 1 ? "file" : "files"}`;
+}
+
+/** Chooses which changes are shown: presets, pushed commits, unpushed local commits, or uncommitted (staged/unstaged). */
 export function CommitPicker<Preset extends string>({
   presets,
   preset,
@@ -63,7 +82,11 @@ export function CommitPicker<Preset extends string>({
   total,
   range,
   onChange,
-  pendingFrom,
+  unpushedFrom,
+  pushedLabel = "In pull request",
+  uncommittedCounts,
+  uncommittedSelected,
+  onSelectUncommitted,
   note,
 }: CommitPickerProps<Preset>) {
   const [open, setOpen] = useState(false);
@@ -82,13 +105,71 @@ export function CommitPicker<Preset extends string>({
 
   const local = commits.filter((commit) => isLocalChange(commit.oid)).length;
   const firstLocal = commits.length - local;
-  const divideAt = pendingFrom ?? firstLocal;
+  const stagedIndex = commits.findIndex((commit) => commit.oid === STAGED);
+  const unstagedIndex = commits.findIndex((commit) => commit.oid === UNSTAGED);
+  const hasUncommitted = stagedIndex !== -1 && unstagedIndex !== -1;
+
+  const hasUnpushed = unpushedFrom !== null && unpushedFrom !== undefined && unpushedFrom < firstLocal;
+  const unpushedStart = hasUnpushed ? unpushedFrom : firstLocal;
+  const unpushedCount = hasUnpushed ? firstLocal - unpushedStart : 0;
+  const pushedEnd = unpushedStart;
+
+  const allUncommittedSelected =
+    Boolean(uncommittedSelected) ||
+    (hasUncommitted && range !== null && range.from === stagedIndex && range.to === unstagedIndex);
+
   const shown = presets.find((option) => option.id === preset);
+  const isDefaultAll = preset === presets[0]?.id && !allUncommittedSelected;
+
+  let buttonText = shown?.label ?? presets[0]?.label ?? "All Commits";
+  if (allUncommittedSelected) {
+    buttonText = "Uncommitted";
+  } else if (!shown && range) {
+    if (range.from === range.to && range.from === stagedIndex) buttonText = "Staged";
+    else if (range.from === range.to && range.from === unstagedIndex) buttonText = "Unstaged";
+    else if (hasUnpushed && unpushedCount > 1 && range.from === unpushedStart && range.to === firstLocal - 1) {
+      buttonText = `Not yet pushed (${unpushedCount})`;
+    } else {
+      buttonText = rangeLabel(commits, range);
+    }
+  }
+
   let summary = "";
   if (range) {
     const picked = commits.slice(range.from, range.to + 1).filter((commit) => !isLocalChange(commit.oid)).length;
     if (picked > 0) summary = `${picked} of ${total - local}`;
   }
+
+  const renderCommitRow = (commit: PullCommit, index: number) => {
+    const selected = range !== null && index >= range.from && index <= range.to;
+    return (
+      <button
+        key={commit.oid}
+        type="button"
+        role="option"
+        aria-selected={selected}
+        onClick={(event) => pick(index, event.shiftKey)}
+        className={cn(
+          "flex h-8 w-full items-center gap-2 px-2 text-left",
+          selected ? "bg-accent-soft" : "rounded-md hover:bg-hover",
+          selected && index === range?.from && "rounded-t-md",
+          selected && index === range?.to && "rounded-b-md",
+        )}
+      >
+        <code className="shrink-0 font-mono text-[11px] text-fg-3">{commit.shortOid}</code>
+        <span className="min-w-0 flex-1 truncate">{commit.headline}</span>
+        <Avatar src={commit.author?.avatarUrl} name={commit.author?.login ?? "ghost"} size={14} />
+        <span className="shrink-0 text-[11px] text-fg-3">
+          <Ago at={commit.at} phrase />
+        </span>
+      </button>
+    );
+  };
+
+  const stagedSelected =
+    !allUncommittedSelected && range !== null && stagedIndex >= range.from && stagedIndex <= range.to;
+  const unstagedSelected =
+    !allUncommittedSelected && range !== null && unstagedIndex >= range.from && unstagedIndex <= range.to;
 
   return (
     <div ref={root} className="relative">
@@ -99,25 +180,23 @@ export function CommitPicker<Preset extends string>({
         onClick={() => setOpen((value) => !value)}
         className={cn(
           "flex h-7 w-full items-center gap-1.5 rounded-md border border-line bg-bg px-2 text-left hover:border-fg-3",
-          preset !== presets[0]?.id && "border-accent/50 bg-accent-soft",
+          !isDefaultAll && "border-accent/50 bg-accent-soft",
         )}
       >
         <GitCommitHorizontal size={13} className="shrink-0 text-fg-3" />
-        <span className="min-w-0 flex-1 truncate">
-          {shown?.label ?? (range ? rangeLabel(commits, range) : presets[0]?.label)}
-        </span>
+        <span className="min-w-0 flex-1 truncate">{buttonText}</span>
         {summary && <span className="shrink-0 text-[11px] text-fg-3 tabular-nums">{summary}</span>}
         <ChevronDown size={12} className="shrink-0 text-fg-3" />
       </button>
       {open && (
-        <div className="absolute top-full left-0 z-30 mt-1 flex max-h-[60vh] w-[440px] flex-col overflow-hidden rounded-xl bg-raised text-[13px] shadow-popover">
+        <div className="absolute top-full left-0 z-30 mt-1 flex max-h-[65vh] w-[456px] flex-col overflow-hidden rounded-xl bg-raised text-[13px] shadow-popover">
           <div role="listbox" aria-label="Changes to show" aria-multiselectable className="min-h-0 overflow-y-auto p-1">
             {presets.map((option) => (
               <button
                 key={option.id}
                 type="button"
                 role="option"
-                aria-selected={preset === option.id}
+                aria-selected={preset === option.id && !allUncommittedSelected}
                 aria-disabled={option.unavailable !== undefined}
                 title={option.unavailable}
                 onClick={() => {
@@ -128,7 +207,9 @@ export function CommitPicker<Preset extends string>({
                 }}
                 className={cn(
                   "flex h-8 w-full items-center gap-2 rounded-md px-2 text-left",
-                  preset === option.id ? "bg-accent-soft" : "hover:not-aria-disabled:bg-hover",
+                  preset === option.id && !allUncommittedSelected
+                    ? "bg-accent-soft"
+                    : "hover:not-aria-disabled:bg-hover",
                   "aria-disabled:cursor-default",
                 )}
               >
@@ -138,56 +219,154 @@ export function CommitPicker<Preset extends string>({
                 <span className="min-w-0 truncate text-fg-3">{option.unavailable ?? option.title}</span>
               </button>
             ))}
-            {commits.length > 0 && <div role="separator" className="mx-2 my-1 h-px bg-line-soft" />}
-            {firstLocal < total - local && firstLocal > 0 && (
-              <div className="px-2 py-1 text-[11px] text-fg-3">Only the latest {firstLocal} commits can be chosen.</div>
+
+            {pushedEnd > 0 && (
+              <>
+                <div role="separator" className="mx-2 my-1 h-px bg-line-soft" />
+                {(hasUnpushed || hasUncommitted) && (
+                  <div className="flex items-center gap-1.5 px-2 pt-0.5 pb-1 text-[11px] font-semibold text-fg-3">
+                    <span>{pushedLabel}</span>
+                    <span className="rounded-full bg-active px-1.5 py-px text-[10.5px] font-medium tabular-nums">
+                      {pushedEnd}
+                    </span>
+                  </div>
+                )}
+                {firstLocal < total - local && firstLocal > 0 && (
+                  <div className="px-2 py-1 text-[11px] text-fg-3">
+                    Only the latest {firstLocal} commits can be chosen.
+                  </div>
+                )}
+                {commits.slice(0, pushedEnd).map((commit, index) => renderCommitRow(commit, index))}
+              </>
             )}
-            {commits.map((commit, index) => {
-              const selected = range !== null && index >= range.from && index <= range.to;
-              const isLocal = isLocalChange(commit.oid);
-              return (
-                <Fragment key={commit.oid}>
-                  {index === divideAt && divideAt > 0 && (
-                    <div role="separator" className="mx-2 my-1 h-px bg-line-soft" />
+
+            {hasUnpushed && (
+              <>
+                <div role="separator" className="mx-2 my-1 h-px bg-line-soft" />
+                <div className="flex items-center justify-between gap-2 px-2 pt-0.5 pb-1">
+                  <div className="flex items-center gap-1.5 text-[11px] font-semibold text-fg-3">
+                    <span>Not yet pushed</span>
+                    <span className="rounded-full bg-active px-1.5 py-px text-[10.5px] font-medium tabular-nums">
+                      {unpushedCount}
+                    </span>
+                  </div>
+                  {unpushedCount > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAnchor(unpushedStart);
+                        onChange({ from: unpushedStart, to: firstLocal - 1 });
+                        setOpen(false);
+                      }}
+                      className="text-[11px] font-medium text-accent hover:underline"
+                    >
+                      Select all
+                    </button>
                   )}
-                  {index === pendingFrom && (
-                    <div className="px-2 pt-0.5 pb-1 text-[11px] font-medium text-fg-3">Not on GitHub yet</div>
+                </div>
+                {commits
+                  .slice(unpushedStart, firstLocal)
+                  .map((commit, offset) => renderCommitRow(commit, unpushedStart + offset))}
+              </>
+            )}
+
+            {hasUncommitted && (
+              <>
+                <div role="separator" className="mx-2 my-1 h-px bg-line-soft" />
+                <button
+                  type="button"
+                  role="option"
+                  aria-selected={allUncommittedSelected}
+                  onClick={(event) => {
+                    if (event.shiftKey && anchor !== null) {
+                      onChange({ from: Math.min(anchor, unstagedIndex), to: Math.max(anchor, unstagedIndex) });
+                    } else {
+                      setAnchor(stagedIndex);
+                      if (onSelectUncommitted) {
+                        onSelectUncommitted();
+                      } else {
+                        onChange({ from: stagedIndex, to: unstagedIndex });
+                      }
+                      setOpen(false);
+                    }
+                  }}
+                  className={cn(
+                    "flex h-8 w-full items-center gap-2 rounded-md px-2 text-left",
+                    allUncommittedSelected ? "bg-accent-soft" : "hover:bg-hover",
                   )}
+                >
+                  <span className="font-medium">Uncommitted</span>
+                  {uncommittedCounts && (
+                    <span
+                      className={cn(
+                        "ml-auto shrink-0 text-[11px] tabular-nums",
+                        uncommittedCounts.total === 0 ? "text-fg-3/70" : "text-fg-3",
+                      )}
+                    >
+                      {fileCountText(uncommittedCounts.total, "Clean")}
+                    </span>
+                  )}
+                </button>
+
+                <div className="relative ml-2 border-l border-line-soft pl-2">
                   <button
                     type="button"
                     role="option"
-                    aria-selected={selected}
-                    onClick={(event) => pick(index, event.shiftKey)}
+                    aria-selected={stagedSelected}
+                    onClick={(event) => pick(stagedIndex, event.shiftKey)}
                     className={cn(
                       "flex h-8 w-full items-center gap-2 px-2 text-left",
-                      selected ? "bg-accent-soft" : "rounded-md hover:bg-hover",
-                      selected && index === range?.from && "rounded-t-md",
-                      selected && index === range?.to && "rounded-b-md",
+                      stagedSelected ? "bg-accent-soft" : "rounded-md hover:bg-hover",
+                      stagedSelected && (stagedIndex === range?.from || !unstagedSelected) && "rounded-t-md",
+                      stagedSelected && (stagedIndex === range?.to || !unstagedSelected) && "rounded-b-md",
                     )}
                   >
-                    {isLocal ? (
-                      <FilePen size={13} className="shrink-0 text-fg-3" />
-                    ) : (
-                      <code className="shrink-0 font-mono text-[11px] text-fg-3">{commit.shortOid}</code>
-                    )}
-                    <span className="min-w-0 flex-1 truncate">{commit.headline}</span>
-                    {!isLocal && (
-                      <>
-                        <Avatar src={commit.author?.avatarUrl} name={commit.author?.login ?? "ghost"} size={14} />
-                        <span className="shrink-0 text-[11px] text-fg-3">
-                          <Ago at={commit.at} phrase />
-                        </span>
-                      </>
+                    <span className="min-w-0 flex-1 truncate">Staged</span>
+                    {uncommittedCounts && (
+                      <span
+                        className={cn(
+                          "shrink-0 text-[11px] tabular-nums",
+                          uncommittedCounts.staged === 0 ? "text-fg-3/70" : "text-fg-3",
+                        )}
+                      >
+                        {fileCountText(uncommittedCounts.staged, "None")}
+                      </span>
                     )}
                   </button>
-                </Fragment>
-              );
-            })}
+
+                  <button
+                    type="button"
+                    role="option"
+                    aria-selected={unstagedSelected}
+                    onClick={(event) => pick(unstagedIndex, event.shiftKey)}
+                    className={cn(
+                      "flex h-8 w-full items-center gap-2 px-2 text-left",
+                      unstagedSelected ? "bg-accent-soft" : "rounded-md hover:bg-hover",
+                      unstagedSelected && (unstagedIndex === range?.from || !stagedSelected) && "rounded-t-md",
+                      unstagedSelected && (unstagedIndex === range?.to || !stagedSelected) && "rounded-b-md",
+                    )}
+                  >
+                    <span className="min-w-0 flex-1 truncate">Unstaged</span>
+                    {uncommittedCounts && (
+                      <span
+                        className={cn(
+                          "shrink-0 text-[11px] tabular-nums",
+                          uncommittedCounts.unstaged === 0 ? "text-fg-3/70" : "text-fg-3",
+                        )}
+                      >
+                        {fileCountText(uncommittedCounts.unstaged, "None")}
+                      </span>
+                    )}
+                  </button>
+                </div>
+              </>
+            )}
+
             {note && <div className="px-2 py-1.5 text-[11px] text-fg-3">{note}</div>}
           </div>
           {commits.length > 0 && (
             <div className="border-t border-line-soft px-3 py-1.5 text-[11px] text-fg-3">
-              Click a commit to see its changes. Shift-click another to include the commits between.
+              Click to view changes. Shift-click another row to select a range.
             </div>
           )}
         </div>

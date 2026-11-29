@@ -32,6 +32,7 @@ import {
   isBinary,
   isSafePath,
   isStaged,
+  isUnstaged,
   parseLog,
   parseNumstat,
   parseStatus,
@@ -168,6 +169,34 @@ async function branchCommits(root: string, base: string, head: string | null) {
   return { commits: parseLog(log), count: Number(count.trim()) || 0 };
 }
 
+/** Index in `commits` where local commits not yet pushed to upstream begin, or null when all are pushed. */
+async function unpushedStart(
+  root: string,
+  branch: string | null,
+  base: string,
+  head: string | null,
+  commits: readonly { oid: string }[],
+): Promise<number | null> {
+  if (commits.length === 0 || !head) return null;
+  const upstream =
+    (await maybe(root, ["rev-parse", "--verify", "--quiet", "@{upstream}^{commit}"])) ??
+    (branch ? await maybe(root, ["rev-parse", "--verify", "--quiet", `refs/remotes/origin/${branch}^{commit}`]) : null);
+  if (!upstream) return 0;
+  if (upstream === head) return null;
+  const shared = await maybe(root, ["merge-base", head, upstream]);
+  if (!shared) return 0;
+  if (shared === head) return null;
+  const idx = commits.findIndex((commit) => commit.oid === shared);
+  if (idx !== -1) return idx + 1 < commits.length ? idx + 1 : null;
+  if (shared === base) return 0;
+  try {
+    await git(root, ["merge-base", "--is-ancestor", commits[0].oid, upstream]);
+    return null;
+  } catch {
+    return 0;
+  }
+}
+
 const OID = /^[0-9a-f]{7,64}$/;
 const rank = (point: string) => (point === UNSTAGED ? 2 : point === STAGED ? 1 : 0);
 
@@ -255,7 +284,13 @@ export async function sessionChanges(folder: string, shown: SessionShown): Promi
   const untracked =
     compared.head === UNSTAGED ? status.filter((entry) => entry.worktree === "?" && !inDiff.has(entry.path)) : [];
   const room = Math.max(0, MAX_FILES - tracked.length);
-  const added = await Promise.all(untracked.slice(0, room).map((entry) => untrackedFile(root, entry.path, entry)));
+  const [added, unpushedFrom] = await Promise.all([
+    Promise.all(untracked.slice(0, room).map((entry) => untrackedFile(root, entry.path, entry))),
+    unpushedStart(root, branch, base.oid, head, listed.commits),
+  ]);
+  const stagedCount = status.filter(isStaged).length;
+  const unstagedCount = status.filter(isUnstaged).length;
+  const uncommittedCount = status.filter((entry) => isStaged(entry) || isUnstaged(entry)).length;
 
   return {
     folder: root,
@@ -264,6 +299,10 @@ export async function sessionChanges(folder: string, shown: SessionShown): Promi
     baseOid: base.oid,
     commits: localCommits(listed.commits, head, EMPTY_TREE),
     commitCount: listed.count + 2,
+    unpushedFrom,
+    uncommittedCount,
+    stagedCount,
+    unstagedCount,
     base: compared.base,
     head: compared.head,
     files: [...tracked, ...added.filter((file): file is SessionFile => file !== null)],

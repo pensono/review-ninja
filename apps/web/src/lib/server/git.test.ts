@@ -157,3 +157,60 @@ describe("searchCheckout", () => {
     ).rejects.toBeInstanceOf(InvalidPattern);
   });
 });
+
+describe("sessionChanges unpushed and uncommitted counts", () => {
+  it("reports unpushed commits and staged/unstaged file counts", async () => {
+    const bare = mkdtempSync(path.join(tmpdir(), "review-ninja-remote-"));
+    const repo = mkdtempSync(path.join(tmpdir(), "review-ninja-local-"));
+    const run = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, stdio: "ignore" });
+    const put = (file: string, content: string) => writeFileSync(path.join(repo, file), content);
+
+    try {
+      run(bare, "init", "--bare", "--quiet");
+      run(repo, "init", "--quiet", "--initial-branch=main");
+      run(repo, "config", "user.email", "test@example.com");
+      run(repo, "config", "user.name", "Test");
+      run(repo, "remote", "add", "origin", bare);
+      put("base.txt", "base\n");
+      run(repo, "add", ".");
+      run(repo, "commit", "--quiet", "-m", "Base commit");
+      run(repo, "push", "--quiet", "-u", "origin", "main");
+
+      run(repo, "checkout", "--quiet", "-b", "feature");
+      put("a.txt", "one\n");
+      run(repo, "add", "a.txt");
+      run(repo, "commit", "--quiet", "-m", "First commit");
+
+      let changes = await sessionChanges(repo, { preset: "all" });
+      expect(changes.unpushedFrom).toBe(0);
+      expect(changes.uncommittedCount).toBe(0);
+      expect(changes.stagedCount).toBe(0);
+      expect(changes.unstagedCount).toBe(0);
+
+      run(repo, "push", "--quiet", "-u", "origin", "feature");
+      put("b.txt", "two\n");
+      run(repo, "add", "b.txt");
+      run(repo, "commit", "--quiet", "-m", "Second unpushed commit");
+
+      put("staged.txt", "staged\n");
+      run(repo, "add", "staged.txt");
+      put("unstaged.txt", "unstaged\n");
+      put("both.txt", "v1\n");
+      run(repo, "add", "both.txt");
+      put("both.txt", "v2\n");
+
+      changes = await sessionChanges(repo, { preset: "all" });
+      expect(changes.unpushedFrom).toBe(1);
+      expect(changes.stagedCount).toBe(2);
+      expect(changes.unstagedCount).toBe(2);
+      expect(changes.uncommittedCount).toBe(3);
+
+      run(repo, "push", "--quiet", "origin", "feature");
+      changes = await sessionChanges(repo, { preset: "all" });
+      expect(changes.unpushedFrom).toBeNull();
+    } finally {
+      rmSync(bare, { recursive: true, force: true });
+      rmSync(repo, { recursive: true, force: true });
+    }
+  });
+});

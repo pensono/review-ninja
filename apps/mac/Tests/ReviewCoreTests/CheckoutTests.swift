@@ -227,4 +227,54 @@ private final class Repository {
         #expect(PullRef.session("abc").sessionID == "abc")
         #expect(PullRef(owner: "octo", repo: "abc", number: 1).sessionID == nil)
     }
+
+    @Test func tracksUnpushedCommitsAndStagedUnstagedCounts() throws {
+        let remote = try Repository()
+        let bare = remote.root + ".bare"
+        try remote.git("init", "--bare", "--quiet", bare)
+        defer { try? FileManager.default.removeItem(atPath: bare) }
+
+        let repo = try Repository()
+        try repo.git("remote", "add", "origin", bare)
+        try repo.write("base.txt", "base\n")
+        try repo.git("add", ".")
+        try repo.git("commit", "--quiet", "-m", "Base commit")
+        try repo.git("push", "--quiet", "-u", "origin", "main")
+
+        try repo.git("checkout", "--quiet", "-b", "feature")
+        try repo.write("a.txt", "one\n")
+        try repo.git("add", "a.txt")
+        try repo.git("commit", "--quiet", "-m", "First commit")
+
+        // Never pushed yet: all branch commits are unpushed.
+        var changes = try Checkout.changesNow(in: repo.root, shown: .all)
+        #expect(changes.unpushedFrom == 0)
+        #expect(changes.uncommittedCount == 0)
+        #expect(changes.stagedCount == 0)
+        #expect(changes.unstagedCount == 0)
+
+        // Push the first commit, then add a second local commit + staged & unstaged edits.
+        try repo.git("push", "--quiet", "-u", "origin", "feature")
+        try repo.write("b.txt", "two\n")
+        try repo.git("add", "b.txt")
+        try repo.git("commit", "--quiet", "-m", "Second unpushed commit")
+
+        try repo.write("staged.txt", "staged\n")
+        try repo.git("add", "staged.txt")
+        try repo.write("unstaged.txt", "unstaged\n")
+        try repo.write("both.txt", "v1\n")
+        try repo.git("add", "both.txt")
+        try repo.write("both.txt", "v2\n")
+
+        changes = try Checkout.changesNow(in: repo.root, shown: .all)
+        #expect(changes.unpushedFrom == 1)
+        #expect(changes.stagedCount == 2)
+        #expect(changes.unstagedCount == 2)
+        #expect(changes.uncommittedCount == 3)
+
+        // Push the second commit: no commits left unpushed.
+        try repo.git("push", "--quiet", "origin", "feature")
+        changes = try Checkout.changesNow(in: repo.root, shown: .all)
+        #expect(changes.unpushedFrom == nil)
+    }
 }

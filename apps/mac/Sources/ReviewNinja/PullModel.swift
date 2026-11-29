@@ -199,6 +199,8 @@ final class PullModel {
     private(set) var selection: PullSelection = .overview
     /// Files the viewer has marked as viewed. Kept apart from `detail` so it can change ahead of GitHub.
     private(set) var viewedPaths: Set<String> = []
+    /// Files fully staged in the pull request's local checkout, kept apart from `viewedPaths`.
+    private(set) var localStagedPaths: Set<String> = []
     private(set) var diffStates: [String: FileDiffState] = [:]
     private(set) var highlights: [String: DiffHighlight] = [:]
 
@@ -363,12 +365,17 @@ final class PullModel {
         let path = file.path
         // A rename stages the path it came from too, so the index has the move rather than a copy.
         let paths = [path] + (file.previousPath.map { [$0] } ?? [])
+        let local = !isSession
         turn(.viewed(path: path, staged), current: isViewed(path)) { [weak self] on in
-            if on { self?.viewedPaths.insert(path) } else { self?.viewedPaths.remove(path) }
+            if local {
+                if on { self?.localStagedPaths.insert(path) } else { self?.localStagedPaths.remove(path) }
+            } else {
+                if on { self?.viewedPaths.insert(path) } else { self?.viewedPaths.remove(path) }
+            }
         } send: { change in
             try await Checkout.stage(in: folder, paths: paths, staged: change.toggle?.on == true)
         } done: { [weak self] in
-            self?.reload()
+            if local { self?.reloadCheckout() } else { self?.reload() }
         }
     }
 
@@ -400,6 +407,44 @@ final class PullModel {
     /// Where what is not on GitHub yet starts in `pickableCommits`.
     var pendingFrom: Int? { pending == nil ? nil : detail?.commits.count }
 
+    /// Index in `pickableCommits` where commits made locally but not yet pushed begin, or nil when none.
+    var unpushedFrom: Int? {
+        if isSession { return sessionChanges?.unpushedFrom }
+        guard let pending, let detail else { return nil }
+        return pending.contains(where: { !$0.isLocalChange }) ? detail.commits.count : nil
+    }
+
+    /// File counts for the uncommitted breakdown when a local checkout is attached.
+    var uncommittedCounts: (total: Int, staged: Int, unstaged: Int)? {
+        if isSession {
+            return sessionChanges.map { ($0.uncommittedCount, $0.stagedCount, $0.unstagedCount) }
+        }
+        guard pending != nil, let localChanges else { return nil }
+        return (localChanges.uncommittedCount, localChanges.stagedCount, localChanges.unstagedCount)
+    }
+
+    /// Whether all uncommitted changes (both staged and unstaged) are currently selected.
+    var isUncommittedSelected: Bool {
+        if isSession, sessionShown == .uncommitted { return true }
+        guard let range = pickedRange,
+            let staged = pickableCommits.firstIndex(where: { $0.oid == PullCommit.staged }),
+            let unstaged = pickableCommits.firstIndex(where: { $0.oid == PullCommit.unstaged })
+        else { return false }
+        return range.from == staged && range.to == unstaged
+    }
+
+    func chooseUncommitted() {
+        if isSession {
+            setSessionShown(.uncommitted)
+            return
+        }
+        guard
+            let staged = pickableCommits.firstIndex(where: { $0.oid == PullCommit.staged }),
+            let unstaged = pickableCommits.firstIndex(where: { $0.oid == PullCommit.unstaged })
+        else { return }
+        pickRange(CommitRange(from: staged, to: unstaged))
+    }
+
     var pendingNote: String? {
         guard branchSession != nil, localChanges != nil, pending == nil else { return nil }
         return "A Cursor session works on this branch, but its checkout doesn't have the latest commits, "
@@ -408,6 +453,19 @@ final class PullModel {
 
     /// What is on show from a checkout: a session's changes, or those of a pull request not on GitHub yet.
     var checkoutShown: SessionShown? { isSession ? sessionShown : pendingShown }
+
+    /// Whether the pull request is currently showing uncommitted local changes (uncommitted, staged, or unstaged).
+    var showsUncommitted: Bool {
+        guard !isSession, let pendingShown, branchSession?.folder != nil else { return false }
+        switch pendingShown {
+        case .uncommitted: return true
+        case .commits(_, let to): return to == PullCommit.staged || to == PullCommit.unstaged
+        case .all: return false
+        }
+    }
+
+    /// Whether marking a file done stages/unstages it in the local checkout rather than marking it viewed on GitHub.
+    var stagesFiles: Bool { isSession || showsUncommitted }
 
     /// Reads the checkout of a session on the branch again, finding the session first. Diffs of what it has that
     /// GitHub doesn't stay current with it.
@@ -434,6 +492,7 @@ final class PullModel {
             branchSession = found
             localChanges = nil
             localShown = nil
+            localStagedPaths = []
             versions = [:]
         }
         guard let folder = found?.folder else {
@@ -476,6 +535,8 @@ final class PullModel {
         }
         localChanges = changes
         localShown = shown
+        localStagedPaths = Set(changes.files.filter(\.file.viewed).map(\.file.path))
+        for change in unsent.values { change.show(change.on) }
         if pendingShown != nil { listFiles() }
     }
 
@@ -868,7 +929,7 @@ final class PullModel {
         return nil
     }
 
-    var presets: [ChangePreset] { isSession ? [.all, .unreviewed] : ChangePreset.allCases }
+    var presets: [ChangePreset] { isSession ? [.all] : ChangePreset.allCases }
 
     /// A session's changes are reviewed by staging them, so what is left to review is what is not committed.
     func label(for preset: ChangePreset) -> String {
@@ -1820,11 +1881,11 @@ final class PullModel {
     }
 
     func isViewed(_ path: String) -> Bool {
-        viewedPaths.contains(path)
+        showsUncommitted ? localStagedPaths.contains(path) : viewedPaths.contains(path)
     }
 
     func setViewed(_ path: String, _ viewed: Bool) {
-        if let folder = session?.folder {
+        if let folder = isSession ? session?.folder : (showsUncommitted ? branchSession?.folder : nil) {
             if let file = file(at: path) { setStaged(file, viewed, folder: folder) }
             return
         }
@@ -1927,10 +1988,10 @@ final class PullModel {
         if records.contains(.mergeOptions), detail?.headerAction == .merge { await loadMergeOptions() }
     }
 
-    /// Marks the current file viewed and, with `advance`, moves on to the next one still to review.
+    /// Marks the current file viewed (or staged for uncommitted changes) and, with `advance`, moves on to the next one still to review.
     func toggleViewed(advance: Bool = true) {
         guard let file = selectedFile else { return }
-        guard isInPull(file.path) else {
+        guard stagesFiles || isInPull(file.path) else {
             if pendingShown != nil {
                 app.showToast("This file isn't in the pull request on GitHub yet, so it can't be marked as viewed.")
             }
@@ -2010,6 +2071,6 @@ final class PullModel {
     }
 
     var viewedCount: Int {
-        viewedPaths.count
+        showsUncommitted ? files.filter { localStagedPaths.contains($0.path) }.count : viewedPaths.count
     }
 }

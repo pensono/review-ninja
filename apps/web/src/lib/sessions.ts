@@ -76,6 +76,14 @@ export interface SessionChanges {
   commits: PullCommit[];
   /** The length `commits` would have with every commit of the branch, more when it holds only the latest. */
   commitCount: number;
+  /** Index into `commits` where commits made locally but not yet pushed to upstream begin, or null when none. */
+  unpushedFrom: number | null;
+  /** Files with any uncommitted change (staged, unstaged, or untracked). */
+  uncommittedCount: number;
+  /** Files with staged changes in the index. */
+  stagedCount: number;
+  /** Files with unstaged or untracked changes in the working tree. */
+  unstagedCount: number;
   /** What the files' changes are between. */
   base: FileSide;
   head: FileSide;

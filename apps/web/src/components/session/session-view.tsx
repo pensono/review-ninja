@@ -532,12 +532,25 @@ function SessionWorkspace({ session, folder }: { session: CursorSession; folder:
             header={
               <CommitPicker
                 presets={sessionPresets(data ?? null)}
-                preset={preset}
+                preset={preset === "all" ? "all" : null}
                 onPreset={choosePreset}
                 commits={commits}
                 total={data?.commitCount ?? 0}
                 range={range}
                 onChange={showRange}
+                unpushedFrom={data?.unpushedFrom ?? null}
+                pushedLabel="Pushed"
+                uncommittedCounts={
+                  data
+                    ? {
+                        total: data.uncommittedCount,
+                        staged: data.stagedCount,
+                        unstaged: data.unstagedCount,
+                      }
+                    : null
+                }
+                uncommittedSelected={preset === "uncommitted"}
+                onSelectUncommitted={() => choosePreset("uncommitted")}
               />
             }
             tree={tree}
@@ -599,10 +612,7 @@ function nothingShown(shown: SessionShown, changes: SessionChanges): string {
 
 function sessionPresets(changes: SessionChanges | null): ChangePreset<SessionPreset>[] {
   const since = changes?.baseName ? `since it left ${changes.baseName}` : "since its first commit";
-  return [
-    { id: "all", label: "All Commits", title: `Everything on the branch ${since}` },
-    { id: "uncommitted", label: "Uncommitted", title: "Changes not committed yet, staged or not" },
-  ];
+  return [{ id: "all", label: "All Commits", title: `Everything on the branch ${since}` }];
 }
 
 /** A file of a session's changes, read from its checkout. Replies go to Cursor when a session is provided. */

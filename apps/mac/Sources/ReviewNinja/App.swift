@@ -228,8 +228,8 @@ struct AppCommands: Commands {
     let app: AppModel
     let keys: KeyCommands
 
-    private func item(_ command: KeyCommand) -> some View {
-        Button(command.title) { keys.run(command) }
+    private func item(_ command: KeyCommand, title: String? = nil) -> some View {
+        Button(title ?? command.title) { keys.run(command) }
             .keyboardShortcut(KeyEquivalent(Character(command.rawValue)), modifiers: [])
     }
 
@@ -281,8 +281,9 @@ struct AppCommands: Commands {
             item(.openOnGitHub)
         }
         CommandMenu("Review") {
-            item(.toggleViewed)
-            item(.markViewed)
+            let staging = app.pull?.stagesFiles == true
+            item(.toggleViewed, title: staging ? "Stage and Continue" : nil)
+            item(.markViewed, title: staging ? "Stage or Unstage" : nil)
             item(.comment)
             Button("Comment on File") { app.pull?.commentOnFile() }.disabled(app.pull?.canCommentOnFile != true)
             Divider()

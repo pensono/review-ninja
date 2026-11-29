@@ -87,8 +87,8 @@ struct FilePane: View {
                     .foregroundStyle(.secondary)
             } else {
                 DiffStat(additions: file.additions, deletions: file.deletions)
-                if model.isInPull(file.path) {
-                    let label = model.isSession ? "Staged" : "Viewed"
+                if model.stagesFiles || model.isInPull(file.path) {
+                    let label = model.stagesFiles ? "Staged" : "Viewed"
                     let viewed = Binding(get: { model.isViewed(file.path) }, set: { model.setViewed(file.path, $0) })
                     // The box alone turns into a spinner, so the label is beside it rather than in it.
                     HStack(spacing: 4) {
@@ -98,7 +98,7 @@ struct FilePane: View {
                         Text(label).onTapGesture { viewed.wrappedValue.toggle() }.accessibilityHidden(true)
                     }
                     .controlSize(.small)
-                    .help(model.isSession ? "Stage this file once reviewed (V)" : "Mark this file as viewed (V)")
+                    .help(model.stagesFiles ? "Stage this file once reviewed (V)" : "Mark this file as viewed (V)")
                 }
             }
         }
