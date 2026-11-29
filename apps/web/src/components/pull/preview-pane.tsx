@@ -313,16 +313,18 @@ export function PreviewPane({
           ))}
         </div>
       )}
-      <div className="flex h-10 shrink-0 items-center gap-1 border-b border-line bg-panel px-2">
-        <IconButton label="Back" disabled={tab.index === 0} onClick={() => step(-1)}>
-          <ArrowLeft size={15} />
-        </IconButton>
-        <IconButton label="Forward" disabled={tab.index === tab.stack.length - 1} onClick={() => step(1)}>
-          <ArrowRight size={15} />
-        </IconButton>
-        <IconButton label="Reload" onClick={reload}>
-          <RotateCw size={14} />
-        </IconButton>
+      <div className="flex h-10 shrink-0 items-center gap-2 border-b border-line bg-panel px-2">
+        <div className="flex shrink-0 items-center gap-0.5">
+          <IconButton label="Back" disabled={tab.index === 0} onClick={() => step(-1)}>
+            <ArrowLeft size={15} />
+          </IconButton>
+          <IconButton label="Forward" disabled={tab.index === tab.stack.length - 1} onClick={() => step(1)}>
+            <ArrowRight size={15} />
+          </IconButton>
+          <IconButton label="Reload" onClick={reload}>
+            <RotateCw size={14} />
+          </IconButton>
+        </div>
         <AddressBar key={`${tab.id}:${url}#${tab.reloads}`} url={url} autoFocus={typingIn === tab.id} onGo={go} />
         <div className="flex shrink-0 items-center gap-0.5" role="group" aria-label="Preview viewport">
           <IconButton
@@ -421,12 +423,15 @@ export function PreviewPane({
             </IconButton>
           )}
         </div>
-        <IconButton label="Open in a new tab" onClick={() => window.open(url, "_blank", "noopener")}>
-          <ExternalLink size={14} />
-        </IconButton>
-        <IconButton label={`New tab (${shortcutLabel(NEW_TAB)})`} onClick={addTab}>
-          <Plus size={15} />
-        </IconButton>
+        <div className="h-4 w-px shrink-0 bg-line" aria-hidden />
+        <div className="flex shrink-0 items-center gap-0.5">
+          <IconButton label="Open in a new tab" onClick={() => window.open(url, "_blank", "noopener")}>
+            <ExternalLink size={14} />
+          </IconButton>
+          <IconButton label={`New tab (${shortcutLabel(NEW_TAB)})`} onClick={addTab}>
+            <Plus size={15} />
+          </IconButton>
+        </div>
       </div>
       {pages.length > 1 && (
         <div className="flex shrink-0 gap-1.5 overflow-x-auto border-b border-line px-2 py-1.5" role="group" aria-label="Pages">

@@ -15,7 +15,9 @@ final class PreviewBrowser: NSObject, WKNavigationDelegate, WKUIDelegate {
     private(set) var isLoading = false
     private(set) var progress = 0.0
     private(set) var failure: (url: URL, message: String)?
+    private(set) var isInspectorOpen = false
     @ObservationIgnored private var observations: [NSKeyValueObservation] = []
+    @ObservationIgnored private var inspectorPollTask: Task<Void, Never>?
     @ObservationIgnored private var started = false
     /// Whether this tab has loaded a page into its web view yet.
     var isLoaded: Bool { started }
@@ -28,6 +30,8 @@ final class PreviewBrowser: NSObject, WKNavigationDelegate, WKUIDelegate {
         let configuration = WKWebViewConfiguration()
         // Persistent, so that signing in to Vercel once lasts.
         configuration.websiteDataStore = .default()
+        // Enables WebKit's built-in Web Inspector (DevTools) and right-click Inspect Element.
+        configuration.preferences.setValue(true, forKey: "developerExtrasEnabled")
         webView = WKWebView(frame: .zero, configuration: configuration)
         super.init()
         webView.navigationDelegate = self
@@ -78,7 +82,64 @@ final class PreviewBrowser: NSObject, WKNavigationDelegate, WKUIDelegate {
         if let failure { load(failure.url) } else { webView.reload() }
     }
 
+    private var inspector: NSObject? {
+        let selector = NSSelectorFromString("_inspector")
+        guard webView.responds(to: selector) else { return nil }
+        return webView.perform(selector)?.takeUnretainedValue() as? NSObject
+    }
+
+    private var isInspectorConnected: Bool {
+        guard let inspector else { return false }
+        let isConnected = (inspector.value(forKey: "isConnected") as? Bool) ?? false
+        let isVisible = (inspector.value(forKey: "isVisible") as? Bool) ?? false
+        return isConnected || isVisible
+    }
+
+    var canToggleInspector: Bool {
+        guard let inspector else { return false }
+        return inspector.responds(to: NSSelectorFromString("show"))
+            && inspector.responds(to: NSSelectorFromString("close"))
+    }
+
+    func toggleInspector() {
+        guard let inspector else { return }
+        let open = isInspectorConnected
+        let selector = NSSelectorFromString(open ? "close" : "show")
+        guard inspector.responds(to: selector) else { return }
+        _ = inspector.perform(selector)
+        isInspectorOpen = !open
+        if isInspectorOpen {
+            startInspectorSync()
+        } else {
+            inspectorPollTask?.cancel()
+            inspectorPollTask = nil
+        }
+    }
+
+    /// Clears the active button highlight if the user closes Web Inspector with its own close button.
+    private func startInspectorSync() {
+        inspectorPollTask?.cancel()
+        inspectorPollTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(500))
+                guard let self, !Task.isCancelled else { return }
+                if !self.isInspectorConnected {
+                    self.isInspectorOpen = false
+                    self.inspectorPollTask = nil
+                    return
+                }
+            }
+        }
+    }
+
     func tearDown() {
+        inspectorPollTask?.cancel()
+        inspectorPollTask = nil
+        if isInspectorConnected, let inspector {
+            let close = NSSelectorFromString("close")
+            if inspector.responds(to: close) { _ = inspector.perform(close) }
+        }
+        isInspectorOpen = false
         onNavigate = nil
         observations.removeAll()
         webView.stopLoading()
@@ -369,31 +430,36 @@ struct PreviewView: View {
     }
 
     private var toolbar: some View {
-        HStack(spacing: 6) {
-            Button {
-                browser.webView.goBack()
-            } label: {
-                Image(systemName: "chevron.left")
+        HStack(spacing: 8) {
+            HStack(spacing: 2) {
+                Button {
+                    browser.webView.goBack()
+                } label: {
+                    Image(systemName: "chevron.left")
+                        .frame(width: 24, height: 24)
+                }
+                .disabled(!browser.canGoBack)
+                .help("Back")
+                .accessibilityLabel("Back")
+                Button {
+                    browser.webView.goForward()
+                } label: {
+                    Image(systemName: "chevron.right")
+                        .frame(width: 24, height: 24)
+                }
+                .disabled(!browser.canGoForward)
+                .help("Forward")
+                .accessibilityLabel("Forward")
+                Button {
+                    if browser.isLoading { browser.webView.stopLoading() } else { browser.reload() }
+                } label: {
+                    Image(systemName: browser.isLoading ? "xmark" : "arrow.clockwise")
+                        .frame(width: 24, height: 24)
+                }
+                .help(browser.isLoading ? "Stop" : "Reload")
+                .accessibilityLabel(browser.isLoading ? "Stop" : "Reload")
             }
-            .disabled(!browser.canGoBack)
-            .help("Back")
-            .accessibilityLabel("Back")
-            Button {
-                browser.webView.goForward()
-            } label: {
-                Image(systemName: "chevron.right")
-            }
-            .disabled(!browser.canGoForward)
-            .help("Forward")
-            .accessibilityLabel("Forward")
-            Button {
-                if browser.isLoading { browser.webView.stopLoading() } else { browser.reload() }
-            } label: {
-                Image(systemName: browser.isLoading ? "xmark" : "arrow.clockwise")
-                    .frame(width: 14)
-            }
-            .help(browser.isLoading ? "Stop" : "Reload")
-            .accessibilityLabel(browser.isLoading ? "Stop" : "Reload")
+
             TextField("Address", text: $address)
                 .textFieldStyle(.plain)
                 .font(.system(size: 12, design: .monospaced))
@@ -411,6 +477,7 @@ struct PreviewView: View {
                 .frame(height: 24)
                 .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 5))
                 .overlay { RoundedRectangle(cornerRadius: 5).strokeBorder(Color(nsColor: .separatorColor)) }
+
             HStack(spacing: 2) {
                 Button {
                     tabs.viewport = .desktop
@@ -473,25 +540,49 @@ struct PreviewView: View {
                     .help("Mobile View")
                     .accessibilityLabel("Mobile View")
                 }
+
+                if browser.canToggleInspector {
+                    Button {
+                        browser.toggleInspector()
+                    } label: {
+                        Image(systemName: "wrench.and.screwdriver")
+                            .frame(width: 24, height: 24)
+                            .background(
+                                browser.isInspectorOpen ? Color.primary.opacity(0.1) : .clear,
+                                in: RoundedRectangle(cornerRadius: 5))
+                            .foregroundStyle(browser.isInspectorOpen ? .primary : .secondary)
+                    }
+                    .help(browser.isInspectorOpen ? "Close DevTools" : "Open DevTools")
+                    .accessibilityLabel("Toggle DevTools")
+                }
             }
             .animation(.easeInOut(duration: 0.15), value: tabs.viewport)
-            Button {
-                if let url = browser.url { NSWorkspace.shared.open(url) }
-            } label: {
-                Image(systemName: "arrow.up.right.square")
+
+            Rectangle()
+                .fill(Color(nsColor: .separatorColor))
+                .frame(width: 1, height: 14)
+
+            HStack(spacing: 2) {
+                Button {
+                    if let url = browser.url { NSWorkspace.shared.open(url) }
+                } label: {
+                    Image(systemName: "arrow.up.right.square")
+                        .frame(width: 24, height: 24)
+                }
+                .help("Open in Browser")
+                .accessibilityLabel("Open in Browser")
+                Button {
+                    tabs.add()
+                } label: {
+                    Image(systemName: "plus")
+                        .frame(width: 24, height: 24)
+                }
+                .help("New Tab (⌘T)")
+                .accessibilityLabel("New Tab")
             }
-            .help("Open in Browser")
-            .accessibilityLabel("Open in Browser")
-            Button {
-                tabs.add()
-            } label: {
-                Image(systemName: "plus")
-            }
-            .help("New Tab (⌘T)")
-            .accessibilityLabel("New Tab")
         }
         .buttonStyle(.borderless)
-        .padding(.horizontal, 10)
+        .padding(.horizontal, 8)
         .padding(.vertical, 6)
         .overlay(alignment: .bottomLeading) {
             if browser.isLoading {
