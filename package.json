@@ -14,6 +14,10 @@
     "mac:build": "pnpm --filter @review-ninja/mac build",
     "mac:run": "pnpm --filter @review-ninja/mac start",
     "mac:test": "pnpm --filter @review-ninja/mac test",
+    "site:dev": "pnpm --filter @review-ninja/site dev",
+    "site:build": "pnpm --filter @review-ninja/site build",
+    "site:lint": "pnpm --filter @review-ninja/site lint",
+    "site:typecheck": "pnpm --filter @review-ninja/site typecheck",
     "test:e2e": "e2e run"
   },
   "devDependencies": {

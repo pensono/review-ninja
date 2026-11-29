@@ -1,0 +1,100 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: dark;
+
+  --bg: #090b0f;
+  --surface: #0f1219;
+  --panel: #14171f;
+  --raised: #1c202c;
+  --visor: #f4f6fa;
+
+  --fg: #f4f6fa;
+  --fg-2: #a5adbd;
+  --fg-3: #757e91;
+
+  --rule: rgb(244 246 250 / 0.09);
+  --rule-strong: rgb(244 246 250 / 0.16);
+  --hover: rgb(244 246 250 / 0.05);
+
+  --signal: #4c9aff;
+  --signal-soft: rgb(76 154 255 / 0.15);
+
+  --add: #56d364;
+  --add-bg: rgb(46 160 67 / 0.13);
+  --del: #ff7b72;
+  --del-bg: rgb(248 81 73 / 0.12);
+  --warn: #e3b341;
+}
+
+@theme inline {
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-panel: var(--panel);
+  --color-raised: var(--raised);
+  --color-visor: var(--visor);
+  --color-fg: var(--fg);
+  --color-fg-2: var(--fg-2);
+  --color-fg-3: var(--fg-3);
+  --color-rule: var(--rule);
+  --color-rule-strong: var(--rule-strong);
+  --color-hover: var(--hover);
+  --color-signal: var(--signal);
+  --color-signal-soft: var(--signal-soft);
+  --color-add: var(--add);
+  --color-add-bg: var(--add-bg);
+  --color-del: var(--del);
+  --color-del-bg: var(--del-bg);
+  --color-warn: var(--warn);
+
+  --font-sans: var(--font-inter), -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif;
+  --font-mono: var(--font-jetbrains), ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+html {
+  scroll-behavior: smooth;
+  background: var(--bg);
+}
+
+body {
+  font-family: var(--font-sans);
+  overflow-x: clip;
+}
+
+.font-mono {
+  font-variant-ligatures: none;
+}
+
+:focus-visible {
+  outline: 2px solid var(--signal);
+  outline-offset: 2px;
+}
+
+.diff-empty-hatch {
+  background: repeating-linear-gradient(
+    -45deg,
+    transparent 0 5px,
+    rgb(244 246 250 / 0.035) 5px 6px
+  );
+}
+
+.keycap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 4px;
+  background: var(--raised);
+  color: var(--fg-2);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+}
