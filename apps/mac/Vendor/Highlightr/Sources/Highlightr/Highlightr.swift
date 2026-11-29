@@ -66,6 +66,46 @@ open class Highlightr
         
         guard let hgJs = try? String.init(contentsOfFile: hgPath) else { return nil }
         _ = jsContext.evaluateScript(hgJs)
+        // highlight.js 11.x omits COMMENT from JS/TS `{ ... }` param/object modes and template `${ ... }`
+        // substitutions, so an apostrophe or quote inside a comment (e.g. `hasn't` in JSDoc on an inline
+        // parameter type) opens an unterminated string that corrupts highlighting for the rest of the file.
+        _ = jsContext.evaluateScript("""
+            (function() {
+              if (typeof hljs === 'undefined') return;
+              for (const name of ['javascript', 'typescript']) {
+                const existing = hljs.getLanguage(name);
+                const orig = existing && existing.rawDefinition;
+                if (!orig) continue;
+                hljs.registerLanguage(name, function(h) {
+                  const lang = orig(h);
+                  const comment = Array.isArray(lang.contains)
+                    ? lang.contains.find(function(c) {
+                        return c && typeof c === 'object' && (c.className === 'comment' || c.scope === 'comment');
+                      })
+                    : null;
+                  if (comment) {
+                    const seen = new Set();
+                    const walk = function(m) {
+                      if (!m || typeof m !== 'object' || seen.has(m)) return;
+                      seen.add(m);
+                      if (Array.isArray(m.contains)) {
+                        const hasString = m.contains.some(function(c) {
+                          return c && typeof c === 'object' && (c.scope === 'string' || c.className === 'string');
+                        });
+                        const hasComment = m.contains.some(function(c) {
+                          return c && typeof c === 'object' && (c.scope === 'comment' || c.className === 'comment');
+                        });
+                        if (hasString && !hasComment) m.contains.unshift(comment);
+                        m.contains.forEach(walk);
+                      }
+                    };
+                    walk(lang);
+                  }
+                  return lang;
+                });
+              }
+            })();
+            """)
         guard let hljs = jsContext.objectForKeyedSubscript("hljs") else { return nil }
 
         self.hljs = hljs
@@ -156,7 +196,8 @@ open class Highlightr
     /// The HTML highlight.js makes of `code`, its tokens as spans with classes, or nil for an unknown language.
     open func html(_ code: String, as languageName: String) -> String?
     {
-        let result = hljs.invokeMethod("highlight", withArguments: [languageName, code, ignoreIllegals])
+        let options: [String: Any] = ["language": languageName, "ignoreIllegals": ignoreIllegals]
+        let result = hljs.invokeMethod("highlight", withArguments: [code, options])
         guard let result, !result.isUndefined, let value = result.objectForKeyedSubscript("value") else { return nil }
         return value.isUndefined ? nil : value.toString()
     }

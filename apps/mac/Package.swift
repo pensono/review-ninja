@@ -15,6 +15,6 @@ let package = Package(
             dependencies: ["ReviewCore", "Highlightr"],
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
-        .testTarget(name: "ReviewCoreTests", dependencies: ["ReviewCore"]),
+        .testTarget(name: "ReviewCoreTests", dependencies: ["ReviewCore", "Highlightr"]),
     ]
 )
