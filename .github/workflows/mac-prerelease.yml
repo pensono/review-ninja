@@ -14,12 +14,13 @@ permissions:
 
 concurrency:
   group: mac-prerelease
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   prerelease:
     # The app uses macOS 26 APIs, so it needs the macOS 26 SDK.
     runs-on: macos-26
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: apps/mac
