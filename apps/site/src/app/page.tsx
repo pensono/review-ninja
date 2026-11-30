@@ -18,6 +18,10 @@ const PILLARS = [
     title: "Previews beside the diff",
     body: "Open Vercel deployments and deep links from the PR description in remembered ⌘T tabs with persistent sign-in.",
   },
+  {
+    title: "Macintosh native",
+    body: "Crafted in SwiftUI and AppKit with a Liquid Glass-inspired design, fluid diff scrolling, and first-class macOS controls.",
+  },
 ];
 
 const LEDGER = [
@@ -75,17 +79,13 @@ export default function HomePage() {
         <HeroStage />
 
         <section className="border-b border-rule">
-          <div className="mx-auto grid max-w-[1160px] grid-cols-1 divide-y divide-rule px-6 sm:px-10 md:grid-cols-3 md:divide-x md:divide-y-0">
+          <div className="mx-auto grid max-w-[1160px] grid-cols-1 divide-y divide-rule px-6 sm:px-10 md:grid-cols-2 md:divide-y-0">
             {PILLARS.map((pillar, idx) => (
               <div
                 key={pillar.title}
-                className={`py-12 md:py-16 ${
-                  idx === 0
-                    ? "md:pr-10"
-                    : idx === 1
-                      ? "md:px-10"
-                      : "md:pl-10"
-                }`}
+                className={`py-12 md:py-14 ${
+                  idx % 2 === 0 ? "md:border-r md:border-rule md:pr-12" : "md:pl-12"
+                } ${idx >= 2 ? "md:border-t md:border-rule" : ""}`}
               >
                 <h2 className="text-[20px] font-semibold tracking-[-0.025em] text-fg">
                   {pillar.title}
