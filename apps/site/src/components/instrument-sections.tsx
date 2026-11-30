@@ -10,13 +10,18 @@ const DOWNLOAD_URL = "/download";
 export function HeroStage() {
   return (
     <section className="border-b border-rule">
-      <div className="mx-auto max-w-[1160px] px-6 pt-16 sm:px-10 sm:pt-24">
+      <div className="mx-auto max-w-[1160px] px-6 pt-14 sm:px-10 sm:pt-20">
+        <div className="mb-10 flex items-center gap-4 sm:mb-14">
+          <div className="inline-flex shrink-0 rounded-[18px] bg-panel p-3.5 ring-1 ring-rule-strong">
+            <VisorEmblem trackPointer className="h-8 w-auto sm:h-9" />
+          </div>
+          <span className="text-[28px] font-semibold leading-none tracking-[-0.038em] text-fg sm:text-[36px]">
+            Review Ninja
+          </span>
+        </div>
+
         <div className="grid grid-cols-1 gap-10 lg:grid-cols-[minmax(0,1.45fr)_minmax(0,1fr)] lg:items-end lg:gap-12">
           <div>
-            <div className="mb-8 inline-flex rounded-[22px] bg-panel p-4 ring-1 ring-rule-strong">
-              <VisorEmblem trackPointer className="h-9 w-auto" />
-            </div>
-
             <h1 className="text-[36px] font-semibold leading-[1.05] tracking-[-0.04em] text-fg sm:text-[44px] lg:text-[42px] xl:text-[48px]">
               Code review for software
               <br className="hidden sm:inline" />{" "}
