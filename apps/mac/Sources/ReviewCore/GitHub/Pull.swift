@@ -265,7 +265,7 @@ private struct WirePull: Decodable, Sendable {
         var minimizedReason: String?
         var author: Author?
     }
-    /// A commit or a force push; the fields of the other kind are nil.
+    /// One item from `timelineItems`; fields not belonging to its `__typename` are nil.
     struct TimelineItem: Decodable, Sendable {
         struct Commit: Decodable, Sendable {
             struct GitAuthor: Decodable, Sendable {
@@ -281,6 +281,35 @@ private struct WirePull: Decodable, Sendable {
             var author: GitAuthor?
         }
         struct ShortCommit: Decodable, Sendable { var abbreviatedOid: String }
+        struct RequestedReviewer: Decodable, Sendable {
+            var __typename: String
+            var login: String?
+            var name: String?
+            var slug: String?
+            var displayName: String? {
+                if __typename == "Team" { return name ?? slug }
+                return login
+            }
+        }
+        struct DismissedReview: Decodable, Sendable {
+            var author: WireActor?
+        }
+        struct ReferenceSource: Decodable, Sendable {
+            struct Repository: Decodable, Sendable { var nameWithOwner: String }
+            var __typename: String
+            var number: Int?
+            var title: String?
+            var url: URL?
+            var repository: Repository?
+        }
+        struct Label: Decodable, Sendable {
+            var name: String
+            var color: String?
+        }
+        struct Assignee: Decodable, Sendable {
+            var __typename: String
+            var login: String?
+        }
         var __typename: String
         var id: String
         var url: URL?
@@ -289,6 +318,24 @@ private struct WirePull: Decodable, Sendable {
         var actor: WireActor?
         var beforeCommit: ShortCommit?
         var afterCommit: ShortCommit?
+        var requestedReviewer: RequestedReviewer?
+        var dismissalMessage: String?
+        var review: DismissedReview?
+        var mergeRefName: String?
+        var mergeCommit: ShortCommit?
+        var previousTitle: String?
+        var currentTitle: String?
+        var previousRefName: String?
+        var currentRefName: String?
+        var headRefName: String?
+        var isCrossRepository: Bool?
+        var source: ReferenceSource?
+        var label: Label?
+        var assignee: Assignee?
+    }
+    struct TimelinePage: Decodable, Sendable {
+        var pageInfo: PageInfo?
+        var nodes: [TimelineItem]
     }
     struct CheckCommit: Decodable, Sendable {
         struct Commit: Decodable, Sendable {
@@ -318,10 +365,15 @@ private struct WirePull: Decodable, Sendable {
     var latestReviews: Nodes<LatestReview>?
     var reviewRequests: Nodes<ReviewRequest>?
     var comments: Nodes<Comment>
-    var timelineItems: Nodes<TimelineItem>
+    var timelineItems: TimelinePage
     var checkCommit: Nodes<CheckCommit>
 
-    func activity(handled: Set<String>, threads: [ReviewThread]) -> [ActivityEntry] {
+    func activity(
+        summary: PullSummary,
+        timeline: [TimelineItem],
+        handled: Set<String>,
+        threads: [ReviewThread]
+    ) -> [ActivityEntry] {
         func isAutomated(_ id: String, _ author: Author?) -> Bool {
             handled.contains(id) || author?.__typename == "Bot"
         }
@@ -335,7 +387,23 @@ private struct WirePull: Decodable, Sendable {
                     isResolved: thread.isResolved, isOutdated: thread.isOutdated)
             }
         }
-        var entries = comments.nodes.map {
+        let firstDraftEvent = timeline.first {
+            $0.__typename == "ReadyForReviewEvent" || $0.__typename == "ConvertToDraftEvent"
+        }
+        let openedAsDraft: Bool =
+            switch firstDraftEvent?.__typename {
+            case "ReadyForReviewEvent": true
+            case "ConvertToDraftEvent": false
+            default: summary.isDraft
+            }
+        var entries: [ActivityEntry] = [
+            ActivityEntry(
+                id: "opened:\(summary.id)",
+                author: summary.author,
+                date: summary.createdAt,
+                kind: .opened(draft: openedAsDraft))
+        ]
+        entries += comments.nodes.map {
             MarkdownImageMap.shared.register(body: $0.body, bodyHTML: $0.bodyHTML)
             return ActivityEntry(
                 id: $0.id, author: $0.author?.actor, date: $0.createdAt, kind: .comment, body: $0.body,
@@ -355,8 +423,9 @@ private struct WirePull: Decodable, Sendable {
                     body: review.body, isAutomated: isAutomated(review.id, review.author),
                     hiddenReason: hiddenReason(isMinimized: review.isMinimized, reason: review.minimizedReason)))
         }
+        let mergedDates = timeline.compactMap { $0.__typename == "MergedEvent" ? $0.createdAt : nil }
         var commits: [TimelineCommit] = []
-        for item in timelineItems.nodes {
+        for item in timeline {
             if let commit = item.commit {
                 let author = commit.author?.user?.actor ?? commit.author?.name.map { Actor(login: $0) }
                 commits.append(
@@ -365,18 +434,116 @@ private struct WirePull: Decodable, Sendable {
                         commit: PushedCommit(
                             oid: commit.oid, shortOid: commit.abbreviatedOid, headline: commit.messageHeadline, url: item.url,
                             date: commit.committedDate)))
-            } else if item.__typename == "HeadRefForcePushedEvent", let date = item.createdAt {
+                continue
+            }
+            guard let date = item.createdAt else { continue }
+            let actor = item.actor?.actor
+            switch item.__typename {
+            case "HeadRefForcePushedEvent":
                 entries.append(
                     ActivityEntry(
-                        id: item.id, author: item.actor?.actor, date: date,
+                        id: item.id, author: actor, date: date,
                         kind: .forcePush(before: item.beforeCommit?.abbreviatedOid, after: item.afterCommit?.abbreviatedOid)))
+            case "ReadyForReviewEvent":
+                entries.append(ActivityEntry(id: item.id, author: actor, date: date, kind: .readyForReview))
+            case "ConvertToDraftEvent":
+                entries.append(ActivityEntry(id: item.id, author: actor, date: date, kind: .convertedToDraft))
+            case "ReviewRequestedEvent":
+                if let reviewer = item.requestedReviewer?.displayName {
+                    entries.append(
+                        ActivityEntry(id: item.id, author: actor, date: date, kind: .reviewRequested(reviewer: reviewer)))
+                }
+            case "ReviewRequestRemovedEvent":
+                if let reviewer = item.requestedReviewer?.displayName {
+                    entries.append(
+                        ActivityEntry(
+                            id: item.id, author: actor, date: date, kind: .reviewRequestRemoved(reviewer: reviewer)))
+                }
+            case "ReviewDismissedEvent":
+                entries.append(
+                    ActivityEntry(
+                        id: item.id, author: actor, date: date,
+                        kind: .reviewDismissed(reviewAuthor: item.review?.author?.login),
+                        body: item.dismissalMessage ?? ""))
+            case "MergedEvent":
+                entries.append(
+                    ActivityEntry(
+                        id: item.id, author: actor, date: date,
+                        kind: .merged(commit: item.mergeCommit?.abbreviatedOid, target: item.mergeRefName)))
+            case "ClosedEvent":
+                // GitHub emits ClosedEvent alongside MergedEvent when merging; skip the duplicate.
+                if mergedDates.contains(where: { abs($0.timeIntervalSince(date)) <= 2 }) { continue }
+                entries.append(ActivityEntry(id: item.id, author: actor, date: date, kind: .closed))
+            case "ReopenedEvent":
+                entries.append(ActivityEntry(id: item.id, author: actor, date: date, kind: .reopened))
+            case "RenamedTitleEvent":
+                if let from = item.previousTitle, let to = item.currentTitle {
+                    entries.append(
+                        ActivityEntry(id: item.id, author: actor, date: date, kind: .renamed(from: from, to: to)))
+                }
+            case "BaseRefChangedEvent":
+                if let from = item.previousRefName, let to = item.currentRefName {
+                    entries.append(
+                        ActivityEntry(id: item.id, author: actor, date: date, kind: .baseRefChanged(from: from, to: to)))
+                }
+            case "HeadRefDeletedEvent":
+                if let branch = item.headRefName {
+                    entries.append(
+                        ActivityEntry(id: item.id, author: actor, date: date, kind: .headRefDeleted(branch: branch)))
+                }
+            case "HeadRefRestoredEvent":
+                entries.append(ActivityEntry(id: item.id, author: actor, date: date, kind: .headRefRestored))
+            case "AutoMergeEnabledEvent":
+                entries.append(ActivityEntry(id: item.id, author: actor, date: date, kind: .autoMerge(enabled: true)))
+            case "AutoMergeDisabledEvent":
+                entries.append(ActivityEntry(id: item.id, author: actor, date: date, kind: .autoMerge(enabled: false)))
+            case "AddedToMergeQueueEvent":
+                entries.append(ActivityEntry(id: item.id, author: actor, date: date, kind: .mergeQueue(added: true)))
+            case "RemovedFromMergeQueueEvent":
+                entries.append(ActivityEntry(id: item.id, author: actor, date: date, kind: .mergeQueue(added: false)))
+            case "CrossReferencedEvent":
+                if let source = item.source, let number = source.number, let title = source.title {
+                    let repo = item.isCrossRepository == true ? source.repository?.nameWithOwner : nil
+                    entries.append(
+                        ActivityEntry(
+                            id: item.id, author: actor, date: date,
+                            kind: .crossReferenced(number: number, title: title, repo: repo, url: source.url)))
+                }
+            case "LabeledEvent":
+                if let label = item.label {
+                    entries.append(
+                        ActivityEntry(
+                            id: item.id, author: actor, date: date,
+                            kind: .labeled(name: label.name, color: label.color, added: true)))
+                }
+            case "UnlabeledEvent":
+                if let label = item.label {
+                    entries.append(
+                        ActivityEntry(
+                            id: item.id, author: actor, date: date,
+                            kind: .labeled(name: label.name, color: label.color, added: false)))
+                }
+            case "AssignedEvent":
+                if let assignee = item.assignee?.login {
+                    entries.append(
+                        ActivityEntry(
+                            id: item.id, author: actor, date: date, kind: .assigned(assignee: assignee, added: true)))
+                }
+            case "UnassignedEvent":
+                if let assignee = item.assignee?.login {
+                    entries.append(
+                        ActivityEntry(
+                            id: item.id, author: actor, date: date, kind: .assigned(assignee: assignee, added: false)))
+                }
+            default:
+                break
             }
         }
         return buildActivity(withoutStatusReports(entries, handled: handled), commits: commits)
     }
 
-    var pullCommits: [PullCommit] {
-        timelineItems.nodes.compactMap { item in
+    func pullCommits(from timeline: [TimelineItem]) -> [PullCommit] {
+        timeline.compactMap { item in
             guard let commit = item.commit else { return nil }
             return PullCommit(
                 oid: commit.oid, shortOid: commit.abbreviatedOid, headline: commit.messageHeadline, url: item.url,
@@ -505,6 +672,25 @@ extension GitHubClient {
         return out
     }
 
+    private func remainingTimelineItems(
+        _ ref: PullRef, after first: PageInfo?
+    ) async throws -> [WirePull.TimelineItem] {
+        struct Timeline: Decodable, Sendable { var timelineItems: WirePull.TimelinePage }
+        var out: [WirePull.TimelineItem] = []
+        var page = first
+        var pages = 0
+        while let current = page, current.hasNextPage, let cursor = current.endCursor, pages < 5 {
+            pages += 1
+            let data = try await graphql(
+                Queries.pullTimelinePage, variables: variables(ref, cursor: cursor),
+                as: RepositoryEnvelope<Timeline>.self)
+            guard let items = data.repository?.pullRequest?.timelineItems else { break }
+            out += items.nodes
+            page = items.pageInfo
+        }
+        return out
+    }
+
     public func pull(_ ref: PullRef) async throws -> PullDetail {
         struct Combined: Decodable, Sendable {
             var summary: WireSummary
@@ -535,6 +721,7 @@ extension GitHubClient {
         let pageCount = (listed + pageSize - 1) / pageSize
         async let moreViewed = remainingViewedStates(ref, after: pull.files?.pageInfo)
         async let moreThreads = remainingThreads(ref, after: pull.reviewThreads.pageInfo)
+        async let moreTimeline = remainingTimelineItems(ref, after: pull.timelineItems.pageInfo)
         let laterFiles = try await withThrowingTaskGroup(of: (Int, [RestFile]).self) { group in
             for page in stride(from: 2, through: pageCount, by: 1) {
                 group.addTask { (page, try await filePage(ref, page)) }
@@ -557,6 +744,7 @@ extension GitHubClient {
         }
 
         let threads = (pull.reviewThreads.nodes + (try await moreThreads)).map(\.thread)
+        let timeline = pull.timelineItems.nodes + (try await moreTimeline)
         let openCodexFindings = threads.filter { !$0.isResolved && $0.comments.first?.author?.login == codexLogin }.count
         let posts =
             pull.comments.nodes.map {
@@ -572,7 +760,8 @@ extension GitHubClient {
             }
         let (bots, handled, previews) = summarizeBots(posts, openCodexFindings: openCodexFindings)
 
-        let activity = pull.activity(handled: handled, threads: threads)
+        let summary = combined.summary.summary
+        let activity = pull.activity(summary: summary, timeline: timeline, handled: handled, threads: threads)
 
         // A pending request wins over an earlier review: the author is waiting on a re-review.
         var reviewers: [String: ReviewerState] = [:]
@@ -608,7 +797,7 @@ extension GitHubClient {
         MarkdownImageMap.shared.register(body: pull.body, bodyHTML: pull.bodyHTML)
 
         return PullDetail(
-            summary: combined.summary.summary,
+            summary: summary,
             additions: pull.additions,
             deletions: pull.deletions,
             changedFiles: pull.changedFiles,
@@ -618,7 +807,7 @@ extension GitHubClient {
             headLabel: headLabel,
             headOid: pull.headRefOid,
             commitCount: combined.summary.commits.totalCount,
-            commits: pull.pullCommits,
+            commits: pull.pullCommits(from: timeline),
             viewerDidAuthor: pull.viewerDidAuthor,
             pendingReviewID: pull.pendingReviews.nodes.first(where: \.viewerDidAuthor)?.id,
             viewerHasReviewed: pull.viewerLatestReview.map { $0.state != "PENDING" } ?? false,

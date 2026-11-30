@@ -45,9 +45,9 @@ function canGroupInlineReviews(a: ActivityEntry, b: ActivityEntry): boolean {
  */
 export function buildActivity(entries: ActivityEntry[], commits: TimelineCommit[]): ActivityEntry[] {
   const items = [
-    ...entries.map((entry) => ({ at: entry.at, entry })),
-    ...commits.map((commit) => ({ at: commit.at, commit })),
-  ].sort((a, b) => a.at.localeCompare(b.at));
+    ...entries.map((entry) => ({ priority: entry.kind.type === "opened" ? 0 : 1, at: entry.at, entry })),
+    ...commits.map((commit) => ({ priority: 1, at: commit.at, commit })),
+  ].sort((a, b) => a.priority - b.priority || a.at.localeCompare(b.at));
   const out: ActivityEntry[] = [];
   for (const item of items) {
     if ("entry" in item) {
@@ -92,7 +92,13 @@ export function buildActivity(entries: ActivityEntry[], commits: TimelineCommit[
   return out;
 }
 
-/** Pushes, automated posts and hidden posts start collapsed; people's posts start open. */
+/** Pushes, lifecycle events, automated posts and hidden posts start collapsed; people's posts start open. */
 export function collapsedByDefault(entry: ActivityEntry): boolean {
-  return entry.kind.type === "push" || entry.kind.type === "force-push" || entry.automated || entry.hiddenReason !== null;
+  if (entry.kind.type === "comment" || entry.kind.type === "review") {
+    return entry.automated || entry.hiddenReason !== null;
+  }
+  if (entry.kind.type === "review-dismissed") {
+    return !entry.bodyHTML;
+  }
+  return true;
 }

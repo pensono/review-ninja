@@ -94,10 +94,214 @@ enum Queries {
         }
         """
 
+    private static let timelineItemTypes = """
+        [
+          PULL_REQUEST_COMMIT,
+          HEAD_REF_FORCE_PUSHED_EVENT,
+          READY_FOR_REVIEW_EVENT,
+          CONVERT_TO_DRAFT_EVENT,
+          REVIEW_REQUESTED_EVENT,
+          REVIEW_REQUEST_REMOVED_EVENT,
+          REVIEW_DISMISSED_EVENT,
+          MERGED_EVENT,
+          CLOSED_EVENT,
+          REOPENED_EVENT,
+          RENAMED_TITLE_EVENT,
+          BASE_REF_CHANGED_EVENT,
+          HEAD_REF_DELETED_EVENT,
+          HEAD_REF_RESTORED_EVENT,
+          AUTO_MERGE_ENABLED_EVENT,
+          AUTO_MERGE_DISABLED_EVENT,
+          ADDED_TO_MERGE_QUEUE_EVENT,
+          REMOVED_FROM_MERGE_QUEUE_EVENT,
+          CROSS_REFERENCED_EVENT,
+          LABELED_EVENT,
+          UNLABELED_EVENT,
+          ASSIGNED_EVENT,
+          UNASSIGNED_EVENT
+        ]
+        """
+
+    private static let timelineItemFields = """
+        fragment TimelineItemFields on PullRequestTimelineItems {
+          __typename
+          ... on PullRequestCommit {
+            id
+            url
+            commit {
+              oid
+              abbreviatedOid
+              messageHeadline
+              committedDate
+              parents(first: 1) { nodes { oid } }
+              author { name user { ...ActorFields } }
+            }
+          }
+          ... on HeadRefForcePushedEvent {
+            id
+            createdAt
+            actor { ...ActorFields }
+            beforeCommit { abbreviatedOid }
+            afterCommit { abbreviatedOid }
+          }
+          ... on ReadyForReviewEvent {
+            id
+            createdAt
+            actor { ...ActorFields }
+          }
+          ... on ConvertToDraftEvent {
+            id
+            createdAt
+            actor { ...ActorFields }
+          }
+          ... on ReviewRequestedEvent {
+            id
+            createdAt
+            actor { ...ActorFields }
+            requestedReviewer {
+              __typename
+              ... on Actor { ...ActorFields }
+              ... on Team { name slug }
+            }
+          }
+          ... on ReviewRequestRemovedEvent {
+            id
+            createdAt
+            actor { ...ActorFields }
+            requestedReviewer {
+              __typename
+              ... on Actor { ...ActorFields }
+              ... on Team { name slug }
+            }
+          }
+          ... on ReviewDismissedEvent {
+            id
+            createdAt
+            actor { ...ActorFields }
+            dismissalMessage
+            review { author { ...ActorFields } }
+          }
+          ... on MergedEvent {
+            id
+            createdAt
+            actor { ...ActorFields }
+            mergeRefName
+            mergeCommit: commit { abbreviatedOid }
+          }
+          ... on ClosedEvent {
+            id
+            createdAt
+            actor { ...ActorFields }
+          }
+          ... on ReopenedEvent {
+            id
+            createdAt
+            actor { ...ActorFields }
+          }
+          ... on RenamedTitleEvent {
+            id
+            createdAt
+            actor { ...ActorFields }
+            previousTitle
+            currentTitle
+          }
+          ... on BaseRefChangedEvent {
+            id
+            createdAt
+            actor { ...ActorFields }
+            previousRefName
+            currentRefName
+          }
+          ... on HeadRefDeletedEvent {
+            id
+            createdAt
+            actor { ...ActorFields }
+            headRefName
+          }
+          ... on HeadRefRestoredEvent {
+            id
+            createdAt
+            actor { ...ActorFields }
+          }
+          ... on AutoMergeEnabledEvent {
+            id
+            createdAt
+            actor { ...ActorFields }
+          }
+          ... on AutoMergeDisabledEvent {
+            id
+            createdAt
+            actor { ...ActorFields }
+          }
+          ... on AddedToMergeQueueEvent {
+            id
+            createdAt
+            actor { ...ActorFields }
+          }
+          ... on RemovedFromMergeQueueEvent {
+            id
+            createdAt
+            actor { ...ActorFields }
+          }
+          ... on CrossReferencedEvent {
+            id
+            createdAt
+            actor { ...ActorFields }
+            isCrossRepository
+            source {
+              __typename
+              ... on PullRequest {
+                number
+                title
+                url
+                repository { nameWithOwner }
+              }
+              ... on Issue {
+                number
+                title
+                url
+                repository { nameWithOwner }
+              }
+            }
+          }
+          ... on LabeledEvent {
+            id
+            createdAt
+            actor { ...ActorFields }
+            label { name color }
+          }
+          ... on UnlabeledEvent {
+            id
+            createdAt
+            actor { ...ActorFields }
+            label { name color }
+          }
+          ... on AssignedEvent {
+            id
+            createdAt
+            actor { ...ActorFields }
+            assignee {
+              __typename
+              ... on Actor { ...ActorFields }
+            }
+          }
+          ... on UnassignedEvent {
+            id
+            createdAt
+            actor { ...ActorFields }
+            assignee {
+              __typename
+              ... on Actor { ...ActorFields }
+            }
+          }
+        }
+        """
+
     static let pull = """
         \(actor)
         \(pullSummary)
         \(thread)
+        \(timelineItemFields)
         query Pull($owner: String!, $repo: String!, $number: Int!) {
           repository(owner: $owner, name: $repo) {
             pullRequest(number: $number) {
@@ -170,29 +374,9 @@ enum Queries {
                   author { __typename ...ActorFields }
                 }
               }
-              timelineItems(last: 100, itemTypes: [PULL_REQUEST_COMMIT, HEAD_REF_FORCE_PUSHED_EVENT]) {
-                nodes {
-                  __typename
-                  ... on PullRequestCommit {
-                    id
-                    url
-                    commit {
-                      oid
-                      abbreviatedOid
-                      messageHeadline
-                      committedDate
-                      parents(first: 1) { nodes { oid } }
-                      author { name user { ...ActorFields } }
-                    }
-                  }
-                  ... on HeadRefForcePushedEvent {
-                    id
-                    createdAt
-                    actor { ...ActorFields }
-                    beforeCommit { abbreviatedOid }
-                    afterCommit { abbreviatedOid }
-                  }
-                }
+              timelineItems(first: 100, itemTypes: \(timelineItemTypes)) {
+                pageInfo { hasNextPage endCursor }
+                nodes { ...TimelineItemFields }
               }
               checkCommit: commits(last: 1) {
                 nodes {
@@ -236,6 +420,21 @@ enum Queries {
               reviewThreads(first: 100, after: $cursor) {
                 pageInfo { hasNextPage endCursor }
                 nodes { ...ThreadFields }
+              }
+            }
+          }
+        }
+        """
+
+    static let pullTimelinePage = """
+        \(actor)
+        \(timelineItemFields)
+        query PullTimelinePage($owner: String!, $repo: String!, $number: Int!, $cursor: String!) {
+          repository(owner: $owner, name: $repo) {
+            pullRequest(number: $number) {
+              timelineItems(first: 100, after: $cursor, itemTypes: \(timelineItemTypes)) {
+                pageInfo { hasNextPage endCursor }
+                nodes { ...TimelineItemFields }
               }
             }
           }

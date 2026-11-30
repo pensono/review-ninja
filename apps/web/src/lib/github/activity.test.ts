@@ -112,6 +112,47 @@ describe("buildActivity", () => {
       expect(activity[0].kind.inline.map((item) => item.comment.id)).toEqual(["c-r1", "c-r2"]);
     }
   });
+  it("places the opened event first even when initial commits predate creation", () => {
+    const opened: ActivityEntry = {
+      id: "opened:1",
+      author: ann,
+      at: "2026-01-01T10:00:00Z",
+      kind: { type: "opened", draft: true },
+      bodyHTML: "",
+      automated: false,
+      hiddenReason: null,
+    };
+    const renamed: ActivityEntry = {
+      id: "rename:1",
+      author: ann,
+      at: "2026-01-01T11:30:00Z",
+      kind: { type: "renamed", from: "Old", to: "New" },
+      bodyHTML: "",
+      automated: false,
+      hiddenReason: null,
+    };
+    const merged: ActivityEntry = {
+      id: "merged:1",
+      author: bob,
+      at: "2026-01-01T15:00:00Z",
+      kind: { type: "merged", commit: "abc1234", target: "main" },
+      bodyHTML: "",
+      automated: false,
+      hiddenReason: null,
+    };
+    const activity = buildActivity(
+      [merged, opened, renamed],
+      [
+        commit("c1", "2026-01-01T09:30:00Z"),
+        commit("c2", "2026-01-01T11:00:00Z"),
+        commit("c3", "2026-01-01T12:00:00Z"),
+      ],
+    );
+    expect(activity.map((entry) => entry.id)).toEqual(["opened:1", "c1", "rename:1", "c3", "merged:1"]);
+    expect(activity[1].kind).toMatchObject({ type: "push", commits: [{ shortOid: "c1" }, { shortOid: "c2" }] });
+    expect(collapsedByDefault(opened)).toBe(true);
+    expect(collapsedByDefault(merged)).toBe(true);
+  });
 });
 
 describe("withoutStatusReports", () => {

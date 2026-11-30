@@ -272,14 +272,32 @@ public struct InlineComment: Hashable, Sendable {
     public var isOutdated = false
 }
 
-/// One item of the pull request's history: a comment, a review, a push or a force push.
+/// One item of the pull request's history: a comment, a review, a push, or a lifecycle event.
 public struct ActivityEntry: Identifiable, Hashable, Sendable {
     public enum Kind: Hashable, Sendable {
+        case opened(draft: Bool)
         case comment
         /// `inlineComments` counts them all; `inline` has those in threads that were loaded.
         case review(ReviewState, inlineComments: Int, inline: [InlineComment])
         case push([PushedCommit])
         case forcePush(before: String?, after: String?)
+        case readyForReview
+        case convertedToDraft
+        case reviewRequested(reviewer: String)
+        case reviewRequestRemoved(reviewer: String)
+        case reviewDismissed(reviewAuthor: String?)
+        case merged(commit: String?, target: String?)
+        case closed
+        case reopened
+        case renamed(from: String, to: String)
+        case baseRefChanged(from: String, to: String)
+        case headRefDeleted(branch: String)
+        case headRefRestored
+        case autoMerge(enabled: Bool)
+        case mergeQueue(added: Bool)
+        case crossReferenced(number: Int, title: String, repo: String?, url: URL?)
+        case labeled(name: String, color: String?, added: Bool)
+        case assigned(assignee: String, added: Bool)
     }
 
     public var id: String
@@ -287,7 +305,7 @@ public struct ActivityEntry: Identifiable, Hashable, Sendable {
     public var author: Actor?
     public var date: Date
     public var kind: Kind
-    /// Markdown source; empty for pushes, and for reviews that only left inline comments.
+    /// Markdown source; empty for pushes and compact events, and for reviews that only left inline comments.
     public var body: String
     /// Posted by an app rather than a person.
     public var isAutomated: Bool
@@ -307,11 +325,12 @@ public struct ActivityEntry: Identifiable, Hashable, Sendable {
         self.hiddenReason = hiddenReason
     }
 
-    /// Pushes, automated posts and hidden posts start collapsed; people's posts start open.
+    /// Pushes, lifecycle events, automated posts and hidden posts start collapsed; people's posts start open.
     public var collapsedByDefault: Bool {
         switch kind {
-        case .push, .forcePush: true
         case .comment, .review: isAutomated || hiddenReason != nil
+        case .reviewDismissed: body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        default: true
         }
     }
 }
@@ -352,6 +371,11 @@ public func buildActivity(_ entries: [ActivityEntry], commits: [TimelineCommit])
     enum Item {
         case entry(ActivityEntry)
         case commit(TimelineCommit)
+        /// Opening the pull request always comes first, even when initial commits predate PR creation.
+        var priority: Int {
+            if case .entry(let entry) = self, case .opened = entry.kind { return 0 }
+            return 1
+        }
         var date: Date {
             switch self {
             case .entry(let entry): entry.date
@@ -360,7 +384,9 @@ public func buildActivity(_ entries: [ActivityEntry], commits: [TimelineCommit])
         }
     }
     let items = (entries.map(Item.entry) + commits.map(Item.commit)).enumerated()
-        .sorted { ($0.element.date, $0.offset) < ($1.element.date, $1.offset) }
+        .sorted {
+            ($0.element.priority, $0.element.date, $0.offset) < ($1.element.priority, $1.element.date, $1.offset)
+        }
         .map(\.element)
     var out: [ActivityEntry] = []
     for item in items {

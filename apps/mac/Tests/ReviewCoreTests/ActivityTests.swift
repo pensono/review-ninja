@@ -94,4 +94,29 @@ private func pushed(_ entry: ActivityEntry) -> [String] {
         #expect(hiddenReason(isMinimized: true, reason: nil) == "")
         #expect(hiddenReason(isMinimized: false, reason: "OUTDATED") == nil)
     }
+
+    @Test func placesOpenedEventBeforeInitialCommitsAndSplitsCommitsAcrossLifecycleEvents() {
+        let opened = ActivityEntry(
+            id: "opened:1", author: ann, date: Date(timeIntervalSince1970: 10 * 3600), kind: .opened(draft: true))
+        let renamed = ActivityEntry(
+            id: "rename:1", author: ann, date: Date(timeIntervalSince1970: 11.5 * 3600),
+            kind: .renamed(from: "Old", to: "New"))
+        let ready = ActivityEntry(
+            id: "ready:1", author: ann, date: Date(timeIntervalSince1970: 13 * 3600), kind: .readyForReview)
+        let merged = ActivityEntry(
+            id: "merged:1", author: bob, date: Date(timeIntervalSince1970: 15 * 3600),
+            kind: .merged(commit: "abc1234", target: "main"))
+
+        let activity = buildActivity(
+            [merged, ready, opened, renamed],
+            commits: [commit("c1", at: 9.5), commit("c2", at: 11), commit("c3", at: 12), commit("c4", at: 14)])
+
+        #expect(activity.map(\.id) == ["opened:1", "c1", "rename:1", "c3", "ready:1", "c4", "merged:1"])
+        #expect(pushed(activity[1]) == ["c1", "c2"])
+        #expect(pushed(activity[3]) == ["c3"])
+        #expect(pushed(activity[5]) == ["c4"])
+        #expect(opened.collapsedByDefault)
+        #expect(ready.collapsedByDefault)
+        #expect(merged.collapsedByDefault)
+    }
 }

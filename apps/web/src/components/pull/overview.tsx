@@ -8,12 +8,26 @@ import {
   ChevronRight,
   ClipboardList,
   ExternalLink,
+  Eye,
+  EyeOff,
+  GitBranch,
+  GitMerge,
+  GitPullRequest,
+  GitPullRequestClosed,
+  GitPullRequestDraft,
+  Link2,
+  ListOrdered,
   MessageSquare,
   Minus,
+  Pencil,
   Plus,
   RefreshCw,
   Reply,
+  Tag,
+  User,
   X,
+  Zap,
+  ZapOff,
 } from "lucide-react";
 import { useRef, useState } from "react";
 
@@ -90,6 +104,8 @@ function Section({
 
 function activityVerb(kind: ActivityKind, replyOnly: boolean): string {
   switch (kind.type) {
+    case "opened":
+      return kind.draft ? "opened this draft pull request" : "opened this pull request";
     case "comment":
       return "commented";
     case "review":
@@ -98,6 +114,40 @@ function activityVerb(kind: ActivityKind, replyOnly: boolean): string {
       return `pushed ${kind.commits.length} ${kind.commits.length === 1 ? "commit" : "commits"}`;
     case "force-push":
       return "force-pushed";
+    case "ready-for-review":
+      return "marked as ready for review";
+    case "converted-to-draft":
+      return "converted to draft";
+    case "review-requested":
+      return "requested review from";
+    case "review-request-removed":
+      return "removed review request for";
+    case "review-dismissed":
+      return kind.reviewAuthor ? `dismissed ${kind.reviewAuthor}'s review` : "dismissed a review";
+    case "merged":
+      return kind.commit ? "merged commit" : "merged";
+    case "closed":
+      return "closed this pull request";
+    case "reopened":
+      return "reopened this pull request";
+    case "renamed":
+      return "changed the title to";
+    case "base-ref-changed":
+      return "changed base branch";
+    case "head-ref-deleted":
+      return "deleted branch";
+    case "head-ref-restored":
+      return "restored the branch";
+    case "auto-merge":
+      return kind.enabled ? "enabled auto-merge" : "disabled auto-merge";
+    case "merge-queue":
+      return kind.added ? "added to the merge queue" : "removed from the merge queue";
+    case "cross-referenced":
+      return "referenced this in";
+    case "labeled":
+      return kind.added ? "added label" : "removed label";
+    case "assigned":
+      return kind.added ? "assigned" : "unassigned";
   }
 }
 
@@ -144,14 +194,58 @@ function ActivityItem({
     reviewInlineCount > 0 ? `with ${reviewInlineCount} ${reviewInlineCount === 1 ? "comment" : "comments"}` : null;
 
   const railIcon = (() => {
-    if (kind.type === "push") return <ArrowUp size={13} />;
-    if (kind.type === "force-push") return <RefreshCw size={12} />;
-    if (kind.type === "comment") return <MessageSquare size={12} />;
-    if (reviewState === "APPROVED") return <Check size={13} strokeWidth={2.25} />;
-    if (reviewState === "CHANGES_REQUESTED") return <X size={13} strokeWidth={2.25} />;
-    if (reviewState === "COMMENTED" && replyOnly) return <Reply size={13} />;
-    if (reviewState === "COMMENTED") return <ClipboardList size={13} />;
-    return <Minus size={12} />;
+    switch (kind.type) {
+      case "opened":
+        return kind.draft ? (
+          <GitPullRequestDraft size={12} className="text-fg-3" />
+        ) : (
+          <GitPullRequest size={12} className="text-add" />
+        );
+      case "push":
+        return <ArrowUp size={13} />;
+      case "force-push":
+        return <RefreshCw size={12} />;
+      case "comment":
+        return <MessageSquare size={12} />;
+      case "review":
+        if (reviewState === "APPROVED") return <Check size={13} strokeWidth={2.25} className="text-add" />;
+        if (reviewState === "CHANGES_REQUESTED") return <X size={13} strokeWidth={2.25} className="text-del" />;
+        if (reviewState === "COMMENTED" && replyOnly) return <Reply size={13} />;
+        if (reviewState === "COMMENTED") return <ClipboardList size={13} />;
+        return <Minus size={12} />;
+      case "ready-for-review":
+        return <Eye size={12} className="text-add" />;
+      case "converted-to-draft":
+        return <GitPullRequestDraft size={12} />;
+      case "review-requested":
+        return <Eye size={12} />;
+      case "review-request-removed":
+        return <EyeOff size={12} />;
+      case "review-dismissed":
+        return <Minus size={12} />;
+      case "merged":
+        return <GitMerge size={12} className="text-done" />;
+      case "closed":
+        return <GitPullRequestClosed size={12} className="text-del" />;
+      case "reopened":
+        return <GitPullRequest size={12} className="text-add" />;
+      case "renamed":
+        return <Pencil size={11} />;
+      case "base-ref-changed":
+      case "head-ref-deleted":
+      case "head-ref-restored":
+        return <GitBranch size={12} />;
+      case "auto-merge":
+        return kind.enabled ? <Zap size={12} /> : <ZapOff size={12} />;
+      case "merge-queue":
+        return <ListOrdered size={12} />;
+      case "cross-referenced":
+        return <Link2 size={12} />;
+      case "labeled":
+        return <Tag size={11} />;
+      case "assigned":
+        return <User size={12} />;
+    }
   })();
 
   const railNode = (
@@ -159,6 +253,8 @@ function ActivityItem({
       {railIcon}
     </span>
   );
+
+  const hasTruncatingDetail = kind.type === "renamed" || kind.type === "cross-referenced";
 
   const headerContent = (
     <>
@@ -168,7 +264,8 @@ function ActivityItem({
         <span
           className={cn(
             reviewState === "APPROVED" && "font-medium text-add",
-            reviewState === "CHANGES_REQUESTED" && "font-medium text-del",
+            (reviewState === "CHANGES_REQUESTED" || kind.type === "closed") && "font-medium text-del",
+            kind.type === "merged" && "font-medium text-done",
           )}
         >
           {activityVerb(kind, replyOnly)}
@@ -180,6 +277,70 @@ function ActivityItem({
           {kind.before ?? "?"} → {kind.after ?? "?"}
         </span>
       )}
+      {(kind.type === "review-requested" || kind.type === "review-request-removed") && (
+        <span className="shrink-0 font-medium text-fg">{kind.reviewer}</span>
+      )}
+      {kind.type === "assigned" && <span className="shrink-0 font-medium text-fg">{kind.assignee}</span>}
+      {kind.type === "merged" && (
+        <>
+          {kind.commit && (
+            <span className="shrink-0 rounded bg-active px-1.5 py-0.5 font-mono text-[11px] text-fg-2">
+              {kind.commit}
+            </span>
+          )}
+          {kind.target && (
+            <>
+              <span className="shrink-0">into</span>
+              <span className="shrink-0 rounded bg-active px-1.5 py-0.5 font-mono text-[11px] text-fg-2">
+                {kind.target}
+              </span>
+            </>
+          )}
+        </>
+      )}
+      {kind.type === "renamed" && (
+        <span className="min-w-0 flex-1 truncate text-fg" title={`"${kind.from}" → "${kind.to}"`}>
+          &ldquo;{kind.to}&rdquo;
+        </span>
+      )}
+      {kind.type === "base-ref-changed" && (
+        <span className="shrink-0 rounded bg-active px-1.5 py-0.5 font-mono text-[11px] text-fg-2">
+          {kind.from} → {kind.to}
+        </span>
+      )}
+      {kind.type === "head-ref-deleted" && (
+        <span className="shrink-0 rounded bg-active px-1.5 py-0.5 font-mono text-[11px] text-fg-2">
+          {kind.branch}
+        </span>
+      )}
+      {kind.type === "cross-referenced" && (
+        <>
+          {kind.url ? (
+            <a
+              href={kind.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              title={kind.title}
+              className="shrink-0 font-mono text-[11.5px] font-medium text-accent hover:underline"
+            >
+              {kind.repo ? `${kind.repo}#${kind.number}` : `#${kind.number}`}
+            </a>
+          ) : (
+            <span className="shrink-0 rounded bg-active px-1.5 py-0.5 font-mono text-[11px] text-fg-2">
+              {kind.repo ? `${kind.repo}#${kind.number}` : `#${kind.number}`}
+            </span>
+          )}
+          <span className="min-w-0 flex-1 truncate text-fg-3">{kind.title}</span>
+        </>
+      )}
+      {kind.type === "labeled" && (
+        <span className="flex shrink-0 items-center gap-1.5 rounded-full bg-active px-2 py-0.5 text-[11px] font-medium text-fg-2">
+          {kind.color && /^[0-9a-f]{6}$/i.test(kind.color) && (
+            <span className="size-1.5 rounded-full" style={{ backgroundColor: `#${kind.color}` }} />
+          )}
+          {kind.name}
+        </span>
+      )}
       {collapsedText && (
         <>
           <span className="shrink-0 text-fg-3/60" aria-hidden>
@@ -188,7 +349,7 @@ function ActivityItem({
           <span className="min-w-0 flex-1 truncate text-fg-3">{collapsedText}</span>
         </>
       )}
-      {!collapsedText && <span className="min-w-0 flex-1" />}
+      {!collapsedText && !hasTruncatingDetail && <span className="min-w-0 flex-1" />}
       {entry.hiddenReason !== null && (
         <span className="shrink-0 rounded bg-active px-1.5 py-0.5 text-[11px]">
           {entry.hiddenReason ? `Hidden as ${entry.hiddenReason}` : "Hidden"}

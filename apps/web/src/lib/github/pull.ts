@@ -13,6 +13,7 @@ import {
   PULL_FILES_PAGE_QUERY,
   PULL_QUERY,
   PULL_THREADS_PAGE_QUERY,
+  PULL_TIMELINE_PAGE_QUERY,
   VIEWER_QUERY,
 } from "./queries";
 import {
@@ -53,6 +54,13 @@ interface GqlAuthor extends GqlActor {
   __typename: string;
 }
 
+interface GqlRequestedReviewer {
+  __typename: string;
+  login?: string;
+  name?: string;
+  slug?: string;
+}
+
 type GqlTimelineItem =
   | {
       __typename: "PullRequestCommit";
@@ -74,6 +82,95 @@ type GqlTimelineItem =
       actor: GqlActor | null;
       beforeCommit: { abbreviatedOid: string } | null;
       afterCommit: { abbreviatedOid: string } | null;
+    }
+  | {
+      __typename:
+        | "ReadyForReviewEvent"
+        | "ConvertToDraftEvent"
+        | "ClosedEvent"
+        | "ReopenedEvent"
+        | "HeadRefRestoredEvent"
+        | "AutoMergeEnabledEvent"
+        | "AutoMergeDisabledEvent"
+        | "AddedToMergeQueueEvent"
+        | "RemovedFromMergeQueueEvent";
+      id: string;
+      createdAt: string;
+      actor: GqlActor | null;
+    }
+  | {
+      __typename: "ReviewRequestedEvent" | "ReviewRequestRemovedEvent";
+      id: string;
+      createdAt: string;
+      actor: GqlActor | null;
+      requestedReviewer: GqlRequestedReviewer | null;
+    }
+  | {
+      __typename: "ReviewDismissedEvent";
+      id: string;
+      createdAt: string;
+      actor: GqlActor | null;
+      dismissalMessageHTML: string | null;
+      review: { author: GqlActor | null } | null;
+    }
+  | {
+      __typename: "MergedEvent";
+      id: string;
+      createdAt: string;
+      actor: GqlActor | null;
+      mergeRefName: string | null;
+      mergeCommit: { abbreviatedOid: string } | null;
+    }
+  | {
+      __typename: "RenamedTitleEvent";
+      id: string;
+      createdAt: string;
+      actor: GqlActor | null;
+      previousTitle: string;
+      currentTitle: string;
+    }
+  | {
+      __typename: "BaseRefChangedEvent";
+      id: string;
+      createdAt: string;
+      actor: GqlActor | null;
+      previousRefName: string;
+      currentRefName: string;
+    }
+  | {
+      __typename: "HeadRefDeletedEvent";
+      id: string;
+      createdAt: string;
+      actor: GqlActor | null;
+      headRefName: string;
+    }
+  | {
+      __typename: "CrossReferencedEvent";
+      id: string;
+      createdAt: string;
+      actor: GqlActor | null;
+      isCrossRepository: boolean;
+      source: {
+        __typename: string;
+        number?: number;
+        title?: string;
+        url?: string;
+        repository?: { nameWithOwner: string } | null;
+      } | null;
+    }
+  | {
+      __typename: "LabeledEvent" | "UnlabeledEvent";
+      id: string;
+      createdAt: string;
+      actor: GqlActor | null;
+      label: { name: string; color: string | null } | null;
+    }
+  | {
+      __typename: "AssignedEvent" | "UnassignedEvent";
+      id: string;
+      createdAt: string;
+      actor: GqlActor | null;
+      assignee: { __typename: string; login?: string } | null;
     };
 
 interface GqlPullSummary {
@@ -206,7 +303,7 @@ interface GqlPull extends GqlPullSummary {
       author: GqlAuthor | null;
     }[];
   };
-  timelineItems: { nodes: GqlTimelineItem[] };
+  timelineItems: { pageInfo?: PageInfo; nodes: GqlTimelineItem[] };
   checkCommit: {
     nodes: {
       commit: { statusCheckRollup: { contexts: { nodes: GqlCheckContext[] } } | null };
@@ -294,8 +391,8 @@ export function checkItem(c: GqlCheckContext): CheckItem {
   return { name: c.name, state, url: c.detailsUrl };
 }
 
-function commitsOf(p: GqlPull): (PullCommit & { id: string })[] {
-  return p.timelineItems.nodes.flatMap((item) => {
+function commitsOf(timeline: GqlTimelineItem[]): (PullCommit & { id: string })[] {
+  return timeline.flatMap((item) => {
     if (item.__typename !== "PullRequestCommit") return [];
     const { commit } = item;
     const user = commit.author?.user;
@@ -314,7 +411,18 @@ function commitsOf(p: GqlPull): (PullCommit & { id: string })[] {
   });
 }
 
-function activity(p: GqlPull, handled: Set<string>, threads: ReviewThread[]): ActivityEntry[] {
+function reviewerDisplayName(who: GqlRequestedReviewer | null): string | null {
+  if (!who) return null;
+  if (who.__typename === "Team") return who.name ?? who.slug ?? null;
+  return who.login ?? null;
+}
+
+function activity(
+  p: GqlPull,
+  timeline: GqlTimelineItem[],
+  handled: Set<string>,
+  threads: ReviewThread[],
+): ActivityEntry[] {
   const isAutomated = (id: string, author: GqlAuthor | null) => handled.has(id) || author?.__typename === "Bot";
   const inlineById = new Map<string, InlineComment>();
   for (const t of threads) {
@@ -332,15 +440,36 @@ function activity(p: GqlPull, handled: Set<string>, threads: ReviewThread[]): Ac
       });
     });
   }
-  const entries: ActivityEntry[] = p.comments.nodes.map((c) => ({
-    id: c.id,
-    author: actor(c.author),
-    at: c.createdAt,
-    kind: { type: "comment" },
-    bodyHTML: c.bodyHTML,
-    automated: isAutomated(c.id, c.author),
-    hiddenReason: hiddenReason(c.isMinimized, c.minimizedReason),
-  }));
+  const firstDraftEvent = timeline.find(
+    (item) => item.__typename === "ReadyForReviewEvent" || item.__typename === "ConvertToDraftEvent",
+  );
+  const openedAsDraft =
+    firstDraftEvent?.__typename === "ReadyForReviewEvent"
+      ? true
+      : firstDraftEvent?.__typename === "ConvertToDraftEvent"
+        ? false
+        : p.isDraft;
+
+  const entries: ActivityEntry[] = [
+    {
+      id: `opened:${p.id}`,
+      author: actor(p.author),
+      at: p.createdAt,
+      kind: { type: "opened", draft: openedAsDraft },
+      bodyHTML: "",
+      automated: false,
+      hiddenReason: null,
+    },
+    ...p.comments.nodes.map((c): ActivityEntry => ({
+      id: c.id,
+      author: actor(c.author),
+      at: c.createdAt,
+      kind: { type: "comment" },
+      bodyHTML: c.bodyHTML,
+      automated: isAutomated(c.id, c.author),
+      hiddenReason: hiddenReason(c.isMinimized, c.minimizedReason),
+    })),
+  ];
   for (const r of p.reviews.nodes) {
     const inlineComments = r.comments.totalCount;
     if (!r.submittedAt || (r.state === "COMMENTED" && !r.bodyHTML && inlineComments === 0)) continue;
@@ -359,22 +488,155 @@ function activity(p: GqlPull, handled: Set<string>, threads: ReviewThread[]): Ac
       hiddenReason: hiddenReason(r.isMinimized, r.minimizedReason),
     });
   }
-  const commits: TimelineCommit[] = commitsOf(p);
-  for (const item of p.timelineItems.nodes) {
-    if (item.__typename === "HeadRefForcePushedEvent") {
-      entries.push({
-        id: item.id,
-        author: actor(item.actor),
-        at: item.createdAt,
-        kind: {
+  const mergedTimestamps = timeline
+    .filter((item): item is Extract<GqlTimelineItem, { __typename: "MergedEvent" }> => item.__typename === "MergedEvent")
+    .map((item) => Date.parse(item.createdAt));
+
+  const commits: TimelineCommit[] = commitsOf(timeline);
+  const pushEvent = (
+    id: string,
+    who: GqlActor | null,
+    at: string,
+    kind: ActivityEntry["kind"],
+    bodyHTML = "",
+  ) => {
+    entries.push({ id, author: actor(who), at, kind, bodyHTML, automated: false, hiddenReason: null });
+  };
+
+  for (const item of timeline) {
+    switch (item.__typename) {
+      case "PullRequestCommit":
+        break;
+      case "HeadRefForcePushedEvent":
+        pushEvent(item.id, item.actor, item.createdAt, {
           type: "force-push",
           before: item.beforeCommit?.abbreviatedOid ?? null,
           after: item.afterCommit?.abbreviatedOid ?? null,
-        },
-        bodyHTML: "",
-        automated: false,
-        hiddenReason: null,
-      });
+        });
+        break;
+      case "ReadyForReviewEvent":
+        pushEvent(item.id, item.actor, item.createdAt, { type: "ready-for-review" });
+        break;
+      case "ConvertToDraftEvent":
+        pushEvent(item.id, item.actor, item.createdAt, { type: "converted-to-draft" });
+        break;
+      case "ReviewRequestedEvent": {
+        const reviewer = reviewerDisplayName(item.requestedReviewer);
+        if (reviewer) pushEvent(item.id, item.actor, item.createdAt, { type: "review-requested", reviewer });
+        break;
+      }
+      case "ReviewRequestRemovedEvent": {
+        const reviewer = reviewerDisplayName(item.requestedReviewer);
+        if (reviewer) pushEvent(item.id, item.actor, item.createdAt, { type: "review-request-removed", reviewer });
+        break;
+      }
+      case "ReviewDismissedEvent":
+        pushEvent(
+          item.id,
+          item.actor,
+          item.createdAt,
+          { type: "review-dismissed", reviewAuthor: item.review?.author?.login ?? null },
+          item.dismissalMessageHTML ?? "",
+        );
+        break;
+      case "MergedEvent":
+        pushEvent(item.id, item.actor, item.createdAt, {
+          type: "merged",
+          commit: item.mergeCommit?.abbreviatedOid ?? null,
+          target: item.mergeRefName ?? null,
+        });
+        break;
+      case "ClosedEvent": {
+        const closedMs = Date.parse(item.createdAt);
+        // GitHub emits ClosedEvent alongside MergedEvent when merging; skip the duplicate.
+        if (mergedTimestamps.some((ms) => Math.abs(ms - closedMs) <= 2000)) break;
+        pushEvent(item.id, item.actor, item.createdAt, { type: "closed" });
+        break;
+      }
+      case "ReopenedEvent":
+        pushEvent(item.id, item.actor, item.createdAt, { type: "reopened" });
+        break;
+      case "RenamedTitleEvent":
+        pushEvent(item.id, item.actor, item.createdAt, {
+          type: "renamed",
+          from: item.previousTitle,
+          to: item.currentTitle,
+        });
+        break;
+      case "BaseRefChangedEvent":
+        pushEvent(item.id, item.actor, item.createdAt, {
+          type: "base-ref-changed",
+          from: item.previousRefName,
+          to: item.currentRefName,
+        });
+        break;
+      case "HeadRefDeletedEvent":
+        pushEvent(item.id, item.actor, item.createdAt, { type: "head-ref-deleted", branch: item.headRefName });
+        break;
+      case "HeadRefRestoredEvent":
+        pushEvent(item.id, item.actor, item.createdAt, { type: "head-ref-restored" });
+        break;
+      case "AutoMergeEnabledEvent":
+        pushEvent(item.id, item.actor, item.createdAt, { type: "auto-merge", enabled: true });
+        break;
+      case "AutoMergeDisabledEvent":
+        pushEvent(item.id, item.actor, item.createdAt, { type: "auto-merge", enabled: false });
+        break;
+      case "AddedToMergeQueueEvent":
+        pushEvent(item.id, item.actor, item.createdAt, { type: "merge-queue", added: true });
+        break;
+      case "RemovedFromMergeQueueEvent":
+        pushEvent(item.id, item.actor, item.createdAt, { type: "merge-queue", added: false });
+        break;
+      case "CrossReferencedEvent":
+        if (item.source?.number !== undefined && item.source.title) {
+          pushEvent(item.id, item.actor, item.createdAt, {
+            type: "cross-referenced",
+            number: item.source.number,
+            title: item.source.title,
+            repo: item.isCrossRepository ? (item.source.repository?.nameWithOwner ?? null) : null,
+            url: item.source.url ?? null,
+          });
+        }
+        break;
+      case "LabeledEvent":
+        if (item.label) {
+          pushEvent(item.id, item.actor, item.createdAt, {
+            type: "labeled",
+            name: item.label.name,
+            color: item.label.color,
+            added: true,
+          });
+        }
+        break;
+      case "UnlabeledEvent":
+        if (item.label) {
+          pushEvent(item.id, item.actor, item.createdAt, {
+            type: "labeled",
+            name: item.label.name,
+            color: item.label.color,
+            added: false,
+          });
+        }
+        break;
+      case "AssignedEvent":
+        if (item.assignee?.login) {
+          pushEvent(item.id, item.actor, item.createdAt, {
+            type: "assigned",
+            assignee: item.assignee.login,
+            added: true,
+          });
+        }
+        break;
+      case "UnassignedEvent":
+        if (item.assignee?.login) {
+          pushEvent(item.id, item.actor, item.createdAt, {
+            type: "assigned",
+            assignee: item.assignee.login,
+            added: false,
+          });
+        }
+        break;
     }
   }
   return buildActivity(withoutStatusReports(entries, handled), commits);
@@ -520,6 +782,26 @@ async function fetchRemainingThreads(
   return out;
 }
 
+async function fetchRemainingTimelineItems(
+  token: string,
+  ref: PullRef,
+  first: PageInfo,
+): Promise<GqlTimelineItem[]> {
+  const out: GqlTimelineItem[] = [];
+  let page = first;
+  let pages = 0;
+  while (page.hasNextPage && page.endCursor && pages < 5) {
+    pages += 1;
+    const data = await graphql<{
+      repository: { pullRequest: { timelineItems: { pageInfo: PageInfo; nodes: GqlTimelineItem[] } } };
+    }>(token, PULL_TIMELINE_PAGE_QUERY, { ...ref, cursor: page.endCursor });
+    const items = data.repository.pullRequest.timelineItems;
+    out.push(...items.nodes);
+    page = items.pageInfo;
+  }
+  return out;
+}
+
 export async function fetchPull(token: string, ref: PullRef): Promise<PullDetail> {
   // The first page of files does not depend on the GraphQL result, so start both together.
   const firstFilesPage = fetchFilePage(token, ref, 1);
@@ -541,10 +823,11 @@ export async function fetchPull(token: string, ref: PullRef): Promise<PullDetail
   );
   const emptyPage: PageInfo = { hasNextPage: false, endCursor: null };
 
-  const [restPages, moreViewed, moreThreads] = await Promise.all([
+  const [restPages, moreViewed, moreThreads, moreTimeline] = await Promise.all([
     Promise.all([firstFilesPage, ...laterPages]),
     fetchRemainingViewedStates(token, ref, pull.files?.pageInfo ?? emptyPage),
     fetchRemainingThreads(token, ref, pull.reviewThreads.pageInfo),
+    fetchRemainingTimelineItems(token, ref, pull.timelineItems.pageInfo ?? emptyPage),
   ]);
 
   const viewed = new Map<string, ViewedState>();
@@ -565,6 +848,7 @@ export async function fetchPull(token: string, ref: PullRef): Promise<PullDetail
   const contexts = pull.checkCommit.nodes[0]?.commit.statusCheckRollup?.contexts.nodes ?? [];
 
   const threads = [...pull.reviewThreads.nodes, ...moreThreads].map(thread);
+  const timeline = [...pull.timelineItems.nodes, ...moreTimeline];
   const openCodexFindings = threads.filter(
     (t) => !t.isResolved && t.comments[0]?.author?.login === CODEX_LOGIN,
   ).length;
@@ -608,7 +892,7 @@ export async function fetchPull(token: string, ref: PullRef): Promise<PullDetail
         ? `${pull.headRepositoryOwner.login}:${pull.headRefName}`
         : pull.headRefName,
     commitCount: pull.commits.totalCount,
-    commits: commitsOf(pull),
+    commits: commitsOf(timeline),
     viewerDidAuthor: pull.viewerDidAuthor,
     pendingReviewId: pull.pendingReviews.nodes.find((r) => r.viewerDidAuthor)?.id ?? null,
     viewerHasReviewed: !!pull.viewerLatestReview && pull.viewerLatestReview.state !== "PENDING",
@@ -620,7 +904,7 @@ export async function fetchPull(token: string, ref: PullRef): Promise<PullDetail
     filesTruncated: pull.changedFiles > files.length,
     threads,
     reviewers: reviewers(pull),
-    activity: activity(pull, handled, threads),
+    activity: activity(pull, timeline, handled, threads),
     bots,
     checks: contexts.map(checkItem),
     previewPages: previewPages(previews, pull.body),

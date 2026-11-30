@@ -396,7 +396,6 @@ struct ActivityRow: View {
         entry.author.flatMap { botDisplayName($0.login) ?? $0.login } ?? "ghost"
     }
 
-    private var isVerdict: Bool { reviewState == .approved || reviewState == .changesRequested }
     private var expandable: Bool { hasBody || !commits.isEmpty || !inline.isEmpty }
     private var isCard: Bool { open && (hasBody || !inline.isEmpty) }
     private var hidesBodyAsBoilerplate: Bool { entry.isAutomated && hasBody && !inline.isEmpty }
@@ -407,6 +406,7 @@ struct ActivityRow: View {
 
     private var verb: String {
         switch entry.kind {
+        case .opened(let draft): draft ? "opened this draft pull request" : "opened this pull request"
         case .comment: "commented"
         case .review(let state, _, _):
             switch state {
@@ -418,6 +418,24 @@ struct ActivityRow: View {
             }
         case .push(let commits): "pushed \(commits.count) \(commits.count == 1 ? "commit" : "commits")"
         case .forcePush: "force-pushed"
+        case .readyForReview: "marked as ready for review"
+        case .convertedToDraft: "converted to draft"
+        case .reviewRequested: "requested review from"
+        case .reviewRequestRemoved: "removed review request for"
+        case .reviewDismissed(let author):
+            if let author { "dismissed \(author)'s review" } else { "dismissed a review" }
+        case .merged(let commit, _): commit != nil ? "merged commit" : "merged"
+        case .closed: "closed this pull request"
+        case .reopened: "reopened this pull request"
+        case .renamed: "changed the title to"
+        case .baseRefChanged: "changed base branch"
+        case .headRefDeleted: "deleted branch"
+        case .headRefRestored: "restored the branch"
+        case .autoMerge(let enabled): enabled ? "enabled auto-merge" : "disabled auto-merge"
+        case .mergeQueue(let added): added ? "added to the merge queue" : "removed from the merge queue"
+        case .crossReferenced: "referenced this in"
+        case .labeled(_, _, let added): added ? "added label" : "removed label"
+        case .assigned(_, let added): added ? "assigned" : "unassigned"
         }
     }
 
@@ -427,10 +445,19 @@ struct ActivityRow: View {
     }
 
     private var verbColor: Color {
-        switch reviewState {
-        case .approved: .diffAdd
-        case .changesRequested: .diffDel
+        switch entry.kind {
+        case .review(.approved, _, _): .diffAdd
+        case .review(.changesRequested, _, _): .diffDel
+        case .merged: .merged
+        case .closed: .diffDel
         default: .secondary
+        }
+    }
+
+    private var isEmphasizedVerb: Bool {
+        switch entry.kind {
+        case .review(.approved, _, _), .review(.changesRequested, _, _), .merged, .closed: true
+        default: false
         }
     }
 
@@ -476,20 +503,38 @@ struct ActivityRow: View {
     }
 
     @ViewBuilder private var railNode: some View {
-        let symbol: String = switch entry.kind {
-        case .push: "arrow.up"
-        case .forcePush: "arrow.triangle.2.circlepath"
-        case .comment: "bubble.left"
-        case .review(.approved, _, _): "checkmark"
-        case .review(.changesRequested, _, _): "xmark"
-        case .review(.commented, _, _) where isReplyOnly: "arrowshape.turn.up.left"
-        case .review(.commented, _, _): "list.bullet.clipboard"
-        case .review(.dismissed, _, _): "minus"
-        case .review(.pending, _, _): "clock"
+        let (symbol, color): (String, Color) = switch entry.kind {
+        case .opened(let draft): ("arrow.triangle.pull", draft ? .secondary : .diffAdd)
+        case .push: ("arrow.up", .secondary)
+        case .forcePush: ("arrow.triangle.2.circlepath", .secondary)
+        case .comment: ("bubble.left", .secondary)
+        case .review(.approved, _, _): ("checkmark", .diffAdd)
+        case .review(.changesRequested, _, _): ("xmark", .diffDel)
+        case .review(.commented, _, _) where isReplyOnly: ("arrowshape.turn.up.left", .secondary)
+        case .review(.commented, _, _): ("list.bullet.clipboard", .secondary)
+        case .review(.dismissed, _, _): ("minus", .secondary)
+        case .review(.pending, _, _): ("clock", .secondary)
+        case .readyForReview: ("eye", .diffAdd)
+        case .convertedToDraft: ("doc", .secondary)
+        case .reviewRequested: ("eye", .secondary)
+        case .reviewRequestRemoved: ("eye.slash", .secondary)
+        case .reviewDismissed: ("minus", .secondary)
+        case .merged: ("arrow.triangle.merge", .merged)
+        case .closed: ("xmark.circle", .diffDel)
+        case .reopened: ("arrow.triangle.pull", .diffAdd)
+        case .renamed: ("pencil", .secondary)
+        case .baseRefChanged: ("arrow.triangle.branch", .secondary)
+        case .headRefDeleted: ("trash", .secondary)
+        case .headRefRestored: ("arrow.uturn.backward", .secondary)
+        case .autoMerge(let enabled): (enabled ? "bolt" : "bolt.slash", .secondary)
+        case .mergeQueue: ("list.number", .secondary)
+        case .crossReferenced: ("arrow.turn.up.right", .secondary)
+        case .labeled: ("tag", .secondary)
+        case .assigned: ("person", .secondary)
         }
         Image(systemName: symbol)
             .font(.system(size: 11.5, weight: .medium))
-            .foregroundStyle(.secondary)
+            .foregroundStyle(color)
             .frame(width: 20, height: 20)
             .background(Color(nsColor: Theme.background), in: Circle())
     }
@@ -638,6 +683,25 @@ struct ActivityRow: View {
         }
     }
 
+    private func monoPill(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 11, design: .monospaced))
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 5)
+            .padding(.vertical, 1)
+            .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 4))
+            .fixedSize()
+    }
+
+    private func labelSwatch(_ hex: String?) -> Color? {
+        guard let hex, hex.count == 6, let value = UInt32(hex, radix: 16) else { return nil }
+        return Color(
+            red: Double((value >> 16) & 0xFF) / 255,
+            green: Double((value >> 8) & 0xFF) / 255,
+            blue: Double(value & 0xFF) / 255
+        )
+    }
+
     private var header: some View {
         let summary = collapsedText
         return HStack(spacing: 6) {
@@ -645,24 +709,66 @@ struct ActivityRow: View {
             Text(authorDisplayName).fontWeight(.medium).fixedSize()
             if let suffix = reviewCommentSuffix {
                 (Text(verb)
-                    .fontWeight(isVerdict ? .medium : .regular)
+                    .fontWeight(isEmphasizedVerb ? .medium : .regular)
                     .foregroundStyle(verbColor)
                     + Text(" \(suffix)").foregroundStyle(.secondary))
                     .fixedSize()
             } else {
                 Text(verb)
-                    .fontWeight(isVerdict ? .medium : .regular)
+                    .fontWeight(isEmphasizedVerb ? .medium : .regular)
                     .foregroundStyle(verbColor)
                     .fixedSize()
             }
-            if case .forcePush(let before, let after) = entry.kind {
-                Text("\(before ?? "?") → \(after ?? "?")")
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 1)
-                    .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 4))
+            switch entry.kind {
+            case .forcePush(let before, let after):
+                monoPill("\(before ?? "?") → \(after ?? "?")")
+            case .reviewRequested(let reviewer), .reviewRequestRemoved(let reviewer):
+                Text(reviewer).fontWeight(.medium).fixedSize()
+            case .assigned(let assignee, _):
+                Text(assignee).fontWeight(.medium).fixedSize()
+            case .merged(let commit, let target):
+                if let commit { monoPill(commit) }
+                if let target {
+                    Text("into").foregroundStyle(.secondary).fixedSize()
+                    monoPill(target)
+                }
+            case .renamed(let from, let to):
+                Text("\"\(to)\"")
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .help("\"\(from)\" → \"\(to)\"")
+            case .baseRefChanged(let from, let to):
+                monoPill("\(from) → \(to)")
+            case .headRefDeleted(let branch):
+                monoPill(branch)
+            case .crossReferenced(let number, let title, let repo, let url):
+                let refLabel = repo.map { "\($0)#\(number)" } ?? "#\(number)"
+                if let url {
+                    Link(destination: url) {
+                        Text(refLabel)
+                            .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                            .foregroundStyle(Color.accentColor)
+                    }
                     .fixedSize()
+                    .help(title)
+                } else {
+                    monoPill(refLabel)
+                }
+                Text(title).foregroundStyle(.tertiary).lineLimit(1)
+            case .labeled(let name, let color, _):
+                HStack(spacing: 4) {
+                    if let swatch = labelSwatch(color) {
+                        Circle().fill(swatch).frame(width: 6, height: 6)
+                    }
+                    Text(name).font(.system(size: 11, weight: .medium))
+                }
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 1.5)
+                .background(Color.primary.opacity(0.06), in: Capsule())
+                .fixedSize()
+            default:
+                EmptyView()
             }
             if !summary.isEmpty {
                 Text("·").foregroundStyle(.quaternary)

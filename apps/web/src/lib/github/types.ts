@@ -170,13 +170,31 @@ export interface CompareResult {
 }
 
 export type ActivityKind =
+  | { type: "opened"; draft: boolean }
   | { type: "comment" }
   /** `inlineComments` counts them all; `inline` has those in threads that were loaded. */
   | { type: "review"; state: ReviewState; inlineComments: number; inline: InlineComment[] }
   | { type: "push"; commits: PushedCommit[] }
-  | { type: "force-push"; before: string | null; after: string | null };
+  | { type: "force-push"; before: string | null; after: string | null }
+  | { type: "ready-for-review" }
+  | { type: "converted-to-draft" }
+  | { type: "review-requested"; reviewer: string }
+  | { type: "review-request-removed"; reviewer: string }
+  | { type: "review-dismissed"; reviewAuthor: string | null }
+  | { type: "merged"; commit: string | null; target: string | null }
+  | { type: "closed" }
+  | { type: "reopened" }
+  | { type: "renamed"; from: string; to: string }
+  | { type: "base-ref-changed"; from: string; to: string }
+  | { type: "head-ref-deleted"; branch: string }
+  | { type: "head-ref-restored" }
+  | { type: "auto-merge"; enabled: boolean }
+  | { type: "merge-queue"; added: boolean }
+  | { type: "cross-referenced"; number: number; title: string; repo: string | null; url: string | null }
+  | { type: "labeled"; name: string; color: string | null; added: boolean }
+  | { type: "assigned"; assignee: string; added: boolean };
 
-/** One item of the pull request's history: a comment, a review, a push or a force push. */
+/** One item of the pull request's history: a comment, a review, a push, or a lifecycle event. */
 export interface ActivityEntry {
   id: string;
   author: ActivityAuthor | null;

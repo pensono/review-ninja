@@ -124,10 +124,299 @@ const THREAD = /* GraphQL */ `
   }
 `;
 
+const TIMELINE_ITEM_TYPES = `[
+  PULL_REQUEST_COMMIT,
+  HEAD_REF_FORCE_PUSHED_EVENT,
+  READY_FOR_REVIEW_EVENT,
+  CONVERT_TO_DRAFT_EVENT,
+  REVIEW_REQUESTED_EVENT,
+  REVIEW_REQUEST_REMOVED_EVENT,
+  REVIEW_DISMISSED_EVENT,
+  MERGED_EVENT,
+  CLOSED_EVENT,
+  REOPENED_EVENT,
+  RENAMED_TITLE_EVENT,
+  BASE_REF_CHANGED_EVENT,
+  HEAD_REF_DELETED_EVENT,
+  HEAD_REF_RESTORED_EVENT,
+  AUTO_MERGE_ENABLED_EVENT,
+  AUTO_MERGE_DISABLED_EVENT,
+  ADDED_TO_MERGE_QUEUE_EVENT,
+  REMOVED_FROM_MERGE_QUEUE_EVENT,
+  CROSS_REFERENCED_EVENT,
+  LABELED_EVENT,
+  UNLABELED_EVENT,
+  ASSIGNED_EVENT,
+  UNASSIGNED_EVENT
+]`;
+
+const TIMELINE_ITEM_FIELDS = /* GraphQL */ `
+  fragment TimelineItemFields on PullRequestTimelineItems {
+    __typename
+    ... on PullRequestCommit {
+      id
+      url
+      commit {
+        oid
+        abbreviatedOid
+        messageHeadline
+        committedDate
+        parents(first: 1) {
+          nodes {
+            oid
+          }
+        }
+        author {
+          name
+          user {
+            ...ActorFields
+          }
+        }
+      }
+    }
+    ... on HeadRefForcePushedEvent {
+      id
+      createdAt
+      actor {
+        ...ActorFields
+      }
+      beforeCommit {
+        abbreviatedOid
+      }
+      afterCommit {
+        abbreviatedOid
+      }
+    }
+    ... on ReadyForReviewEvent {
+      id
+      createdAt
+      actor {
+        ...ActorFields
+      }
+    }
+    ... on ConvertToDraftEvent {
+      id
+      createdAt
+      actor {
+        ...ActorFields
+      }
+    }
+    ... on ReviewRequestedEvent {
+      id
+      createdAt
+      actor {
+        ...ActorFields
+      }
+      requestedReviewer {
+        __typename
+        ... on Actor {
+          ...ActorFields
+        }
+        ... on Team {
+          name
+          slug
+        }
+      }
+    }
+    ... on ReviewRequestRemovedEvent {
+      id
+      createdAt
+      actor {
+        ...ActorFields
+      }
+      requestedReviewer {
+        __typename
+        ... on Actor {
+          ...ActorFields
+        }
+        ... on Team {
+          name
+          slug
+        }
+      }
+    }
+    ... on ReviewDismissedEvent {
+      id
+      createdAt
+      actor {
+        ...ActorFields
+      }
+      dismissalMessageHTML
+      review {
+        author {
+          ...ActorFields
+        }
+      }
+    }
+    ... on MergedEvent {
+      id
+      createdAt
+      actor {
+        ...ActorFields
+      }
+      mergeRefName
+      mergeCommit: commit {
+        abbreviatedOid
+      }
+    }
+    ... on ClosedEvent {
+      id
+      createdAt
+      actor {
+        ...ActorFields
+      }
+    }
+    ... on ReopenedEvent {
+      id
+      createdAt
+      actor {
+        ...ActorFields
+      }
+    }
+    ... on RenamedTitleEvent {
+      id
+      createdAt
+      actor {
+        ...ActorFields
+      }
+      previousTitle
+      currentTitle
+    }
+    ... on BaseRefChangedEvent {
+      id
+      createdAt
+      actor {
+        ...ActorFields
+      }
+      previousRefName
+      currentRefName
+    }
+    ... on HeadRefDeletedEvent {
+      id
+      createdAt
+      actor {
+        ...ActorFields
+      }
+      headRefName
+    }
+    ... on HeadRefRestoredEvent {
+      id
+      createdAt
+      actor {
+        ...ActorFields
+      }
+    }
+    ... on AutoMergeEnabledEvent {
+      id
+      createdAt
+      actor {
+        ...ActorFields
+      }
+    }
+    ... on AutoMergeDisabledEvent {
+      id
+      createdAt
+      actor {
+        ...ActorFields
+      }
+    }
+    ... on AddedToMergeQueueEvent {
+      id
+      createdAt
+      actor {
+        ...ActorFields
+      }
+    }
+    ... on RemovedFromMergeQueueEvent {
+      id
+      createdAt
+      actor {
+        ...ActorFields
+      }
+    }
+    ... on CrossReferencedEvent {
+      id
+      createdAt
+      actor {
+        ...ActorFields
+      }
+      isCrossRepository
+      source {
+        __typename
+        ... on PullRequest {
+          number
+          title
+          url
+          repository {
+            nameWithOwner
+          }
+        }
+        ... on Issue {
+          number
+          title
+          url
+          repository {
+            nameWithOwner
+          }
+        }
+      }
+    }
+    ... on LabeledEvent {
+      id
+      createdAt
+      actor {
+        ...ActorFields
+      }
+      label {
+        name
+        color
+      }
+    }
+    ... on UnlabeledEvent {
+      id
+      createdAt
+      actor {
+        ...ActorFields
+      }
+      label {
+        name
+        color
+      }
+    }
+    ... on AssignedEvent {
+      id
+      createdAt
+      actor {
+        ...ActorFields
+      }
+      assignee {
+        __typename
+        ... on Actor {
+          ...ActorFields
+        }
+      }
+    }
+    ... on UnassignedEvent {
+      id
+      createdAt
+      actor {
+        ...ActorFields
+      }
+      assignee {
+        __typename
+        ... on Actor {
+          ...ActorFields
+        }
+      }
+    }
+  }
+`;
+
 export const PULL_QUERY = /* GraphQL */ `
   ${ACTOR}
   ${PULL_SUMMARY}
   ${THREAD}
+  ${TIMELINE_ITEM_FIELDS}
   query Pull($owner: String!, $repo: String!, $number: Int!) {
     repository(owner: $owner, name: $repo) {
       pullRequest(number: $number) {
@@ -239,43 +528,13 @@ export const PULL_QUERY = /* GraphQL */ `
             }
           }
         }
-        timelineItems(last: 100, itemTypes: [PULL_REQUEST_COMMIT, HEAD_REF_FORCE_PUSHED_EVENT]) {
+        timelineItems(first: 100, itemTypes: ${TIMELINE_ITEM_TYPES}) {
+          pageInfo {
+            hasNextPage
+            endCursor
+          }
           nodes {
-            __typename
-            ... on PullRequestCommit {
-              id
-              url
-              commit {
-                oid
-                abbreviatedOid
-                messageHeadline
-                committedDate
-                parents(first: 1) {
-                  nodes {
-                    oid
-                  }
-                }
-                author {
-                  name
-                  user {
-                    ...ActorFields
-                  }
-                }
-              }
-            }
-            ... on HeadRefForcePushedEvent {
-              id
-              createdAt
-              actor {
-                ...ActorFields
-              }
-              beforeCommit {
-                abbreviatedOid
-              }
-              afterCommit {
-                abbreviatedOid
-              }
-            }
+            ...TimelineItemFields
           }
         }
         checkCommit: commits(last: 1) {
@@ -339,6 +598,26 @@ export const PULL_THREADS_PAGE_QUERY = /* GraphQL */ `
           }
           nodes {
             ...ThreadFields
+          }
+        }
+      }
+    }
+  }
+`;
+
+export const PULL_TIMELINE_PAGE_QUERY = /* GraphQL */ `
+  ${ACTOR}
+  ${TIMELINE_ITEM_FIELDS}
+  query PullTimelinePage($owner: String!, $repo: String!, $number: Int!, $cursor: String!) {
+    repository(owner: $owner, name: $repo) {
+      pullRequest(number: $number) {
+        timelineItems(first: 100, after: $cursor, itemTypes: ${TIMELINE_ITEM_TYPES}) {
+          pageInfo {
+            hasNextPage
+            endCursor
+          }
+          nodes {
+            ...TimelineItemFields
           }
         }
       }
