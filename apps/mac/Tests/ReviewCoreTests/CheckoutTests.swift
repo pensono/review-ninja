@@ -271,10 +271,31 @@ private final class Repository {
         #expect(changes.stagedCount == 2)
         #expect(changes.unstagedCount == 2)
         #expect(changes.uncommittedCount == 3)
+        let localByPath = Dictionary(uniqueKeysWithValues: changes.files.map { ($0.file.path, $0.local) })
+        #expect(localByPath["a.txt"] == Optional<LocalChangeKind>.none)
+        #expect(localByPath["b.txt"] == .unpushed)
+        #expect(localByPath["staged.txt"] == .uncommitted)
+        #expect(localByPath["unstaged.txt"] == .uncommitted)
+        #expect(localByPath["both.txt"] == .uncommitted)
 
-        // Push the second commit: no commits left unpushed.
+        // Push the second commit: no commits left unpushed, only uncommitted files remain local.
+        let firstOid = changes.commits[0].oid
         try repo.git("push", "--quiet", "origin", "feature")
         changes = try Checkout.changesNow(in: repo.root, shown: .all)
         #expect(changes.unpushedFrom == nil)
+        let afterPush = Dictionary(uniqueKeysWithValues: changes.files.map { ($0.file.path, $0.local) })
+        #expect(afterPush["a.txt"] == Optional<LocalChangeKind>.none)
+        #expect(afterPush["b.txt"] == Optional<LocalChangeKind>.none)
+        #expect(afterPush["staged.txt"] == .uncommitted)
+        #expect(afterPush["unstaged.txt"] == .uncommitted)
+        #expect(afterPush["both.txt"] == .uncommitted)
+
+        // Passing an explicit pushedHead overrides upstream when computing unpushed files (e.g. a PR's headOid).
+        let withExplicitPushed = try Checkout.changesNow(in: repo.root, shown: .all, pushedHead: firstOid)
+        let explicitLocal = Dictionary(uniqueKeysWithValues: withExplicitPushed.files.map { ($0.file.path, $0.local) })
+        #expect(withExplicitPushed.unpushedFrom == 1)
+        #expect(explicitLocal["a.txt"] == Optional<LocalChangeKind>.none)
+        #expect(explicitLocal["b.txt"] == .unpushed)
+        #expect(explicitLocal["staged.txt"] == .uncommitted)
     }
 }

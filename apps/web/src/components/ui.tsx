@@ -63,6 +63,41 @@ export function Spinner({ size = 14, className }: { size?: number; className?: s
   return <LoaderCircle size={size} className={cn("spin text-fg-3", className)} aria-label="Loading" />;
 }
 
+export type BadgeTone = "neutral" | "warn" | "accent" | "add";
+
+const BADGE_TONE: Record<BadgeTone, string> = {
+  neutral: "bg-active text-fg-2",
+  warn: "bg-warn-bg text-warn",
+  accent: "bg-accent-soft text-accent",
+  add: "bg-add-bg text-add",
+};
+
+/** Compact rounded-square badge for status tags like Pending, Outdated, Bot, Local, and Unpushed. */
+export function Badge({
+  tone = "neutral",
+  title,
+  className,
+  children,
+}: {
+  tone?: BadgeTone;
+  title?: string;
+  className?: string;
+  children: ReactNode;
+}) {
+  return (
+    <span
+      title={title}
+      className={cn(
+        "inline-flex shrink-0 items-center rounded px-1.5 py-px text-[10.5px] leading-[14px] font-medium",
+        BADGE_TONE[tone],
+        className,
+      )}
+    >
+      {children}
+    </span>
+  );
+}
+
 /**
  * `children`, such as a checkmark, turning into a spinner in their color while a change to them is slow to arrive.
  * They keep their space, so nothing around them moves.

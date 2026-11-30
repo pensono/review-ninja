@@ -204,10 +204,31 @@ describe("sessionChanges unpushed and uncommitted counts", () => {
       expect(changes.stagedCount).toBe(2);
       expect(changes.unstagedCount).toBe(2);
       expect(changes.uncommittedCount).toBe(3);
+      const localByPath = new Map(changes.files.map((file) => [file.path, file.local]));
+      expect(localByPath.get("a.txt")).toBeNull();
+      expect(localByPath.get("b.txt")).toBe("unpushed");
+      expect(localByPath.get("staged.txt")).toBe("uncommitted");
+      expect(localByPath.get("unstaged.txt")).toBe("uncommitted");
+      expect(localByPath.get("both.txt")).toBe("uncommitted");
 
+      const firstOid = changes.commits[0].oid;
       run(repo, "push", "--quiet", "origin", "feature");
       changes = await sessionChanges(repo, { preset: "all" });
       expect(changes.unpushedFrom).toBeNull();
+      const afterPush = new Map(changes.files.map((file) => [file.path, file.local]));
+      expect(afterPush.get("a.txt")).toBeNull();
+      expect(afterPush.get("b.txt")).toBeNull();
+      expect(afterPush.get("staged.txt")).toBe("uncommitted");
+      expect(afterPush.get("unstaged.txt")).toBe("uncommitted");
+      expect(afterPush.get("both.txt")).toBe("uncommitted");
+
+      // Passing an explicit pushedHead overrides upstream (e.g. GitHub's PR headOid).
+      const withExplicitPushed = await sessionChanges(repo, { preset: "all" }, firstOid);
+      const explicitLocal = new Map(withExplicitPushed.files.map((file) => [file.path, file.local]));
+      expect(withExplicitPushed.unpushedFrom).toBe(1);
+      expect(explicitLocal.get("a.txt")).toBeNull();
+      expect(explicitLocal.get("b.txt")).toBe("unpushed");
+      expect(explicitLocal.get("staged.txt")).toBe("uncommitted");
     } finally {
       rmSync(bare, { recursive: true, force: true });
       rmSync(repo, { recursive: true, force: true });

@@ -4,7 +4,7 @@ import { ArrowUpRight, Check, MessageSquare } from "lucide-react";
 import { useEffect, useImperativeHandle, useMemo, useRef, type Ref } from "react";
 
 import { Resizer } from "@/components/resizer";
-import { Ago, Avatar, Button } from "@/components/ui";
+import { Ago, Avatar, Badge, Button } from "@/components/ui";
 import { CODEX_LOGIN } from "@/lib/github/bots";
 import type { ExcerptLine, PullDetail, ReviewThread } from "@/lib/github/types";
 import { setPrefs, usePrefs } from "@/lib/prefs";
@@ -214,7 +214,7 @@ function ThreadRow({
       <div className="flex h-4 min-w-0 items-center gap-1.5 text-[12px]">
         <span className={cn("truncate font-medium", resolved && "text-fg-2")}>{basename(thread.path)}</span>
         <span className="shrink-0 font-mono text-[11px] text-fg-3">{shortPlace(thread)}</span>
-        {first?.isPending && <span className="shrink-0 rounded bg-warn-bg px-1 text-[10px] text-warn">Pending</span>}
+        {first?.isPending && <Badge tone="warn">Pending</Badge>}
         <span className="ml-auto flex shrink-0 items-center gap-1.5 text-[11px] text-fg-3">
           {resolved ? (
             <span className="font-medium text-add">Resolved</span>
@@ -311,7 +311,7 @@ function ThreadReader({
         ) : (
           thread.line !== null && <span>{threadPlace(thread)}</span>
         )}
-        {thread.isOutdated && <span className="rounded bg-active px-1.5 text-[11px] font-medium">Outdated</span>}
+        {thread.isOutdated && <Badge>Outdated</Badge>}
         <span className="text-fg-3">·</span>
         <span className="min-w-0" title={headline}>
           From {reviewer}&apos;s review of{" "}

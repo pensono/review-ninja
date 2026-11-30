@@ -28,9 +28,14 @@ export const UNSTAGED = "worktree";
 /** Which changes of a session are shown: a preset, or a run of its commits, `from` and `to` included. */
 export type SessionShown = { preset: SessionPreset } | { from: string; to: string };
 
+/** What kind of local (unpushed) change a file has in the checkout. */
+export type LocalChangeKind = "uncommitted" | "unpushed";
+
 /** The query parameters of `GET /api/sessions/:id/changes`. */
-export function shownParams(shown: SessionShown): Record<string, string> {
-  return "preset" in shown ? { preset: shown.preset } : { from: shown.from, to: shown.to };
+export function shownParams(shown: SessionShown, pushedHead?: string): Record<string, string> {
+  const base: Record<string, string> = "preset" in shown ? { preset: shown.preset } : { from: shown.from, to: shown.to };
+  if (pushedHead) base.pushed = pushedHead;
+  return base;
 }
 
 /** A session's commits, then the stand-ins for staged and unstaged changes. */
@@ -61,6 +66,8 @@ export interface SessionFile extends ChangedFile {
   staged: boolean;
   /** Differs whenever the file's changes do, for knowing when its text must load again. */
   version: string;
+  /** Non-null when the file has uncommitted edits or belongs to local commits not yet pushed. */
+  local?: LocalChangeKind | null;
 }
 
 export interface SessionChanges {

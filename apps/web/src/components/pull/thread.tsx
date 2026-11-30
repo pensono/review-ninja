@@ -7,7 +7,7 @@ import { memo, type MouseEvent, type RefObject, useCallback, useEffect, useLayou
 import { createPortal } from "react-dom";
 
 import { MermaidDiagram } from "@/components/pull/mermaid";
-import { Ago, Avatar, Button, IconButton, Kbd, SlowSwap, Spinner } from "@/components/ui";
+import { Ago, Avatar, Badge, Button, IconButton, Kbd, SlowSwap, Spinner } from "@/components/ui";
 import { CODEX_LOGIN } from "@/lib/github/bots";
 import type { ReviewComment, ReviewThread } from "@/lib/github/types";
 import { findMermaidBlocks, hasMermaidMarkup } from "@/lib/mermaid";
@@ -439,9 +439,7 @@ function CommentView({
           <span className="text-fg-3" title={new Date(comment.createdAt).toLocaleString()}>
             <Ago at={comment.createdAt} />
           </span>
-          {comment.isPending && (
-            <span className="rounded bg-warn-bg px-1.5 text-[11px] font-medium text-warn">Pending</span>
-          )}
+          {comment.isPending && <Badge tone="warn">Pending</Badge>}
           {onDelete && (
             <IconButton
               label="Delete comment"
@@ -530,9 +528,7 @@ export const ThreadCard = memo(function ThreadCard({
       {expanded !== null && (
         <div className="flex h-7 items-center gap-2 border-b border-line-soft bg-panel px-3 text-[11px] text-fg-2">
           {location && <span className="truncate font-mono">{location}</span>}
-          {thread.isOutdated && (
-            <span className="rounded bg-active px-1.5 font-medium">Outdated</span>
-          )}
+          {thread.isOutdated && <Badge>Outdated</Badge>}
           <button
             type="button"
             className="ml-auto flex items-center gap-1 hover:text-fg"

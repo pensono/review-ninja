@@ -53,7 +53,15 @@ import {
   useStage,
   warmSessionFiles,
 } from "@/lib/session-hooks";
-import { STAGED, UNSTAGED, isLocalChange, sessionForPull, type SessionFile, type SessionShown } from "@/lib/sessions";
+import {
+  STAGED,
+  UNSTAGED,
+  isLocalChange,
+  sessionForPull,
+  type LocalChangeKind,
+  type SessionFile,
+  type SessionShown,
+} from "@/lib/sessions";
 import { showToast } from "@/lib/toast";
 import { buildTree, filesInTreeOrder, withUnchanged, type DirectoryEntry } from "@/lib/tree";
 import { selectedText } from "@/lib/util";
@@ -242,7 +250,7 @@ function PullWorkspace({
         ? pendingShown.preset === "uncommitted"
         : pendingShown.to === STAGED || pendingShown.to === UNSTAGED),
   );
-  const local = useSessionChanges(sessionId ?? "", pendingShown ?? UNCOMMITTED, Boolean(sessionId));
+  const local = useSessionChanges(sessionId ?? "", pendingShown ?? UNCOMMITTED, Boolean(sessionId), pull.headRefOid);
   const stage = useStage(sessionId ?? "");
   const slowStaging = useSlowStaging(sessionId ?? "");
   const pending = useMemo(
@@ -285,6 +293,21 @@ function PullWorkspace({
     const viewed = new Map(pull.files.map((file) => [file.path, file.viewed]));
     return local.data.files.map((file): SessionFile => ({ ...file, viewed: viewed.get(file.path) ?? "UNVIEWED" }));
   }, [isPending, showsUncommitted, local.data, local.isPlaceholderData, pull.files]);
+
+  const isUncommittedOnly = Boolean(
+    pendingShown &&
+      ("preset" in pendingShown
+        ? pendingShown.preset === "uncommitted"
+        : pendingShown.from === STAGED || pendingShown.from === UNSTAGED),
+  );
+  const localChangeMap = useMemo(() => {
+    const map = new Map<string, LocalChangeKind>();
+    if (!isPending || isUncommittedOnly || !pendingFiles) return map;
+    for (const file of pendingFiles) {
+      if (file.local) map.set(file.path, file.local);
+    }
+    return map;
+  }, [isPending, isUncommittedOnly, pendingFiles]);
 
   const files = useMemo((): ChangedFile[] => {
     if (isPending) return pendingFiles ?? [];
@@ -1016,6 +1039,7 @@ function PullWorkspace({
                 tree={displayTree}
                 selected={target.path}
                 openThreads={openThreads}
+                localChanges={localChangeMap}
                 filterRef={filter}
                 unchangedDirs={unchangedDirs}
                 loadingDirs={loadingDirs}

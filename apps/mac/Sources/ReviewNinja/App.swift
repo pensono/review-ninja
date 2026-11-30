@@ -98,6 +98,7 @@ enum KeyCommand: String, CaseIterable {
 final class KeyCommands {
     private var monitor: Any?
     private var mouseMonitor: Any?
+    private var consumedMouseButtons: Set<Int> = []
     private weak var app: AppModel?
     private weak var quickOpen: QuickOpenModel?
 
@@ -111,26 +112,46 @@ final class KeyCommands {
             }
         }
         if mouseMonitor == nil {
-            mouseMonitor = NSEvent.addLocalMonitorForEvents(matching: .otherMouseDown) { [weak self] event in
+            mouseMonitor = NSEvent.addLocalMonitorForEvents(
+                matching: [.otherMouseDown, .otherMouseUp, .swipe]
+            ) { [weak self] event in
                 guard let self else { return event }
-                return MainActor.assumeIsolated { self.handleMouse(event) } ? nil : event
+                return MainActor.assumeIsolated { self.handleMouseOrSwipe(event) } ? nil : event
             }
         }
     }
 
-    private func handleMouse(_ event: NSEvent) -> Bool {
-        let window = event.window ?? NSApp.mainWindow
+    private func handleMouseOrSwipe(_ event: NSEvent) -> Bool {
+        let window = event.window ?? NSApp.keyWindow ?? NSApp.mainWindow ?? NSApp.windows.first { $0.canBecomeMain }
         guard let app, let window, window.attachedSheet == nil, window.sheetParent == nil, !app.showQuickOpen else {
             return false
         }
-        switch event.buttonNumber {
-        case 3:
-            guard app.canGoBack else { return false }
-            app.goBack()
-            return true
-        case 4:
-            guard app.canGoForward else { return false }
-            app.goForward()
+        switch event.type {
+        case .otherMouseDown:
+            // Standard HID mouse side buttons: 3 = Back (XButton1), 4 = Forward (XButton2).
+            switch event.buttonNumber {
+            case 3:
+                consumedMouseButtons.insert(3)
+                if app.canGoBack { app.goBack() }
+                return true
+            case 4:
+                consumedMouseButtons.insert(4)
+                if app.canGoForward { app.goForward() }
+                return true
+            default:
+                return false
+            }
+        case .otherMouseUp:
+            return consumedMouseButtons.remove(event.buttonNumber) != nil
+        case .swipe:
+            // Mouse utilities (Logi Options+, LinearMouse, Mac Mouse Fix, BetterMouse) and trackpad
+            // swipes send Cocoa `.swipe` events with deltaX > 0 for Back and deltaX < 0 for Forward.
+            guard event.deltaX != 0, abs(event.deltaX) >= abs(event.deltaY) else { return false }
+            if event.deltaX > 0 {
+                if app.canGoBack { app.goBack() }
+            } else {
+                if app.canGoForward { app.goForward() }
+            }
             return true
         default:
             return false
@@ -189,6 +210,8 @@ final class KeyCommands {
         // A key event names its window only while the app is active.
         let window = event.window ?? NSApp.mainWindow ?? NSApp.windows.first { $0.canBecomeMain }
         guard let app, let window, window.attachedSheet == nil, window.sheetParent == nil else { return false }
+        let left = 123
+        let right = 124
         let down = 125
         let up = 126
         let escape = 53
@@ -215,6 +238,21 @@ final class KeyCommands {
         }
         // Selected text in a comment is still not typing.
         let typing = (window.firstResponder as? NSText)?.isEditable == true
+        let inWebView =
+            (window.firstResponder as? NSView).map { responder in
+                sequence(first: responder, next: \.superview).contains { $0 is WKWebView }
+            } ?? false
+        // Mouse drivers and browser presets often emit ⌘← / ⌘→ for Back and Forward.
+        if modifiers == [.command], !typing, !inWebView {
+            if code == left {
+                if app.canGoBack { app.goBack() }
+                return true
+            }
+            if code == right {
+                if app.canGoForward { app.goForward() }
+                return true
+            }
+        }
         if let pull = app.pull, modifiers == [.control] || modifiers == [.control, .shift],
             event.charactersIgnoringModifiers?.lowercased() == "f"
         {
@@ -233,12 +271,7 @@ final class KeyCommands {
 
         guard modifiers.isEmpty || modifiers == [.shift] else { return false }
         // Typing in a text field, or in a web page, is typing, not a command.
-        if typing { return false }
-        if let responder = window.firstResponder as? NSView,
-            sequence(first: responder, next: \.superview).contains(where: { $0 is WKWebView })
-        {
-            return false
-        }
+        if typing || inWebView { return false }
         if code == escape {
             if app.pull?.cancel() == true { return true }
             guard app.showReview else { return false }

@@ -19,6 +19,14 @@ extension PullCommit {
     public var isLocalChange: Bool { oid == Self.staged || oid == Self.unstaged }
 }
 
+/// What kind of local (unpushed) change a file has in the checkout.
+public enum LocalChangeKind: String, Hashable, Sendable, Codable {
+    /// Modified in the working tree or index (staged, unstaged, or untracked).
+    case uncommitted
+    /// Modified in local commits not yet pushed to upstream or the pull request.
+    case unpushed
+}
+
 /// A file a session changed. Its `viewed` says whether nothing of it is left to stage.
 public struct SessionFile: Hashable, Sendable {
     public var file: ChangedFile
@@ -26,6 +34,15 @@ public struct SessionFile: Hashable, Sendable {
     public var staged: Bool
     /// Differs whenever the file's changes do, for knowing when its diff must be built again.
     public var version: String
+    /// Non-nil when the file has uncommitted edits or belongs to local commits not yet pushed.
+    public var local: LocalChangeKind?
+
+    public init(file: ChangedFile, staged: Bool, version: String, local: LocalChangeKind? = nil) {
+        self.file = file
+        self.staged = staged
+        self.version = version
+        self.local = local
+    }
 }
 
 public struct SessionChanges: Equatable, Sendable {
@@ -202,7 +219,7 @@ public enum Checkout {
         }
         return SessionFile(
             file: ChangedFile(path: entry.path, status: "added", additions: additions, viewed: isFullyStaged(entry)),
-            staged: false, version: stamp(full))
+            staged: false, version: stamp(full), local: .uncommitted)
     }
 
     /// As many of a branch's commits as are listed to choose from: the latest.
@@ -217,25 +234,50 @@ public enum Checkout {
         return (parseLog(log), Int(count.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0)
     }
 
-    /// Index in `commits` where local commits not yet pushed to upstream begin, or nil when all are pushed.
-    private static func unpushedStart(
-        _ root: String, branch: String?, base: String, head: String?, commits: [PullCommit]
-    ) -> Int? {
+    /// Where local commits not yet pushed begin in `commits`, and the pushed commit they diverge from.
+    private static func unpushedInfo(
+        _ root: String, branch: String?, base: String, head: String?, commits: [PullCommit],
+        pushedHead: String?
+    ) -> (index: Int, pushedBase: String)? {
         guard !commits.isEmpty, let head else { return nil }
         let upstream =
-            maybe(root, ["rev-parse", "--verify", "--quiet", "@{upstream}^{commit}"])
+            pushedHead.flatMap { maybe(root, ["rev-parse", "--verify", "--quiet", "\($0)^{commit}"]) }
+            ?? maybe(root, ["rev-parse", "--verify", "--quiet", "@{upstream}^{commit}"])
             ?? branch.flatMap { maybe(root, ["rev-parse", "--verify", "--quiet", "refs/remotes/origin/\($0)^{commit}"]) }
-        guard let upstream else { return 0 }
+        guard let upstream else { return (0, base) }
         if upstream == head { return nil }
-        guard let shared = maybe(root, ["merge-base", head, upstream]) else { return 0 }
+        guard let shared = maybe(root, ["merge-base", head, upstream]) else { return (0, base) }
         if shared == head { return nil }
         if let index = commits.firstIndex(where: { $0.oid == shared }) {
             let next = index + 1
-            return next < commits.count ? next : nil
+            return next < commits.count ? (next, shared) : nil
         }
-        if shared == base { return 0 }
+        if shared == base { return (0, base) }
         let oldestIsPushed = (try? run(root, ["merge-base", "--is-ancestor", commits[0].oid, upstream])) != nil
-        return oldestIsPushed ? nil : 0
+        return oldestIsPushed ? nil : (0, base)
+    }
+
+    /// Paths touched by unpushed commits included in `compared.head`.
+    private static func unpushedPaths(
+        _ root: String,
+        head: String?,
+        commits: [PullCommit],
+        unpushed: (index: Int, pushedBase: String)?,
+        comparedHead: FileSide
+    ) -> Set<String> {
+        guard let unpushed, let head else { return [] }
+        let end: String
+        switch comparedHead {
+        case .worktree, .index:
+            end = head
+        case .commit(let oid):
+            guard commits[unpushed.index...].contains(where: { $0.oid == oid }) else { return [] }
+            end = oid
+        }
+        guard unpushed.pushedBase != end,
+            let output = try? text(root, ["diff", "--name-only", "-z", "--find-renames", unpushed.pushedBase, end])
+        else { return [] }
+        return Set(output.split(separator: "\0").map(String.init).filter { !$0.isEmpty })
     }
 
     private static func localCommits(_ commits: [PullCommit], head: String?) -> [PullCommit] {
@@ -291,11 +333,17 @@ public enum Checkout {
     /// A session's changes: everything since its branch left the base branch, staged or not; everything not
     /// committed yet; or a run of its commits, which may end with what is staged and what is not. New files git does
     /// not track yet count wherever the working tree does.
-    public static func changes(in folder: String, shown: SessionShown) async throws -> SessionChanges {
-        try await Task.detached(priority: .userInitiated) { try changesNow(in: folder, shown: shown) }.value
+    public static func changes(
+        in folder: String, shown: SessionShown, pushedHead: String? = nil
+    ) async throws -> SessionChanges {
+        try await Task.detached(priority: .userInitiated) {
+            try changesNow(in: folder, shown: shown, pushedHead: pushedHead)
+        }.value
     }
 
-    static func changesNow(in folder: String, shown: SessionShown) throws -> SessionChanges {
+    static func changesNow(
+        in folder: String, shown: SessionShown, pushedHead: String? = nil
+    ) throws -> SessionChanges {
         let root = try root(of: folder, refresh: true)
         let branch = maybe(root, ["symbolic-ref", "--quiet", "--short", "HEAD"])
         let base = branchBase(root)
@@ -304,6 +352,10 @@ public enum Checkout {
         let byPath = Dictionary(status.map { ($0.path, $0) }, uniquingKeysWith: { $1 })
         let compared = try sides(root, shown, branchStart: base.oid, head: head)
         let (commits, commitCount) = try branchCommits(root, base: base.oid, head: head)
+        let unpushed = unpushedInfo(
+            root, branch: branch, base: base.oid, head: head, commits: commits, pushedHead: pushedHead)
+        let unpushedSet = unpushedPaths(
+            root, head: head, commits: commits, unpushed: unpushed, comparedHead: compared.head)
 
         let diff = ["diff", "--no-color", "--no-ext-diff", "--find-renames"] + compared.arguments
         let counts = parseNumstat(try text(root, diff + ["--numstat", "-z"]))
@@ -316,26 +368,34 @@ public enum Checkout {
             let entry = byPath[count.path]
             let patch = section?.patch
             let full = (root as NSString).appendingPathComponent(count.path)
+            let hasUncommitted: Bool =
+                switch compared.head {
+                case .worktree: (entry?.isStaged ?? false) || (entry?.isUnstaged ?? false)
+                case .index: entry?.isStaged ?? false
+                case .commit: false
+                }
+            let local: LocalChangeKind? =
+                hasUncommitted ? .uncommitted : unpushedSet.contains(count.path) ? .unpushed : nil
             return SessionFile(
                 file: ChangedFile(
                     path: count.path, previousPath: count.previousPath,
                     status: section?.status ?? (count.previousPath != nil ? "renamed" : "modified"),
                     additions: count.additions, deletions: count.deletions, patch: patch, viewed: isFullyStaged(entry)),
                 staged: entry?.isStaged ?? false,
-                version: version(patch, count.additions, count.deletions, stamp(full)))
+                version: version(patch, count.additions, count.deletions, stamp(full)),
+                local: local)
         }
         let listed = Set(tracked.map(\.file.path))
         let untracked =
             compared.head == .worktree ? status.filter { $0.worktree == "?" && !listed.contains($0.path) } : []
         let added = untracked.prefix(max(0, maxFiles - tracked.count)).compactMap { Self.untracked(root, $0) }
-        let unpushedFrom = unpushedStart(root, branch: branch, base: base.oid, head: head, commits: commits)
         let stagedCount = status.filter(\.isStaged).count
         let unstagedCount = status.filter(\.isUnstaged).count
         let uncommittedCount = status.filter { $0.isStaged || $0.isUnstaged }.count
         return SessionChanges(
             folder: root, branch: branch, baseName: base.name, baseOid: base.oid,
             commits: localCommits(commits, head: head), commitCount: commitCount + 2,
-            unpushedFrom: unpushedFrom, uncommittedCount: uncommittedCount,
+            unpushedFrom: unpushed?.index, uncommittedCount: uncommittedCount,
             stagedCount: stagedCount, unstagedCount: unstagedCount,
             base: compared.base, head: compared.head, files: tracked + added,
             truncated: counts.count + untracked.count > maxFiles)

@@ -39,11 +39,11 @@ export function useSessionForPull(pull: PullDetail): string | null | undefined {
 /** An agent may be at work, so its changes are looked at again every few seconds while they are in view. */
 const CHANGES_INTERVAL = 4_000;
 
-export function useSessionChanges(id: string, shown: SessionShown, enabled = true) {
+export function useSessionChanges(id: string, shown: SessionShown, enabled = true, pushedHead?: string) {
   return useQuery({
     enabled,
-    queryKey: keys.sessionChangesIn(id, shown),
-    queryFn: async () => withUnsent(keys.sessionChanges(id), await api.sessionChanges(id, shown)),
+    queryKey: keys.sessionChangesIn(id, shown, pushedHead),
+    queryFn: async () => withUnsent(keys.sessionChanges(id), await api.sessionChanges(id, shown, pushedHead)),
     staleTime: 0,
     refetchInterval: CHANGES_INTERVAL,
     placeholderData: keepPreviousData,

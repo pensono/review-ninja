@@ -19,9 +19,10 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
 
-import { SlowSwap, Spinner } from "@/components/ui";
+import { Badge, SlowSwap, Spinner } from "@/components/ui";
 import { fileKind, type FileKind } from "@/lib/file-kind";
 import type { ChangedFile, FileStatus } from "@/lib/github/types";
+import type { LocalChangeKind } from "@/lib/sessions";
 import { showToast } from "@/lib/toast";
 import { flattenTree, type TreeNode } from "@/lib/tree";
 import { basename, cn, dirname, fuzzyScore } from "@/lib/util";
@@ -85,6 +86,33 @@ interface FolderMenuState {
   y: number;
 }
 
+function LocalBadge({ kind }: { kind: LocalChangeKind }) {
+  const isUncommitted = kind === "uncommitted";
+  return (
+    <Badge
+      tone={isUncommitted ? "warn" : "accent"}
+      title={isUncommitted ? "Uncommitted local changes (not pushed)" : "In a local commit not yet pushed"}
+    >
+      {isUncommitted ? "Local" : "Unpushed"}
+    </Badge>
+  );
+}
+
+function localChangeInNode(
+  node: TreeNode,
+  localChanges: ReadonlyMap<string, LocalChangeKind> | undefined,
+): LocalChangeKind | null {
+  if (!localChanges || localChanges.size === 0) return null;
+  if (node.type === "file") return localChanges.get(node.file.path) ?? null;
+  let found: LocalChangeKind | null = null;
+  for (const child of node.children) {
+    const kind = localChangeInNode(child, localChanges);
+    if (kind === "uncommitted") return "uncommitted";
+    if (kind === "unpushed") found = "unpushed";
+  }
+  return found;
+}
+
 interface FileTreeProps {
   files: ChangedFile[];
   words?: TreeWords;
@@ -96,6 +124,8 @@ interface FileTreeProps {
   selected: string;
   /** Unresolved conversation counts by file path. */
   openThreads: ReadonlyMap<string, number>;
+  /** Files that have uncommitted or unpushed local changes in an attached checkout. */
+  localChanges?: ReadonlyMap<string, LocalChangeKind>;
   filterRef: Ref<HTMLInputElement>;
   onSelect: (path: string) => void;
   onToggleViewed: (file: ChangedFile) => void;
@@ -118,6 +148,7 @@ export function FileTree({
   tree,
   selected,
   openThreads,
+  localChanges,
   filterRef,
   onSelect,
   onToggleViewed,
@@ -226,6 +257,7 @@ export function FileTree({
     const isViewed = !isUnchanged && file.viewed === "VIEWED";
     const slow = !isUnchanged && (isSlow?.(file) ?? false);
     const threads = isUnchanged ? 0 : (openThreads.get(file.path) ?? 0);
+    const localKind = isUnchanged ? undefined : localChanges?.get(file.path);
     return (
       <div
         key={file.path}
@@ -252,6 +284,7 @@ export function FileTree({
         </span>
         {detail && <span className="truncate text-[11px] text-fg-3">{detail}</span>}
         <span className="ml-auto flex shrink-0 items-center gap-1.5">
+          {localKind && <LocalBadge kind={localKind} />}
           {threads > 0 && (
             <span className="flex items-center gap-0.5 text-[11px] text-fg-2" title={`${threads} open conversations`}>
               <MessageSquare size={11} />
@@ -364,6 +397,24 @@ export function FileTree({
                   )}
                   <Folder size={13} className={cn("shrink-0 text-fg-3", isUnchanged && "opacity-65")} />
                   <span className="truncate">{node.name}</span>
+                  {!isExpanded &&
+                    (() => {
+                      const folderLocal = localChangeInNode(node, localChanges);
+                      if (!folderLocal) return null;
+                      return (
+                        <span
+                          className={cn(
+                            "ml-auto size-1.5 shrink-0 rounded-full",
+                            folderLocal === "uncommitted" ? "bg-warn" : "bg-accent",
+                          )}
+                          title={
+                            folderLocal === "uncommitted"
+                              ? "Contains uncommitted local changes (not pushed)"
+                              : "Contains unpushed local commits"
+                          }
+                        />
+                      );
+                    })()}
                   {isLoading && <Spinner size={11} className="ml-auto shrink-0 text-fg-3" />}
                 </div>
               );

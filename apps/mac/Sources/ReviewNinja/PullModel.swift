@@ -431,6 +431,9 @@ final class PullModel {
 
     private func showSession(_ session: CursorSession, _ changes: SessionChanges) {
         sessionChanges = changes
+        localChangeByPath = Dictionary(
+            changes.files.compactMap { file in file.local.map { (file.file.path, $0) } },
+            uniquingKeysWith: { $1 })
         // A file's text can change while its patch does not, as a new file's does.
         for file in changes.files where versions[file.file.path].map({ $0 != file.version }) ?? false {
             diffStates[file.file.path] = nil
@@ -478,6 +481,8 @@ final class PullModel {
     private(set) var pendingShown: SessionShown?
     /// What `localChanges` are of.
     @ObservationIgnored private var localShown: SessionShown?
+    /// Map of file paths to their local (uncommitted or unpushed) status in the active checkout.
+    private(set) var localChangeByPath: [String: LocalChangeKind] = [:]
     @ObservationIgnored private var readingCheckout = false
     @ObservationIgnored private var readCheckoutAgain = false
 
@@ -561,6 +566,36 @@ final class PullModel {
     /// Whether marking a file done stages/unstages it in the local checkout rather than marking it viewed on GitHub.
     var stagesFiles: Bool { isSession || showsUncommitted }
 
+    /// Whether the current view exclusively shows uncommitted changes (Uncommitted, Staged, or Unstaged).
+    var isUncommittedOnly: Bool {
+        switch checkoutShown {
+        case .uncommitted: return true
+        case .commits(let from, _): return from == PullCommit.staged || from == PullCommit.unstaged
+        case .all, nil: return false
+        }
+    }
+
+    /// Local (uncommitted or unpushed) status for `path` when viewing a checkout that can mix pushed and local changes.
+    func localChange(for path: String) -> LocalChangeKind? {
+        guard readsCheckout, !isUncommittedOnly else { return nil }
+        return localChangeByPath[path]
+    }
+
+    /// Highest-priority local change inside a tree directory (uncommitted over unpushed), or nil when none.
+    func localChange(in node: TreeNode) -> LocalChangeKind? {
+        guard readsCheckout, !isUncommittedOnly, !localChangeByPath.isEmpty else { return nil }
+        if let file = node.file { return localChangeByPath[file.path] }
+        var found: LocalChangeKind?
+        for child in node.children ?? [] {
+            switch localChange(in: child) {
+            case .uncommitted: return .uncommitted
+            case .unpushed: found = .unpushed
+            case nil: break
+            }
+        }
+        return found
+    }
+
     /// Reads the checkout of a session on the branch again, finding the session first. Diffs of what it has that
     /// GitHub doesn't stay current with it.
     func reloadCheckout() {
@@ -587,6 +622,7 @@ final class PullModel {
             localChanges = nil
             localShown = nil
             localStagedPaths = []
+            localChangeByPath = [:]
             versions = [:]
         }
         guard let folder = found?.folder else {
@@ -595,7 +631,7 @@ final class PullModel {
         }
         let shown = pendingShown ?? .uncommitted
         do {
-            let changes = try await Checkout.changes(in: folder, shown: shown)
+            let changes = try await Checkout.changes(in: folder, shown: shown, pushedHead: detail.headOid)
             guard shown == pendingShown ?? .uncommitted, branchSession?.id == found?.id else { return }
             showLocal(changes, of: shown)
         } catch {
@@ -630,6 +666,9 @@ final class PullModel {
         localChanges = changes
         localShown = shown
         localStagedPaths = Set(changes.files.filter(\.file.viewed).map(\.file.path))
+        localChangeByPath = Dictionary(
+            changes.files.compactMap { file in file.local.map { (file.file.path, $0) } },
+            uniquingKeysWith: { $1 })
         for change in unsent.values { change.show(change.on) }
         if !isSession, !prCommitsOnly, commitRange == nil, unreviewedPaths == nil {
             if hasLocalPendingChanges, pendingShown == nil {

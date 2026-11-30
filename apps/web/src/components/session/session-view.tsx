@@ -41,6 +41,7 @@ import {
   UNSTAGED,
   type CursorSession,
   type FileSide,
+  type LocalChangeKind,
   type SessionChanges,
   type SessionFile,
   type SessionPreset,
@@ -210,6 +211,16 @@ function SessionWorkspace({ session, folder }: { session: CursorSession; folder:
   const [scrollMemory] = useState(() => new Map<string, number>());
 
   const files = useMemo(() => data?.files ?? [], [data]);
+  const isUncommittedOnly =
+    "preset" in shown ? shown.preset === "uncommitted" : shown.from === STAGED || shown.from === UNSTAGED;
+  const localChangeMap = useMemo(() => {
+    const map = new Map<string, LocalChangeKind>();
+    if (isUncommittedOnly) return map;
+    for (const file of files) {
+      if (file.local) map.set(file.path, file.local);
+    }
+    return map;
+  }, [files, isUncommittedOnly]);
   const byPath = useMemo(() => new Map(files.map((file) => [file.path, file])), [files]);
   const tree = useMemo(() => buildTree(files), [files]);
   const ordered = useMemo(() => filesInTreeOrder(tree), [tree]);
@@ -633,6 +644,7 @@ function SessionWorkspace({ session, folder }: { session: CursorSession; folder:
             tree={displayTree}
             selected={target.path ?? ""}
             openThreads={NO_COUNTS}
+            localChanges={localChangeMap}
             filterRef={filter}
             unchangedDirs={unchangedDirs}
             loadingDirs={loadingDirs}

@@ -35,6 +35,7 @@ import { useRef, useState } from "react";
 import {
   Ago,
   Avatar,
+  Badge,
   ContextMenu,
   DiffStat,
   type MenuItem,
@@ -364,13 +365,9 @@ function ActivityItem({
       )}
       {!collapsedText && !hasTruncatingDetail && <span className="min-w-0 flex-1" />}
       {entry.hiddenReason !== null && (
-        <span className="shrink-0 rounded bg-active px-1.5 py-0.5 text-[11px]">
-          {entry.hiddenReason ? `Hidden as ${entry.hiddenReason}` : "Hidden"}
-        </span>
+        <Badge>{entry.hiddenReason ? `Hidden as ${entry.hiddenReason}` : "Hidden"}</Badge>
       )}
-      {entry.automated && reviewState === null && botDisplayName(author) === null && (
-        <span className="shrink-0 rounded bg-active px-1.5 py-0.5 text-[11px]">Bot</span>
-      )}
+      {entry.automated && reviewState === null && botDisplayName(author) === null && <Badge>Bot</Badge>}
     </>
   );
 
@@ -500,7 +497,7 @@ function ActivityItem({
                             Resolved
                           </span>
                         )}
-                        {isOutdated && <span className="shrink-0 rounded bg-active px-1 text-[11px]">Outdated</span>}
+                        {isOutdated && <Badge>Outdated</Badge>}
                       </button>
                       <Markdown html={comment.bodyHTML} />
                     </div>

@@ -85,6 +85,37 @@ private struct FileIcon: View {
     }
 }
 
+private struct LocalBadge: View {
+    let kind: LocalChangeKind
+
+    private var label: String {
+        switch kind {
+        case .uncommitted: "Local"
+        case .unpushed: "Unpushed"
+        }
+    }
+
+    private var color: Color {
+        switch kind {
+        case .uncommitted: .warning
+        case .unpushed: .accentColor
+        }
+    }
+
+    private var helpText: String {
+        switch kind {
+        case .uncommitted: "Uncommitted local changes (not pushed)"
+        case .unpushed: "In a local commit not yet pushed"
+        }
+    }
+
+    var body: some View {
+        Badge(text: label, color: color)
+            .fixedSize()
+            .help(helpText)
+    }
+}
+
 private struct FileRow: View {
     let file: ChangedFile
     let name: String
@@ -94,6 +125,14 @@ private struct FileRow: View {
         let unchanged = file.status == "unchanged"
         let viewed = !unchanged && model.isViewed(file.path)
         let threads = unchanged ? 0 : model.threads(for: file.path).filter { !$0.isResolved }.count
+        let local = unchanged ? nil : model.localChange(for: file.path)
+        let baseHelp = file.previousPath.map { "\($0) → \(file.path)" } ?? file.path
+        let rowHelp: String =
+            switch local {
+            case .uncommitted: "\(baseHelp) — Uncommitted local changes (not pushed)"
+            case .unpushed: "\(baseHelp) — In a local commit not yet pushed"
+            case nil: baseHelp
+            }
         HStack(spacing: 6) {
             FileIcon(path: file.path)
                 .opacity(unchanged ? 0.55 : 1)
@@ -102,6 +141,9 @@ private struct FileRow: View {
                 .truncationMode(.middle)
                 .foregroundStyle(unchanged || viewed ? .secondary : .primary)
             Spacer(minLength: 4)
+            if let local {
+                LocalBadge(kind: local)
+            }
             if threads > 0 {
                 Label(String(threads), systemImage: "bubble.left")
                     .labelStyle(.titleAndIcon)
@@ -118,7 +160,7 @@ private struct FileRow: View {
             }
             StatusBadge(status: file.status)
         }
-        .help(file.previousPath.map { "\($0) → \(file.path)" } ?? file.path)
+        .help(rowHelp)
         .onHover { hovering in
             if hovering { model.prefetch(file) }
         }
@@ -250,6 +292,18 @@ private struct TreeRows: View {
                             .truncationMode(.middle)
                             .foregroundStyle(node.isUnchanged ? .tertiary : .secondary)
                         Spacer(minLength: 4)
+                        if model.collapsedDirectories.contains(node.path),
+                            let local = model.localChange(in: node)
+                        {
+                            Circle()
+                                .fill(local == .uncommitted ? Color.warning : Color.accentColor)
+                                .frame(width: 5.5, height: 5.5)
+                                .help(
+                                    local == .uncommitted
+                                        ? "Contains uncommitted local changes (not pushed)"
+                                        : "Contains unpushed local commits"
+                                )
+                        }
                         if model.loadingDirectories.contains(node.path) {
                             ProgressView().controlSize(.mini)
                         }
