@@ -16,7 +16,7 @@ export interface DiffHighlight {
 }
 
 /** The CSS class colouring each token kind, by index; see `.syn-*` in globals.css. */
-const KIND_CLASSES = TOKEN_KINDS.map((kind) => (kind === "plain" ? "" : `syn-${kind}`));
+export const KIND_CLASSES = TOKEN_KINDS.map((kind) => (kind === "plain" ? "" : `syn-${kind}`));
 
 /** Documents larger than this are shown without colour rather than stalling the worker. */
 const MAX_CHARS = 1_500_000;
@@ -74,6 +74,30 @@ function tokenize(path: string, texts: string[], priority: Priority): Promise<Li
     }
     dispatchNext();
   });
+}
+
+/**
+ * Tokenizes disjoint line groups (such as repository search snippets) for `path` in the worker,
+ * returning one `LineTokens` array per input line in order, or null if the language is unknown.
+ */
+export async function highlightSnippets(path: string, groups: readonly (readonly string[])[]): Promise<LineTokens[] | null> {
+  if (groups.length === 0) return [];
+  const texts = groups.map((group) => group.join("\n"));
+  let total = 0;
+  for (const text of texts) total += text.length;
+  if (total > MAX_CHARS) return null;
+  const result = await tokenize(path, texts, "low");
+  if (!result) return null;
+  const out: LineTokens[] = [];
+  for (let i = 0; i < groups.length; i++) {
+    const lines = result[i];
+    if (lines && lines.length === groups[i].length) {
+      out.push(...lines);
+    } else {
+      for (let j = 0; j < groups[i].length; j++) out.push([]);
+    }
+  }
+  return out;
 }
 
 const cache = new WeakMap<FileDiff, Promise<DiffHighlight | null>>();

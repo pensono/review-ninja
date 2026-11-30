@@ -209,6 +209,36 @@ final class SyntaxHighlighter: @unchecked Sendable {
         }
     }
 
+    /// Tokenizes snippets of search results grouped by file path, keeping disjoint line runs
+    /// separate so multi-line tokens never bleed across gaps.
+    func highlightSnippets(
+        _ files: [(path: String, groups: [[String]])]
+    ) async -> [String: [[TokenRun]]] {
+        await withCheckedContinuation { continuation in
+            queue.async {
+                self.startEngine()
+                guard let engine = self.engine else {
+                    continuation.resume(returning: [:])
+                    return
+                }
+                var out: [String: [[TokenRun]]] = [:]
+                for entry in files {
+                    guard let language = self.language(for: entry.path) else { continue }
+                    var fileRuns: [[TokenRun]] = []
+                    for group in entry.groups {
+                        if let runs = self.tokenLines(group, language: language, with: engine) {
+                            fileRuns.append(contentsOf: runs)
+                        } else {
+                            fileRuns.append(contentsOf: repeatElement([], count: group.count))
+                        }
+                    }
+                    out[entry.path] = fileRuns
+                }
+                continuation.resume(returning: out)
+            }
+        }
+    }
+
     /// The kinds of code in a block from Markdown, by line: nil until `highlight(blocks:)` has
     /// looked at it, and empty when its language is unknown.
     func tokens(of code: String, language: String) -> [[TokenRun]]? {

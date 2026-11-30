@@ -1,3 +1,4 @@
+import AppKit
 import ReviewCore
 import SwiftUI
 
@@ -21,10 +22,12 @@ private enum ResultRow: Identifiable {
 struct SearchPanel: View {
     let app: AppModel
     @Bindable var model: PullModel
+    @Environment(\.colorScheme) private var colorScheme
     @FocusState private var fieldFocused: Bool
     @FocusState private var listFocused: Bool
     @State private var collapsed: Set<String> = []
     @State private var selection: String?
+    @State private var tokenRuns: [String: [Int: [TokenRun]]] = [:]
 
     private struct SearchKey: Equatable {
         var query: SearchQuery
@@ -41,6 +44,9 @@ struct SearchPanel: View {
         .background(Color(nsColor: Theme.background))
         .task(id: SearchKey(query: model.searchQuery, context: app.searchContext, scope: model.searchScope)) {
             await model.search(model.searchQuery, context: app.searchContext)
+        }
+        .task(id: model.searchResults?.files ?? []) {
+            await highlightResults(model.searchResults?.files ?? [])
         }
         .onAppear { fieldFocused = true }
         .onChange(of: model.searchFocus) { fieldFocused = true }
@@ -157,6 +163,7 @@ struct SearchPanel: View {
             Color.clear
         } else {
             let firstID = rows.first?.id
+            let syntax = app.syntaxColors(dark: colorScheme == .dark)
             List(rows, selection: $selection) { row in
                 Group {
                     switch row {
@@ -165,8 +172,8 @@ struct SearchPanel: View {
                             .overlay(alignment: .top) {
                                 if row.id != firstID { Divider().offset(y: -3) }
                             }
-                    case .line(_, let line):
-                        LineResultRow(line: line)
+                    case .line(let path, let line):
+                        LineResultRow(line: line, tokens: tokenRuns[path]?[line.number] ?? [], syntax: syntax)
                     case .gap:
                         Color.clear.frame(height: 4).selectionDisabled()
                     }
@@ -200,6 +207,42 @@ struct SearchPanel: View {
     private func open(_ id: String) {
         guard let row = rows.first(where: { $0.id == id }), case .line(let path, let line) = row else { return }
         model.openSearchResult(path: path, line: line.number, start: line.matches.first.map { line.offset + $0.lowerBound })
+    }
+
+    private func highlightResults(_ files: [SearchFileResult]) async {
+        guard !files.isEmpty else {
+            tokenRuns = [:]
+            return
+        }
+        let inputs: [(path: String, groups: [[String]])] = files.map { file in
+            var groups: [[String]] = []
+            var current: [String] = []
+            var previous: Int?
+            for line in file.lines {
+                if let previous, line.number > previous + 1, !current.isEmpty {
+                    groups.append(current)
+                    current = []
+                }
+                current.append(line.text)
+                previous = line.number
+            }
+            if !current.isEmpty { groups.append(current) }
+            return (file.path, groups)
+        }
+        let highlighted = await SyntaxHighlighter.shared.highlightSnippets(inputs)
+        guard !Task.isCancelled else { return }
+        var byFile: [String: [Int: [TokenRun]]] = [:]
+        byFile.reserveCapacity(highlighted.count)
+        for file in files {
+            guard let runs = highlighted[file.path], runs.count == file.lines.count else { continue }
+            var byLine: [Int: [TokenRun]] = [:]
+            byLine.reserveCapacity(file.lines.count)
+            for (line, lineRuns) in zip(file.lines, runs) where !lineRuns.isEmpty {
+                byLine[line.number] = lineRuns
+            }
+            byFile[file.path] = byLine
+        }
+        tokenRuns = byFile
     }
 }
 
@@ -242,6 +285,8 @@ private struct FileResultRow: View {
 
 private struct LineResultRow: View {
     let line: SearchLine
+    let tokens: [TokenRun]
+    let syntax: SyntaxColors
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
@@ -251,7 +296,8 @@ private struct LineResultRow: View {
                 .frame(width: 44, alignment: .trailing)
             Text(highlighted)
                 .font(.system(size: 12, design: .monospaced))
-                .foregroundStyle(line.matches.isEmpty ? .secondary : .primary)
+                .foregroundStyle(.primary)
+                .opacity(line.matches.isEmpty ? 0.62 : 1)
                 .lineLimit(1)
         }
         .padding(.leading, 6)
@@ -261,17 +307,21 @@ private struct LineResultRow: View {
     }
 
     private var highlighted: AttributedString {
-        let text = line.text as NSString
-        var out = AttributedString()
-        var at = 0
-        for match in line.matches where match.lowerBound >= at && match.upperBound <= text.length {
-            out += AttributedString(text.substring(with: NSRange(location: at, length: match.lowerBound - at)))
-            var hit = AttributedString(text.substring(with: NSRange(location: match.lowerBound, length: match.count)))
-            hit.backgroundColor = Color(nsColor: Theme.findMatch)
-            out += hit
-            at = match.upperBound
+        let length = (line.text as NSString).length
+        let attributed = NSMutableAttributedString(string: line.text)
+        for run in tokens {
+            guard let color = syntax.color(run.kind) else { continue }
+            let start = max(0, min(length, run.range.location))
+            let end = max(start, min(length, NSMaxRange(run.range)))
+            if end > start {
+                attributed.addAttribute(.foregroundColor, value: color, range: NSRange(location: start, length: end - start))
+            }
         }
-        out += AttributedString(text.substring(from: at))
-        return out
+        for match in line.matches where match.lowerBound >= 0 && match.upperBound <= length && match.lowerBound < match.upperBound {
+            attributed.addAttribute(
+                .backgroundColor, value: Theme.findMatch,
+                range: NSRange(location: match.lowerBound, length: match.count))
+        }
+        return AttributedString(attributed)
     }
 }

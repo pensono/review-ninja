@@ -11,9 +11,12 @@ import { IconButton, Spinner } from "@/components/ui";
 import { api, keys } from "@/lib/api";
 import { mod, shortcutLabel } from "@/lib/commands";
 import type { ChangedFile, PullDetail, PullRef } from "@/lib/github/types";
+import { highlightSnippets, KIND_CLASSES } from "@/lib/highlight/client";
+import type { LineTokens } from "@/lib/highlight/protocol";
 import type { SearchFile, SearchLine, SearchQuery } from "@/lib/search";
 import { basename, cn, dirname } from "@/lib/util";
 
+import { renderCode } from "./diff-rows";
 import type { RevealTarget } from "./diff-view";
 import { StatusBadge } from "./file-tree";
 
@@ -39,21 +42,29 @@ function useDebounced<T>(value: T, delay: number): T {
   return debounced;
 }
 
-function highlight(line: SearchLine): ReactNode {
-  if (line.matches.length === 0) return line.text;
-  const parts: ReactNode[] = [];
-  let at = 0;
-  for (const [start, end] of line.matches) {
-    if (start > at) parts.push(line.text.slice(at, start));
-    parts.push(
-      <mark key={start} className="find-hit text-inherit">
-        {line.text.slice(start, end)}
-      </mark>,
-    );
-    at = end;
+function highlight(line: SearchLine, tokens: LineTokens | undefined): ReactNode {
+  return renderCode(
+    line.text,
+    tokens,
+    KIND_CLASSES,
+    line.matches.length > 0 ? [{ ranges: line.matches, className: "find-hit" }] : [],
+  );
+}
+
+function groupContiguousLines(lines: readonly SearchLine[]): string[][] {
+  const groups: string[][] = [];
+  let current: string[] = [];
+  let previous: number | null = null;
+  for (const line of lines) {
+    if (previous !== null && line.number > previous + 1 && current.length > 0) {
+      groups.push(current);
+      current = [];
+    }
+    current.push(line.text);
+    previous = line.number;
   }
-  if (at < line.text.length) parts.push(line.text.slice(at));
-  return parts;
+  if (current.length > 0) groups.push(current);
+  return groups;
 }
 
 function plural(count: number, word: string): string {
@@ -121,6 +132,34 @@ export function SearchPanel({
     placeholderData: keepPreviousData,
   });
   const results = submitted.text === "" ? undefined : search.data;
+  const [lineTokens, setLineTokens] = useState<{
+    forResults: typeof results;
+    byKey: Map<string, LineTokens>;
+  }>(() => ({ forResults: undefined, byKey: new Map() }));
+
+  useEffect(() => {
+    if (!results || results.files.length === 0) return;
+    let cancelled = false;
+    void (async () => {
+      const next = new Map<string, LineTokens>();
+      for (const file of results.files) {
+        if (cancelled) return;
+        const groups = groupContiguousLines(file.lines);
+        const tokens = await highlightSnippets(file.path, groups);
+        if (cancelled) return;
+        if (!tokens || tokens.length !== file.lines.length) continue;
+        for (let i = 0; i < file.lines.length; i++) {
+          if (tokens[i].length > 0) next.set(`${file.path}:${file.lines[i].number}`, tokens[i]);
+        }
+        setLineTokens({ forResults: results, byKey: new Map(next) });
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [results]);
+
+  const activeTokens = lineTokens.forResults === results ? lineTokens.byKey : undefined;
 
   const rows = useMemo(() => {
     const out: Row[] = [];
@@ -307,6 +346,7 @@ export function SearchPanel({
                 ) : (
                   <LineRow
                     line={row.line}
+                    tokens={activeTokens?.get(row.key)}
                     active={row.key === active}
                     onClick={() => {
                       setActive(row.key);
@@ -363,7 +403,17 @@ function FileRow({
   );
 }
 
-function LineRow({ line, active, onClick }: { line: SearchLine; active: boolean; onClick: () => void }) {
+function LineRow({
+  line,
+  tokens,
+  active,
+  onClick,
+}: {
+  line: SearchLine;
+  tokens: LineTokens | undefined;
+  active: boolean;
+  onClick: () => void;
+}) {
   const isMatch = line.matches.length > 0;
   return (
     <div
@@ -371,15 +421,17 @@ function LineRow({ line, active, onClick }: { line: SearchLine; active: boolean;
       aria-selected={active}
       aria-label={`Line ${line.number}`}
       className={cn(
-        "flex h-full items-center pr-3 font-mono text-xs",
+        "flex h-full items-center pr-3 font-mono text-xs text-fg",
         active ? "bg-accent-soft" : "hover:bg-hover",
-        isMatch ? "text-fg" : "text-fg-3",
       )}
       onClick={onClick}
     >
       <span className="w-[68px] shrink-0 pr-2 text-right text-[11px] text-fg-3 tabular-nums">{line.number}</span>
-      <span className="min-w-0 truncate pl-2 whitespace-pre" style={{ tabSize: 4 }}>
-        {highlight(line)}
+      <span
+        className={cn("min-w-0 truncate pl-2 whitespace-pre", !isMatch && "opacity-65")}
+        style={{ tabSize: 4 }}
+      >
+        {highlight(line, tokens)}
       </span>
     </div>
   );
