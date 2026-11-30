@@ -241,6 +241,9 @@ const BOTS: Bot[] = [
 /** True for the services whose activity is summarized rather than listed. */
 export const isSummarizedBot = (login: string) => BOTS.some((bot) => bot.login === login);
 
+/** Friendly name for a known service login (for example, `Codex` for `chatgpt-codex-connector`). */
+export const botDisplayName = (login: string): string | null => BOTS.find((bot) => bot.login === login)?.name ?? null;
+
 /**
  * Sorts out the status reports of known services from the people's comments
  * and reviews, keeping one summary per service: its most telling post.

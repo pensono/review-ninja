@@ -254,7 +254,9 @@ struct FileTreeView: View {
                     .padding(.top, 8)
             }
             HStack(spacing: 6) {
-                Image(systemName: "line.3.horizontal.decrease").foregroundStyle(.tertiary)
+                Image(systemName: "line.3.horizontal.decrease")
+                    .foregroundStyle(.tertiary)
+                    .frame(width: 14)
                 TextField("Filter files", text: $model.fileFilter)
                     .textFieldStyle(.plain)
                     .focused($filterFocused)
@@ -269,7 +271,7 @@ struct FileTreeView: View {
                     }
             }
             .font(.system(size: 12))
-            .padding(.horizontal, 10)
+            .padding(.horizontal, 16)
             .frame(height: 30)
 
             let progressFiles = model.showsUncommitted ? model.files : (model.detail?.files ?? [])

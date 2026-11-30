@@ -82,6 +82,9 @@ private struct CommentsList: View {
                 .labelsHidden()
                 .padding(8)
             }
+            .onAppear {
+                if let selected { proxy.scrollTo(selected) }
+            }
             .onChange(of: selected) { _, id in
                 if let id { proxy.scrollTo(id) }
             }

@@ -17,8 +17,8 @@ private struct SectionBox<Content: View>: View {
     }
 }
 
-/// The description with the pull request's status beside it when there's room for both, or under it when not,
-/// then the discussion under them at the description's width. Takes those three views in that order.
+/// The description and discussion in the main column, with the pull request's status beside them when there's room
+/// for two columns, or stacked between them when not. Takes those three views in that order.
 private struct OverviewColumns: Layout {
     static let mainWidth: ClosedRange<CGFloat> = 600...880
     static let sideWidth: CGFloat = 300
@@ -47,21 +47,21 @@ private struct OverviewColumns: Layout {
         let mainWidth = min(wide ? width - Self.gap - Self.sideWidth : width, Self.mainWidth.upperBound)
         let main = CGRect(x: 0, y: 0, width: mainWidth, height: height(0, mainWidth))
         let side: CGRect
-        var y: CGFloat
+        let belowHeight = height(2, mainWidth)
+        let below: CGRect
         if wide {
             side = CGRect(x: mainWidth + Self.gap, y: 0, width: Self.sideWidth, height: sideHeight)
-            y = max(main.height, side.height)
+            let belowY = main.height + (belowHeight > 0 ? Self.rowGap : 0)
+            below = CGRect(x: 0, y: belowY, width: mainWidth, height: belowHeight)
         } else {
             let stackedHeight = height(1, mainWidth)
-            let top = main.height + (stackedHeight > 0 ? Self.rowGap : 0)
-            side = CGRect(x: 0, y: top, width: mainWidth, height: stackedHeight)
-            y = side.maxY
+            let sideTop = main.height + (stackedHeight > 0 ? Self.rowGap : 0)
+            side = CGRect(x: 0, y: sideTop, width: mainWidth, height: stackedHeight)
+            let belowY = side.maxY + (belowHeight > 0 ? Self.rowGap : 0)
+            below = CGRect(x: 0, y: belowY, width: mainWidth, height: belowHeight)
         }
-        let belowHeight = height(2, mainWidth)
-        if belowHeight > 0 { y += Self.rowGap }
-        let below = CGRect(x: 0, y: y, width: mainWidth, height: belowHeight)
         let frames = [main, side, below]
-        let size = CGSize(width: wide ? side.maxX : mainWidth, height: below.maxY)
+        let size = CGSize(width: wide ? side.maxX : mainWidth, height: max(below.maxY, side.maxY))
         cache = Cache(width: width, frames: frames, size: size)
         return (frames, size)
     }
@@ -219,9 +219,12 @@ struct OverviewView: View {
                                     isFirst: index == 0,
                                     isLast: index == items.count - 1,
                                     onOpenThread: { model.openThread(path: $0.path, id: $0.threadID) },
+                                    onOpenComments: { model.openComments(for: $0) },
                                     onOpenCommits: { model.openCommits($0) })
                             }
-                            PullCommentBox(model: model).padding(.top, 12)
+                            PullCommentBox(model: model)
+                                .padding(.leading, detail.activity.isEmpty ? 0 : 24)
+                                .padding(.top, 10)
                         }
                     }
                 }
@@ -281,18 +284,23 @@ struct ActivityRow: View {
     let isFirst: Bool
     let isLast: Bool
     let onOpenThread: (InlineComment) -> Void
+    let onOpenComments: ([InlineComment]) -> Void
     let onOpenCommits: ([String]) -> Void
     @State private var open: Bool
+    @State private var showBoilerplate = false
     @State private var hovered = false
 
     init(
         entry: ActivityEntry, isFirst: Bool, isLast: Bool,
-        onOpenThread: @escaping (InlineComment) -> Void, onOpenCommits: @escaping ([String]) -> Void
+        onOpenThread: @escaping (InlineComment) -> Void,
+        onOpenComments: @escaping ([InlineComment]) -> Void,
+        onOpenCommits: @escaping ([String]) -> Void
     ) {
         self.entry = entry
         self.isFirst = isFirst
         self.isLast = isLast
         self.onOpenThread = onOpenThread
+        self.onOpenComments = onOpenComments
         self.onOpenCommits = onOpenCommits
         _open = State(initialValue: !entry.collapsedByDefault)
     }
@@ -307,19 +315,23 @@ struct ActivityRow: View {
         if case .review(_, _, let inline) = entry.kind { inline } else { [] }
     }
 
+    private var reviewInlineCount: Int {
+        if case .review(_, let count, _) = entry.kind { count } else { 0 }
+    }
+
     private var reviewState: ReviewState? {
         if case .review(let state, _, _) = entry.kind { state } else { nil }
     }
 
-    private var isVerdict: Bool { reviewState == .approved || reviewState == .changesRequested }
-    private var showsIconNode: Bool {
-        switch entry.kind {
-        case .forcePush, .review(.approved, _, _), .review(.changesRequested, _, _): true
-        default: false
-        }
+    private var authorLogin: String { entry.author?.login ?? "ghost" }
+    private var authorDisplayName: String {
+        entry.author.flatMap { botDisplayName($0.login) ?? $0.login } ?? "ghost"
     }
+
+    private var isVerdict: Bool { reviewState == .approved || reviewState == .changesRequested }
     private var expandable: Bool { hasBody || !commits.isEmpty || !inline.isEmpty }
     private var isCard: Bool { open && (hasBody || !inline.isEmpty) }
+    private var hidesBodyAsBoilerplate: Bool { entry.isAutomated && hasBody && !inline.isEmpty }
 
     private var isReplyOnly: Bool {
         reviewState == .commented && !hasBody && !inline.isEmpty && inline.allSatisfy { $0.replyTo != nil }
@@ -341,6 +353,11 @@ struct ActivityRow: View {
         }
     }
 
+    private var reviewCommentSuffix: String? {
+        guard reviewInlineCount > 0 else { return nil }
+        return "with \(reviewInlineCount) \(reviewInlineCount == 1 ? "comment" : "comments")"
+    }
+
     private var verbColor: Color {
         switch reviewState {
         case .approved: .diffAdd
@@ -359,20 +376,14 @@ struct ActivityRow: View {
 
     private var collapsedText: String {
         if open { return "" }
-        if hasBody { return Markdown.excerpt(entry.body) }
+        if hasBody && !hidesBodyAsBoilerplate { return Markdown.excerpt(entry.body) }
         if commits.count == 1 { return commits[0].headline }
         return ""
     }
 
-    private var inlineCountLabel: String? {
-        guard case .review(_, let count, _) = entry.kind, count > 0 else { return nil }
-        if isReplyOnly { return "\(count) \(count == 1 ? "reply" : "replies")" }
-        return "\(count) inline \(count == 1 ? "comment" : "comments")"
-    }
-
     var body: some View {
-        HStack(alignment: .top, spacing: 10) {
-            railNode.frame(width: 24, height: 32)
+        HStack(alignment: .top, spacing: 4) {
+            railNode.frame(width: 20, height: 32)
             Group {
                 if isCard {
                     cardContent
@@ -382,7 +393,7 @@ struct ActivityRow: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(.bottom, isLast ? 0 : (isCard ? 10 : 4))
+        .padding(.bottom, isLast ? 0 : (isCard ? 10 : 2))
         .background(alignment: .topLeading) {
             VStack(spacing: 0) {
                 Rectangle()
@@ -392,46 +403,86 @@ struct ActivityRow: View {
                     .fill(isLast ? .clear : Color.primary.opacity(0.12))
                     .frame(width: 1)
             }
-            .frame(width: 24)
+            .frame(width: 20)
         }
     }
 
     @ViewBuilder private var railNode: some View {
-        switch entry.kind {
-        case .forcePush:
-            iconNode("arrow.triangle.2.circlepath", color: .warning, fill: Color(nsColor: Theme.background), border: Color.warning.opacity(0.4))
-        case .review(.approved, _, _):
-            iconNode("checkmark", color: .diffAdd, fill: Color(nsColor: Theme.addBackground), border: Color.diffAdd.opacity(0.35))
-        case .review(.changesRequested, _, _):
-            iconNode("xmark", color: .diffDel, fill: Color(nsColor: Theme.delBackground), border: Color.diffDel.opacity(0.35))
-        default:
-            Avatar(actor: entry.author, size: 22, invertsInDark: entry.author?.login == codexLogin)
-                .background(Color(nsColor: Theme.background), in: Circle())
-                .overlay { Circle().strokeBorder(Color.primary.opacity(0.12)) }
+        let symbol: String = switch entry.kind {
+        case .push: "arrow.up"
+        case .forcePush: "arrow.triangle.2.circlepath"
+        case .comment: "bubble.left"
+        case .review(.approved, _, _): "checkmark"
+        case .review(.changesRequested, _, _): "xmark"
+        case .review(.commented, _, _) where isReplyOnly: "arrowshape.turn.up.left"
+        case .review(.commented, _, _): "list.bullet.clipboard"
+        case .review(.dismissed, _, _): "minus"
+        case .review(.pending, _, _): "clock"
         }
+        Image(systemName: symbol)
+            .font(.system(size: 11.5, weight: .medium))
+            .foregroundStyle(.secondary)
+            .frame(width: 20, height: 20)
+            .background(Color(nsColor: Theme.background), in: Circle())
     }
 
-    private func iconNode(_ symbol: String, color: Color, fill: Color, border: Color) -> some View {
-        Image(systemName: symbol)
-            .font(.system(size: 10, weight: .semibold))
-            .foregroundStyle(color)
-            .frame(width: 22, height: 22)
-            .background(fill, in: Circle())
-            .overlay { Circle().strokeBorder(border) }
+    private func actionButton(_ title: String, help: String, action: @escaping () -> Void) -> some View {
+        Button(title, action: action)
+            .buttonStyle(.plain)
+            .font(.system(size: 11.5))
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 4))
+            .help(help)
+    }
+
+    private var trailingMeta: some View {
+        HStack(spacing: 6) {
+            Ago(entry.date, phrase: true)
+                .font(.system(size: 12))
+                .foregroundStyle(.tertiary)
+                .monospacedDigit()
+                .lineLimit(1)
+                .frame(width: 56, alignment: .trailing)
+            Image(systemName: "chevron.right")
+                .font(.system(size: 9, weight: .semibold))
+                .foregroundStyle(.tertiary)
+                .rotationEffect(.degrees(open ? 90 : 0))
+                .frame(width: 10)
+                .opacity(expandable ? 1 : 0)
+        }
+        .padding(.trailing, 10)
+        .frame(height: 32)
+        .contentShape(Rectangle())
     }
 
     private var cardContent: some View {
         Card {
             VStack(alignment: .leading, spacing: 0) {
-                Button { open.toggle() } label: {
-                    header(inCard: true).contentShape(Rectangle())
+                HStack(spacing: 0) {
+                    Button { open.toggle() } label: {
+                        header.contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityValue("Expanded")
+                    if !inline.isEmpty {
+                        actionButton("View Comments", help: "Open comments in the Comments tab") {
+                            onOpenComments(inline)
+                        }
+                        .padding(.trailing, 8)
+                    }
+                    Button { open.toggle() } label: { trailingMeta }
+                        .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
                 .background(headerFill)
-                .accessibilityValue("Expanded")
                 if hasBody {
                     Divider()
-                    MarkdownView(source: entry.body).padding(.horizontal, 14).padding(.vertical, 12)
+                    if hidesBodyAsBoilerplate {
+                        boilerplateSection
+                    } else {
+                        MarkdownView(source: entry.body).padding(.horizontal, 10).padding(.vertical, 12)
+                    }
                 }
                 if !inline.isEmpty {
                     ForEach(inline, id: \.comment.id) { item in
@@ -444,36 +495,64 @@ struct ActivityRow: View {
         }
     }
 
+    private var boilerplateSection: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Button { showBoilerplate.toggle() } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 9, weight: .semibold))
+                        .rotationEffect(.degrees(showBoilerplate ? 90 : 0))
+                    Text(showBoilerplate ? "Hide bot summary" : "Show bot summary")
+                        .font(.system(size: 11.5))
+                    Spacer(minLength: 0)
+                }
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 10)
+                .frame(height: 28)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            if showBoilerplate {
+                Divider()
+                MarkdownView(source: entry.body).padding(.horizontal, 10).padding(.vertical, 10)
+            }
+        }
+    }
+
     private var compactContent: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 0) {
                 if expandable {
-                    Button { open.toggle() } label: { header(inCard: false).contentShape(Rectangle()) }
+                    Button { open.toggle() } label: { header.contentShape(Rectangle()) }
                         .buttonStyle(.plain)
                         .accessibilityValue(open ? "Expanded" : "Collapsed")
                 } else {
-                    header(inCard: false)
+                    header
                 }
                 if !commits.isEmpty {
-                    Button("View Changes") { onOpenCommits(commits.map(\.oid)) }
-                        .buttonStyle(.plain)
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 4))
-                        .padding(.trailing, 8)
-                        .help("Show the changes of \(commits.count == 1 ? "this commit" : "these commits")")
-                }
-                Ago(entry.date, phrase: true)
-                    .font(.system(size: 12))
-                    .foregroundStyle(.tertiary)
-                    .fixedSize()
+                    actionButton(
+                        "View Changes",
+                        help: "Show the changes of \(commits.count == 1 ? "this commit" : "these commits")"
+                    ) {
+                        onOpenCommits(commits.map(\.oid))
+                    }
                     .padding(.trailing, 8)
+                } else if !inline.isEmpty {
+                    actionButton("View Comments", help: "Open comments in the Comments tab") {
+                        onOpenComments(inline)
+                    }
+                    .padding(.trailing, 8)
+                }
+                if expandable {
+                    Button { open.toggle() } label: { trailingMeta }
+                        .buttonStyle(.plain)
+                } else {
+                    trailingMeta
+                }
             }
             .background(
                 (expandable && hovered) ? Color.primary.opacity(0.05) : .clear,
-                in: RoundedRectangle(cornerRadius: 6)
+                in: RoundedRectangle(cornerRadius: 8)
             )
             .onHover { hovered = $0 }
 
@@ -491,23 +570,23 @@ struct ActivityRow: View {
         }
     }
 
-    private func header(inCard: Bool) -> some View {
+    private var header: some View {
         let summary = collapsedText
         return HStack(spacing: 6) {
-            if expandable {
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(.tertiary)
-                    .rotationEffect(.degrees(open ? 90 : 0))
+            Avatar(actor: entry.author, size: 16, invertsInDark: authorLogin == codexLogin)
+            Text(authorDisplayName).fontWeight(.medium).fixedSize()
+            if let suffix = reviewCommentSuffix {
+                (Text(verb)
+                    .fontWeight(isVerdict ? .medium : .regular)
+                    .foregroundStyle(verbColor)
+                    + Text(" \(suffix)").foregroundStyle(.secondary))
+                    .fixedSize()
+            } else {
+                Text(verb)
+                    .fontWeight(isVerdict ? .medium : .regular)
+                    .foregroundStyle(verbColor)
+                    .fixedSize()
             }
-            if showsIconNode {
-                Avatar(actor: entry.author, size: 16, invertsInDark: entry.author?.login == codexLogin)
-            }
-            Text(entry.author?.login ?? "ghost").fontWeight(.medium).fixedSize()
-            Text(verb)
-                .fontWeight(isVerdict ? .medium : .regular)
-                .foregroundStyle(verbColor)
-                .fixedSize()
             if case .forcePush(let before, let after) = entry.kind {
                 Text("\(before ?? "?") → \(after ?? "?")")
                     .font(.system(size: 11, design: .monospaced))
@@ -522,18 +601,15 @@ struct ActivityRow: View {
                 Text(summary).foregroundStyle(.tertiary).lineLimit(1)
             }
             Spacer(minLength: 8)
-            if let label = inlineCountLabel {
-                Text(label).font(.system(size: 12)).foregroundStyle(.tertiary).fixedSize()
-            }
             if let reason = entry.hiddenReason {
                 Badge(text: reason.isEmpty ? "Hidden" : "Hidden as \(reason)")
             }
-            if entry.isAutomated { Badge(text: "Bot") }
-            if inCard {
-                Ago(entry.date, phrase: true).font(.system(size: 12)).foregroundStyle(.tertiary).fixedSize()
+            if entry.isAutomated && reviewState == nil && botDisplayName(authorLogin) == nil {
+                Badge(text: "Bot")
             }
         }
-        .padding(.horizontal, inCard ? 12 : 8)
+        .padding(.leading, 10)
+        .padding(.trailing, 8)
         .frame(height: 32)
     }
 
@@ -562,7 +638,10 @@ struct ActivityRow: View {
                     }
                     .font(.system(size: 11.5, design: .monospaced))
                     if let replyTo = item.replyTo {
-                        Text("replying to \(replyTo)").font(.system(size: 11)).foregroundStyle(.tertiary).fixedSize()
+                        Text("replying to \(botDisplayName(replyTo) ?? replyTo)")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.tertiary)
+                            .fixedSize()
                     }
                     Spacer(minLength: 8)
                     if item.isResolved {
@@ -584,7 +663,7 @@ struct ActivityRow: View {
             .help("Open \(item.path)")
             MarkdownView(source: item.comment.body)
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, 10)
         .padding(.vertical, 10)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -619,7 +698,7 @@ private struct CommitRow: View {
                 .help("Open on GitHub")
             }
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, 10)
         .frame(height: 22)
         .onHover { hovered = $0 }
     }

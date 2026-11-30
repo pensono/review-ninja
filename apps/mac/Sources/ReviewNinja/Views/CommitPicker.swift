@@ -29,7 +29,9 @@ struct CommitPicker: View {
         let preset = model.preset
         Button { open.toggle() } label: {
             HStack(spacing: 6) {
-                Image(systemName: "circle.and.line.horizontal").foregroundStyle(.tertiary)
+                Image(systemName: "smallcircle.filled.circle")
+                    .foregroundStyle(.tertiary)
+                    .frame(width: 14)
                 Text(buttonLabel(range: range, preset: preset))
                     .lineLimit(1)
                     .truncationMode(.tail)

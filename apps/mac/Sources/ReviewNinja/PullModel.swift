@@ -1152,6 +1152,19 @@ final class PullModel {
         select(.file(path), position: .thread(id))
     }
 
+    /// Opens the Comments tab focused on the first unresolved conversation (or first conversation) from a review.
+    func openComments(for inline: [InlineComment]) {
+        guard let target = inline.first(where: { !$0.isResolved }) ?? inline.first else {
+            select(.comments)
+            return
+        }
+        if inline.allSatisfy(\.isResolved), shownCommentsFilter == .open {
+            commentsFilter = .all
+        }
+        selectedThreadID = target.threadID
+        select(.comments)
+    }
+
     // MARK: Selection
 
     func select(_ new: PullSelection, position: InitialPosition = .automatic) {

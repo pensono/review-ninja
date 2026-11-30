@@ -600,6 +600,24 @@ function PullWorkspace({
     [pull.commits, pull.files, showCommits, open],
   );
 
+  const openReviewComments = useCallback(
+    (threadIds: string[]) => {
+      const matched = threadIds
+        .map((id) => pull.threads.find((thread) => thread.id === id))
+        .filter((thread): thread is ReviewThread => thread !== undefined);
+      const first = matched.find((thread) => !thread.isResolved) ?? matched[0];
+      if (first) {
+        const allResolved = matched.every((thread) => thread.isResolved);
+        setCommentsPlace((place) => ({
+          filter: allResolved && (place.filter === null || place.filter === "open") ? "all" : place.filter,
+          selected: first.id,
+        }));
+      }
+      open(COMMENTS);
+    },
+    [pull.threads, open],
+  );
+
   const showingFile = tab === "changes";
 
   const changeState = usePullStateChange();
@@ -1094,6 +1112,7 @@ function PullWorkspace({
             <Overview
               pull={pull}
               onOpenThread={openThread}
+              onOpenComments={openReviewComments}
               onOpenCommits={openCommits}
               onComment={actions.comment}
               stateMenu={stateMenu}

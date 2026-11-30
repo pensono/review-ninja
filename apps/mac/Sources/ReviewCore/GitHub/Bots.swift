@@ -280,6 +280,11 @@ public func isSummarizedBot(_ login: String) -> Bool {
     bots.contains { $0.login == login }
 }
 
+/// Friendly name for a known service login (for example, `Codex` for `chatgpt-codex-connector`).
+public func botDisplayName(_ login: String) -> String? {
+    bots.first { $0.login == login }?.name
+}
+
 /// Sorts out the status reports of known services from the people's comments
 /// and reviews, keeping one summary per service: its most telling post.
 /// `handled` contains only IDs of special status comments replaced by dedicated UI.

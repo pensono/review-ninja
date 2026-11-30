@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { CODEX_LOGIN, summarizeBots, type BotPost } from "./bots";
+import { botDisplayName, CODEX_LOGIN, summarizeBots, type BotPost } from "./bots";
 
 const post = (login: string, body: string, extra: Partial<BotPost> = {}): BotPost => ({
   id: `${login}:${extra.at ?? "1"}`,
@@ -305,4 +305,10 @@ it("lists services in a fixed order and ignores people", () => {
   );
   expect(bots.map((b) => b.name)).toEqual(["Vercel", "Codex"]);
   expect([...handled]).toEqual([vercelPost.id]);
+});
+
+it("maps known bot logins to friendly display names", () => {
+  expect(botDisplayName(CODEX_LOGIN)).toBe("Codex");
+  expect(botDisplayName("vercel")).toBe("Vercel");
+  expect(botDisplayName("someone")).toBeNull();
 });

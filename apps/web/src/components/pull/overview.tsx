@@ -1,6 +1,19 @@
 "use client";
 
-import { ArrowRight, Check, ChevronDown, ChevronRight, ExternalLink, RefreshCw, X } from "lucide-react";
+import {
+  ArrowRight,
+  ArrowUp,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  ClipboardList,
+  ExternalLink,
+  MessageSquare,
+  Minus,
+  RefreshCw,
+  Reply,
+  X,
+} from "lucide-react";
 import { useState } from "react";
 
 import {
@@ -15,7 +28,7 @@ import {
   useAnchoredMenu,
 } from "@/components/ui";
 import { collapsedByDefault } from "@/lib/github/activity";
-import { CODEX_LOGIN } from "@/lib/github/bots";
+import { botDisplayName, CODEX_LOGIN } from "@/lib/github/bots";
 import type { ActivityEntry, ActivityKind, PullDetail, ReviewState, ReviewThread } from "@/lib/github/types";
 import { cn } from "@/lib/util";
 
@@ -54,7 +67,7 @@ function Section({
   children: React.ReactNode;
 }) {
   return (
-    <section className="mt-7">
+    <section>
       <h2 className="mb-2 flex items-center gap-2 text-[11px] font-semibold tracking-wide text-fg-2 uppercase">
         {title}
         {count !== undefined && <span className="font-normal text-fg-3">{count}</span>}
@@ -89,86 +102,67 @@ function ActivityItem({
   isFirst,
   isLast,
   onOpenThread,
+  onOpenComments,
   onOpenCommits,
 }: {
   entry: ActivityEntry;
   isFirst: boolean;
   isLast: boolean;
   onOpenThread: (threadId: string) => void;
+  onOpenComments: (threadIds: string[]) => void;
   onOpenCommits: (oids: string[]) => void;
 }) {
   const [open, setOpen] = useState(() => !collapsedByDefault(entry));
+  const [showBoilerplate, setShowBoilerplate] = useState(false);
   const { kind } = entry;
   const inline = kind.type === "review" ? kind.inline : [];
+  const reviewInlineCount = kind.type === "review" ? kind.inlineComments : 0;
   const reviewState = kind.type === "review" ? kind.state : null;
-  const isVerdict = reviewState === "APPROVED" || reviewState === "CHANGES_REQUESTED";
-  const showsIconNode = isVerdict || kind.type === "force-push";
   const expandable = !!entry.bodyHTML || kind.type === "push" || inline.length > 0;
   const isCard = open && (!!entry.bodyHTML || inline.length > 0);
+  const hidesBodyAsBoilerplate = entry.automated && !!entry.bodyHTML && inline.length > 0;
   const replyOnly =
     reviewState === "COMMENTED" && !entry.bodyHTML && inline.length > 0 && inline.every((item) => item.replyTo !== null);
   const author = entry.author?.login ?? "ghost";
+  const displayName = entry.author ? (botDisplayName(entry.author.login) ?? entry.author.login) : "ghost";
   let collapsedText = "";
-  if (!open && entry.bodyHTML) collapsedText = excerpt(entry);
+  if (!open && entry.bodyHTML && !hidesBodyAsBoilerplate) collapsedText = excerpt(entry);
   else if (!open && kind.type === "push" && kind.commits.length === 1) collapsedText = kind.commits[0].headline;
 
-  const inlineCountLabel =
-    kind.type === "review" && kind.inlineComments > 0
-      ? replyOnly
-        ? `${kind.inlineComments} ${kind.inlineComments === 1 ? "reply" : "replies"}`
-        : `${kind.inlineComments} inline ${kind.inlineComments === 1 ? "comment" : "comments"}`
-      : null;
+  const reviewCommentSuffix =
+    reviewInlineCount > 0 ? `with ${reviewInlineCount} ${reviewInlineCount === 1 ? "comment" : "comments"}` : null;
 
-  const railNode = (() => {
-    if (kind.type === "force-push") {
-      return (
-        <span className="relative z-10 mt-[5px] flex size-[22px] items-center justify-center rounded-full border border-warn/40 bg-bg text-warn">
-          <RefreshCw size={11} />
-        </span>
-      );
-    }
-    if (reviewState === "APPROVED") {
-      return (
-        <span className="relative z-10 mt-[5px] flex size-[22px] items-center justify-center rounded-full border border-add/35 bg-add-bg text-add">
-          <Check size={12} strokeWidth={2.5} />
-        </span>
-      );
-    }
-    if (reviewState === "CHANGES_REQUESTED") {
-      return (
-        <span className="relative z-10 mt-[5px] flex size-[22px] items-center justify-center rounded-full border border-del/35 bg-del-bg text-del">
-          <X size={12} strokeWidth={2.5} />
-        </span>
-      );
-    }
-    return (
-      <span className="relative z-10 mt-[5px] flex size-[22px] items-center justify-center rounded-full bg-bg ring-1 ring-line">
-        <Avatar src={entry.author?.avatarUrl} name={author} size={22} invertInDark={author === CODEX_LOGIN} />
-      </span>
-    );
+  const railIcon = (() => {
+    if (kind.type === "push") return <ArrowUp size={13} />;
+    if (kind.type === "force-push") return <RefreshCw size={12} />;
+    if (kind.type === "comment") return <MessageSquare size={12} />;
+    if (reviewState === "APPROVED") return <Check size={13} strokeWidth={2.25} />;
+    if (reviewState === "CHANGES_REQUESTED") return <X size={13} strokeWidth={2.25} />;
+    if (reviewState === "COMMENTED" && replyOnly) return <Reply size={13} />;
+    if (reviewState === "COMMENTED") return <ClipboardList size={13} />;
+    return <Minus size={12} />;
   })();
 
-  const headerContent = (inCard: boolean) => (
+  const railNode = (
+    <span className="relative z-10 mt-[6px] flex size-5 items-center justify-center rounded-full bg-bg text-fg-3">
+      {railIcon}
+    </span>
+  );
+
+  const headerContent = (
     <>
-      {expandable && (
-        <ChevronRight
-          size={12}
-          aria-hidden
-          className={cn("-ml-0.5 shrink-0 text-fg-3 transition-transform", open && "rotate-90")}
-        />
-      )}
-      {showsIconNode && (
-        <Avatar src={entry.author?.avatarUrl} name={author} size={16} invertInDark={author === CODEX_LOGIN} />
-      )}
-      <span className="shrink-0 font-medium text-fg">{author}</span>
-      <span
-        className={cn(
-          "shrink-0",
-          reviewState === "APPROVED" && "font-medium text-add",
-          reviewState === "CHANGES_REQUESTED" && "font-medium text-del",
-        )}
-      >
-        {activityVerb(kind, replyOnly)}
+      <Avatar src={entry.author?.avatarUrl} name={displayName} size={16} invertInDark={author === CODEX_LOGIN} />
+      <span className="shrink-0 font-medium text-fg">{displayName}</span>
+      <span className="shrink-0">
+        <span
+          className={cn(
+            reviewState === "APPROVED" && "font-medium text-add",
+            reviewState === "CHANGES_REQUESTED" && "font-medium text-del",
+          )}
+        >
+          {activityVerb(kind, replyOnly)}
+        </span>
+        {reviewCommentSuffix && <> {reviewCommentSuffix}</>}
       </span>
       {kind.type === "force-push" && (
         <span className="shrink-0 rounded bg-active px-1.5 py-0.5 font-mono text-[11px] text-fg-2">
@@ -184,24 +178,40 @@ function ActivityItem({
         </>
       )}
       {!collapsedText && <span className="min-w-0 flex-1" />}
-      {inlineCountLabel && <span className="shrink-0 text-xs text-fg-3">{inlineCountLabel}</span>}
       {entry.hiddenReason !== null && (
         <span className="shrink-0 rounded bg-active px-1.5 py-0.5 text-[11px]">
           {entry.hiddenReason ? `Hidden as ${entry.hiddenReason}` : "Hidden"}
         </span>
       )}
-      {entry.automated && <span className="shrink-0 rounded bg-active px-1.5 py-0.5 text-[11px]">Bot</span>}
-      {inCard && (
-        <span className="shrink-0 text-xs text-fg-3" title={new Date(entry.at).toLocaleString()}>
-          <Ago at={entry.at} phrase />
-        </span>
+      {entry.automated && reviewState === null && botDisplayName(author) === null && (
+        <span className="shrink-0 rounded bg-active px-1.5 py-0.5 text-[11px]">Bot</span>
       )}
     </>
   );
 
+  const trailingMetaContent = (
+    <>
+      <span
+        className="w-[56px] shrink-0 text-right text-xs whitespace-nowrap text-fg-3 tabular-nums"
+        title={new Date(entry.at).toLocaleString()}
+      >
+        <Ago at={entry.at} phrase />
+      </span>
+      <ChevronRight
+        size={12}
+        aria-hidden
+        className={cn(
+          "shrink-0 text-fg-3 transition-transform",
+          open && "rotate-90",
+          !expandable && "invisible",
+        )}
+      />
+    </>
+  );
+
   return (
-    <div className={cn("relative flex gap-2.5", !isLast && (isCard ? "pb-2.5" : "pb-1"))}>
-      <div className="relative flex w-6 shrink-0 justify-center">
+    <div className={cn("relative flex gap-1", !isLast && (isCard ? "pb-2.5" : "pb-0.5"))}>
+      <div className="relative flex w-5 shrink-0 justify-center">
         {!isFirst && <span aria-hidden className="absolute top-0 left-1/2 h-4 w-px -translate-x-1/2 bg-line" />}
         {!isLast && <span aria-hidden className="absolute top-4 bottom-0 left-1/2 w-px -translate-x-1/2 bg-line" />}
         {railNode}
@@ -210,12 +220,9 @@ function ActivityItem({
       <div className="min-w-0 flex-1">
         {isCard ? (
           <div className="overflow-hidden rounded-lg border border-line bg-bg">
-            <button
-              type="button"
-              aria-expanded={open}
-              onClick={() => setOpen(false)}
+            <div
               className={cn(
-                "flex h-8 w-full items-center gap-2 px-3 text-left text-fg-2 hover:bg-hover",
+                "flex h-8 w-full items-center text-fg-2",
                 reviewState === "APPROVED"
                   ? "bg-add-bg/45"
                   : reviewState === "CHANGES_REQUESTED"
@@ -223,19 +230,66 @@ function ActivityItem({
                     : "bg-panel",
               )}
             >
-              {headerContent(true)}
-            </button>
-            {entry.bodyHTML && (
-              <div className="border-t border-line-soft px-3.5 py-3">
-                <Markdown html={entry.bodyHTML} />
-              </div>
-            )}
+              <button
+                type="button"
+                aria-expanded={open}
+                onClick={() => setOpen(false)}
+                className="flex h-full min-w-0 flex-1 items-center gap-2 pr-2 pl-2.5 text-left hover:bg-hover/60"
+              >
+                {headerContent}
+              </button>
+              {inline.length > 0 && (
+                <button
+                  type="button"
+                  title="Open comments in the Comments tab"
+                  onClick={() => onOpenComments(inline.map((item) => item.threadId))}
+                  className="mr-2 h-6 shrink-0 rounded bg-hover px-2 text-[11.5px] text-fg-2 hover:bg-active hover:text-fg"
+                >
+                  View comments
+                </button>
+              )}
+              <button
+                type="button"
+                aria-label="Collapse"
+                onClick={() => setOpen(false)}
+                className="flex h-full shrink-0 items-center gap-1.5 pr-2.5"
+              >
+                {trailingMetaContent}
+              </button>
+            </div>
+            {entry.bodyHTML &&
+              (hidesBodyAsBoilerplate ? (
+                <div className="border-t border-line-soft">
+                  <button
+                    type="button"
+                    aria-expanded={showBoilerplate}
+                    onClick={() => setShowBoilerplate((value) => !value)}
+                    className="flex h-7 w-full items-center gap-1.5 px-2.5 text-left text-[11.5px] text-fg-3 hover:bg-hover/60 hover:text-fg-2"
+                  >
+                    <ChevronRight
+                      size={11}
+                      aria-hidden
+                      className={cn("shrink-0 transition-transform", showBoilerplate && "rotate-90")}
+                    />
+                    <span>{showBoilerplate ? "Hide bot summary" : "Show bot summary"}</span>
+                  </button>
+                  {showBoilerplate && (
+                    <div className="border-t border-line-soft px-2.5 py-2.5">
+                      <Markdown html={entry.bodyHTML} />
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="border-t border-line-soft px-2.5 py-3">
+                  <Markdown html={entry.bodyHTML} />
+                </div>
+              ))}
             {inline.length > 0 && (
               <div className="divide-y divide-line-soft border-t border-line-soft">
                 {inline.map(({ threadId, path, line, replyTo, comment, isResolved, isOutdated }) => {
                   const { dir, file } = splitPath(path);
                   return (
-                    <div key={comment.id} className="px-3.5 py-2.5">
+                    <div key={comment.id} className="px-2.5 py-2.5">
                       <button
                         type="button"
                         onClick={() => onOpenThread(threadId)}
@@ -249,7 +303,11 @@ function ActivityItem({
                             {line !== null && `:${line}`}
                           </span>
                         </span>
-                        {replyTo && <span className="shrink-0 text-[11px] text-fg-3">replying to {replyTo}</span>}
+                        {replyTo && (
+                          <span className="shrink-0 text-[11px] text-fg-3">
+                            replying to {botDisplayName(replyTo) ?? replyTo}
+                          </span>
+                        )}
                         <span className="min-w-0 flex-1" />
                         {isResolved && (
                           <span className="flex shrink-0 items-center gap-1 text-[11px] text-fg-3">
@@ -268,22 +326,20 @@ function ActivityItem({
           </div>
         ) : (
           <div className="flex flex-col gap-1">
-            <div className="flex items-center rounded-md transition-colors hover:bg-hover/60">
+            <div className="flex items-center rounded-lg border border-transparent transition-colors hover:bg-hover/60">
               {expandable ? (
                 <button
                   type="button"
                   aria-expanded={open}
                   onClick={() => setOpen((value) => !value)}
-                  className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-md px-2 text-left text-fg-2"
+                  className="flex h-8 min-w-0 flex-1 items-center gap-2 pr-2 pl-2.5 text-left text-fg-2"
                 >
-                  {headerContent(false)}
+                  {headerContent}
                 </button>
               ) : (
-                <div className="flex h-8 min-w-0 flex-1 items-center gap-2 px-2 text-fg-2">
-                  {headerContent(false)}
-                </div>
+                <div className="flex h-8 min-w-0 flex-1 items-center gap-2 pr-2 pl-2.5 text-fg-2">{headerContent}</div>
               )}
-              {kind.type === "push" && (
+              {kind.type === "push" ? (
                 <button
                   type="button"
                   onClick={() => onOpenCommits(kind.commits.map((commit) => commit.oid))}
@@ -291,10 +347,30 @@ function ActivityItem({
                 >
                   View changes
                 </button>
+              ) : (
+                inline.length > 0 && (
+                  <button
+                    type="button"
+                    title="Open comments in the Comments tab"
+                    onClick={() => onOpenComments(inline.map((item) => item.threadId))}
+                    className="mr-2 h-6 shrink-0 rounded bg-hover px-2 text-[11.5px] text-fg-2 hover:bg-active hover:text-fg"
+                  >
+                    View comments
+                  </button>
+                )
               )}
-              <span className="shrink-0 pr-2 text-xs text-fg-3" title={new Date(entry.at).toLocaleString()}>
-                <Ago at={entry.at} phrase />
-              </span>
+              {expandable ? (
+                <button
+                  type="button"
+                  aria-label={open ? "Collapse" : "Expand"}
+                  onClick={() => setOpen((value) => !value)}
+                  className="flex h-8 shrink-0 items-center gap-1.5 pr-2.5"
+                >
+                  {trailingMetaContent}
+                </button>
+              ) : (
+                <div className="flex h-8 shrink-0 items-center gap-1.5 pr-2.5">{trailingMetaContent}</div>
+              )}
             </div>
             {open && kind.type === "push" && (
               <div className="mb-1 overflow-hidden rounded-lg border border-line-soft bg-panel/50 py-1">
@@ -304,7 +380,7 @@ function ActivityItem({
                       type="button"
                       title="View this commit's changes"
                       onClick={() => onOpenCommits([commit.oid])}
-                      className="flex h-full min-w-0 flex-1 items-center gap-2 pl-3 text-left"
+                      className="flex h-full min-w-0 flex-1 items-center gap-2 pl-2.5 text-left"
                     >
                       <code className="shrink-0 font-mono text-[11px] text-fg-3">{commit.shortOid}</code>
                       <span className="truncate">{commit.headline}</span>
@@ -336,6 +412,8 @@ function ActivityItem({
 interface OverviewProps {
   pull: PullDetail;
   onOpenThread: (thread: ReviewThread) => void;
+  /** Opens the Comments tab focused on the conversations from a review. */
+  onOpenComments: (threadIds: string[]) => void;
   /** Shows the changes of the run of commits that holds them all. */
   onOpenCommits: (oids: string[]) => void;
   onComment: (body: string) => Promise<void>;
@@ -379,10 +457,19 @@ function StateBadge({ pull, menu, slow }: { pull: PullDetail; menu: MenuItem[]; 
 }
 
 /** The pull request's description, status and discussion: what to read before the code. */
-export function Overview({ pull, onOpenThread, onOpenCommits, onComment, stateMenu, stateSlow }: OverviewProps) {
+export function Overview({
+  pull,
+  onOpenThread,
+  onOpenComments,
+  onOpenCommits,
+  onComment,
+  stateMenu,
+  stateSlow,
+}: OverviewProps) {
+  const hasSide = pull.reviewers.length > 0 || pull.checks.length > 0 || pull.bots.length > 0;
   return (
-    <div className="h-full overflow-y-auto bg-bg">
-      <div className="mx-auto max-w-[820px] px-8 pt-8 pb-[50vh]">
+    <div className="@container h-full overflow-y-auto bg-bg">
+      <div className={cn("mx-auto px-8 pt-8 pb-[50vh]", hasSide ? "max-w-[1276px]" : "max-w-[944px]")}>
         <div className="flex items-center gap-2 text-fg-2">
           <StateBadge pull={pull} menu={stateMenu} slow={stateSlow} />
           <span className="selectable">
@@ -420,64 +507,79 @@ export function Overview({ pull, onOpenThread, onOpenCommits, onComment, stateMe
           <span title={new Date(pull.updatedAt).toLocaleString()}>updated <Ago at={pull.updatedAt} phrase /></span>
         </div>
 
-        <div className="mt-6 rounded-lg border border-line p-4">
-          {pull.bodyHTML ? (
-            <Markdown html={pull.bodyHTML} />
-          ) : (
-            <span className="text-fg-3">No description provided.</span>
+        <div
+          className={cn(
+            "mt-6 grid grid-cols-1 gap-y-7",
+            hasSide &&
+              "@[996px]:grid-cols-[minmax(0,1fr)_300px] @[996px]:grid-rows-[auto_1fr] @[996px]:items-start @[996px]:gap-x-8",
           )}
-        </div>
-
-        {pull.reviewers.length > 0 && (
-          <Section title="Reviewers">
-            <div className="flex flex-wrap gap-2">
-              {pull.reviewers.map(({ reviewer, state }) => (
-                <span
-                  key={reviewer.login}
-                  className="flex h-7 items-center gap-1.5 rounded-full border border-line pr-2.5 pl-1"
-                >
-                  <Avatar src={reviewer.avatarUrl} name={reviewer.login} size={18} />
-                  <span className="font-medium">{reviewer.login}</span>
-                  <ReviewStateIcon state={state} size={12} />
-                  <span className="text-fg-2">{state ? REVIEWER_LABEL[state] : "Review requested"}</span>
-                </span>
-              ))}
-            </div>
-          </Section>
-        )}
-
-        {pull.checks.length > 0 && (
-          <Section title="Checks" count={pull.checks.length}>
-            <ChecksList pull={pull} className="max-h-56" />
-          </Section>
-        )}
-
-        {pull.bots.length > 0 && (
-          <Section title="Automated">
-            <BotList bots={pull.bots} />
-          </Section>
-        )}
-
-        <Section title="Timeline">
-          <div className="flex flex-col">
-            {pull.activity.map((entry, index) => (
-              <ActivityItem
-                key={entry.id}
-                entry={entry}
-                isFirst={index === 0}
-                isLast={index === pull.activity.length - 1}
-                onOpenCommits={onOpenCommits}
-                onOpenThread={(threadId) => {
-                  const thread = pull.threads.find((t) => t.id === threadId);
-                  if (thread) onOpenThread(thread);
-                }}
-              />
-            ))}
-            <div className="mt-3">
-              <CommentBox draftKey={`comment:${pull.owner}/${pull.repo}#${pull.number}`} onSubmit={onComment} />
-            </div>
+        >
+          <div className="min-w-0 rounded-lg border border-line p-4 @[996px]:col-start-1 @[996px]:row-start-1">
+            {pull.bodyHTML ? (
+              <Markdown html={pull.bodyHTML} />
+            ) : (
+              <span className="text-fg-3">No description provided.</span>
+            )}
           </div>
-        </Section>
+
+          {hasSide && (
+            <div className="flex min-w-0 flex-col gap-7 @[996px]:col-start-2 @[996px]:row-start-1 @[996px]:row-span-2">
+              {pull.reviewers.length > 0 && (
+                <Section title="Reviewers">
+                  <div className="flex flex-wrap gap-2">
+                    {pull.reviewers.map(({ reviewer, state }) => (
+                      <span
+                        key={reviewer.login}
+                        className="flex h-7 items-center gap-1.5 rounded-full border border-line pr-2.5 pl-1"
+                      >
+                        <Avatar src={reviewer.avatarUrl} name={reviewer.login} size={18} />
+                        <span className="font-medium">{reviewer.login}</span>
+                        <ReviewStateIcon state={state} size={12} />
+                        <span className="text-fg-2">{state ? REVIEWER_LABEL[state] : "Review requested"}</span>
+                      </span>
+                    ))}
+                  </div>
+                </Section>
+              )}
+
+              {pull.checks.length > 0 && (
+                <Section title="Checks" count={pull.checks.length}>
+                  <ChecksList pull={pull} className="max-h-56" />
+                </Section>
+              )}
+
+              {pull.bots.length > 0 && (
+                <Section title="Automated">
+                  <BotList bots={pull.bots} />
+                </Section>
+              )}
+            </div>
+          )}
+
+          <div className="min-w-0 @[996px]:col-start-1 @[996px]:row-start-2">
+            <Section title="Timeline">
+              <div className="flex flex-col">
+                {pull.activity.map((entry, index) => (
+                  <ActivityItem
+                    key={entry.id}
+                    entry={entry}
+                    isFirst={index === 0}
+                    isLast={index === pull.activity.length - 1}
+                    onOpenComments={onOpenComments}
+                    onOpenCommits={onOpenCommits}
+                    onOpenThread={(threadId) => {
+                      const thread = pull.threads.find((t) => t.id === threadId);
+                      if (thread) onOpenThread(thread);
+                    }}
+                  />
+                ))}
+                <div className={cn("mt-2.5", pull.activity.length > 0 && "pl-6")}>
+                  <CommentBox draftKey={`comment:${pull.owner}/${pull.repo}#${pull.number}`} onSubmit={onComment} />
+                </div>
+              </div>
+            </Section>
+          </div>
+        </div>
       </div>
     </div>
   );

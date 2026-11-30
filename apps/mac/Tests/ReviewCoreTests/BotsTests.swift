@@ -273,3 +273,9 @@ private func one(_ posts: [BotPost], openFindings: Int = 0) throws -> BotSummary
     #expect(result.bots.map(\.name) == ["Vercel", "Codex"])
     #expect(result.handled == [vercelPost.id])
 }
+
+@Test func mapsKnownBotLoginsToFriendlyDisplayNames() {
+    #expect(botDisplayName(codexLogin) == "Codex")
+    #expect(botDisplayName("vercel") == "Vercel")
+    #expect(botDisplayName("someone") == nil)
+}
