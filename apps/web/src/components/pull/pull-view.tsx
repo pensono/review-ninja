@@ -223,7 +223,7 @@ function PullWorkspace({
   // While only unreviewed files are listed: those that were when that was chosen, so a file marked viewed on
   // the way stays, checked, and reads as done.
   const [unreviewed, setUnreviewed] = useState<ReadonlySet<string> | null>(null);
-  // True when the reviewer explicitly chose `PR Commits` (only commits pushed to GitHub).
+  // True when the reviewer explicitly chose `Pushed Commits` (only commits pushed to GitHub).
   const [prCommitsOnly, setPrCommitsOnly] = useState(false);
 
   // A Cursor session at work on the branch may have changes on this computer that GitHub doesn't have yet. They

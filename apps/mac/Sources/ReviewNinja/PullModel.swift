@@ -50,9 +50,9 @@ enum ChangePreset: CaseIterable, Hashable {
     var label: String {
         switch self {
         case .all: "All Changes"
-        case .prCommits: "PR Commits"
+        case .prCommits: "Pushed Commits"
         case .unreviewed: "Unreviewed"
-        case .sinceReview: "Since my Last Review"
+        case .sinceReview: "Since my last review"
         }
     }
 }
@@ -1182,7 +1182,7 @@ final class PullModel {
     /// While only unreviewed files are listed: those that were when that was chosen, so a file viewed on the way
     /// stays, checked, and reads as done.
     private(set) var unreviewedPaths: Set<String>?
-    /// True when the reviewer explicitly chose `PR Commits` (only commits pushed to GitHub).
+    /// True when the reviewer explicitly chose `Pushed Commits` (only commits pushed to GitHub).
     private(set) var prCommitsOnly = false
 
     private var pushedSinceReview: PushedSince? {

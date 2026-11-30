@@ -37,9 +37,9 @@ export function pullPresets(
       label: "All Changes",
       title: hasLocalCheckout ? "Every change, including local work" : "Every change in the pull request",
     },
-    { id: "pr-commits", label: "PR Commits", title: "Only commits pushed to GitHub" },
+    { id: "pr-commits", label: "Pushed Commits", title: "Only commits pushed to GitHub" },
     { id: "unreviewed", label: "Unreviewed", title: "Files you haven't marked as viewed" },
-    { id: "since-review", label: "Since my Last Review", title: "Commits pushed since your last review", unavailable },
+    { id: "since-review", label: "Since my last review", title: "Commits pushed since your last review", unavailable },
   ];
 }
 

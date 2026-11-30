@@ -152,20 +152,25 @@ struct CommitPicker: View {
                         caption(note).fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                .padding(4)
+                .padding(.leading, 8)
+                .padding(.trailing, 6)
+                .padding(.bottom, 2)
             }
+            .padding(.top, 8)
+            .padding(.bottom, 4)
+            .padding(.trailing, 4)
             .frame(maxHeight: 440)
             if !commits.isEmpty {
                 Divider()
                 Text("Click to view changes. Shift-click another row to select a range.")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 7)
             }
         }
         .font(.system(size: 13))
-        .frame(width: 456)
+        .frame(width: 468)
         .fixedSize(horizontal: false, vertical: true)
     }
 
@@ -226,6 +231,7 @@ struct CommitPicker: View {
                 content.contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .focusEffectDisabled()
             .help("Show commits since your last review")
         } else {
             content
@@ -318,6 +324,7 @@ struct CommitPicker: View {
             if let actionTitle, let action {
                 Button(actionTitle, action: action)
                     .buttonStyle(.plain)
+                    .focusEffectDisabled()
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(Color.accentColor)
             }
@@ -348,8 +355,8 @@ struct CommitPicker: View {
         @ViewBuilder content: () -> some View
     ) -> some View {
         let shape = UnevenRoundedRectangle(
-            topLeadingRadius: top ? 5 : 0, bottomLeadingRadius: bottom ? 5 : 0, bottomTrailingRadius: bottom ? 5 : 0,
-            topTrailingRadius: top ? 5 : 0)
+            topLeadingRadius: top ? 6 : 0, bottomLeadingRadius: bottom ? 6 : 0, bottomTrailingRadius: bottom ? 6 : 0,
+            topTrailingRadius: top ? 6 : 0)
         return Button(action: action) {
             HStack(spacing: 8, content: content)
                 .padding(.horizontal, 8)
@@ -358,6 +365,7 @@ struct CommitPicker: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .focusEffectDisabled()
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
