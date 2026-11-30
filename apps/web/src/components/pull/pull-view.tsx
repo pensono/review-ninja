@@ -909,6 +909,8 @@ function PullWorkspace({
         mergeState={mergeButton(mergeOptions.data, pull.isDraft)}
         more={stateMenu}
         merge={<MergePopover pullRef={pullRef} pull={pull} actions={actions} onClose={() => setReviewing(false)} />}
+        onRequestReviewer={actions.requestReviewer}
+        onRemoveReviewer={actions.removeReviewer}
       />
       <div className="flex min-h-0 flex-1">
         {tab === "changes" && (
@@ -1117,6 +1119,8 @@ function PullWorkspace({
               onComment={actions.comment}
               stateMenu={stateMenu}
               stateSlow={stateSlow}
+              onRequestReviewer={actions.requestReviewer}
+              onRemoveReviewer={actions.removeReviewer}
             />
           )}
         </div>

@@ -54,4 +54,33 @@ private func codex(_ status: BotStatus) -> BotSummary {
         #expect(running.tone == .warning)
         #expect(featuredReviewers([person("cat", .commented)], threads: [], reviewingBots: []).tone == nil)
     }
+
+    @Test func fuzzyAndSubstringMatchesOrgMembersAndRepoParticipantsInOrder() {
+        let candidates = [
+            ReviewerCandidate(login: "author", name: "PR Author", group: .org),
+            ReviewerCandidate(login: "pending-user", name: "Already Requested", group: .org),
+            ReviewerCandidate(login: "jannisp", name: "Jannis Peters", group: .org),
+            ReviewerCandidate(login: "alex-dev", name: "Alex Jannis", group: .org),
+            ReviewerCandidate(login: "contrib", name: "External Jannis", group: .participant),
+            ReviewerCandidate(login: "other", name: "Someone Else", group: .participant),
+        ]
+
+        // Substring match ranks login prefix match ahead of display-name substring, and separates participants.
+        let sub = filterReviewerCandidates(
+            candidates, query: "jannis", authorLogin: "author", pendingKeys: ["pending-user"])
+        #expect(sub.org.map(\.login) == ["jannisp", "alex-dev"])
+        #expect(sub.participants.map(\.login) == ["contrib"])
+
+        // Fuzzy subsequence match finds org members by initials/abbreviations.
+        let fuzzy = filterReviewerCandidates(
+            candidates, query: "jnsp", authorLogin: "author", pendingKeys: ["pending-user"])
+        #expect(fuzzy.org.map(\.login) == ["jannisp"])
+        #expect(fuzzy.participants.isEmpty)
+
+        // Excludes PR author and already-pending reviewers even with empty query.
+        let all = filterReviewerCandidates(
+            candidates, query: "", authorLogin: "author", pendingKeys: ["pending-user"])
+        #expect(all.org.map(\.login) == ["jannisp", "alex-dev"])
+        #expect(all.participants.map(\.login) == ["contrib", "other"])
+    }
 }

@@ -217,6 +217,8 @@ export const PULL_QUERY = /* GraphQL */ `
               }
               ... on Team {
                 name
+                slug
+                avatarUrl
               }
             }
           }
@@ -556,6 +558,137 @@ export const UNMARK_VIEWED = /* GraphQL */ `
   mutation UnmarkViewed($input: UnmarkFileAsViewedInput!) {
     unmarkFileAsViewed(input: $input) {
       clientMutationId
+    }
+  }
+`;
+
+export const REVIEWER_CANDIDATES_QUERY = /* GraphQL */ `
+  query ReviewerCandidates($owner: String!, $repo: String!, $number: Int!) {
+    repository(owner: $owner, name: $repo) {
+      owner {
+        __typename
+        ... on Organization {
+          login
+        }
+      }
+      pullRequest(number: $number) {
+        suggestedReviewers {
+          reviewer {
+            login
+            name
+            avatarUrl
+          }
+        }
+      }
+      assignableUsers(first: 100) {
+        pageInfo {
+          hasNextPage
+          endCursor
+        }
+        nodes {
+          login
+          name
+          avatarUrl
+        }
+      }
+      mentionableUsers(first: 100) {
+        pageInfo {
+          hasNextPage
+          endCursor
+        }
+        nodes {
+          login
+          name
+          avatarUrl
+        }
+      }
+    }
+  }
+`;
+
+export const ASSIGNABLE_USERS_PAGE_QUERY = /* GraphQL */ `
+  query AssignableUsersPage($owner: String!, $repo: String!, $after: String!) {
+    repository(owner: $owner, name: $repo) {
+      assignableUsers(first: 100, after: $after) {
+        pageInfo {
+          hasNextPage
+          endCursor
+        }
+        nodes {
+          login
+          name
+          avatarUrl
+        }
+      }
+    }
+  }
+`;
+
+export const MENTIONABLE_USERS_PAGE_QUERY = /* GraphQL */ `
+  query MentionableUsersPage($owner: String!, $repo: String!, $after: String!) {
+    repository(owner: $owner, name: $repo) {
+      mentionableUsers(first: 100, after: $after) {
+        pageInfo {
+          hasNextPage
+          endCursor
+        }
+        nodes {
+          login
+          name
+          avatarUrl
+        }
+      }
+    }
+  }
+`;
+
+export const REPO_ORG_TEAMS_QUERY = /* GraphQL */ `
+  query RepoOrgTeams($owner: String!, $repo: String!) {
+    repository(owner: $owner, name: $repo) {
+      owner {
+        __typename
+        ... on Organization {
+          teams(first: 50) {
+            nodes {
+              name
+              slug
+              avatarUrl
+            }
+          }
+        }
+      }
+    }
+  }
+`;
+
+export const ORG_MEMBERS_PAGE_QUERY = /* GraphQL */ `
+  query OrgMembersPage($login: String!, $after: String) {
+    organization(login: $login) {
+      membersWithRole(first: 100, after: $after) {
+        pageInfo {
+          hasNextPage
+          endCursor
+        }
+        nodes {
+          login
+          name
+          avatarUrl
+        }
+      }
+    }
+  }
+`;
+
+export const SEARCH_GITHUB_USERS_QUERY = /* GraphQL */ `
+  query SearchGitHubUsers($search: String!) {
+    search(type: USER, query: $search, first: 15) {
+      nodes {
+        ... on User {
+          login
+          name
+          avatarUrl
+        }
+      }
     }
   }
 `;

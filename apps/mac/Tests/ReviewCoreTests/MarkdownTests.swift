@@ -93,4 +93,56 @@ private func fail(_ message: Comment) {
         #expect(Markdown.excerpt(codex) == "Pass the URL")
         #expect(Markdown.excerpt("<img alt=\"logo\" src=\"x.png\"> Hello") == "Hello")
     }
+
+    @Test func splitsMermaidBlocksIntoSegments() {
+        let source = """
+            Before
+
+            ```mermaid
+            graph TD
+              A --> B
+            ```
+
+            Middle
+
+            ```MERMAID title="second"
+            sequenceDiagram
+              A->>B: Hi
+            ```
+
+            After
+            """
+        #expect(Markdown.hasMermaid(source))
+        let segments = Markdown.segments(source)
+        #expect(segments.count == 5)
+        if case .blocks(let first) = segments[0] {
+            #expect(first.map(text) == ["Before"])
+        } else {
+            fail("expected leading prose blocks")
+        }
+        #expect(segments[1] == .mermaid("graph TD\n  A --> B"))
+        if case .blocks(let mid) = segments[2] {
+            #expect(mid.map(text) == ["Middle"])
+        } else {
+            fail("expected middle prose blocks")
+        }
+        #expect(segments[3] == .mermaid("sequenceDiagram\n  A->>B: Hi"))
+        if case .blocks(let last) = segments[4] {
+            #expect(last.map(text) == ["After"])
+        } else {
+            fail("expected trailing prose blocks")
+        }
+    }
+
+    @Test func ignoresEmptyAndNonMermaidCodeBlocks() {
+        #expect(!Markdown.hasMermaid("```swift\nlet mermaid = true\n```"))
+        #expect(!Markdown.hasMermaid("```mermaid\n   \n```"))
+        let segments = Markdown.segments("```mermaid\n   \n```")
+        #expect(segments.count == 1)
+        if case .blocks(let blocks) = segments[0] {
+            #expect(blocks.count == 1)
+        } else {
+            fail("empty mermaid block should remain a normal code block")
+        }
+    }
 }

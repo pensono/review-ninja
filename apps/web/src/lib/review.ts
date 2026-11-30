@@ -1,4 +1,13 @@
-import type { Actor, BotSummary, PullDetail, ReviewComment, ReviewerState, ReviewThread } from "@/lib/github/types";
+import type {
+  Actor,
+  BotSummary,
+  PullDetail,
+  ReviewComment,
+  ReviewerCandidate,
+  ReviewerState,
+  ReviewThread,
+} from "@/lib/github/types";
+import { fuzzyScore } from "@/lib/util";
 
 /** Who started each unresolved conversation. A pending comment is not open to anyone yet. */
 export function openThreadStarters(threads: readonly ReviewThread[]): Set<string> {
@@ -132,4 +141,53 @@ export function threadPlace(thread: ReviewThread): string {
     return `Lines ${thread.startLine}–${thread.line}`;
   }
   return `Line ${thread.line}`;
+}
+
+/** Scores how well `query` matches a reviewer candidate's login or display name (substring and fuzzy). */
+export function reviewerMatchScore(query: string, candidate: ReviewerCandidate): number | null {
+  const needle = query.trim().replace(/^@/, "").toLowerCase();
+  if (!needle) return 0;
+
+  const scoreField = (text: string, bonus: number): number | null => {
+    const base = fuzzyScore(needle, text);
+    if (base === null) return null;
+    const lowered = text.toLowerCase();
+    const exactBonus = lowered === needle ? 40 : lowered.startsWith(needle) ? 24 : lowered.includes(needle) ? 12 : 0;
+    return base + exactBonus + bonus;
+  };
+
+  const loginScore = scoreField(candidate.login, 4);
+  const nameScore = candidate.name ? scoreField(candidate.name, 0) : null;
+  if (loginScore !== null && nameScore !== null) return Math.max(loginScore, nameScore);
+  return loginScore ?? nameScore;
+}
+
+/**
+ * Filters and ranks `candidates` against `query` using substring and fuzzy matching, keeping org members
+ * and teams ahead of repository participants.
+ */
+export function filterReviewerCandidates(
+  candidates: readonly ReviewerCandidate[],
+  query: string,
+  authorLogin: string | null,
+  pendingKeys: ReadonlySet<string>,
+): { org: ReviewerCandidate[]; participants: ReviewerCandidate[] } {
+  const author = authorLogin?.toLowerCase() ?? null;
+  const hasQuery = query.trim().replace(/^@/, "").length > 0;
+
+  const rank = (group: "org" | "participant") => {
+    const scored: { index: number; score: number; candidate: ReviewerCandidate }[] = [];
+    candidates.forEach((candidate, index) => {
+      if (candidate.group !== group) return;
+      const key = candidate.isTeam ? `team:${candidate.login.toLowerCase()}` : candidate.login.toLowerCase();
+      if (!candidate.isTeam && key === author) return;
+      if (pendingKeys.has(key)) return;
+      const score = reviewerMatchScore(query, candidate);
+      if (score !== null) scored.push({ index, score, candidate });
+    });
+    if (!hasQuery) return scored.map((entry) => entry.candidate);
+    return scored.sort((a, b) => b.score - a.score || a.index - b.index).map((entry) => entry.candidate);
+  };
+
+  return { org: rank("org"), participants: rank("participant") };
 }

@@ -187,7 +187,7 @@ interface GqlPull extends GqlPullSummary {
   reviewRequests: {
     nodes: {
       requestedReviewer:
-        | { __typename: "Team"; name: string }
+        | { __typename: "Team"; name: string; slug: string; avatarUrl: string | null }
         | { __typename: "User" | "Bot" | "Mannequin"; login: string; avatarUrl: string }
         | null;
     }[];
@@ -391,7 +391,11 @@ function reviewers(p: GqlPull): ReviewerState[] {
     const who = r.requestedReviewer;
     if (!who) continue;
     if (who.__typename === "Team") {
-      byLogin.set(`team:${who.name}`, { reviewer: { login: who.name, avatarUrl: null }, state: null });
+      byLogin.set(`team:${who.slug || who.name}`, {
+        reviewer: { login: who.name, avatarUrl: who.avatarUrl },
+        state: null,
+        teamSlug: who.slug,
+      });
     } else {
       byLogin.set(who.login, {
         reviewer: { login: who.login, avatarUrl: who.avatarUrl },

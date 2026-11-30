@@ -86,6 +86,8 @@ struct OverviewView: View {
     let model: PullModel
     let detail: PullDetail
     @State private var viewportHeight: CGFloat = 0
+    @State private var addingReviewer = false
+    @Environment(\.openURL) private var openURL
 
     private var stateLabel: String {
         switch detail.summary.state {
@@ -178,8 +180,11 @@ struct OverviewView: View {
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    let reviewBots = detail.reviewBots
+                    let otherBots = detail.bots.filter { !reviewingBots.contains($0.name) }
+                    let canEditReviewers = detail.summary.state == .open && !model.isSession
                     VStack(alignment: .leading, spacing: OverviewColumns.rowGap) {
-                        if !detail.reviewers.isEmpty {
+                        if !detail.reviewers.isEmpty || !reviewBots.isEmpty || canEditReviewers {
                             SectionBox(title: "Reviewers") {
                                 FlowRow(spacing: 8) {
                                     ForEach(detail.reviewers, id: \.reviewer.login) { entry in
@@ -193,6 +198,67 @@ struct OverviewView: View {
                                         .padding(.trailing, 10)
                                         .frame(height: 26)
                                         .overlay { Capsule().strokeBorder(Color(nsColor: .separatorColor)) }
+                                        .contentShape(Capsule())
+                                        .contextMenu {
+                                            if canEditReviewers {
+                                                ReviewerContextMenu(model: model, entry: entry)
+                                            }
+                                        }
+                                    }
+                                    ForEach(reviewBots, id: \.id) { bot in
+                                        let pill = HStack(spacing: 6) {
+                                            BotFace(bot: bot, size: 18)
+                                            Text(bot.name).fontWeight(.medium)
+                                            BotStatusIcon(status: bot.status).font(.system(size: 10, weight: .bold))
+                                            Text(reviewText(bot.text))
+                                                .foregroundStyle(.secondary)
+                                                .lineLimit(1)
+                                        }
+                                        .padding(.leading, 4)
+                                        .padding(.trailing, 10)
+                                        .frame(height: 26)
+                                        .overlay { Capsule().strokeBorder(Color(nsColor: .separatorColor)) }
+                                        .contentShape(Capsule())
+
+                                        if let url = bot.url {
+                                            Button { openURL(url) } label: { pill }
+                                                .buttonStyle(.plain)
+                                                .help("Open the review on GitHub")
+                                                .handCursor()
+                                        } else {
+                                            pill
+                                        }
+                                    }
+                                    if canEditReviewers {
+                                        let empty = detail.reviewers.isEmpty && reviewBots.isEmpty
+                                        Button {
+                                            addingReviewer = true
+                                        } label: {
+                                            HStack(spacing: 4) {
+                                                Image(systemName: "plus").font(.system(size: 10.5, weight: .semibold))
+                                                if empty { Text("Add reviewer") }
+                                            }
+                                            .foregroundStyle(.secondary)
+                                            .padding(.horizontal, empty ? 10 : 8)
+                                            .frame(minWidth: 26, minHeight: 26)
+                                            .overlay {
+                                                Capsule().strokeBorder(
+                                                    Color(nsColor: .separatorColor),
+                                                    style: StrokeStyle(lineWidth: 1, dash: [3, 2]))
+                                            }
+                                            .contentShape(Capsule())
+                                        }
+                                        .buttonStyle(.plain)
+                                        .help("Add reviewer")
+                                        .handCursor()
+                                        .popover(isPresented: $addingReviewer, arrowEdge: .bottom) {
+                                            AddReviewerPicker(model: model, detail: detail) {
+                                                addingReviewer = false
+                                            }
+                                            .padding(.top, 10)
+                                            .padding(.bottom, 6)
+                                            .frame(width: 340, height: 380)
+                                        }
                                     }
                                 }
                             }
@@ -204,9 +270,9 @@ struct OverviewView: View {
                             }
                         }
 
-                        if !detail.bots.isEmpty {
+                        if !otherBots.isEmpty {
                             SectionBox(title: "Connections") {
-                                BotList(bots: detail.bots)
+                                BotList(bots: otherBots)
                             }
                         }
                     }
@@ -242,7 +308,9 @@ struct OverviewView: View {
 
     /// The widest the page gets: the header spans the description and, when there is one, the side column.
     private var contentWidth: CGFloat {
-        let hasSide = !detail.reviewers.isEmpty || !detail.checks.isEmpty || !detail.bots.isEmpty
+        let hasSide =
+            !detail.reviewers.isEmpty || !detail.checks.isEmpty || !detail.bots.isEmpty
+            || (detail.summary.state == .open && !model.isSession)
         let main = OverviewColumns.mainWidth.upperBound
         return hasSide ? main + OverviewColumns.gap + OverviewColumns.sideWidth : main
     }

@@ -2486,6 +2486,79 @@ final class PullModel {
         await send(.discardReview, id: "review")
     }
 
+    // MARK: Reviewers
+
+    private(set) var cachedReviewerCandidates: [ReviewerCandidate]?
+
+    func loadReviewerCandidates() async -> [ReviewerCandidate] {
+        guard !isSession else { return [] }
+        do {
+            let loaded = try await client.reviewerCandidates(ref)
+            cachedReviewerCandidates = loaded
+            return loaded
+        } catch is CancellationError {
+            return cachedReviewerCandidates ?? []
+        } catch {
+            Logger.pull.error("Could not load reviewer candidates for \(self.ref): \(error)")
+            app.handleAuthFailure(error)
+            return cachedReviewerCandidates ?? []
+        }
+    }
+
+    func searchGitHubUsers(_ query: String) async -> [ReviewerCandidate] {
+        guard !isSession else { return [] }
+        do {
+            return try await client.searchGitHubUsers(query)
+        } catch is CancellationError {
+            return []
+        } catch {
+            Logger.pull.error("Could not search GitHub users for \(query): \(error)")
+            app.handleAuthFailure(error)
+            return []
+        }
+    }
+
+    @discardableResult
+    func requestReviewer(_ login: String, avatarURL: URL? = nil, isTeam: Bool = false) async -> Bool {
+        let trimmed = login.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !isSession else { return false }
+        let previous = detail?.reviewers
+        if var current = detail?.reviewers {
+            let lowered = trimmed.lowercased()
+            if let index = current.firstIndex(where: {
+                (isTeam ? $0.teamSlug?.lowercased() : $0.reviewer.login.lowercased()) == lowered
+            }) {
+                current[index].state = nil
+            } else {
+                current.append(
+                    ReviewerState(
+                        reviewer: Actor(login: trimmed, avatarURL: avatarURL),
+                        state: nil,
+                        teamSlug: isTeam ? trimmed : nil))
+            }
+            detail?.reviewers = current
+        }
+        let ok = await send(
+            .requestReviewer(login: trimmed, isTeam: isTeam),
+            id: "reviewer:\(isTeam ? "team:" : "")\(trimmed.lowercased())")
+        if !ok, let previous { detail?.reviewers = previous }
+        return ok
+    }
+
+    @discardableResult
+    func removeReviewer(_ entry: ReviewerState) async -> Bool {
+        guard entry.state == nil, !isSession else { return false }
+        let isTeam = entry.teamSlug != nil
+        let target = entry.teamSlug ?? entry.reviewer.login
+        let previous = detail?.reviewers
+        detail?.reviewers.removeAll { $0 == entry }
+        let ok = await send(
+            .removeReviewer(login: target, isTeam: isTeam),
+            id: "reviewer:\(isTeam ? "team:" : "")\(target.lowercased())")
+        if !ok, let previous { detail?.reviewers = previous }
+        return ok
+    }
+
     // MARK: Merging
 
     private(set) var mergeOptions: MergeOptions?

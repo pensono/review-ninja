@@ -247,6 +247,7 @@ private struct WirePull: Decodable, Sendable {
             var login: String?
             var avatarUrl: URL?
             var name: String?
+            var slug: String?
         }
         var requestedReviewer: Reviewer?
     }
@@ -580,7 +581,10 @@ extension GitHubClient {
         for request in pull.reviewRequests?.nodes ?? [] {
             guard let who = request.requestedReviewer else { continue }
             if who.__typename == "Team", let name = who.name {
-                setReviewer("team:\(name)", ReviewerState(reviewer: Actor(login: name), state: nil))
+                setReviewer(
+                    "team:\(who.slug ?? name)",
+                    ReviewerState(reviewer: Actor(login: name, avatarURL: who.avatarUrl), state: nil, teamSlug: who.slug)
+                )
             } else if let login = who.login {
                 setReviewer(login, ReviewerState(reviewer: Actor(login: login, avatarURL: who.avatarUrl), state: nil))
             }

@@ -22,6 +22,8 @@ public enum PullChange: Sendable, Equatable {
     case deleteComment(id: String)
     case submitReview(ReviewEvent, body: String)
     case discardReview
+    case requestReviewer(login: String, isTeam: Bool = false)
+    case removeReviewer(login: String, isTeam: Bool = false)
     case merge(MergeMethod, headOid: String)
     case enableAutoMerge(MergeMethod, headOid: String)
     case disableAutoMerge
@@ -57,7 +59,8 @@ public enum PullChange: Sendable, Equatable {
         // A pull request may need every conversation resolved before it merges.
         case .resolved, .enableAutoMerge, .disableAutoMerge: [.mergeOptions]
         case .addThread, .reply, .comment, .deleteComment, .discardReview: [.pull]
-        case .closed, .draft, .submitReview, .merge: [.pull, .mergeOptions, .inbox, .saved]
+        case .closed, .draft, .submitReview, .requestReviewer, .removeReviewer, .merge:
+            [.pull, .mergeOptions, .inbox, .saved]
         }
     }
 }
@@ -76,6 +79,8 @@ extension GitHubClient {
         case .deleteComment(let id): try await deleteComment(id: id)
         case .submitReview(let event, let body): try await submitReview(ref, event: event, body: body)
         case .discardReview: try await discardReview(ref)
+        case .requestReviewer(let login, let isTeam): try await requestReviewer(ref, login: login, isTeam: isTeam)
+        case .removeReviewer(let login, let isTeam): try await removeReviewer(ref, login: login, isTeam: isTeam)
         case .merge(let method, let headOid): try await merge(ref, method: method, headOid: headOid)
         case .enableAutoMerge(let method, let headOid):
             try await enableAutoMerge(ref, method: method, headOid: headOid)

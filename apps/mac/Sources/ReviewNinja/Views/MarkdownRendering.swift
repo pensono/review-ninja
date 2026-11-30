@@ -1,6 +1,11 @@
 import AppKit
 import ReviewCore
 
+extension NSAttributedString.Key {
+    /// Marks a code block whose Mermaid source is currently displayed in place of its diagram.
+    static let mermaidSource = NSAttributedString.Key("ReviewNinja.mermaidSource")
+}
+
 /// A body row of a table, whose cells are highlighted together under the pointer.
 struct MarkdownTableRow {
     var cells: [(block: NSTextTableBlock, range: NSRange)] = []
@@ -14,10 +19,26 @@ struct MarkdownRendering {
     let fitsWidth: Bool
     /// Code blocks shown without syntax colors because the highlighter has yet to look at them.
     let uncolored: [(code: String, language: String)]
+    /// Mermaid blocks that have not been rendered for the current appearance yet.
+    let unrenderedMermaid: [String]
 
-    /// Tables are fitted to `width`, or left as wide as their contents without one.
-    static func render(_ source: String, size: CGFloat, width: CGFloat?, syntax: SyntaxColors) -> MarkdownRendering {
-        var renderer = MarkdownRenderer(style: MarkdownStyle(size: size), width: width, syntax: syntax)
+    /// Tables and Mermaid diagrams are fitted to `width`, or left at their natural width without one.
+    @MainActor
+    static func render(
+        _ source: String,
+        size: CGFloat,
+        width: CGFloat?,
+        syntax: SyntaxColors,
+        dark: Bool = false,
+        sourceOnlyMermaid: Set<String> = []
+    ) -> MarkdownRendering {
+        var renderer = MarkdownRenderer(
+            style: MarkdownStyle(size: size),
+            width: width,
+            syntax: syntax,
+            dark: dark,
+            sourceOnlyMermaid: sourceOnlyMermaid
+        )
         renderer.append(Markdown.blocks(source), Context(), firstGap: 0)
         return renderer.finish()
     }
@@ -86,24 +107,42 @@ private struct Marker {
 
 /// Builds the string a block at a time. Each paragraph or table cell is one paragraph of the string, with its line
 /// breaks as line separators, so the spacing between paragraphs falls only between blocks.
+@MainActor
 private struct MarkdownRenderer {
     let style: MarkdownStyle
     let width: CGFloat?
     let syntax: SyntaxColors
+    let dark: Bool
+    let sourceOnlyMermaid: Set<String>
     private let output = NSMutableAttributedString()
     private var rows: [MarkdownTableRow] = []
     private var marker: Marker?
     private var fitsWidth = false
     private var uncolored: [(code: String, language: String)] = []
+    private var unrenderedMermaid: [String] = []
 
-    init(style: MarkdownStyle, width: CGFloat?, syntax: SyntaxColors) {
+    init(
+        style: MarkdownStyle,
+        width: CGFloat?,
+        syntax: SyntaxColors,
+        dark: Bool,
+        sourceOnlyMermaid: Set<String>
+    ) {
         self.style = style
         self.width = width
         self.syntax = syntax
+        self.dark = dark
+        self.sourceOnlyMermaid = sourceOnlyMermaid
     }
 
     func finish() -> MarkdownRendering {
-        MarkdownRendering(text: output, rows: rows, fitsWidth: fitsWidth, uncolored: uncolored)
+        MarkdownRendering(
+            text: output,
+            rows: rows,
+            fitsWidth: fitsWidth,
+            uncolored: uncolored,
+            unrenderedMermaid: unrenderedMermaid
+        )
     }
 
     mutating func append(_ blocks: [MarkdownBlock], _ context: Context, firstGap: CGFloat) {
@@ -122,27 +161,28 @@ private struct MarkdownRenderer {
             let paragraph = paragraphStyle(context, gap: gap, lineSpacing: style.lineSpacing * 0.5)
             add(inline(text, size: style.headingSize(level), weight: .semibold, color: context.color), paragraph)
         case .code(let code, let language):
-            let (blocks, block) = textBlocks(context, above: flushMarker(context, gap: gap))
-            block.backgroundColor = NSColor.labelColor.withAlphaComponent(0.05)
-            pad(block, horizontal: 12, vertical: 10)
-            let font = NSFont.monospacedSystemFont(ofSize: style.codeSize, weight: .regular)
-            // As on GitHub, a block without a language is left uncolored.
-            let tokens = language.flatMap { SyntaxHighlighter.shared.tokens(of: code, language: $0) }
-            if let language, tokens == nil { uncolored.append((code, language)) }
-            for (index, line) in code.components(separatedBy: "\n").enumerated() {
-                let paragraph = NSMutableParagraphStyle()
-                paragraph.lineSpacing = style.size * 0.15
-                paragraph.textBlocks = blocks
-                let text = NSMutableAttributedString(
-                    string: line, attributes: [.font: font, .foregroundColor: context.color])
-                if let tokens, tokens.indices.contains(index) {
-                    for run in tokens[index] where NSMaxRange(run.range) <= text.length {
-                        guard let color = syntax.color(run.kind) else { continue }
-                        text.addAttribute(.foregroundColor, value: color, range: run.range)
-                    }
+            let trimmed = code.trimmingCharacters(in: .whitespacesAndNewlines)
+            if Markdown.isMermaidLanguage(language), !trimmed.isEmpty, !sourceOnlyMermaid.contains(code) {
+                switch MermaidRenderer.shared.entry(source: code, dark: dark) {
+                case .rendered(let diagram):
+                    appendMermaid(diagram, source: code, context: context, gap: gap)
+                    return
+                case nil:
+                    unrenderedMermaid.append(code)
+                case .failed:
+                    appendCodeBlock(code, language: language, context: context, gap: gap)
+                    let note = NSMutableAttributedString(
+                        string: "Could not render Mermaid diagram",
+                        attributes: [
+                            .font: NSFont.systemFont(ofSize: max(style.size - 2, 10)),
+                            .foregroundColor: NSColor.tertiaryLabelColor,
+                        ]
+                    )
+                    add(note, paragraphStyle(context, gap: 4, lineSpacing: 0))
+                    return
                 }
-                add(text, paragraph)
             }
+            appendCodeBlock(code, language: language, context: context, gap: gap)
         case .list(let list):
             appendList(list, context, gap: gap)
         case .quote(let quoted):
@@ -166,6 +206,63 @@ private struct MarkdownRenderer {
             paragraph.textBlocks = blocks
             add(NSMutableAttributedString(string: "", attributes: [.font: NSFont.systemFont(ofSize: 1)]), paragraph)
         }
+    }
+
+    private mutating func appendCodeBlock(_ code: String, language: String?, context: Context, gap: CGFloat) {
+        let (blocks, block) = textBlocks(context, above: flushMarker(context, gap: gap))
+        block.backgroundColor = NSColor.labelColor.withAlphaComponent(0.05)
+        pad(block, horizontal: 12, vertical: 10)
+        let font = NSFont.monospacedSystemFont(ofSize: style.codeSize, weight: .regular)
+        // As on GitHub, a block without a language is left uncolored.
+        let tokens = language.flatMap { SyntaxHighlighter.shared.tokens(of: code, language: $0) }
+        if let language, tokens == nil { uncolored.append((code, language)) }
+        let isToggledMermaid = Markdown.isMermaidLanguage(language) && sourceOnlyMermaid.contains(code)
+        for (index, line) in code.components(separatedBy: "\n").enumerated() {
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.lineSpacing = style.size * 0.15
+            paragraph.textBlocks = blocks
+            var attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: context.color]
+            if isToggledMermaid { attrs[.mermaidSource] = code }
+            let text = NSMutableAttributedString(string: line, attributes: attrs)
+            if let tokens, tokens.indices.contains(index) {
+                for run in tokens[index] where NSMaxRange(run.range) <= text.length {
+                    guard let color = syntax.color(run.kind) else { continue }
+                    text.addAttribute(.foregroundColor, value: color, range: run.range)
+                }
+            }
+            add(text, paragraph)
+        }
+    }
+
+    private mutating func appendMermaid(
+        _ diagram: RenderedMermaid, source: String, context: Context, gap: CGFloat
+    ) {
+        let padding: CGFloat = 14
+        let (blocks, _) = textBlocks(context, above: flushMarker(context, gap: gap))
+
+        let natural = diagram.image.size
+        var imageSize = natural
+        let cardWidth: CGFloat
+        if let width {
+            fitsWidth = true
+            let availableCard = max(width - context.inset - context.indent - 2, 120)
+            let availableImage = max(availableCard - padding * 2, 80)
+            if natural.width > availableImage, natural.width > 0 {
+                let scale = availableImage / natural.width
+                imageSize = CGSize(width: floor(natural.width * scale), height: floor(natural.height * scale))
+            }
+            cardWidth = floor(availableCard)
+        } else {
+            cardWidth = ceil(natural.width + padding * 2)
+        }
+        let cardSize = CGSize(width: cardWidth, height: ceil(imageSize.height + padding * 2))
+
+        let attachment = MermaidAttachment(
+            diagram: diagram, source: source, cardSize: cardSize, imageSize: imageSize)
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.textBlocks = blocks
+        let text = NSMutableAttributedString(attachment: attachment)
+        add(text, paragraph)
     }
 
     private mutating func appendList(_ list: MarkdownList, _ context: Context, gap: CGFloat) {

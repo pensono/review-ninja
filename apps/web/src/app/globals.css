@@ -623,6 +623,19 @@ a {
 .markdown summary {
   cursor: pointer;
 }
+.markdown .mermaid-slot {
+  margin: 0 0 10px;
+}
+.markdown .mermaid-image {
+  border-radius: 0;
+}
+.markdown .mermaid-source pre,
+.markdown .mermaid-fallback pre {
+  margin: 0;
+}
+.markdown .mermaid-source pre {
+  background: transparent;
+}
 
 @keyframes spin {
   to {

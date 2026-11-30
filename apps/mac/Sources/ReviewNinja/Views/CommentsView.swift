@@ -48,6 +48,46 @@ private func shortPlace(_ thread: ReviewThread) -> String {
 private struct CommentsList: View {
     let model: PullModel
     let detail: PullDetail
+    @State private var hoveredID: String?
+    @FocusState private var listFocused: Bool
+    @Environment(\.controlActiveState) private var activeState
+
+    private func threadButton(_ thread: ReviewThread, selected: Bool) -> some View {
+        let emphasized = selected && listFocused && activeState != .inactive
+        let hovered = hoveredID == thread.id && !selected
+        return ThreadRow(thread: thread, emphasized: emphasized)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background {
+                if emphasized {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.accentColor)
+                } else if selected {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(Color(nsColor: .unemphasizedSelectedContentBackgroundColor))
+                } else if hovered {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.primary.opacity(0.05))
+                }
+            }
+            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .onTapGesture {
+                listFocused = true
+                model.selectedThreadID = thread.id
+            }
+            .onHover { inside in
+                if inside {
+                    hoveredID = thread.id
+                } else if hoveredID == thread.id {
+                    hoveredID = nil
+                }
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+            .accessibilityAction {
+                listFocused = true
+                model.selectedThreadID = thread.id
+            }
+    }
 
     var body: some View {
         let passes = model.listedPasses
@@ -55,22 +95,47 @@ private struct CommentsList: View {
             detail.commits.map { ($0.oid, $0.headline) }, uniquingKeysWith: { first, _ in first })
         let selected = model.selectedThread?.id
         ScrollViewReader { proxy in
-            List(selection: Binding(get: { selected }, set: { model.selectedThreadID = $0 })) {
-                if passes.isEmpty {
-                    Text(emptyText(model.shownCommentsFilter)).foregroundStyle(.tertiary)
-                }
-                ForEach(passes) { listed in
-                    Section {
-                        ForEach(listed.threads) { thread in
-                            ThreadRow(thread: thread).tag(thread.id)
+            // ScrollView rather than List: on macOS, List(.sidebar) can cache a single-line row height on mount or
+            // scrollTo and clip multi-line rows.
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    if passes.isEmpty {
+                        Text(emptyText(model.shownCommentsFilter))
+                            .font(.system(size: 12))
+                            .foregroundStyle(.tertiary)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                    }
+                    ForEach(passes) { listed in
+                        VStack(alignment: .leading, spacing: 2) {
+                            PassHeader(pass: listed.pass, headline: listed.pass.oid.flatMap { headlines[$0] })
+                                .padding(.horizontal, 8)
+                                .padding(.bottom, 2)
+                            ForEach(listed.threads) { thread in
+                                threadButton(thread, selected: thread.id == selected)
+                                    .id(thread.id)
+                            }
                         }
-                    } header: {
-                        PassHeader(pass: listed.pass, headline: listed.pass.oid.flatMap { headlines[$0] })
                     }
                 }
+                .padding(.horizontal, 10)
+                .padding(.top, 4)
+                .padding(.bottom, 10)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .listStyle(.sidebar)
-            .scrollContentBackground(.hidden)
+            .focusable()
+            .focusEffectDisabled()
+            .focused($listFocused)
+            .onKeyPress(.upArrow) {
+                guard !passes.isEmpty else { return .ignored }
+                model.selectAdjacentThread(-1)
+                return .handled
+            }
+            .onKeyPress(.downArrow) {
+                guard !passes.isEmpty else { return .ignored }
+                model.selectAdjacentThread(1)
+                return .handled
+            }
             .topBar {
                 let filter = Binding(get: { model.shownCommentsFilter }, set: { model.setCommentsFilter($0) })
                 Picker("Show", selection: filter) {
@@ -105,55 +170,72 @@ private struct PassHeader: View {
             Text(login).lineLimit(1)
             Text(pass.oid.map { String($0.prefix(7)) } ?? "?").monospaced().foregroundStyle(.tertiary).fixedSize()
         }
+        .font(.system(size: 11, weight: .semibold))
+        .foregroundStyle(.secondary)
         .help(headline ?? "")
     }
 }
 
 private struct ThreadRow: View {
     let thread: ReviewThread
-    /// Increased while the row is selected, where fixed colors would be hard to read.
-    @Environment(\.backgroundProminence) private var prominence
+    var emphasized = false
 
     var body: some View {
         let first = thread.comments.first
         let name = thread.path.split(separator: "/").last.map(String.init) ?? thread.path
+        let titleStyle: AnyShapeStyle =
+            emphasized ? AnyShapeStyle(Color.white) : AnyShapeStyle(thread.isResolved ? .secondary : .primary)
+        let bodyStyle: AnyShapeStyle =
+            emphasized
+            ? AnyShapeStyle(Color.white.opacity(0.8))
+            : AnyShapeStyle(thread.isResolved ? .tertiary : .secondary)
+        let metaStyle: AnyShapeStyle =
+            emphasized ? AnyShapeStyle(Color.white.opacity(0.75)) : AnyShapeStyle(.tertiary)
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 5) {
                 Text(name)
                     .fontWeight(.medium)
-                    .foregroundStyle(thread.isResolved ? .secondary : .primary)
+                    .foregroundStyle(titleStyle)
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Text(shortPlace(thread))
                     .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(metaStyle)
                     .fixedSize()
-                if first?.isPending == true { Badge(text: "Pending", color: .warning) }
+                if first?.isPending == true {
+                    if emphasized {
+                        Text("Pending")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(Color.white)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(Color.white.opacity(0.2), in: RoundedRectangle(cornerRadius: 4))
+                    } else {
+                        Badge(text: "Pending", color: .warning)
+                    }
+                }
                 Spacer(minLength: 4)
                 if thread.isResolved {
-                    let style = prominence == .increased ? AnyShapeStyle(.secondary) : AnyShapeStyle(Color.diffAdd)
+                    let style = emphasized ? AnyShapeStyle(Color.white.opacity(0.85)) : AnyShapeStyle(Color.diffAdd)
                     Text("Resolved").font(.system(size: 11, weight: .medium)).foregroundStyle(style).fixedSize()
                 } else if thread.comments.count > 1 {
                     Label(String(thread.comments.count), systemImage: "text.bubble")
                         .labelStyle(.titleAndIcon)
                         .font(.system(size: 11))
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(metaStyle)
                         .fixedSize()
                 }
                 if let last = thread.comments.last {
-                    Ago(last.createdAt).font(.system(size: 11)).foregroundStyle(.tertiary).fixedSize()
+                    Ago(last.createdAt).font(.system(size: 11)).foregroundStyle(metaStyle).fixedSize()
                 }
             }
             if let first {
                 Text(Markdown.excerpt(first.body))
-                    .foregroundStyle(thread.isResolved ? .tertiary : .secondary)
+                    .foregroundStyle(bodyStyle)
                     .lineLimit(1)
             }
         }
         .font(.system(size: 12))
-        // The list sometimes sized rows as if they had one line; with a fixed height, every measure agrees.
-        .frame(height: 32)
-        .padding(.vertical, 3)
         .help(thread.path)
     }
 }

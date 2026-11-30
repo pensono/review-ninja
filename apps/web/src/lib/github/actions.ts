@@ -1,8 +1,9 @@
-import { GitHubError, graphql } from "./client";
+import { GitHubError, graphql, rest } from "./client";
 import {
   ADD_COMMENT,
   ADD_REPLY,
   ADD_THREAD,
+  ASSIGNABLE_USERS_PAGE_QUERY,
   CLOSE_PULL,
   CONVERT_TO_DRAFT,
   CREATE_REVIEW,
@@ -12,16 +13,21 @@ import {
   ENABLE_AUTO_MERGE,
   MARK_READY,
   MARK_VIEWED,
+  MENTIONABLE_USERS_PAGE_QUERY,
   MERGE_PULL,
+  ORG_MEMBERS_PAGE_QUERY,
   REOPEN_PULL,
+  REPO_ORG_TEAMS_QUERY,
   RESOLVE_THREAD,
   REVIEW_CONTEXT_QUERY,
+  REVIEWER_CANDIDATES_QUERY,
+  SEARCH_GITHUB_USERS_QUERY,
   SUBMIT_REVIEW,
   UNMARK_VIEWED,
   UNRESOLVE_THREAD,
 } from "./queries";
 import { MERGE_METHODS } from "./merge";
-import type { MergeMethod, PullAction, PullRef } from "./types";
+import type { MergeMethod, PullAction, PullRef, ReviewerCandidate } from "./types";
 
 const SHA = /^[0-9a-f]{40}$/;
 
@@ -225,7 +231,178 @@ export async function performAction(
       }
       return;
     }
+
+    case "request-reviewer": {
+      const path = `/repos/${encodeURIComponent(ref.owner)}/${encodeURIComponent(ref.repo)}/pulls/${ref.number}/requested_reviewers`;
+      const body = action.isTeam ? { team_reviewers: [action.login] } : { reviewers: [action.login] };
+      await rest(token, path, { method: "POST", body });
+      return;
+    }
+
+    case "remove-reviewer": {
+      const path = `/repos/${encodeURIComponent(ref.owner)}/${encodeURIComponent(ref.repo)}/pulls/${ref.number}/requested_reviewers`;
+      const body = action.isTeam ? { team_reviewers: [action.login] } : { reviewers: [action.login] };
+      await rest(token, path, { method: "DELETE", body });
+      return;
+    }
   }
+}
+
+/**
+ * People and teams who can be requested to review `ref`: GitHub's suggestions for this pull request,
+ * assignable collaborators, paginated members and teams of the pull request's organization,
+ * and repository participants below them.
+ */
+export async function fetchReviewerCandidates(token: string, ref: PullRef): Promise<ReviewerCandidate[]> {
+  type UserNode = { login: string; name: string | null; avatarUrl: string | null };
+  type TeamNode = { name: string; slug: string; avatarUrl: string | null };
+  type PageInfo = { hasNextPage: boolean; endCursor: string | null };
+  type PagedUsers = { pageInfo: PageInfo; nodes: UserNode[] };
+
+  const [data, teams] = await Promise.all([
+    graphql<{
+      repository: {
+        owner: { __typename: string; login?: string } | null;
+        pullRequest: { suggestedReviewers: { reviewer: UserNode }[] } | null;
+        assignableUsers: PagedUsers;
+        mentionableUsers: PagedUsers;
+      } | null;
+    }>(token, REVIEWER_CANDIDATES_QUERY, { ...ref }),
+    // Team queries are best-effort so tokens without `read:org` or SSO access still work.
+    graphql<{
+      repository: { owner: { teams?: { nodes: TeamNode[] } } | null } | null;
+    }>(token, REPO_ORG_TEAMS_QUERY, { owner: ref.owner, repo: ref.repo }).catch(() => null),
+  ]);
+
+  const owner = data.repository?.owner;
+  const orgLogin = owner?.__typename === "Organization" && owner.login ? owner.login : null;
+
+  type OrgMembersPage = { organization: { membersWithRole?: PagedUsers } | null };
+  type AssignablePage = { repository: { assignableUsers: PagedUsers } | null };
+  type MentionablePage = { repository: { mentionableUsers: PagedUsers } | null };
+
+  const [orgMembers, extraAssignable, extraParticipants] = await Promise.all([
+    // Paginate members of the pull request's organization (capped at 10 pages = 1,000 members).
+    (async (): Promise<UserNode[]> => {
+      if (!orgLogin) return [];
+      const members: UserNode[] = [];
+      let cursor: string | null = null;
+      for (let page = 0; page < 10; page++) {
+        const res: OrgMembersPage | null = await graphql<OrgMembersPage>(token, ORG_MEMBERS_PAGE_QUERY, {
+          login: orgLogin,
+          ...(cursor ? { after: cursor } : {}),
+        }).catch(() => null);
+        const conn: PagedUsers | undefined = res?.organization?.membersWithRole;
+        if (!conn) break;
+        members.push(...conn.nodes);
+        if (!conn.pageInfo.hasNextPage || !conn.pageInfo.endCursor) break;
+        cursor = conn.pageInfo.endCursor;
+      }
+      return members;
+    })(),
+    // Fetch up to 4 additional pages of assignable collaborators (500 total) when the repo has more.
+    (async (): Promise<UserNode[]> => {
+      const extra: UserNode[] = [];
+      let pageInfo: PageInfo | null = data.repository?.assignableUsers.pageInfo ?? null;
+      for (let page = 0; page < 4; page++) {
+        if (!pageInfo?.hasNextPage || !pageInfo.endCursor) break;
+        const after: string = pageInfo.endCursor;
+        const res: AssignablePage | null = await graphql<AssignablePage>(token, ASSIGNABLE_USERS_PAGE_QUERY, {
+          owner: ref.owner,
+          repo: ref.repo,
+          after,
+        }).catch(() => null);
+        const conn: PagedUsers | undefined = res?.repository?.assignableUsers;
+        if (!conn) break;
+        extra.push(...conn.nodes);
+        pageInfo = conn.pageInfo;
+      }
+      return extra;
+    })(),
+    // Fetch up to 2 additional pages of repo participants (300 total) when the repo has more.
+    (async (): Promise<UserNode[]> => {
+      const extra: UserNode[] = [];
+      let pageInfo: PageInfo | null = data.repository?.mentionableUsers.pageInfo ?? null;
+      for (let page = 0; page < 2; page++) {
+        if (!pageInfo?.hasNextPage || !pageInfo.endCursor) break;
+        const after: string = pageInfo.endCursor;
+        const res: MentionablePage | null = await graphql<MentionablePage>(token, MENTIONABLE_USERS_PAGE_QUERY, {
+          owner: ref.owner,
+          repo: ref.repo,
+          after,
+        }).catch(() => null);
+        const conn: PagedUsers | undefined = res?.repository?.mentionableUsers;
+        if (!conn) break;
+        extra.push(...conn.nodes);
+        pageInfo = conn.pageInfo;
+      }
+      return extra;
+    })(),
+  ]);
+
+  const assignable = [...(data.repository?.assignableUsers.nodes ?? []), ...extraAssignable];
+  const participants = [...(data.repository?.mentionableUsers.nodes ?? []), ...extraParticipants];
+
+  const seenUsers = new Set<string>();
+  const seenTeams = new Set<string>();
+  const out: ReviewerCandidate[] = [];
+
+  const addUser = (user: UserNode, group: ReviewerCandidate["group"], suggested = false) => {
+    const key = user.login.toLowerCase();
+    if (seenUsers.has(key)) return;
+    seenUsers.add(key);
+    out.push({
+      login: user.login,
+      name: user.name,
+      avatarUrl: user.avatarUrl,
+      ...(suggested ? { suggested: true } : {}),
+      group,
+    });
+  };
+
+  for (const item of data.repository?.pullRequest?.suggestedReviewers ?? []) {
+    addUser(item.reviewer, "org", true);
+  }
+  for (const user of assignable) {
+    addUser(user, "org");
+  }
+  for (const user of orgMembers) {
+    addUser(user, "org");
+  }
+  for (const team of teams?.repository?.owner?.teams?.nodes ?? []) {
+    const key = team.slug.toLowerCase();
+    if (seenTeams.has(key)) continue;
+    seenTeams.add(key);
+    out.push({ login: team.slug, name: team.name, avatarUrl: team.avatarUrl, isTeam: true, group: "org" });
+  }
+  for (const user of participants) {
+    addUser(user, "participant");
+  }
+  return out;
+}
+
+/** Searches all of GitHub for user accounts matching `query`. */
+export async function searchGitHubUsers(token: string, query: string): Promise<ReviewerCandidate[]> {
+  const trimmed = query.trim();
+  if (!trimmed) return [];
+  const data = await graphql<{
+    search: { nodes: { login?: string; name?: string | null; avatarUrl?: string | null }[] };
+  }>(token, SEARCH_GITHUB_USERS_QUERY, { search: `${trimmed} type:user` });
+  const seen = new Set<string>();
+  const out: ReviewerCandidate[] = [];
+  for (const node of data.search.nodes) {
+    if (!node.login) continue;
+    const key = node.login.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({
+      login: node.login,
+      name: node.name ?? null,
+      avatarUrl: node.avatarUrl ?? null,
+      group: "github",
+    });
+  }
+  return out;
 }
 
 function isString(v: unknown): v is string {
@@ -308,6 +485,14 @@ export function parseAction(input: unknown): PullAction | null {
         : null;
     case "disable-auto-merge":
       return { type: "disable-auto-merge" };
+    case "request-reviewer":
+      return isString(a.login) && a.login.trim() !== "" && (a.isTeam === undefined || typeof a.isTeam === "boolean")
+        ? { type: "request-reviewer", login: a.login.trim(), ...(a.isTeam ? { isTeam: true } : {}) }
+        : null;
+    case "remove-reviewer":
+      return isString(a.login) && a.login.trim() !== "" && (a.isTeam === undefined || typeof a.isTeam === "boolean")
+        ? { type: "remove-reviewer", login: a.login.trim(), ...(a.isTeam ? { isTeam: true } : {}) }
+        : null;
     default:
       return null;
   }

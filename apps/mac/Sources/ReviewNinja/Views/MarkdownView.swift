@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// Markdown in one read-only text view, so a selection can run across its blocks.
+/// Markdown in one read-only text view, so a selection can run across its blocks (including Mermaid diagrams).
 struct MarkdownView: NSViewRepresentable {
     let source: String
     /// The size of body text; headings and code are sized from it.
@@ -32,8 +32,11 @@ struct MarkdownView: NSViewRepresentable {
     }
 }
 
-/// A read-only text view that highlights the table row under the pointer.
+/// A read-only text view that highlights the table row under the pointer and renders
+/// Mermaid diagrams inline as SVG text attachments so selection runs seamlessly through them.
 final class MarkdownTextView: NSTextView {
+    private static let svgPasteboardType = NSPasteboard.PasteboardType("public.svg-image")
+
     private var shown: (source: String, size: CGFloat)?
     private var renderedWidth: CGFloat?
     private var renderedDark: Bool?
@@ -44,6 +47,7 @@ final class MarkdownTextView: NSTextView {
     private var hovered: Int?
     private var hoverArea: NSTrackingArea?
     private var syntaxObserver: NSObjectProtocol?
+    private var sourceOnlyMermaid: Set<String> = []
 
     private var isDark: Bool {
         effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
@@ -56,6 +60,7 @@ final class MarkdownTextView: NSTextView {
 
     func show(_ source: String, size: CGFloat) {
         if let shown, shown.source == source, shown.size == size { return }
+        if shown?.source != source { sourceOnlyMermaid.removeAll() }
         shown = (source, size)
         cachedSizes.removeAll(keepingCapacity: true)
         needsRender = true
@@ -68,7 +73,13 @@ final class MarkdownTextView: NSTextView {
         guard let shown else { return }
         let dark = isDark
         let rendering = MarkdownRendering.render(
-            shown.source, size: shown.size, width: width, syntax: SyntaxColors.current(dark: dark))
+            shown.source,
+            size: shown.size,
+            width: width,
+            syntax: SyntaxColors.current(dark: dark),
+            dark: dark,
+            sourceOnlyMermaid: sourceOnlyMermaid
+        )
         textStorage?.setAttributedString(rendering.text)
         rows = rendering.rows
         hovered = nil
@@ -77,6 +88,9 @@ final class MarkdownTextView: NSTextView {
         renderedDark = dark
         needsRender = false
         if !rendering.uncolored.isEmpty { color(rendering.uncolored, of: shown.source) }
+        if !rendering.unrenderedMermaid.isEmpty {
+            renderMermaid(rendering.unrenderedMermaid, dark: dark, of: shown.source)
+        }
         if syntaxObserver == nil {
             syntaxObserver = NotificationCenter.default.addObserver(
                 forName: SyntaxColors.changed, object: nil, queue: .main
@@ -103,11 +117,24 @@ final class MarkdownTextView: NSTextView {
         }
     }
 
+    /// Renders again once Mermaid diagrams finish rendering, updating SwiftUI's fitted height.
+    private func renderMermaid(_ sources: [String], dark: Bool, of source: String) {
+        Task { @MainActor [weak self] in
+            await MermaidRenderer.shared.render(sources: sources, dark: dark)
+            guard let self, self.shown?.source == source, !self.needsRender else { return }
+            self.cachedSizes.removeAll(keepingCapacity: true)
+            self.render(width: self.renderedWidth)
+            self.invalidateIntrinsicContentSize()
+            self.needsLayout = true
+        }
+    }
+
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         guard !needsRender, renderedDark != isDark else { return }
         cachedSizes.removeAll(keepingCapacity: true)
         render(width: renderedWidth)
+        invalidateIntrinsicContentSize()
     }
 
     /// Renders again for a new width when the text was fitted to the old one.
@@ -149,7 +176,7 @@ final class MarkdownTextView: NSTextView {
         let extra = layoutManager.extraLineFragmentRect
         let result = CGSize(width: given ?? ceil(used.width), height: ceil(extra.isEmpty ? used.maxY : extra.minY))
 
-        // Restore live width-fitted table layout if SwiftUI only probed unconstrained ideal size.
+        // Restore live width-fitted layout if SwiftUI only probed unconstrained ideal size.
         if given == nil, fitsWidth, let previousRenderedWidth {
             if textContainer.size != previous { textContainer.size = previous }
             render(width: previousRenderedWidth)
@@ -161,6 +188,176 @@ final class MarkdownTextView: NSTextView {
         cachedSizes[key] = result
         return result
     }
+
+    // MARK: - Copy as SVG image
+
+    override func writeSelection(to pboard: NSPasteboard, types: [NSPasteboard.PasteboardType]) -> Bool {
+        let wrote = super.writeSelection(to: pboard, types: types)
+        let range = selectedRange()
+        guard range.length > 0,
+              let selected = attributedSubstring(forProposedRange: range, actualRange: nil)
+        else { return wrote }
+
+        var attachments: [(range: NSRange, attachment: MermaidAttachment)] = []
+        selected.enumerateAttribute(.attachment, in: NSRange(location: 0, length: selected.length)) { value, attrRange, _ in
+            if let attachment = value as? MermaidAttachment {
+                attachments.append((attrRange, attachment))
+            }
+        }
+        guard !attachments.isEmpty else { return wrote }
+
+        // Check whether the selection contains only a single Mermaid diagram (plus optional whitespace).
+        let strippedText = selected.string
+            .replacingOccurrences(of: "\u{FFFC}", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+
+        if attachments.count == 1, strippedText.isEmpty {
+            writeMermaidImage(attachments[0].attachment.diagram, to: pboard, replace: false)
+            return true
+        }
+
+        if let htmlData = htmlWithSvgImages(from: selected, attachments: attachments) {
+            pboard.addTypes([.html], owner: nil)
+            pboard.setData(htmlData, forType: .html)
+        }
+        return wrote
+    }
+
+    private func writeMermaidImage(_ diagram: RenderedMermaid, to pboard: NSPasteboard, replace: Bool) {
+        var extraTypes: [NSPasteboard.PasteboardType] = [Self.svgPasteboardType, .html]
+        let pngData = pngRepresentation(of: diagram.image)
+        if pngData != nil { extraTypes.append(.png) }
+        let tiffData = diagram.image.tiffRepresentation
+        if tiffData != nil { extraTypes.append(.tiff) }
+
+        if replace {
+            pboard.declareTypes(extraTypes, owner: nil)
+        } else {
+            pboard.addTypes(extraTypes, owner: nil)
+        }
+        pboard.setData(diagram.svg, forType: Self.svgPasteboardType)
+        let imgTag = htmlImgTag(for: diagram)
+        pboard.setString(imgTag, forType: .html)
+        if let pngData { pboard.setData(pngData, forType: .png) }
+        if let tiffData { pboard.setData(tiffData, forType: .tiff) }
+    }
+
+    private func htmlImgTag(for diagram: RenderedMermaid) -> String {
+        let w = Int(ceil(diagram.image.size.width))
+        let h = Int(ceil(diagram.image.size.height))
+        return "<img src=\"\(diagram.dataURL)\" width=\"\(w)\" height=\"\(h)\" alt=\"Mermaid diagram\">"
+    }
+
+    private func htmlWithSvgImages(
+        from attributed: NSAttributedString,
+        attachments: [(range: NSRange, attachment: MermaidAttachment)]
+    ) -> Data? {
+        let mutable = NSMutableAttributedString(attributedString: attributed)
+        var replacements: [(token: String, imgTag: String)] = []
+        for (index, item) in attachments.enumerated().reversed() {
+            let token = "__RN_MERMAID_SVG_\(index)__"
+            mutable.replaceCharacters(in: item.range, with: token)
+            replacements.append((token, htmlImgTag(for: item.attachment.diagram)))
+        }
+        guard let raw = try? mutable.data(
+            from: NSRange(location: 0, length: mutable.length),
+            documentAttributes: [.documentType: NSAttributedString.DocumentType.html]
+        ),
+            var html = String(data: raw, encoding: .utf8)
+        else { return nil }
+
+        for (token, imgTag) in replacements {
+            html = html.replacingOccurrences(of: token, with: imgTag)
+        }
+        return Data(html.utf8)
+    }
+
+    private func pngRepresentation(of image: NSImage) -> Data? {
+        guard let tiff = image.tiffRepresentation,
+              let rep = NSBitmapImageRep(data: tiff)
+        else { return nil }
+        return rep.representation(using: .png, properties: [:])
+    }
+
+    // MARK: - Context menu on Mermaid diagrams
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let baseMenu = super.menu(for: event) ?? NSMenu()
+        guard let textStorage, let layoutManager, let textContainer else { return baseMenu }
+
+        let point = convert(event.locationInWindow, from: nil)
+        let containerPoint = NSPoint(x: point.x - textContainerOrigin.x, y: point.y - textContainerOrigin.y)
+        var fraction: CGFloat = 0
+        let index = layoutManager.characterIndex(
+            for: containerPoint, in: textContainer, fractionOfDistanceBetweenInsertionPoints: &fraction)
+        guard index < textStorage.length else { return baseMenu }
+
+        if let attachment = textStorage.attribute(.attachment, at: index, effectiveRange: nil) as? MermaidAttachment {
+            var items: [NSMenuItem] = []
+
+            let copyImageItem = NSMenuItem(
+                title: "Copy SVG Image", action: #selector(copyMermaidImage(_:)), keyEquivalent: "")
+            copyImageItem.target = self
+            copyImageItem.representedObject = attachment
+            items.append(copyImageItem)
+
+            let copySourceItem = NSMenuItem(
+                title: "Copy Mermaid Source", action: #selector(copyMermaidSource(_:)), keyEquivalent: "")
+            copySourceItem.target = self
+            copySourceItem.representedObject = attachment.source
+            items.append(copySourceItem)
+
+            let showSourceItem = NSMenuItem(
+                title: "Show Mermaid Source", action: #selector(toggleMermaidSource(_:)), keyEquivalent: "")
+            showSourceItem.target = self
+            showSourceItem.representedObject = attachment.source
+            items.append(showSourceItem)
+
+            if !baseMenu.items.isEmpty { items.append(.separator()) }
+            for (offset, item) in items.enumerated() {
+                baseMenu.insertItem(item, at: offset)
+            }
+            return baseMenu
+        }
+
+        if let source = textStorage.attribute(.mermaidSource, at: index, effectiveRange: nil) as? String {
+            let showDiagramItem = NSMenuItem(
+                title: "Show Mermaid Diagram", action: #selector(toggleMermaidSource(_:)), keyEquivalent: "")
+            showDiagramItem.target = self
+            showDiagramItem.representedObject = source
+            baseMenu.insertItem(showDiagramItem, at: 0)
+            if baseMenu.items.count > 1 { baseMenu.insertItem(.separator(), at: 1) }
+            return baseMenu
+        }
+
+        return baseMenu
+    }
+
+    @objc private func copyMermaidImage(_ sender: NSMenuItem) {
+        guard let attachment = sender.representedObject as? MermaidAttachment else { return }
+        writeMermaidImage(attachment.diagram, to: .general, replace: true)
+    }
+
+    @objc private func copyMermaidSource(_ sender: NSMenuItem) {
+        guard let source = sender.representedObject as? String else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(source, forType: .string)
+    }
+
+    @objc private func toggleMermaidSource(_ sender: NSMenuItem) {
+        guard let source = sender.representedObject as? String else { return }
+        if sourceOnlyMermaid.contains(source) {
+            sourceOnlyMermaid.remove(source)
+        } else {
+            sourceOnlyMermaid.insert(source)
+        }
+        cachedSizes.removeAll(keepingCapacity: true)
+        render(width: renderedWidth)
+        invalidateIntrinsicContentSize()
+        needsLayout = true
+    }
+
+    // MARK: - Table row hover
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()

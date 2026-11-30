@@ -10,11 +10,12 @@ import {
   ExternalLink,
   MessageSquare,
   Minus,
+  Plus,
   RefreshCw,
   Reply,
   X,
 } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import {
   Ago,
@@ -29,10 +30,20 @@ import {
 } from "@/components/ui";
 import { collapsedByDefault } from "@/lib/github/activity";
 import { botDisplayName, CODEX_LOGIN } from "@/lib/github/bots";
-import type { ActivityEntry, ActivityKind, PullDetail, ReviewState, ReviewThread } from "@/lib/github/types";
+import type { ActivityEntry, ActivityKind, PullDetail, ReviewerState, ReviewState, ReviewThread } from "@/lib/github/types";
 import { cn } from "@/lib/util";
 
-import { BotList, ChecksList } from "./status";
+import { useDismiss } from "./pull-header";
+import {
+  AddReviewerPicker,
+  BotFace,
+  BotList,
+  BotStatusIcon,
+  ChecksList,
+  REVIEWING_BOTS,
+  reviewerMenuItems,
+  reviewText,
+} from "./status";
 import { CommentBox, excerpt, Markdown } from "./thread";
 
 const REVIEW_VERB: Record<ReviewState, string> = {
@@ -421,6 +432,8 @@ interface OverviewProps {
   stateMenu: MenuItem[];
   /** A change from `stateMenu` is slow to reach GitHub. */
   stateSlow: boolean;
+  onRequestReviewer?: (login: string, isTeam?: boolean) => Promise<void>;
+  onRemoveReviewer?: (login: string, isTeam?: boolean) => Promise<void>;
 }
 
 /** The pull request's state, which opens what can change it. */
@@ -465,8 +478,20 @@ export function Overview({
   onComment,
   stateMenu,
   stateSlow,
+  onRequestReviewer,
+  onRemoveReviewer,
 }: OverviewProps) {
-  const hasSide = pull.reviewers.length > 0 || pull.checks.length > 0 || pull.bots.length > 0;
+  const [addingReviewer, setAddingReviewer] = useState(false);
+  const [reviewerMenu, setReviewerMenu] = useState<{ at: { x: number; y: number }; entry: ReviewerState } | null>(null);
+  const addReviewerRoot = useRef<HTMLDivElement>(null);
+  useDismiss(addingReviewer, addReviewerRoot, () => setAddingReviewer(false));
+
+  const reviewBots = pull.bots.filter((bot) => REVIEWING_BOTS.has(bot.name));
+  const otherBots = pull.bots.filter((bot) => !REVIEWING_BOTS.has(bot.name));
+  const canEditReviewers = pull.state === "OPEN" && Boolean(onRequestReviewer && onRemoveReviewer);
+  const hasSide = pull.reviewers.length > 0 || pull.checks.length > 0 || pull.bots.length > 0 || canEditReviewers;
+  const showReviewers = pull.reviewers.length > 0 || reviewBots.length > 0 || canEditReviewers;
+  const noReviewersYet = pull.reviewers.length === 0 && reviewBots.length === 0;
   return (
     <div className="@container h-full overflow-y-auto bg-bg">
       <div className={cn("mx-auto px-8 pt-8 pb-[50vh]", hasSide ? "max-w-[1276px]" : "max-w-[944px]")}>
@@ -524,21 +549,99 @@ export function Overview({
 
           {hasSide && (
             <div className="flex min-w-0 flex-col gap-7 @[996px]:col-start-2 @[996px]:row-start-1 @[996px]:row-span-2">
-              {pull.reviewers.length > 0 && (
+              {showReviewers && (
                 <Section title="Reviewers">
                   <div className="flex flex-wrap gap-2">
-                    {pull.reviewers.map(({ reviewer, state }) => (
-                      <span
-                        key={reviewer.login}
-                        className="flex h-7 items-center gap-1.5 rounded-full border border-line pr-2.5 pl-1"
-                      >
-                        <Avatar src={reviewer.avatarUrl} name={reviewer.login} size={18} />
-                        <span className="font-medium">{reviewer.login}</span>
-                        <ReviewStateIcon state={state} size={12} />
-                        <span className="text-fg-2">{state ? REVIEWER_LABEL[state] : "Review requested"}</span>
-                      </span>
-                    ))}
+                    {pull.reviewers.map((entry) => {
+                      const { reviewer, state } = entry;
+                      return (
+                        <span
+                          key={entry.teamSlug ? `team:${entry.teamSlug}` : reviewer.login}
+                          onContextMenu={(event) => {
+                            if (!canEditReviewers) return;
+                            event.preventDefault();
+                            setReviewerMenu({ at: { x: event.clientX, y: event.clientY }, entry });
+                          }}
+                          className="flex h-7 items-center gap-1.5 rounded-full border border-line pr-2.5 pl-1"
+                        >
+                          <Avatar src={reviewer.avatarUrl} name={reviewer.login} size={18} />
+                          <span className="font-medium">{reviewer.login}</span>
+                          <ReviewStateIcon state={state} size={12} />
+                          <span className="text-fg-2">{state ? REVIEWER_LABEL[state] : "Review requested"}</span>
+                        </span>
+                      );
+                    })}
+                    {reviewBots.map((bot) => {
+                      const content = (
+                        <>
+                          <BotFace bot={bot} size={18} />
+                          <span className="font-medium">{bot.name}</span>
+                          <BotStatusIcon status={bot.status} />
+                          <span className="truncate text-fg-2">{reviewText(bot.text)}</span>
+                        </>
+                      );
+                      return bot.url ? (
+                        <a
+                          key={bot.id}
+                          href={bot.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          title="Open the review on GitHub"
+                          className="flex h-7 max-w-full items-center gap-1.5 rounded-full border border-line pr-2.5 pl-1 hover:bg-hover"
+                        >
+                          {content}
+                        </a>
+                      ) : (
+                        <span
+                          key={bot.id}
+                          className="flex h-7 max-w-full items-center gap-1.5 rounded-full border border-line pr-2.5 pl-1"
+                        >
+                          {content}
+                        </span>
+                      );
+                    })}
+                    {canEditReviewers && onRequestReviewer && (
+                      <div ref={addReviewerRoot} className="relative">
+                        <button
+                          type="button"
+                          onClick={() => setAddingReviewer((open) => !open)}
+                          title="Add reviewer"
+                          aria-label="Add reviewer"
+                          aria-expanded={addingReviewer}
+                          aria-haspopup="dialog"
+                          className={cn(
+                            "flex h-7 items-center justify-center gap-1 rounded-full border border-dashed border-line text-fg-2 hover:bg-hover hover:text-fg",
+                            noReviewersYet ? "px-2.5" : "w-7",
+                            addingReviewer && "bg-active text-fg",
+                          )}
+                        >
+                          <Plus size={12} />
+                          {noReviewersYet && <span>Add reviewer</span>}
+                        </button>
+                        {addingReviewer && (
+                          <div
+                            role="dialog"
+                            aria-label="Add reviewer"
+                            className="absolute top-full right-0 z-30 mt-1.5 w-[340px] rounded-xl bg-raised p-3 text-[13px] shadow-popover"
+                          >
+                            <AddReviewerPicker
+                              pull={pull}
+                              onRequest={onRequestReviewer}
+                              onClose={() => setAddingReviewer(false)}
+                            />
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
+                  {reviewerMenu && onRequestReviewer && onRemoveReviewer && (
+                    <ContextMenu
+                      at={reviewerMenu.at}
+                      items={reviewerMenuItems(reviewerMenu.entry, { onRequestReviewer, onRemoveReviewer })}
+                      label={`${reviewerMenu.entry.reviewer.login} reviewer options`}
+                      onClose={() => setReviewerMenu(null)}
+                    />
+                  )}
                 </Section>
               )}
 
@@ -548,9 +651,9 @@ export function Overview({
                 </Section>
               )}
 
-              {pull.bots.length > 0 && (
+              {otherBots.length > 0 && (
                 <Section title="Automated">
-                  <BotList bots={pull.bots} />
+                  <BotList bots={otherBots} />
                 </Section>
               )}
             </div>

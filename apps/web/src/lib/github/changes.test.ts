@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { parseAction } from "./actions";
 import { affects, isOnIn, toggleKey, turned, withToggle, type PullToggle } from "./changes";
 import type { PullDetail } from "./types";
 
@@ -39,8 +40,26 @@ describe("affects", () => {
     expect(affects({ type: "resolve", threadId: "t", resolved: true })).toEqual(["merge-options"]);
     expect(affects({ type: "comment", body: "hi" })).toEqual(["pull"]);
     expect(affects({ type: "submit-review", event: "APPROVE", body: "" })).toContain("inbox");
+    expect(affects({ type: "request-reviewer", login: "ann" })).toEqual(["pull", "merge-options", "inbox"]);
+    expect(affects({ type: "remove-reviewer", login: "ann" })).toEqual(["pull", "merge-options", "inbox"]);
     expect(affects({ type: "merge", method: "SQUASH", headOid: "abc" })).toContain("inbox");
     expect(affects({ type: "enable-auto-merge", method: "SQUASH", headOid: "abc" })).toEqual(["merge-options"]);
     expect(affects({ type: "disable-auto-merge" })).toEqual(["merge-options"]);
+  });
+});
+
+describe("parseAction reviewer mutations", () => {
+  it("accepts user and team reviewer requests and removals, rejecting blank logins", () => {
+    expect(parseAction({ type: "request-reviewer", login: " ann " })).toEqual({
+      type: "request-reviewer",
+      login: "ann",
+    });
+    expect(parseAction({ type: "remove-reviewer", login: "platform", isTeam: true })).toEqual({
+      type: "remove-reviewer",
+      login: "platform",
+      isTeam: true,
+    });
+    expect(parseAction({ type: "request-reviewer", login: "   " })).toBeNull();
+    expect(parseAction({ type: "remove-reviewer", login: "ann", isTeam: "yes" })).toBeNull();
   });
 });

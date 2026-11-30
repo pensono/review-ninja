@@ -213,4 +213,228 @@ extension GitHubClient {
         guard let id = context.pendingReviewID else { return }
         try await mutate(Queries.deleteReview, ["pullRequestReviewId": .string(id)])
     }
+
+    /// Requests a review from `login` (a GitHub username, or a team slug when `isTeam` is true).
+    public func requestReviewer(_ ref: PullRef, login: String, isTeam: Bool = false) async throws {
+        let path = "/repos/\(Self.encodePath(ref.owner))/\(Self.encodePath(ref.repo))/pulls/\(ref.number)/requested_reviewers"
+        let key = isTeam ? "team_reviewers" : "reviewers"
+        try await restMutate("POST", path, body: [key: .array([.string(login)])])
+    }
+
+    /// Removes a pending review request for `login` (a GitHub username, or a team slug when `isTeam` is true).
+    public func removeReviewer(_ ref: PullRef, login: String, isTeam: Bool = false) async throws {
+        let path = "/repos/\(Self.encodePath(ref.owner))/\(Self.encodePath(ref.repo))/pulls/\(ref.number)/requested_reviewers"
+        let key = isTeam ? "team_reviewers" : "reviewers"
+        try await restMutate("DELETE", path, body: [key: .array([.string(login)])])
+    }
+
+    /// People and teams who can be requested to review `ref`: GitHub's suggestions for this pull request,
+    /// assignable collaborators, paginated members and teams of the pull request's organization,
+    /// and repository participants below them.
+    public func reviewerCandidates(_ ref: PullRef) async throws -> [ReviewerCandidate] {
+        struct User: Decodable, Sendable {
+            var login: String
+            var name: String?
+            var avatarUrl: URL?
+        }
+        struct Team: Decodable, Sendable {
+            var name: String
+            var slug: String
+            var avatarUrl: URL?
+        }
+        struct PageInfo: Decodable, Sendable {
+            var hasNextPage: Bool
+            var endCursor: String?
+        }
+        struct Nodes<T: Decodable & Sendable>: Decodable, Sendable { var nodes: [T] }
+        struct PagedNodes<T: Decodable & Sendable>: Decodable, Sendable {
+            var pageInfo: PageInfo
+            var nodes: [T]
+        }
+        struct Suggested: Decodable, Sendable { var reviewer: User }
+        struct Pull: Decodable, Sendable { var suggestedReviewers: [Suggested] }
+        struct OwnerOrg: Decodable, Sendable {
+            var __typename: String
+            var login: String?
+        }
+        struct Repo: Decodable, Sendable {
+            var owner: OwnerOrg?
+            var pullRequest: Pull?
+            var assignableUsers: PagedNodes<User>
+            var mentionableUsers: PagedNodes<User>
+        }
+        struct MainResponse: Decodable, Sendable { var repository: Repo? }
+        struct AssignablePageResponse: Decodable, Sendable {
+            struct Repository: Decodable, Sendable { var assignableUsers: PagedNodes<User> }
+            var repository: Repository?
+        }
+        struct MentionablePageResponse: Decodable, Sendable {
+            struct Repository: Decodable, Sendable { var mentionableUsers: PagedNodes<User> }
+            var repository: Repository?
+        }
+        struct TeamsResponse: Decodable, Sendable {
+            struct Owner: Decodable, Sendable { var teams: Nodes<Team>? }
+            struct Repository: Decodable, Sendable { var owner: Owner? }
+            var repository: Repository?
+        }
+        struct OrgMembersResponse: Decodable, Sendable {
+            struct Org: Decodable, Sendable { var membersWithRole: PagedNodes<User>? }
+            var organization: Org?
+        }
+
+        let mainVars: [String: JSON] = [
+            "owner": .string(ref.owner),
+            "repo": .string(ref.repo),
+            "number": .int(ref.number),
+        ]
+        let repoVars: [String: JSON] = [
+            "owner": .string(ref.owner),
+            "repo": .string(ref.repo),
+        ]
+
+        async let mainTask = graphql(Queries.reviewerCandidates, variables: mainVars, as: MainResponse.self)
+        // Team queries are best-effort so tokens without `read:org` or SSO access still work.
+        async let teamsTask: TeamsResponse? = try? graphql(
+            Queries.repoOrgTeams, variables: repoVars, as: TeamsResponse.self)
+
+        let data = try await mainTask
+        let teams = await teamsTask
+
+        let orgLogin: String? =
+            if let owner = data.repository?.owner, owner.__typename == "Organization" { owner.login } else { nil }
+
+        // Paginate members of the pull request's organization (capped at 10 pages = 1,000 members).
+        async let orgMembersTask: [User] = {
+            guard let orgLogin else { return [] }
+            var members: [User] = []
+            var cursor: String?
+            for _ in 0..<10 {
+                var vars: [String: JSON] = ["login": .string(orgLogin)]
+                if let cursor { vars["after"] = .string(cursor) }
+                guard
+                    let page = try? await self.graphql(
+                        Queries.orgMembersPage, variables: vars, as: OrgMembersResponse.self),
+                    let conn = page.organization?.membersWithRole
+                else { break }
+                members.append(contentsOf: conn.nodes)
+                guard conn.pageInfo.hasNextPage, let next = conn.pageInfo.endCursor else { break }
+                cursor = next
+            }
+            return members
+        }()
+
+        // Fetch up to 4 additional pages of assignable collaborators (500 total) when the repo has more.
+        async let extraAssignableTask: [User] = {
+            var extra: [User] = []
+            var pageInfo = data.repository?.assignableUsers.pageInfo
+            for _ in 0..<4 {
+                guard let info = pageInfo, info.hasNextPage, let cursor = info.endCursor else { break }
+                let vars: [String: JSON] = [
+                    "owner": .string(ref.owner),
+                    "repo": .string(ref.repo),
+                    "after": .string(cursor),
+                ]
+                guard
+                    let page = try? await self.graphql(
+                        Queries.assignableUsersPage, variables: vars, as: AssignablePageResponse.self),
+                    let conn = page.repository?.assignableUsers
+                else { break }
+                extra.append(contentsOf: conn.nodes)
+                pageInfo = conn.pageInfo
+            }
+            return extra
+        }()
+
+        // Fetch up to 2 additional pages of repo participants (300 total) when the repo has more.
+        async let extraParticipantsTask: [User] = {
+            var extra: [User] = []
+            var pageInfo = data.repository?.mentionableUsers.pageInfo
+            for _ in 0..<2 {
+                guard let info = pageInfo, info.hasNextPage, let cursor = info.endCursor else { break }
+                let vars: [String: JSON] = [
+                    "owner": .string(ref.owner),
+                    "repo": .string(ref.repo),
+                    "after": .string(cursor),
+                ]
+                guard
+                    let page = try? await self.graphql(
+                        Queries.mentionableUsersPage, variables: vars, as: MentionablePageResponse.self),
+                    let conn = page.repository?.mentionableUsers
+                else { break }
+                extra.append(contentsOf: conn.nodes)
+                pageInfo = conn.pageInfo
+            }
+            return extra
+        }()
+
+        let orgMembers = await orgMembersTask
+        let assignable = (data.repository?.assignableUsers.nodes ?? []) + (await extraAssignableTask)
+        let participants = (data.repository?.mentionableUsers.nodes ?? []) + (await extraParticipantsTask)
+
+        var seenUsers: Set<String> = []
+        var seenTeams: Set<String> = []
+        var out: [ReviewerCandidate] = []
+
+        func addUser(_ user: User, suggested: Bool = false, group: ReviewerCandidate.Group = .org) {
+            let key = user.login.lowercased()
+            guard seenUsers.insert(key).inserted else { return }
+            out.append(
+                ReviewerCandidate(
+                    login: user.login,
+                    name: user.name,
+                    avatarURL: user.avatarUrl,
+                    suggested: suggested,
+                    group: group))
+        }
+
+        for item in data.repository?.pullRequest?.suggestedReviewers ?? [] {
+            addUser(item.reviewer, suggested: true, group: .org)
+        }
+        for user in assignable {
+            addUser(user, group: .org)
+        }
+        for user in orgMembers {
+            addUser(user, group: .org)
+        }
+        for team in teams?.repository?.owner?.teams?.nodes ?? [] {
+            guard seenTeams.insert(team.slug.lowercased()).inserted else { continue }
+            out.append(
+                ReviewerCandidate(
+                    login: team.slug,
+                    name: team.name,
+                    avatarURL: team.avatarUrl,
+                    isTeam: true,
+                    group: .org))
+        }
+        for user in participants {
+            addUser(user, group: .participant)
+        }
+        return out
+    }
+
+    /// Searches all of GitHub for user accounts matching `query`.
+    public func searchGitHubUsers(_ query: String) async throws -> [ReviewerCandidate] {
+        struct SearchUser: Decodable, Sendable {
+            var login: String?
+            var name: String?
+            var avatarUrl: URL?
+        }
+        struct Nodes: Decodable, Sendable { var nodes: [SearchUser] }
+        struct Response: Decodable, Sendable { var search: Nodes }
+
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        let data = try await graphql(
+            Queries.searchGitHubUsers,
+            variables: ["search": .string("\(trimmed) type:user")],
+            as: Response.self)
+        var seen: Set<String> = []
+        var out: [ReviewerCandidate] = []
+        for node in data.search.nodes {
+            guard let login = node.login, seen.insert(login.lowercased()).inserted else { continue }
+            out.append(
+                ReviewerCandidate(login: login, name: node.name, avatarURL: node.avatarUrl, group: .github))
+        }
+        return out
+    }
 }

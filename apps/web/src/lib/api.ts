@@ -10,6 +10,7 @@ import type {
   PullRef,
   PullSummary,
   PullTags,
+  ReviewerCandidate,
   Viewer,
 } from "@/lib/github/types";
 import type { SearchQuery, SearchResults } from "@/lib/search";
@@ -102,6 +103,9 @@ export const api = {
     request<Record<string, FileContent>>(`${pullPath(ref)}/file`, change({ sha, paths })),
   act: (ref: PullRef, action: PullAction) =>
     request<{ ok: true }>(`${pullPath(ref)}/actions`, change(action)),
+  reviewerCandidates: (ref: PullRef) => request<ReviewerCandidate[]>(`${pullPath(ref)}/reviewers`),
+  searchGitHubUsers: (ref: PullRef, query: string) =>
+    request<ReviewerCandidate[]>(`${pullPath(ref)}/reviewers?${new URLSearchParams({ global: "1", q: query })}`),
   mergeOptions: (ref: PullRef) => request<MergeOptions>(`${pullPath(ref)}/merge-options`),
   /** Searches the whole repository at `sha`. */
   search: (ref: PullRef, sha: string, query: SearchQuery, context: number) => {

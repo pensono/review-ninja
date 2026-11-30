@@ -456,6 +456,8 @@ export interface PullActions {
   setViewed(path: string, viewed: boolean): Promise<void>;
   submitReview(event: ReviewEvent, body: string): Promise<void>;
   discardReview(): Promise<void>;
+  requestReviewer(login: string, isTeam?: boolean): Promise<void>;
+  removeReviewer(login: string, isTeam?: boolean): Promise<void>;
   /** Whether a change that turns what `toggle` turns, either way, is slow to reach GitHub. */
   isSlow(toggle: PullToggle): boolean;
 }
@@ -539,6 +541,8 @@ export function usePullActions(ref: PullRef): PullActions {
       setViewed: (path, viewed) => turn({ type: "viewed", path, viewed }),
       submitReview: (event, body) => once({ type: "submit-review", event, body }),
       discardReview: () => once({ type: "discard-review" }),
+      requestReviewer: (login, isTeam) => once({ type: "request-reviewer", login, ...(isTeam ? { isTeam: true } : {}) }),
+      removeReviewer: (login, isTeam) => once({ type: "remove-reviewer", login, ...(isTeam ? { isTeam: true } : {}) }),
       isSlow: (toggle) => slow(toggleKey(toggle)),
     };
   }, [client, ref, slow]);

@@ -33,6 +33,13 @@ public struct MarkdownTable: Hashable {
     public var rows: [[AttributedString]]
 }
 
+/// Contiguous Markdown blocks separated by Mermaid diagrams so prose renders continuously
+/// in one text view while Mermaid blocks render as diagrams.
+public enum MarkdownSegment: Hashable {
+    case blocks([MarkdownBlock])
+    case mermaid(String)
+}
+
 private final class Blocks {
     let value: [MarkdownBlock]
     init(_ value: [MarkdownBlock]) { self.value = value }
@@ -82,6 +89,48 @@ public enum Markdown {
         let blocks = parse(source)
         cache.setObject(Blocks(blocks), forKey: source as NSString)
         return blocks
+    }
+
+    public static func isMermaidLanguage(_ language: String?) -> Bool {
+        guard let first = language?.split(whereSeparator: \.isWhitespace).first else { return false }
+        return first.caseInsensitiveCompare("mermaid") == .orderedSame
+    }
+
+    public static func hasMermaid(_ source: String) -> Bool {
+        guard source.localizedCaseInsensitiveContains("mermaid") else { return false }
+        return blocks(source).contains { block in
+            if case .code(let code, let language) = block,
+               isMermaidLanguage(language),
+               !code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            {
+                return true
+            }
+            return false
+        }
+    }
+
+    /// Splits parsed Markdown into prose runs and top-level Mermaid diagram blocks.
+    public static func segments(_ source: String) -> [MarkdownSegment] {
+        var result: [MarkdownSegment] = []
+        var pending: [MarkdownBlock] = []
+        for block in blocks(source) {
+            if case .code(let code, let language) = block,
+               isMermaidLanguage(language),
+               !code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            {
+                if !pending.isEmpty {
+                    result.append(.blocks(pending))
+                    pending.removeAll(keepingCapacity: true)
+                }
+                result.append(.mermaid(code))
+            } else {
+                pending.append(block)
+            }
+        }
+        if !pending.isEmpty {
+            result.append(.blocks(pending))
+        }
+        return result
     }
 
     /// The first line of a comment as plain text, for one-line summaries. Images are left out, not described, as

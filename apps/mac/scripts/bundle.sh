@@ -31,6 +31,7 @@ mkdir -p "$staging/Contents/MacOS" "$staging/Contents/Resources"
 cp "$build/ReviewNinja" "$staging/Contents/MacOS/$name"
 cp Resources/Info.plist "$staging/Contents/Info.plist"
 cp Resources/AppIcon.icns "$staging/Contents/Resources/AppIcon.icns"
+cp Resources/mermaid.min.js "$staging/Contents/Resources/mermaid.min.js"
 cp -R "$build/Highlightr_Highlightr.bundle" "$staging/Contents/Resources/Highlightr_Highlightr.bundle"
 if [[ -n "${BUILD_NUMBER:-}" ]]; then
   /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $BUILD_NUMBER" "$staging/Contents/Info.plist"

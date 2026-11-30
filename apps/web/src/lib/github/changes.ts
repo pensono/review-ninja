@@ -68,6 +68,8 @@ export function affects(action: PullAction): PullRecord[] {
     case "closed":
     case "draft":
     case "submit-review":
+    case "request-reviewer":
+    case "remove-reviewer":
     case "merge":
       return ["pull", "merge-options", "inbox"];
   }

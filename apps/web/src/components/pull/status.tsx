@@ -1,11 +1,29 @@
 "use client";
 
-import { Check, CircleDot, ExternalLink, Minus, TriangleAlert, X } from "lucide-react";
-import { useMemo } from "react";
+import { Check, CircleDot, ExternalLink, Globe, Minus, Plus, Search, TriangleAlert, UserPlus, Users, X } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import { BOT_LOGOS } from "@/components/logos";
-import { Ago, Avatar, CheckIcon, ReviewStateIcon, reviewDecisionLabel } from "@/components/ui";
-import type { BotStatus, BotSummary, PullDetail, ReviewState } from "@/lib/github/types";
+import {
+  Ago,
+  Avatar,
+  CheckIcon,
+  ContextMenu,
+  type MenuItem,
+  ReviewStateIcon,
+  Spinner,
+  reviewDecisionLabel,
+} from "@/components/ui";
+import { api } from "@/lib/api";
+import type {
+  BotStatus,
+  BotSummary,
+  PullDetail,
+  ReviewState,
+  ReviewerCandidate,
+  ReviewerState,
+} from "@/lib/github/types";
+import { filterReviewerCandidates } from "@/lib/review";
 import { cn } from "@/lib/util";
 
 export function BotStatusIcon({ status }: { status: BotStatus }) {
@@ -149,9 +167,309 @@ const REVIEW_LABEL: Record<ReviewState, string> = {
 };
 
 /** A reviewing bot's summary without the "Code review:" its row already implies. */
-function reviewText(text: string): string {
+export function reviewText(text: string): string {
   const rest = text.replace(/^Code review: /, "");
   return rest.charAt(0).toUpperCase() + rest.slice(1);
+}
+
+/** Right-click / Ctrl-click menu items for a human or team reviewer. */
+export function reviewerMenuItems(
+  entry: ReviewerState,
+  handlers: {
+    onRequestReviewer: (login: string, isTeam?: boolean) => Promise<void>;
+    onRemoveReviewer: (login: string, isTeam?: boolean) => Promise<void>;
+  },
+): MenuItem[] {
+  const isTeam = Boolean(entry.teamSlug);
+  if (entry.state === null) {
+    return [
+      {
+        label: "Remove reviewer",
+        danger: true,
+        onSelect: () => {
+          handlers.onRemoveReviewer(entry.teamSlug ?? entry.reviewer.login, isTeam).catch(() => {});
+        },
+      },
+    ];
+  }
+  return [
+    {
+      label: "Re-request review",
+      onSelect: () => {
+        handlers.onRequestReviewer(entry.reviewer.login, isTeam).catch(() => {});
+      },
+    },
+  ];
+}
+
+const VALID_LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/;
+
+/** Searchable list of org members, repo participants, and (on demand) other GitHub users. */
+export function AddReviewerPicker({
+  pull,
+  onRequest,
+  onClose,
+}: {
+  pull: PullDetail;
+  onRequest: (login: string, isTeam?: boolean) => Promise<void>;
+  onClose: () => void;
+}) {
+  const [query, setQuery] = useState("");
+  const [candidates, setCandidates] = useState<ReviewerCandidate[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [githubResults, setGithubResults] = useState<ReviewerCandidate[]>([]);
+  const [githubSearchedQuery, setGithubSearchedQuery] = useState<string | null>(null);
+  const [searchingGitHub, setSearchingGitHub] = useState(false);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const searchSeqRef = useRef(0);
+
+  useEffect(() => {
+    inputRef.current?.focus();
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    api
+      .reviewerCandidates({ owner: pull.owner, repo: pull.repo, number: pull.number })
+      .then((fetched) => {
+        if (active) setCandidates(fetched);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [pull.owner, pull.repo, pull.number]);
+
+  const stripped = query.trim().replace(/^@/, "");
+  const needle = stripped.toLowerCase();
+
+  const authorLogin = pull.author?.login.toLowerCase() ?? null;
+  const pendingKeys = new Set(
+    pull.reviewers
+      .filter((entry) => entry.state === null)
+      .map((entry) => (entry.teamSlug ? `team:${entry.teamSlug.toLowerCase()}` : entry.reviewer.login.toLowerCase())),
+  );
+  const reviewedLogins = new Set(
+    pull.reviewers.filter((entry) => entry.state !== null).map((entry) => entry.reviewer.login.toLowerCase()),
+  );
+
+  const { org, participants } = filterReviewerCandidates(candidates, query, authorLogin, pendingKeys);
+  const githubExpanded = Boolean(stripped) && githubSearchedQuery === needle;
+
+  const knownLogins = new Set(candidates.filter((c) => !c.isTeam).map((c) => c.login.toLowerCase()));
+  const external = githubExpanded
+    ? githubResults.filter((candidate) => {
+        const key = candidate.login.toLowerCase();
+        return key !== authorLogin && !pendingKeys.has(key) && !knownLogins.has(key);
+      })
+    : [];
+
+  const directLogin =
+    githubExpanded &&
+    !searchingGitHub &&
+    stripped &&
+    VALID_LOGIN.test(stripped) &&
+    needle !== authorLogin &&
+    !pendingKeys.has(needle) &&
+    !org.some((candidate) => !candidate.isTeam && candidate.login.toLowerCase() === needle) &&
+    !participants.some((candidate) => candidate.login.toLowerCase() === needle) &&
+    !external.some((candidate) => candidate.login.toLowerCase() === needle)
+      ? stripped
+      : null;
+
+  const expandGitHubSearch = () => {
+    if (!stripped) return;
+    const seq = ++searchSeqRef.current;
+    const target = stripped;
+    setSearchingGitHub(true);
+    setGithubSearchedQuery(needle);
+    setGithubResults([]);
+    api
+      .searchGitHubUsers({ owner: pull.owner, repo: pull.repo, number: pull.number }, target)
+      .then((results) => {
+        if (searchSeqRef.current !== seq) return;
+        setGithubResults(results);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (searchSeqRef.current === seq) setSearchingGitHub(false);
+      });
+  };
+
+  const pick = (login: string, isTeam?: boolean) => {
+    onClose();
+    onRequest(login, isTeam).catch(() => {});
+  };
+
+  const renderCandidate = (candidate: ReviewerCandidate) => {
+    const key = candidate.isTeam ? `team:${candidate.login.toLowerCase()}` : candidate.login.toLowerCase();
+    const reviewed = !candidate.isTeam && reviewedLogins.has(candidate.login.toLowerCase());
+    const primaryLabel = candidate.isTeam ? (candidate.name ?? candidate.login) : candidate.login;
+    const secondaryLabel = candidate.isTeam
+      ? candidate.name && candidate.name !== candidate.login
+        ? candidate.login
+        : null
+      : candidate.name && candidate.name !== candidate.login
+        ? candidate.name
+        : null;
+    return (
+      <button
+        key={key}
+        type="button"
+        onClick={() => pick(candidate.login, candidate.isTeam)}
+        className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[13px] hover:bg-hover"
+      >
+        {candidate.isTeam && !candidate.avatarUrl ? (
+          <span className="flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-full bg-hover text-fg-2">
+            <Users size={12} />
+          </span>
+        ) : (
+          <Avatar src={candidate.avatarUrl} name={primaryLabel} size={22} />
+        )}
+        <span className="min-w-0 flex-1 truncate">
+          <span className="font-medium text-fg">{primaryLabel}</span>
+          {secondaryLabel && <span className="ml-1.5 text-[11.5px] text-fg-2">{secondaryLabel}</span>}
+        </span>
+        {candidate.isTeam ? (
+          <span className="shrink-0 text-[11px] text-fg-3">Team</span>
+        ) : reviewed ? (
+          <span className="shrink-0 text-[11px] text-fg-3">Re-request</span>
+        ) : candidate.suggested ? (
+          <span className="shrink-0 text-[11px] text-fg-3">Suggested</span>
+        ) : null}
+      </button>
+    );
+  };
+
+  return (
+    <div className="flex flex-col gap-2">
+      <div className="flex items-center gap-1.5 rounded-md bg-hover px-2.5 py-1.5">
+        <Search size={13} className="shrink-0 text-fg-3" />
+        <input
+          ref={inputRef}
+          type="text"
+          value={query}
+          onChange={(event) => {
+            const next = event.target.value;
+            setQuery(next);
+            const nextNeedle = next.trim().replace(/^@/, "").toLowerCase();
+            if (githubSearchedQuery !== nextNeedle) {
+              searchSeqRef.current++;
+              setGithubSearchedQuery(null);
+              setGithubResults([]);
+              setSearchingGitHub(false);
+            }
+          }}
+          onKeyDown={(event) => {
+            if (event.key === "Escape") {
+              event.stopPropagation();
+              onClose();
+            } else if (event.key === "Enter") {
+              event.preventDefault();
+              const first = org[0] ?? participants[0] ?? external[0];
+              if (first) pick(first.login, first.isTeam);
+              else if (directLogin) pick(directLogin);
+              else if (stripped && !githubExpanded) expandGitHubSearch();
+            }
+          }}
+          placeholder="Search org & repo reviewers…"
+          aria-label="Search reviewers"
+          className="w-full bg-transparent text-[13px] text-fg outline-none placeholder:text-fg-3"
+        />
+        {query && (
+          <button
+            type="button"
+            onClick={() => {
+              searchSeqRef.current++;
+              setQuery("");
+              setGithubSearchedQuery(null);
+              setGithubResults([]);
+              setSearchingGitHub(false);
+            }}
+            aria-label="Clear search"
+            className="text-fg-3 hover:text-fg"
+          >
+            <X size={12} />
+          </button>
+        )}
+      </div>
+
+      <div className="max-h-72 min-h-[180px] overflow-y-auto">
+        {loading && org.length === 0 && participants.length === 0 ? (
+          <div className="flex items-center gap-2 px-2 py-2.5 text-[12.5px] text-fg-2">
+            <Spinner size={12} />
+            Loading reviewers…
+          </div>
+        ) : org.length === 0 && participants.length === 0 && !githubExpanded ? (
+          <div className="px-2 py-2 text-[12.5px] text-fg-3">
+            {stripped ? "No matching org or repo reviewers" : "No reviewers to add"}
+          </div>
+        ) : null}
+
+        {org.map(renderCandidate)}
+
+        {participants.length > 0 && (
+          <>
+            {org.length > 0 && <div className="mx-1.5 my-1.5 h-px bg-line-soft" />}
+            <div className="px-2 pt-0.5 pb-1 text-[10.5px] font-semibold tracking-wide text-fg-3 uppercase">
+              Repo participants
+            </div>
+            {participants.map(renderCandidate)}
+          </>
+        )}
+
+        {stripped && (
+          <>
+            {!githubExpanded ? (
+              <>
+                {(org.length > 0 || participants.length > 0) && <div className="mx-1.5 my-1.5 h-px bg-line-soft" />}
+                <button
+                  type="button"
+                  onClick={expandGitHubSearch}
+                  className="flex w-full items-center gap-2 rounded-md bg-hover/60 px-2 py-1.5 text-left text-[12.5px] font-medium text-fg hover:bg-hover"
+                >
+                  <Globe size={13} className="shrink-0 text-fg-2" />
+                  <span className="truncate">Search all of GitHub for “{stripped}”</span>
+                </button>
+              </>
+            ) : (
+              <>
+                {(org.length > 0 || participants.length > 0) && <div className="mx-1.5 my-1.5 h-px bg-line-soft" />}
+                <div className="px-2 pt-0.5 pb-1 text-[10.5px] font-semibold tracking-wide text-fg-3 uppercase">
+                  Other GitHub users
+                </div>
+                {searchingGitHub ? (
+                  <div className="flex items-center gap-2 px-2 py-2 text-[12.5px] text-fg-2">
+                    <Spinner size={12} />
+                    Searching GitHub…
+                  </div>
+                ) : external.length === 0 && !directLogin ? (
+                  <div className="px-2 py-1.5 text-[12.5px] text-fg-3">No other GitHub users found</div>
+                ) : (
+                  <>
+                    {external.map(renderCandidate)}
+                    {directLogin && (
+                      <button
+                        type="button"
+                        onClick={() => pick(directLogin)}
+                        className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[13px] hover:bg-hover"
+                      >
+                        <UserPlus size={14} className="shrink-0 text-fg-2" />
+                        <span className="truncate font-medium text-fg">Request @{directLogin}</span>
+                      </button>
+                    )}
+                  </>
+                )}
+              </>
+            )}
+          </>
+        )}
+      </div>
+    </div>
+  );
 }
 
 /** A bot's logo in place of an avatar. */
@@ -171,38 +489,83 @@ export function BotFace({ bot, size }: { bot: BotSummary; size: number }) {
 }
 
 /** Everyone reviewing the pull request, people and automations alike. */
-export function ReviewsDetail({ pull, bots }: { pull: PullDetail; bots: readonly BotSummary[] }) {
+export function ReviewsDetail({
+  pull,
+  bots,
+  onRequestReviewer,
+  onRemoveReviewer,
+}: {
+  pull: PullDetail;
+  bots: readonly BotSummary[];
+  onRequestReviewer?: (login: string, isTeam?: boolean) => Promise<void>;
+  onRemoveReviewer?: (login: string, isTeam?: boolean) => Promise<void>;
+}) {
+  const [adding, setAdding] = useState(false);
+  const [menu, setMenu] = useState<{ at: { x: number; y: number }; entry: ReviewerState } | null>(null);
   const decision = reviewDecisionLabel(pull.reviewDecision);
+  const canEdit = pull.state === "OPEN" && Boolean(onRequestReviewer && onRemoveReviewer);
+
   return (
     <div className="flex w-[340px] flex-col">
-      <div className="flex items-center justify-between gap-3 pb-2">
+      <div className="flex items-center justify-between gap-2 pb-2">
         <span className="font-medium">Reviews</span>
-        {decision && (
-          <span
-            className={cn(
-              pull.reviewDecision === "APPROVED"
-                ? "text-add"
-                : pull.reviewDecision === "CHANGES_REQUESTED"
-                  ? "text-del"
-                  : "text-fg-3",
-            )}
-          >
-            {decision}
-          </span>
-        )}
+        <div className="ml-auto flex items-center gap-2">
+          {decision && (
+            <span
+              className={cn(
+                pull.reviewDecision === "APPROVED"
+                  ? "text-add"
+                  : pull.reviewDecision === "CHANGES_REQUESTED"
+                    ? "text-del"
+                    : "text-fg-3",
+              )}
+            >
+              {decision}
+            </span>
+          )}
+          {canEdit && (
+            <button
+              type="button"
+              onClick={() => setAdding((open) => !open)}
+              title={adding ? "Cancel" : "Add reviewer"}
+              aria-label={adding ? "Cancel" : "Add reviewer"}
+              className="flex h-5 w-5 items-center justify-center rounded-full bg-hover text-fg-2 hover:bg-active hover:text-fg"
+            >
+              {adding ? <X size={11} /> : <Plus size={12} />}
+            </button>
+          )}
+        </div>
       </div>
+
+      {adding && canEdit && onRequestReviewer && (
+        <div className="mb-2 border-y border-line-soft py-2">
+          <AddReviewerPicker pull={pull} onRequest={onRequestReviewer} onClose={() => setAdding(false)} />
+        </div>
+      )}
+
       {pull.reviewers.length === 0 && bots.length === 0 && <span className="py-1 text-fg-3">No reviewers yet</span>}
       <div className="-mx-1.5 flex flex-col">
-        {pull.reviewers.map(({ reviewer, state }) => (
-          <div key={reviewer.login} className="flex h-8 items-center gap-2 px-1.5">
-            <Avatar src={reviewer.avatarUrl} name={reviewer.login} size={20} />
-            <span className="truncate font-medium">{reviewer.login}</span>
-            <span className="ml-auto flex shrink-0 items-center gap-1.5 text-fg-2">
-              <ReviewStateIcon state={state} size={12} />
-              {state ? REVIEW_LABEL[state] : "Requested"}
-            </span>
-          </div>
-        ))}
+        {pull.reviewers.map((entry) => {
+          const { reviewer, state } = entry;
+          return (
+            <div
+              key={entry.teamSlug ? `team:${entry.teamSlug}` : reviewer.login}
+              onContextMenu={(event) => {
+                if (!canEdit) return;
+                event.preventDefault();
+                setMenu({ at: { x: event.clientX, y: event.clientY }, entry });
+              }}
+              className="flex h-8 items-center gap-2 rounded-md px-1.5 hover:bg-hover/60"
+            >
+              <Avatar src={reviewer.avatarUrl} name={reviewer.login} size={20} />
+              <span className="truncate font-medium">{reviewer.login}</span>
+              <span className="ml-auto flex shrink-0 items-center gap-1.5 text-fg-2">
+                <ReviewStateIcon state={state} size={12} />
+                {state ? REVIEW_LABEL[state] : "Requested"}
+              </span>
+            </div>
+          );
+        })}
         {bots.map((bot) => {
           const row = (
             <>
@@ -232,6 +595,15 @@ export function ReviewsDetail({ pull, bots }: { pull: PullDetail; bots: readonly
           );
         })}
       </div>
+
+      {menu && onRequestReviewer && onRemoveReviewer && (
+        <ContextMenu
+          at={menu.at}
+          items={reviewerMenuItems(menu.entry, { onRequestReviewer, onRemoveReviewer })}
+          label={`${menu.entry.reviewer.login} reviewer options`}
+          onClose={() => setMenu(null)}
+        />
+      )}
     </div>
   );
 }

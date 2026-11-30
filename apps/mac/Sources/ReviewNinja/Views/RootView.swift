@@ -203,8 +203,13 @@ private struct PullView: View {
     let model: PullModel
     /// Follows the tab in its own animated change, so the toolbar animates without the page it shows.
     @State private var changeControlsShown: Bool?
+    @State private var tabTransition = PullTabTransition()
 
     private var showsChangeControls: Bool { changeControlsShown ?? (model.tab == .changes) }
+
+    private var availableTabs: [PullTab] {
+        model.hasPreview ? [.overview, .changes, .comments, .preview] : [.overview, .changes, .comments]
+    }
 
     var body: some View {
         Group {
@@ -215,20 +220,36 @@ private struct PullView: View {
                     detail: "Only changes in a folder on this Mac can be read.")
             } else if let detail = model.detail {
                 BottomPane(isOpen: model.searchOpen) {
-                    switch model.selection {
-                    case .overview where !model.isSession:
-                        OverviewView(app: app, model: model, detail: detail)
-                    case .comments where !model.isSession:
-                        CommentsView(model: model, detail: detail)
-                    case .preview where !model.isSession:
-                        if let tabs = model.previewTabs {
-                            PreviewView(tabs: tabs, pages: detail.previewPages)
-                        }
-                    default:
+                    if model.isSession {
                         SidePane {
                             FileTreeView(model: model)
                         } main: {
                             changes
+                        }
+                    } else {
+                        PullTabPager(
+                            tabs: availableTabs,
+                            selection: model.tab,
+                            enabled: !model.orderedFiles.isEmpty && !app.showQuickOpen,
+                            transition: tabTransition,
+                            onSelect: { model.showTab($0) }
+                        ) { tab in
+                            switch tab {
+                            case .overview:
+                                OverviewView(app: app, model: model, detail: detail)
+                            case .changes:
+                                SidePane {
+                                    FileTreeView(model: model)
+                                } main: {
+                                    changes
+                                }
+                            case .comments:
+                                CommentsView(model: model, detail: detail)
+                            case .preview:
+                                if let tabs = model.previewTabs {
+                                    PreviewView(tabs: tabs, pages: detail.previewPages)
+                                }
+                            }
                         }
                     }
                 } bottom: {
@@ -247,6 +268,9 @@ private struct PullView: View {
         .navigationSubtitle(subtitle)
         .toolbarTitleRemoved()
         .toolbar { toolbar }
+        .onChange(of: model.ref) { _, _ in
+            tabTransition.reset()
+        }
         .onChange(of: model.tab) { _, tab in
             withAnimation(.snappy(duration: 0.2)) { changeControlsShown = tab == .changes }
         }
@@ -288,6 +312,11 @@ private struct PullView: View {
         return "\(model.ref.owner)/\(model.ref.repo) #\(String(model.ref.number))"
     }
 
+    private var displayedChangesPath: String? {
+        if case .file(let path) = model.selection { return path }
+        return model.lastFile ?? model.orderedFiles.first?.path
+    }
+
     @ViewBuilder private var changes: some View {
         if let message = model.rangeError {
             Notice(
@@ -297,7 +326,7 @@ private struct PullView: View {
             SyncSpinner(active: true)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Color(nsColor: Theme.background))
-        } else if case .file(let path) = model.selection,
+        } else if let path = displayedChangesPath,
             let file = model.displayedFile(at: path),
             !model.files.isEmpty || model.openedUnchangedPath == path
         {
@@ -363,18 +392,19 @@ private struct PullView: View {
     }
 
     @ToolbarContentBuilder private var pullToolbar: some ToolbarContent {
-        ToolbarItem(placement: .principal) {
-            Picker("Show", selection: Binding(get: { model.tab }, set: { model.showTab($0) })) {
-                Text("Overview").tag(PullTab.overview)
-                Text("Changes").tag(PullTab.changes)
-                Text("Comments").tag(PullTab.comments)
-                if model.hasPreview {
-                    Text("Preview").tag(PullTab.preview)
-                }
-            }
-            .pickerStyle(.segmented)
-            .disabled(model.orderedFiles.isEmpty)
-            .help("Overview, changes, comments on the code, or the deployment (G, M, B)")
+        let tabBar = PullTabBar(
+            tabs: availableTabs,
+            selection: model.tab,
+            disabled: model.orderedFiles.isEmpty,
+            transition: tabTransition,
+            onSelect: { model.showTab($0) }
+        )
+        .help("Overview, changes, comments on the code, or the deployment (G, M, B)")
+        if #available(macOS 26, *) {
+            ToolbarItem(placement: .principal) { tabBar }
+                .sharedBackgroundVisibility(.hidden)
+        } else {
+            ToolbarItem(placement: .principal) { tabBar }
         }
         if showsChangeControls {
             DiffToolbarItems(app: app)

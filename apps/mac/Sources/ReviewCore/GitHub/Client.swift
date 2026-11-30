@@ -220,6 +220,19 @@ public struct GitHubClient: Sendable {
         }
     }
 
+    /// Sends a REST write (`POST`, `DELETE`, `PATCH`, `PUT`) with a JSON object body. Writes are never cached.
+    func restMutate(_ method: String, _ path: String, body: [String: JSON]) async throws {
+        guard let url = URL(string: path, relativeTo: api) else {
+            throw GitHubError("Invalid request path", status: 400)
+        }
+        var request = request(url, accept: "application/vnd.github+json")
+        request.httpMethod = method
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(body)
+        request.timeoutInterval = 20
+        _ = try await send(request, keep: false)
+    }
+
     /// `allowMissing` returns what GitHub found when the only errors are nodes it could not find.
     func graphql<T: Decodable>(
         _ query: String, variables: [String: JSON] = [:], as type: T.Type = T.self, allowMissing: Bool = false

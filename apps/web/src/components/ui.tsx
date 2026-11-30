@@ -345,7 +345,7 @@ export function Dialog({
   );
 }
 
-export type MenuItem = { label: string; onSelect: () => void } | "separator";
+export type MenuItem = { label: string; onSelect: () => void; danger?: boolean } | "separator";
 
 /** Where a `ContextMenu` opened from a button goes: under it, lined up with its `edge`. */
 export function useAnchoredMenu(edge: "left" | "right") {
@@ -457,7 +457,10 @@ export function ContextMenu({
               onClose();
               item.onSelect();
             }}
-            className="flex h-7 w-full items-center rounded-md px-2.5 text-left outline-none hover:bg-accent hover:text-accent-fg focus:bg-accent focus:text-accent-fg"
+            className={cn(
+              "flex h-7 w-full items-center rounded-md px-2.5 text-left outline-none hover:bg-accent hover:text-accent-fg focus:bg-accent focus:text-accent-fg",
+              item.danger && "text-del",
+            )}
           >
             {item.label}
           </button>

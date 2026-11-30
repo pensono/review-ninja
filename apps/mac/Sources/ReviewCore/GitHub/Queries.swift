@@ -150,7 +150,7 @@ enum Queries {
                   requestedReviewer {
                     __typename
                     ... on Actor { ...ActorFields }
-                    ... on Team { name }
+                    ... on Team { name slug avatarUrl }
                   }
                 }
               }
@@ -388,6 +388,88 @@ enum Queries {
     static let unmarkViewed = """
         mutation UnmarkViewed($input: UnmarkFileAsViewedInput!) {
           unmarkFileAsViewed(input: $input) { clientMutationId }
+        }
+        """
+
+    static let reviewerCandidates = """
+        query ReviewerCandidates($owner: String!, $repo: String!, $number: Int!) {
+          repository(owner: $owner, name: $repo) {
+            owner {
+              __typename
+              ... on Organization { login }
+            }
+            pullRequest(number: $number) {
+              suggestedReviewers {
+                reviewer { login name avatarUrl }
+              }
+            }
+            assignableUsers(first: 100) {
+              pageInfo { hasNextPage endCursor }
+              nodes { login name avatarUrl }
+            }
+            mentionableUsers(first: 100) {
+              pageInfo { hasNextPage endCursor }
+              nodes { login name avatarUrl }
+            }
+          }
+        }
+        """
+
+    static let assignableUsersPage = """
+        query AssignableUsersPage($owner: String!, $repo: String!, $after: String!) {
+          repository(owner: $owner, name: $repo) {
+            assignableUsers(first: 100, after: $after) {
+              pageInfo { hasNextPage endCursor }
+              nodes { login name avatarUrl }
+            }
+          }
+        }
+        """
+
+    static let mentionableUsersPage = """
+        query MentionableUsersPage($owner: String!, $repo: String!, $after: String!) {
+          repository(owner: $owner, name: $repo) {
+            mentionableUsers(first: 100, after: $after) {
+              pageInfo { hasNextPage endCursor }
+              nodes { login name avatarUrl }
+            }
+          }
+        }
+        """
+
+    static let repoOrgTeams = """
+        query RepoOrgTeams($owner: String!, $repo: String!) {
+          repository(owner: $owner, name: $repo) {
+            owner {
+              __typename
+              ... on Organization {
+                teams(first: 50) {
+                  nodes { name slug avatarUrl }
+                }
+              }
+            }
+          }
+        }
+        """
+
+    static let orgMembersPage = """
+        query OrgMembersPage($login: String!, $after: String) {
+          organization(login: $login) {
+            membersWithRole(first: 100, after: $after) {
+              pageInfo { hasNextPage endCursor }
+              nodes { login name avatarUrl }
+            }
+          }
+        }
+        """
+
+    static let searchGitHubUsers = """
+        query SearchGitHubUsers($search: String!) {
+          search(type: USER, query: $search, first: 15) {
+            nodes {
+              ... on User { login name avatarUrl }
+            }
+          }
         }
         """
 }

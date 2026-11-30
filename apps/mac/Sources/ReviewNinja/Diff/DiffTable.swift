@@ -206,6 +206,7 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
         scrollView.contentInsets.bottom = HorizontalScrollBar.height
         scrollView.onUserScroll = { [weak self] in self?.changeCursor = nil }
         scrollView.onHorizontalScroll = { [weak self] delta in self?.scrollSideways(by: delta) ?? false }
+        scrollView.canScrollHorizontally = { [weak self] delta in self?.canScrollSideways(by: delta) ?? false }
         scrollBar.onScroll = { [weak self] offset in self?.setHOffset(offset) }
 
         container.elementsOnScreen = { [weak self] in self?.elementsOnScreen() ?? [] }
@@ -849,6 +850,14 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
         guard !parent.wrap else { return 0 }
         let codeWidth = cellWidth - Theme.gutterWidth(mode) - Theme.codePadding * 2
         return max(0, (CGFloat(maxColumns) * Theme.charWidth).rounded(.up) - codeWidth)
+    }
+
+    /// Whether the code can scroll any further in `delta`'s direction.
+    private func canScrollSideways(by delta: CGFloat) -> Bool {
+        guard overflow > 0 else { return false }
+        if delta > 0 { return hOffset < overflow - 0.5 }
+        if delta < 0 { return hOffset > 0.5 }
+        return false
     }
 
     /// Returns false when there is nothing to scroll, so the event can be handled normally.
@@ -1548,6 +1557,8 @@ final class DiffScrollView: NSScrollView {
     var onUserScroll: (() -> Void)?
     /// Receives sideways movement. Returns whether it was used.
     var onHorizontalScroll: ((CGFloat) -> Bool)?
+    /// Reports whether sideways movement in the given direction can still scroll code.
+    var canScrollHorizontally: ((CGFloat) -> Bool)?
 
     override func scrollWheel(with event: NSEvent) {
         onUserScroll?()

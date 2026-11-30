@@ -1,7 +1,14 @@
 import { describe, expect, it } from "vitest";
 
-import type { BotSummary, PullDetail, ReviewComment, ReviewerState, ReviewThread } from "./github/types";
-import { featuredReviewers, pendingComments, threadPlace, threadsByPass } from "./review";
+import type {
+  BotSummary,
+  PullDetail,
+  ReviewComment,
+  ReviewerCandidate,
+  ReviewerState,
+  ReviewThread,
+} from "./github/types";
+import { featuredReviewers, filterReviewerCandidates, pendingComments, threadPlace, threadsByPass } from "./review";
 
 const comment = (id: string, options: Partial<ReviewComment> = {}): ReviewComment => ({
   id,
@@ -156,5 +163,30 @@ describe("featuredReviewers", () => {
     expect(featuredReviewers(pull([person("ann", "APPROVED"), person("bob", null)]), []).tone).toBe("warning");
     expect(featuredReviewers(pull([person("ann", "APPROVED")]), [codex("pending")]).tone).toBe("warning");
     expect(featuredReviewers(pull([person("cat", "COMMENTED")]), []).tone).toBeNull();
+  });
+});
+
+describe("filterReviewerCandidates", () => {
+  const candidates: ReviewerCandidate[] = [
+    { login: "author", name: "PR Author", avatarUrl: null, group: "org" },
+    { login: "pending-user", name: "Already Requested", avatarUrl: null, group: "org" },
+    { login: "jannisp", name: "Jannis Peters", avatarUrl: null, group: "org" },
+    { login: "alex-dev", name: "Alex Jannis", avatarUrl: null, group: "org" },
+    { login: "contrib", name: "External Jannis", avatarUrl: null, group: "participant" },
+    { login: "other", name: "Someone Else", avatarUrl: null, group: "participant" },
+  ];
+
+  it("matches org members and repo participants by substring and fuzzy subsequence", () => {
+    const sub = filterReviewerCandidates(candidates, "jannis", "author", new Set(["pending-user"]));
+    expect(sub.org.map((c) => c.login)).toEqual(["jannisp", "alex-dev"]);
+    expect(sub.participants.map((c) => c.login)).toEqual(["contrib"]);
+
+    const fuzzy = filterReviewerCandidates(candidates, "jnsp", "author", new Set(["pending-user"]));
+    expect(fuzzy.org.map((c) => c.login)).toEqual(["jannisp"]);
+    expect(fuzzy.participants).toEqual([]);
+
+    const all = filterReviewerCandidates(candidates, "", "author", new Set(["pending-user"]));
+    expect(all.org.map((c) => c.login)).toEqual(["jannisp", "alex-dev"]);
+    expect(all.participants.map((c) => c.login)).toEqual(["contrib", "other"]);
   });
 });

@@ -2,11 +2,14 @@
 
 import DOMPurify from "dompurify";
 import { Check, ChevronRight, MessageSquare, Trash2 } from "lucide-react";
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, type RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 
+import { MermaidDiagram } from "@/components/pull/mermaid";
 import { Ago, Avatar, Button, IconButton, Kbd, SlowSwap, Spinner } from "@/components/ui";
 import { CODEX_LOGIN } from "@/lib/github/bots";
 import type { ReviewComment, ReviewThread } from "@/lib/github/types";
+import { findMermaidBlocks, hasMermaidMarkup } from "@/lib/mermaid";
 import { usePrefs } from "@/lib/prefs";
 import type { PullActions } from "@/lib/pull-hooks";
 import { cn } from "@/lib/util";
@@ -30,6 +33,28 @@ function sanitize(html: string): string {
   return DOMPurify.sanitize(html, { USE_PROFILES: { html: true } });
 }
 
+interface MermaidSlot {
+  key: string;
+  host: HTMLDivElement;
+  source: string;
+  originalHtml: string;
+}
+
+const MarkdownHtml = memo(function MarkdownHtml({
+  html,
+  className,
+  containerRef,
+}: {
+  html: string;
+  className?: string;
+  containerRef: RefObject<HTMLDivElement | null>;
+}) {
+  const markup = useMemo(() => ({ __html: html }), [html]);
+  return (
+    <div ref={containerRef} className={cn("markdown", className)} dangerouslySetInnerHTML={markup} />
+  );
+});
+
 export const Markdown = memo(function Markdown({
   html,
   className,
@@ -38,7 +63,56 @@ export const Markdown = memo(function Markdown({
   className?: string;
 }) {
   const clean = useMemo(() => sanitize(html), [html]);
-  return <div className={cn("markdown", className)} dangerouslySetInnerHTML={{ __html: clean }} />;
+  const containerRef = useRef<HTMLDivElement>(null);
+  const [slots, setSlots] = useState<MermaidSlot[]>([]);
+
+  useLayoutEffect(() => {
+    const root = containerRef.current;
+    if (!root || !hasMermaidMarkup(clean)) {
+      setSlots((prev) => (prev.length === 0 ? prev : []));
+      return;
+    }
+
+    const matches = findMermaidBlocks(root);
+    if (matches.length === 0) {
+      setSlots((prev) => (prev.length === 0 ? prev : []));
+      return;
+    }
+
+    const mounted: Array<{ host: HTMLDivElement; original: Element }> = [];
+    const nextSlots: MermaidSlot[] = [];
+
+    for (let i = 0; i < matches.length; i++) {
+      const { element, source } = matches[i];
+      const host = document.createElement("div");
+      host.className = "mermaid-slot";
+      const originalHtml = element.outerHTML;
+      element.replaceWith(host);
+      mounted.push({ host, original: element });
+      nextSlots.push({ key: `${i}-${source.length}`, host, source, originalHtml });
+    }
+
+    setSlots(nextSlots);
+
+    return () => {
+      for (const { host, original } of mounted) {
+        if (host.parentNode) host.replaceWith(original);
+      }
+    };
+  }, [clean]);
+
+  return (
+    <>
+      <MarkdownHtml html={clean} className={className} containerRef={containerRef} />
+      {slots.map((slot) =>
+        createPortal(
+          <MermaidDiagram source={slot.source} originalHtml={slot.originalHtml} />,
+          slot.host,
+          slot.key,
+        ),
+      )}
+    </>
+  );
 });
 
 const excerpts = new Map<string, string>();

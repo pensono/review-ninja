@@ -355,7 +355,7 @@ struct StatusItems: View {
                 let featured = detail.featured
                 ReviewFaces(featured: featured).cornerBadge(featured.tone)
             } details: {
-                ReviewsPopover(detail: detail)
+                ReviewsPopover(model: model, detail: detail)
             }
             ForEach(detail.bots.filter { !reviewingBots.contains($0.name) }, id: \.name) { bot in
                 StatusItem(model: model, id: bot.name, label: "\(bot.name): \(bot.text)", help: bot.name) {

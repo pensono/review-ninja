@@ -66,6 +66,8 @@ interface PullHeaderProps {
   mergeState: MergeButton;
   /** Changes to the pull request itself, such as closing it; no menu without any. */
   more: MenuItem[];
+  onRequestReviewer?: (login: string, isTeam?: boolean) => Promise<void>;
+  onRemoveReviewer?: (login: string, isTeam?: boolean) => Promise<void>;
 }
 
 /** How diffs are laid out: unified or split, whole files or changes only, wrapped or not. */
@@ -129,11 +131,13 @@ export function useDismiss(open: boolean, root: React.RefObject<HTMLElement | nu
     if (!open) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
+        if (document.querySelector('[role="menu"]')) return;
         event.stopPropagation();
         onClose();
       }
     };
     const onPointer = (event: PointerEvent) => {
+      if (event.target instanceof Element && event.target.closest('[role="menu"]')) return;
       if (!root.current?.contains(event.target as Node)) onClose();
     };
     window.addEventListener("keydown", onKey, true);
@@ -258,11 +262,15 @@ function StatusItems({
   open,
   onOpenChange,
   onOpenInPreview,
+  onRequestReviewer,
+  onRemoveReviewer,
 }: {
   pull: PullDetail;
   open: string | null;
   onOpenChange: (item: string | null) => void;
   onOpenInPreview?: (url: string) => void;
+  onRequestReviewer?: (login: string, isTeam?: boolean) => Promise<void>;
+  onRemoveReviewer?: (login: string, isTeam?: boolean) => Promise<void>;
 }) {
   const toggle = (item: string) => (next: boolean) => onOpenChange(next ? item : open === item ? null : open);
   const reviewing = pull.bots.filter((bot) => REVIEWING_BOTS.has(bot.name));
@@ -298,7 +306,12 @@ function StatusItems({
           </CornerBadge>
         }
       >
-        <ReviewsDetail pull={pull} bots={reviewing} />
+        <ReviewsDetail
+          pull={pull}
+          bots={reviewing}
+          onRequestReviewer={onRequestReviewer}
+          onRemoveReviewer={onRemoveReviewer}
+        />
       </StatusItem>
       {others.map((bot) => {
         const Logo = BOT_LOGOS[bot.name];
@@ -372,6 +385,8 @@ export function PullHeader({
   merge,
   mergeState,
   more,
+  onRequestReviewer,
+  onRemoveReviewer,
 }: PullHeaderProps) {
   const pending = pendingCommentCount(pull);
   const action = headerAction(pull);
@@ -464,6 +479,8 @@ export function PullHeader({
         open={statusOpen}
         onOpenChange={onStatusOpenChange}
         onOpenInPreview={onOpenInPreview}
+        onRequestReviewer={onRequestReviewer}
+        onRemoveReviewer={onRemoveReviewer}
       />
 
       <div className="mx-1.5 h-4 w-px bg-line" />

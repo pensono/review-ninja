@@ -234,9 +234,25 @@ export interface BotSummary {
 }
 
 export interface ReviewerState {
-  reviewer: Actor | { login: string; avatarUrl: null };
+  reviewer: Actor | { login: string; avatarUrl: string | null };
   /** Null while a review has been requested but not given. */
   state: ReviewState | null;
+  /** Set when the reviewer is a team, holding the slug GitHub expects in review-request endpoints. */
+  teamSlug?: string | null;
+}
+
+export type ReviewerCandidateGroup = "org" | "participant" | "github";
+
+/** Someone who can be requested to review a pull request. */
+export interface ReviewerCandidate {
+  /** User login, or team slug when `isTeam` is true. */
+  login: string;
+  name: string | null;
+  avatarUrl: string | null;
+  isTeam?: boolean;
+  /** True when GitHub suggests this reviewer specifically for this pull request. */
+  suggested?: boolean;
+  group: ReviewerCandidateGroup;
 }
 
 export interface PullDetail extends PullSummary {
@@ -349,7 +365,9 @@ export type PullAction =
   | { type: "resolve"; threadId: string; resolved: boolean }
   | { type: "viewed"; path: string; viewed: boolean }
   | { type: "submit-review"; event: ReviewEvent; body: string }
-  | { type: "discard-review" };
+  | { type: "discard-review" }
+  | { type: "request-reviewer"; login: string; isTeam?: boolean }
+  | { type: "remove-reviewer"; login: string; isTeam?: boolean };
 
 /**
  * GitHub's tags for a pull request, the check runs on its head and the statuses of its head. One that differs from

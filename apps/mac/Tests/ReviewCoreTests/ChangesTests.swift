@@ -21,6 +21,8 @@ import Testing
         #expect(PullChange.resolved(threadID: "T1", true).affects == [.mergeOptions])
         #expect(PullChange.reply(threadID: "T1", body: "Hi", publish: false).affects == [.pull])
         #expect(PullChange.submitReview(.approve, body: "").affects == Set(Record.allCases))
+        #expect(PullChange.requestReviewer(login: "ann").affects == Set(Record.allCases))
+        #expect(PullChange.removeReviewer(login: "ann").affects == Set(Record.allCases))
         #expect(PullChange.merge(.squash, headOid: "abc").affects == Set(Record.allCases))
         #expect(PullChange.enableAutoMerge(.squash, headOid: "abc").affects == [.mergeOptions])
         #expect(PullChange.disableAutoMerge.affects == [.mergeOptions])

@@ -462,6 +462,53 @@ public struct ReviewerState: Hashable, Sendable {
     public var reviewer: Actor
     /// Nil while a review is requested but not yet given.
     public var state: ReviewState?
+    /// Non-nil when the reviewer is a team, holding the slug GitHub expects in review-request endpoints.
+    public var teamSlug: String?
+
+    public init(reviewer: Actor, state: ReviewState?, teamSlug: String? = nil) {
+        self.reviewer = reviewer
+        self.state = state
+        self.teamSlug = teamSlug
+    }
+}
+
+/// Someone who can be requested to review a pull request.
+public struct ReviewerCandidate: Hashable, Codable, Sendable, Identifiable {
+    public enum Group: String, Hashable, Codable, Sendable {
+        /// Suggested reviewers, assignable collaborators, and organization members or teams.
+        case org
+        /// People who have participated in the repository (commits, issues, PRs, comments).
+        case participant
+        /// Other GitHub users found via global search.
+        case github
+    }
+
+    public var id: String { isTeam ? "team:\(login)" : login }
+    /// User login, or team slug when `isTeam` is true.
+    public var login: String
+    /// Display name when available.
+    public var name: String?
+    public var avatarURL: URL?
+    public var isTeam: Bool
+    /// True when GitHub suggests this reviewer specifically for this pull request.
+    public var suggested: Bool
+    public var group: Group
+
+    public init(
+        login: String,
+        name: String? = nil,
+        avatarURL: URL? = nil,
+        isTeam: Bool = false,
+        suggested: Bool = false,
+        group: Group = .org
+    ) {
+        self.login = login
+        self.name = name
+        self.avatarURL = avatarURL
+        self.isTeam = isTeam
+        self.suggested = suggested
+        self.group = group
+    }
 }
 
 public struct PullDetail: Sendable, Equatable {
