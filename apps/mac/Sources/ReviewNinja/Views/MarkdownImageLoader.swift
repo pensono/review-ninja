@@ -14,11 +14,6 @@ enum MarkdownImageCacheEntry {
     case failed
 }
 
-private final class ImageCacheBox {
-    let entry: MarkdownImageCacheEntry
-    init(_ entry: MarkdownImageCacheEntry) { self.entry = entry }
-}
-
 /// Text attachment for a Markdown image (`![alt](url)` or `<img ...>`), supporting inline badges
 /// and width-fitted rounded content images while keeping continuous text selection intact.
 final class MarkdownImageAttachment: NSTextAttachment {
@@ -135,12 +130,18 @@ final class MarkdownImageLoader {
     static let shared = MarkdownImageLoader()
 
     private static let maxBytes = 15 * 1024 * 1024
+    private static let maxCachedEntries = 1000
+    private static let maxCachedBytes = 128 * 1024 * 1024
 
-    private let cache: NSCache<NSString, ImageCacheBox> = {
-        let cache = NSCache<NSString, ImageCacheBox>()
-        cache.countLimit = 200
-        return cache
-    }()
+    private struct CacheRecord {
+        let entry: MarkdownImageCacheEntry
+        let bytes: Int
+        var tick: UInt64
+    }
+
+    private var cache: [String: CacheRecord] = [:]
+    private var cachedBytes = 0
+    private var accessTick: UInt64 = 0
 
     private var inFlight: [String: Task<MarkdownImageCacheEntry, Never>] = [:]
     private let session: URLSession = {
@@ -153,7 +154,40 @@ final class MarkdownImageLoader {
     private init() {}
 
     func entry(for url: URL) -> MarkdownImageCacheEntry? {
-        cache.object(forKey: url.absoluteString as NSString)?.entry
+        let key = url.absoluteString
+        guard var record = cache[key] else { return nil }
+        accessTick &+= 1
+        record.tick = accessTick
+        cache[key] = record
+        return record.entry
+    }
+
+    private func store(_ entry: MarkdownImageCacheEntry, forKey key: String) {
+        let bytes: Int
+        switch entry {
+        case .loaded(let loaded):
+            let pixelBytes = Int(ceil(loaded.image.size.width * loaded.image.size.height)) * 4
+            bytes = max(loaded.data.count, pixelBytes, 1024)
+        case .failed:
+            bytes = 256
+        }
+        if let existing = cache.removeValue(forKey: key) {
+            cachedBytes -= existing.bytes
+        }
+        accessTick &+= 1
+        cache[key] = CacheRecord(entry: entry, bytes: bytes, tick: accessTick)
+        cachedBytes += bytes
+        evictIfNeeded()
+    }
+
+    private func evictIfNeeded() {
+        guard cache.count > Self.maxCachedEntries || cachedBytes > Self.maxCachedBytes else { return }
+        let ordered = cache.sorted { $0.value.tick < $1.value.tick }
+        for (key, record) in ordered {
+            guard cache.count > Self.maxCachedEntries || cachedBytes > Self.maxCachedBytes else { break }
+            cache.removeValue(forKey: key)
+            cachedBytes -= record.bytes
+        }
     }
 
     func load(urls: [URL]) async {
@@ -174,12 +208,12 @@ final class MarkdownImageLoader {
     @discardableResult
     func load(url: URL) async -> MarkdownImageCacheEntry {
         let key = url.absoluteString
-        if let hit = cache.object(forKey: key as NSString) { return hit.entry }
+        if let hit = entry(for: url) { return hit }
         if let existing = inFlight[key] { return await existing.value }
 
         let task = Task<MarkdownImageCacheEntry, Never> { @MainActor in
             let entry = await self.fetch(url: url)
-            self.cache.setObject(ImageCacheBox(entry), forKey: key as NSString)
+            self.store(entry, forKey: key)
             self.inFlight[key] = nil
             return entry
         }
@@ -235,11 +269,25 @@ final class MarkdownImageLoader {
 private final class SVGRasterizer: NSObject, WKNavigationDelegate {
     static let shared = SVGRasterizer()
 
+    private static let idleTeardownDelay: Duration = .seconds(15)
+    private static let maxCachedSVGs = 500
+    private static let initialSize = CGSize(width: 800, height: 600)
+
+    private struct CachedSVG {
+        let image: NSImage
+        var tick: UInt64
+    }
+
     private var window: NSWindow?
     private var webView: WKWebView?
+    private var surfaceSize: CGSize = .zero
     private var ready = false
     private var loadContinuations: [CheckedContinuation<Void, Error>] = []
     private var lastTask: Task<Void, Never>?
+    private var activeRenders = 0
+    private var idleTeardownTask: Task<Void, Never>?
+    private var svgCache: [String: CachedSVG] = [:]
+    private var svgTick: UInt64 = 0
 
     private override init() {
         super.init()
@@ -247,13 +295,65 @@ private final class SVGRasterizer: NSObject, WKNavigationDelegate {
 
     func rasterize(_ data: Data) async -> NSImage? {
         let svg = String(decoding: data, as: UTF8.self)
+        if var hit = svgCache[svg] {
+            svgTick &+= 1
+            hit.tick = svgTick
+            svgCache[svg] = hit
+            return hit.image
+        }
+
+        idleTeardownTask?.cancel()
+        idleTeardownTask = nil
+        activeRenders += 1
+
         let previous = lastTask
         let work = Task<NSImage?, Never> { @MainActor in
+            defer {
+                self.activeRenders -= 1
+                self.scheduleIdleTeardownIfNeeded()
+            }
             await previous?.value
-            return try? await self.performRasterize(svg)
+            if var hit = self.svgCache[svg] {
+                self.svgTick &+= 1
+                hit.tick = self.svgTick
+                self.svgCache[svg] = hit
+                return hit.image
+            }
+            guard let image = try? await self.performRasterize(svg) else { return nil }
+            self.svgTick &+= 1
+            self.svgCache[svg] = CachedSVG(image: image, tick: self.svgTick)
+            if self.svgCache.count > Self.maxCachedSVGs {
+                let overflow = self.svgCache.count - Self.maxCachedSVGs
+                for (key, _) in self.svgCache.sorted(by: { $0.value.tick < $1.value.tick }).prefix(overflow) {
+                    self.svgCache.removeValue(forKey: key)
+                }
+            }
+            return image
         }
         lastTask = Task { _ = await work.value }
         return await work.value
+    }
+
+    private func scheduleIdleTeardownIfNeeded() {
+        guard activeRenders == 0 else { return }
+        idleTeardownTask?.cancel()
+        idleTeardownTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: Self.idleTeardownDelay)
+            guard !Task.isCancelled else { return }
+            self?.teardownWebView()
+        }
+    }
+
+    private func teardownWebView() {
+        guard activeRenders == 0, loadContinuations.isEmpty else { return }
+        webView?.navigationDelegate = nil
+        webView?.stopLoading()
+        window?.contentView = nil
+        window?.close()
+        webView = nil
+        window = nil
+        ready = false
+        surfaceSize = .zero
     }
 
     private func ensureLoaded() async throws -> WKWebView {
@@ -272,12 +372,12 @@ private final class SVGRasterizer: NSObject, WKNavigationDelegate {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
 
-        let webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 800, height: 600), configuration: config)
+        let webView = WKWebView(frame: NSRect(origin: .zero, size: Self.initialSize), configuration: config)
         webView.navigationDelegate = self
         webView.setValue(false, forKey: "drawsBackground")
 
         let window = NSWindow(
-            contentRect: NSRect(x: -16000, y: -16000, width: 800, height: 600),
+            contentRect: NSRect(origin: NSPoint(x: -16000, y: -16000), size: Self.initialSize),
             styleMask: [.borderless],
             backing: .buffered,
             defer: false
@@ -293,6 +393,7 @@ private final class SVGRasterizer: NSObject, WKNavigationDelegate {
 
         self.window = window
         self.webView = webView
+        self.surfaceSize = Self.initialSize
 
         let html = """
         <!doctype html>
@@ -359,7 +460,7 @@ private final class SVGRasterizer: NSObject, WKNavigationDelegate {
 
     private func performRasterize(_ svg: String) async throws -> NSImage? {
         let webView = try await ensureLoaded()
-        resizeSurface(to: CGSize(width: 800, height: 600))
+        ensureSurfaceFits(Self.initialSize)
 
         let result = try await webView.callAsyncJavaScript(
             "return window.__rnRenderSVG(raw);",
@@ -374,7 +475,7 @@ private final class SVGRasterizer: NSObject, WKNavigationDelegate {
         else { return nil }
 
         let size = CGSize(width: ceil(width), height: ceil(height))
-        resizeSurface(to: size)
+        ensureSurfaceFits(size)
 
         let snap = WKSnapshotConfiguration()
         snap.rect = CGRect(origin: .zero, size: size)
@@ -386,10 +487,16 @@ private final class SVGRasterizer: NSObject, WKNavigationDelegate {
         return image
     }
 
-    private func resizeSurface(to size: CGSize) {
-        let frame = NSRect(x: -16000, y: -16000, width: max(size.width, 1), height: max(size.height, 1))
+    private func ensureSurfaceFits(_ needed: CGSize) {
+        let target = CGSize(
+            width: max(surfaceSize.width, needed.width, 1),
+            height: max(surfaceSize.height, needed.height, 1)
+        )
+        guard target != surfaceSize else { return }
+        let frame = NSRect(origin: NSPoint(x: -16000, y: -16000), size: target)
         window?.setFrame(frame, display: false)
-        webView?.frame = NSRect(origin: .zero, size: frame.size)
+        webView?.frame = NSRect(origin: .zero, size: target)
+        surfaceSize = target
     }
 
     func webView(

@@ -76,6 +76,11 @@ final class MarkdownTextView: NSTextView {
     private var hoverArea: NSTrackingArea?
     private var syntaxObserver: NSObjectProtocol?
     private var sourceOnlyMermaid: Set<String> = []
+    /// Tracks async loads already requested for the current `shown.source` so concurrent layout passes
+    /// or cache evictions can never trigger a `render() -> load -> render()` spin loop.
+    private var requestedCodeBlocks: Set<String> = []
+    private var requestedMermaidKeys: Set<String> = []
+    private var requestedImageURLs: Set<String> = []
 
     private var isDark: Bool {
         effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
@@ -88,7 +93,12 @@ final class MarkdownTextView: NSTextView {
 
     func show(_ source: String, size: CGFloat, repo: RepoRef? = nil) {
         if let shown, shown.source == source, shown.size == size, shown.repo == repo { return }
-        if shown?.source != source { sourceOnlyMermaid.removeAll() }
+        if shown?.source != source {
+            sourceOnlyMermaid.removeAll()
+            requestedCodeBlocks.removeAll()
+            requestedMermaidKeys.removeAll()
+            requestedImageURLs.removeAll()
+        }
         shown = (source, size, repo)
         cachedSizes.removeAll(keepingCapacity: true)
         needsRender = true
@@ -116,12 +126,21 @@ final class MarkdownTextView: NSTextView {
         renderedWidth = width
         renderedDark = dark
         needsRender = false
-        if !rendering.uncolored.isEmpty { color(rendering.uncolored, of: shown.source) }
-        if !rendering.unrenderedMermaid.isEmpty {
-            renderMermaid(rendering.unrenderedMermaid, dark: dark, of: shown.source)
+        let newCodeBlocks = rendering.uncolored.filter {
+            requestedCodeBlocks.insert("\($0.language)\0\($0.code)").inserted
         }
-        if !rendering.unloadedImages.isEmpty {
-            loadImages(rendering.unloadedImages, of: shown.source)
+        if !newCodeBlocks.isEmpty { color(newCodeBlocks, of: shown.source) }
+        let newMermaid = rendering.unrenderedMermaid.filter {
+            requestedMermaidKeys.insert("\(dark ? "d" : "l")\0\($0)").inserted
+        }
+        if !newMermaid.isEmpty {
+            renderMermaid(newMermaid, dark: dark, of: shown.source)
+        }
+        let newImages = rendering.unloadedImages.filter {
+            requestedImageURLs.insert($0.absoluteString).inserted
+        }
+        if !newImages.isEmpty {
+            loadImages(newImages, of: shown.source)
         }
         if syntaxObserver == nil {
             syntaxObserver = NotificationCenter.default.addObserver(

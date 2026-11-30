@@ -13,11 +13,6 @@ enum MermaidCacheEntry {
     case failed
 }
 
-private final class CacheBox {
-    let entry: MermaidCacheEntry
-    init(_ entry: MermaidCacheEntry) { self.entry = entry }
-}
-
 /// Text attachment holding a rendered Mermaid diagram along with its SVG file wrapper,
 /// so text selection runs seamlessly through the diagram and copying carries the SVG image.
 final class MermaidAttachment: NSTextAttachment {
@@ -116,28 +111,52 @@ final class MermaidRenderer: NSObject, WKNavigationDelegate {
         case renderFailed(String)
     }
 
-    private let cache: NSCache<NSString, CacheBox> = {
-        let cache = NSCache<NSString, CacheBox>()
-        cache.countLimit = 100
-        return cache
-    }()
+    private static let maxCachedEntries = 250
+    private static let idleTeardownDelay: Duration = .seconds(15)
+
+    private struct CacheRecord {
+        let entry: MermaidCacheEntry
+        var tick: UInt64
+    }
+
+    private var cache: [String: CacheRecord] = [:]
+    private var accessTick: UInt64 = 0
 
     private var window: NSWindow?
     private var webView: WKWebView?
+    private var surfaceSize: CGSize = .zero
     private var ready = false
     private var loadContinuations: [CheckedContinuation<Void, Error>] = []
     private var lastTask: Task<Void, Never>?
+    private var activeRenders = 0
+    private var idleTeardownTask: Task<Void, Never>?
 
     private override init() {
         super.init()
     }
 
-    private func cacheKey(source: String, dark: Bool) -> NSString {
-        "\(dark ? "d" : "l")\0\(source)" as NSString
+    private func cacheKey(source: String, dark: Bool) -> String {
+        "\(dark ? "d" : "l")\0\(source)"
     }
 
     func entry(source: String, dark: Bool) -> MermaidCacheEntry? {
-        cache.object(forKey: cacheKey(source: source, dark: dark))?.entry
+        let key = cacheKey(source: source, dark: dark)
+        guard var record = cache[key] else { return nil }
+        accessTick &+= 1
+        record.tick = accessTick
+        cache[key] = record
+        return record.entry
+    }
+
+    private func store(_ entry: MermaidCacheEntry, forKey key: String) {
+        accessTick &+= 1
+        cache[key] = CacheRecord(entry: entry, tick: accessTick)
+        if cache.count > Self.maxCachedEntries {
+            let overflow = cache.count - Self.maxCachedEntries
+            for (evictKey, _) in cache.sorted(by: { $0.value.tick < $1.value.tick }).prefix(overflow) {
+                cache.removeValue(forKey: evictKey)
+            }
+        }
     }
 
     func render(sources: [String], dark: Bool) async {
@@ -149,26 +168,56 @@ final class MermaidRenderer: NSObject, WKNavigationDelegate {
     @discardableResult
     func render(source: String, dark: Bool) async -> MermaidCacheEntry {
         let key = cacheKey(source: source, dark: dark)
-        if let hit = cache.object(forKey: key) { return hit.entry }
+        if let hit = entry(source: source, dark: dark) { return hit }
+
+        idleTeardownTask?.cancel()
+        idleTeardownTask = nil
+        activeRenders += 1
 
         // Serialize renders because the shared WKWebView mutates global Mermaid config and `#stage`.
         let previous = lastTask
         let work = Task<MermaidCacheEntry, Never> { @MainActor in
+            defer {
+                self.activeRenders -= 1
+                self.scheduleIdleTeardownIfNeeded()
+            }
             await previous?.value
-            if let hit = self.cache.object(forKey: key) { return hit.entry }
+            if let hit = self.entry(source: source, dark: dark) { return hit }
             do {
                 let diagram = try await self.performRender(source: source, dark: dark)
                 let entry = MermaidCacheEntry.rendered(diagram)
-                self.cache.setObject(CacheBox(entry), forKey: key)
+                self.store(entry, forKey: key)
                 return entry
             } catch {
                 let entry = MermaidCacheEntry.failed
-                self.cache.setObject(CacheBox(entry), forKey: key)
+                self.store(entry, forKey: key)
                 return entry
             }
         }
         lastTask = Task { _ = await work.value }
         return await work.value
+    }
+
+    private func scheduleIdleTeardownIfNeeded() {
+        guard activeRenders == 0 else { return }
+        idleTeardownTask?.cancel()
+        idleTeardownTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: Self.idleTeardownDelay)
+            guard !Task.isCancelled else { return }
+            self?.teardownWebView()
+        }
+    }
+
+    private func teardownWebView() {
+        guard activeRenders == 0, loadContinuations.isEmpty else { return }
+        webView?.navigationDelegate = nil
+        webView?.stopLoading()
+        window?.contentView = nil
+        window?.close()
+        webView = nil
+        window = nil
+        ready = false
+        surfaceSize = .zero
     }
 
     private func ensureLoaded() async throws -> WKWebView {
@@ -243,6 +292,7 @@ final class MermaidRenderer: NSObject, WKNavigationDelegate {
 
         self.window = window
         self.webView = webView
+        self.surfaceSize = initialRect.size
 
         let html = """
         <!doctype html>
@@ -403,7 +453,7 @@ final class MermaidRenderer: NSObject, WKNavigationDelegate {
         let webView = try await ensureLoaded()
 
         // Ensure a generous viewport while Mermaid measures text boxes.
-        resizeSurface(to: CGSize(width: 1200, height: 800))
+        ensureSurfaceFits(CGSize(width: 1200, height: 800))
 
         let result = try await webView.callAsyncJavaScript(
             "return await window.__rnRenderMermaid(source, dark);",
@@ -423,7 +473,7 @@ final class MermaidRenderer: NSObject, WKNavigationDelegate {
         }
 
         let size = CGSize(width: ceil(width), height: ceil(height))
-        resizeSurface(to: size)
+        ensureSurfaceFits(size)
 
         // Note: do NOT await requestAnimationFrame here — WebKit pauses rAF in invisible offscreen windows.
         // `afterScreenUpdates = true` flushes WebKit's layout and paint synchronously for the snapshot.
@@ -437,10 +487,16 @@ final class MermaidRenderer: NSObject, WKNavigationDelegate {
         return RenderedMermaid(image: image, svg: Data(svgString.utf8), dataURL: dataURL)
     }
 
-    private func resizeSurface(to size: CGSize) {
-        let frame = NSRect(x: -16000, y: -16000, width: max(size.width, 1), height: max(size.height, 1))
+    private func ensureSurfaceFits(_ needed: CGSize) {
+        let target = CGSize(
+            width: max(surfaceSize.width, needed.width, 1),
+            height: max(surfaceSize.height, needed.height, 1)
+        )
+        guard target != surfaceSize else { return }
+        let frame = NSRect(origin: NSPoint(x: -16000, y: -16000), size: target)
         window?.setFrame(frame, display: false)
-        webView?.frame = NSRect(origin: .zero, size: frame.size)
+        webView?.frame = NSRect(origin: .zero, size: target)
+        surfaceSize = target
     }
 
     // MARK: - WKNavigationDelegate
