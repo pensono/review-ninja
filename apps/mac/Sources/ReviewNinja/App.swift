@@ -97,16 +97,43 @@ enum KeyCommand: String, CaseIterable {
 @MainActor
 final class KeyCommands {
     private var monitor: Any?
+    private var mouseMonitor: Any?
     private weak var app: AppModel?
     private weak var quickOpen: QuickOpenModel?
 
     func install(app: AppModel, quickOpen: QuickOpenModel) {
         self.app = app
         self.quickOpen = quickOpen
-        guard monitor == nil else { return }
-        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard let self else { return event }
-            return MainActor.assumeIsolated { self.handle(event) } ? nil : event
+        if monitor == nil {
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                guard let self else { return event }
+                return MainActor.assumeIsolated { self.handle(event) } ? nil : event
+            }
+        }
+        if mouseMonitor == nil {
+            mouseMonitor = NSEvent.addLocalMonitorForEvents(matching: .otherMouseDown) { [weak self] event in
+                guard let self else { return event }
+                return MainActor.assumeIsolated { self.handleMouse(event) } ? nil : event
+            }
+        }
+    }
+
+    private func handleMouse(_ event: NSEvent) -> Bool {
+        let window = event.window ?? NSApp.mainWindow
+        guard let app, let window, window.attachedSheet == nil, window.sheetParent == nil, !app.showQuickOpen else {
+            return false
+        }
+        switch event.buttonNumber {
+        case 3:
+            guard app.canGoBack else { return false }
+            app.goBack()
+            return true
+        case 4:
+            guard app.canGoForward else { return false }
+            app.goForward()
+            return true
+        default:
+            return false
         }
     }
 
@@ -272,6 +299,13 @@ struct AppCommands: Commands {
             Divider()
         }
         CommandMenu("Go") {
+            Button("Back") { app.goBack() }
+                .keyboardShortcut("[", modifiers: .command)
+                .disabled(!app.canGoBack)
+            Button("Forward") { app.goForward() }
+                .keyboardShortcut("]", modifiers: .command)
+                .disabled(!app.canGoForward)
+            Divider()
             item(.nextFile)
             item(.previousFile)
             Divider()

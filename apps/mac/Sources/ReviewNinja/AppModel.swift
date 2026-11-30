@@ -44,6 +44,8 @@ final class AppModel {
 
     /// The open pull request. Nil shows the empty state.
     private(set) var pull: PullModel?
+    /// Back/forward history of visited pull requests and sessions.
+    private(set) var history = NavigationHistory<PullRef>()
 
     private(set) var viewMode: ViewMode
     private(set) var collapseUnchanged: Bool
@@ -261,12 +263,14 @@ final class AppModel {
         if let id = ref.sessionID {
             if let session = saved.session(for: id) {
                 pull = PullModel(session: session, app: self)
+                history.visit(ref)
             }
             return
         }
         let model = PullModel(ref: ref, app: self)
         if let detail = waitForKept({ try await kept.pull(ref) }) { model.restore(detail) }
         pull = model
+        history.visit(ref)
     }
 
     static func clampSplit(_ ratio: CGFloat) -> CGFloat {
@@ -665,6 +669,7 @@ final class AppModel {
                 inbox = [:]
                 inboxErrors = [:]
                 pull = nil
+                history.clear()
             }
             self.client = client
             signInError = nil
@@ -709,6 +714,7 @@ final class AppModel {
             inbox = [:]
             inboxErrors = [:]
             pull = nil
+            history.clear()
             if case .signedIn(_, let source) = session { session = .signedIn(viewer, source) }
             refreshInbox()
             refreshSaved()
@@ -737,6 +743,7 @@ final class AppModel {
     private func forgetSession() {
         client = nil
         pull = nil
+        history.clear()
         previewCache.removeAll()
         inbox = [:]
         inboxErrors = [:]
@@ -997,17 +1004,50 @@ final class AppModel {
         setSaved(saved.coalescingSessions(with: knownPulls), animated: animated)
     }
 
-    private func openSession(_ id: String) {
-        guard let session = sessions?.first(where: { $0.id == id }) ?? saved.session(for: id) else { return }
+    @discardableResult
+    private func openSession(_ id: String) -> Bool {
+        guard let session = sessions?.first(where: { $0.id == id }) ?? saved.session(for: id) else { return false }
         visit(session)
         pull = PullModel(session: session, app: self)
         defaults.set(PullRef.session(id).description, forKey: "lastPull")
         pull?.reload()
+        return true
     }
 
     // MARK: Pull request
 
+    var backTarget: PullRef? { history.back.last(where: isReachable) }
+    var forwardTarget: PullRef? { history.forward.last(where: isReachable) }
+    var canGoBack: Bool { backTarget != nil }
+    var canGoForward: Bool { forwardTarget != nil }
+
+    func navigationLabel(for ref: PullRef) -> String {
+        if let id = ref.sessionID {
+            return sessions?.first(where: { $0.id == id })?.name ?? saved.session(for: id)?.name ?? "Session"
+        }
+        return "#\(ref.number)"
+    }
+
+    private func isReachable(_ ref: PullRef) -> Bool {
+        guard let id = ref.sessionID else { return true }
+        return sessions?.first(where: { $0.id == id }) != nil || saved.session(for: id) != nil
+    }
+
+    func goBack() {
+        guard let target = history.goBack(where: isReachable) else { return }
+        open(target, recordHistory: false)
+    }
+
+    func goForward() {
+        guard let target = history.goForward(where: isReachable) else { return }
+        open(target, recordHistory: false)
+    }
+
     func open(_ ref: PullRef?) {
+        open(ref, recordHistory: true)
+    }
+
+    private func open(_ ref: PullRef?, recordHistory: Bool) {
         let outgoing = pull?.ref
         guard let ref, viewer != nil else {
             if let outgoing { previewCache.touch(outgoing, activeKey: nil) }
@@ -1017,9 +1057,12 @@ final class AppModel {
         if pull?.ref == ref { return }
         if let outgoing { previewCache.touch(outgoing, activeKey: ref) }
         if let id = ref.sessionID {
-            openSession(id)
+            if openSession(id), recordHistory {
+                history.visit(ref)
+            }
             return
         }
+        if recordHistory { history.visit(ref) }
         pull = PullModel(ref: ref, app: self)
         defaults.set(ref.description, forKey: "lastPull")
         pull?.reload()

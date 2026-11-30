@@ -71,7 +71,43 @@ private struct MainView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Color(nsColor: Theme.background))
                 .navigationTitle("Review Ninja")
+                .toolbar { NavigationHistoryToolbarItems(app: app) }
             }
+        }
+    }
+}
+
+/// Back and forward navigation buttons for the pull request history.
+struct NavigationHistoryToolbarItems: ToolbarContent {
+    let app: AppModel
+
+    private var backHelp: String {
+        if let target = app.backTarget { return "Back to \(app.navigationLabel(for: target)) (⌘[)" }
+        return "Back (⌘[)"
+    }
+
+    private var forwardHelp: String {
+        if let target = app.forwardTarget { return "Forward to \(app.navigationLabel(for: target)) (⌘])" }
+        return "Forward (⌘])"
+    }
+
+    var body: some ToolbarContent {
+        ToolbarItemGroup(placement: .navigation) {
+            Button {
+                app.goBack()
+            } label: {
+                Label("Back", systemImage: "chevron.left")
+            }
+            .disabled(!app.canGoBack)
+            .help(backHelp)
+
+            Button {
+                app.goForward()
+            } label: {
+                Label("Forward", systemImage: "chevron.right")
+            }
+            .disabled(!app.canGoForward)
+            .help(forwardHelp)
         }
     }
 }
@@ -359,6 +395,7 @@ private struct PullView: View {
     }
 
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
+        NavigationHistoryToolbarItems(app: app)
         // A session is read again every few seconds, so only a pull request's reloads show the spinner.
         let titleView = WindowTitle(
             title: title, subtitle: subtitle, loading: !model.isSession && model.isLoading, asked: model.reloadAsked)
