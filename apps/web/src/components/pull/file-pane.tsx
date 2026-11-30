@@ -259,10 +259,10 @@ export function FileFrame({
           <DiffStat additions={file.additions} deletions={file.deletions} className="mr-1" />
           {changeCount > 0 && (
             <>
-              <IconButton label="Previous change (P)" onClick={() => onNavigateChange(-1)}>
+              <IconButton label="Previous change (⇧Z)" onClick={() => onNavigateChange(-1)}>
                 <ArrowUp size={14} />
               </IconButton>
-              <IconButton label="Next change (N)" onClick={() => onNavigateChange(1)}>
+              <IconButton label="Next change (Z)" onClick={() => onNavigateChange(1)}>
                 <ArrowDown size={14} />
               </IconButton>
             </>

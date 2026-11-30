@@ -74,6 +74,34 @@ interface PullHeaderProps {
 export function DiffControls({ prefs }: { prefs: Prefs }) {
   return (
     <>
+      <IconButton
+        label={prefs.collapseUnchanged ? "Show whole files (E)" : "Show changes only (E)"}
+        aria-pressed={prefs.collapseUnchanged}
+        className={prefs.collapseUnchanged ? "text-accent enabled:hover:text-accent" : "text-fg-3"}
+        onClick={() => setPrefs({ collapseUnchanged: !prefs.collapseUnchanged })}
+      >
+        <FoldVertical size={15} />
+      </IconButton>
+      <IconButton
+        label={
+          prefs.viewMode === "split"
+            ? "Lines always wrap in split view"
+            : prefs.wrapLines
+              ? "Stop wrapping lines (W)"
+              : "Wrap long lines (W)"
+        }
+        aria-pressed={prefs.wrapLines || prefs.viewMode === "split"}
+        className={
+          prefs.wrapLines || prefs.viewMode === "split"
+            ? "text-accent enabled:hover:text-accent"
+            : "text-fg-3"
+        }
+        disabled={prefs.viewMode === "split"}
+        onClick={() => setPrefs({ wrapLines: !prefs.wrapLines })}
+      >
+        <WrapText size={15} />
+      </IconButton>
+
       <div className="flex rounded-md bg-active p-0.5" role="group" aria-label="Diff layout">
         {(
           [
@@ -99,28 +127,6 @@ export function DiffControls({ prefs }: { prefs: Prefs }) {
           </button>
         ))}
       </div>
-
-      <IconButton
-        label={prefs.collapseUnchanged ? "Show whole files (E)" : "Show changes only (E)"}
-        active={prefs.collapseUnchanged}
-        onClick={() => setPrefs({ collapseUnchanged: !prefs.collapseUnchanged })}
-      >
-        <FoldVertical size={15} />
-      </IconButton>
-      <IconButton
-        label={
-          prefs.viewMode === "split"
-            ? "Lines always wrap in split view"
-            : prefs.wrapLines
-              ? "Stop wrapping lines (W)"
-              : "Wrap long lines (W)"
-        }
-        active={prefs.wrapLines || prefs.viewMode === "split"}
-        disabled={prefs.viewMode === "split"}
-        onClick={() => setPrefs({ wrapLines: !prefs.wrapLines })}
-      >
-        <WrapText size={15} />
-      </IconButton>
     </>
   );
 }

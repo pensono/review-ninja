@@ -369,13 +369,9 @@ function SessionWorkspace({ session, folder }: { session: CursorSession; folder:
     [selectedIndex, ordered, open],
   );
 
-  const stepChange = useCallback(
-    (direction: 1 | -1) => {
-      if (diffView.current?.goToChange(direction)) return;
-      stepFile(direction, direction === 1 ? "first-change" : "last-change");
-    },
-    [stepFile],
-  );
+  const stepChange = useCallback((direction: 1 | -1) => {
+    diffView.current?.goToChange(direction);
+  }, []);
 
   const toggleStaged = useCallback(
     (file: SessionFile, advance = true) => {
@@ -431,12 +427,12 @@ function SessionWorkspace({ session, folder }: { session: CursorSession; folder:
       },
       { id: "file.next", title: "Next file", group: "Navigate", shortcut: key("j"), run: () => stepFile(1) },
       { id: "file.previous", title: "Previous file", group: "Navigate", shortcut: key("k"), run: () => stepFile(-1) },
-      { id: "change.next", title: "Next change", group: "Navigate", shortcut: key("n"), run: () => stepChange(1) },
+      { id: "change.next", title: "Next change", group: "Navigate", shortcut: key("z"), run: () => stepChange(1) },
       {
         id: "change.previous",
         title: "Previous change",
         group: "Navigate",
-        shortcut: key("p"),
+        shortcut: { key: "z", shift: true },
         run: () => stepChange(-1),
       },
       {

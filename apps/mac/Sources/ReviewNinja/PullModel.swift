@@ -1451,24 +1451,12 @@ final class PullModel {
         return true
     }
 
-    /// Moves to the next or previous change, continuing into the neighboring file.
+    /// Moves to the next or previous change within the current file without crossing file boundaries.
     func goToChange(_ direction: Int) {
-        if case .file = selection, diffNavigator?.goToChange(direction) == true { return }
-        // Skip files with nothing to stop at, such as pure renames.
-        var index: Int
-        switch selection {
-        case .overview, .comments, .preview: index = direction > 0 ? 0 : -1
-        case .file(let path):
-            index = (orderedFiles.firstIndex { $0.path == path } ?? -1) + direction
-        }
-        while orderedFiles.indices.contains(index), orderedFiles[index].additions + orderedFiles[index].deletions == 0 {
-            index += direction
-        }
-        guard orderedFiles.indices.contains(index) else {
+        guard case .file = selection else { return }
+        if diffNavigator?.goToChange(direction) != true {
             NSSound.beep()
-            return
         }
-        select(.file(orderedFiles[index].path), position: direction > 0 ? .firstChange : .lastChange)
     }
 
     // MARK: Diffs

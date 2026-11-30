@@ -559,14 +559,9 @@ function PullWorkspace({
     [selectedIndex, ordered, open, tab, showTab],
   );
 
-  const stepChange = useCallback(
-    (direction: 1 | -1) => {
-      if (diffView.current?.goToChange(direction)) return;
-      // No more changes in this file: continue into the neighbouring one.
-      stepFile(direction, direction === 1 ? "first-change" : "last-change");
-    },
-    [stepFile],
-  );
+  const stepChange = useCallback((direction: 1 | -1) => {
+    diffView.current?.goToChange(direction);
+  }, []);
 
   const toggleViewed = useCallback(
     (file: ChangedFile, advance = true) => {
@@ -755,8 +750,14 @@ function PullWorkspace({
         shortcut: key("k"),
         run: () => (tab === "comments" ? commentsView.current?.step(-1) : stepFile(-1)),
       },
-      { id: "change.next", title: "Next change", group: "Navigate", shortcut: key("n"), run: () => stepChange(1) },
-      { id: "change.previous", title: "Previous change", group: "Navigate", shortcut: key("p"), run: () => stepChange(-1) },
+      { id: "change.next", title: "Next change", group: "Navigate", shortcut: key("z"), run: () => stepChange(1) },
+      {
+        id: "change.previous",
+        title: "Previous change",
+        group: "Navigate",
+        shortcut: { key: "z", shift: true },
+        run: () => stepChange(-1),
+      },
       {
         id: "tab",
         title: tab === "overview" ? "Show changes" : "Show overview",

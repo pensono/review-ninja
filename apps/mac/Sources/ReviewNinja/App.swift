@@ -51,8 +51,8 @@ struct ReviewNinjaApp: App {
 enum KeyCommand: String, CaseIterable {
     case nextFile = "j"
     case previousFile = "k"
-    case nextChange = "n"
-    case previousChange = "p"
+    case nextChange = "z"
+    case previousChange = "Z"
     case toggleTab = "g"
     case toggleComments = "m"
     case filterFiles = "f"

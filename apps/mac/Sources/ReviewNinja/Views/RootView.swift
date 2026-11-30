@@ -112,12 +112,55 @@ struct NavigationHistoryToolbarItems: ToolbarContent {
     }
 }
 
+/// A toolbar toggle rendered as a regular button with a subtle active indication
+/// instead of the system toolbar toggle's heavy accent fill.
+private struct ToolbarToggleButton: View {
+    let label: String
+    let systemImage: String
+    let isOn: Bool
+    var disabled = false
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(.system(size: 13, weight: isOn ? .medium : .regular))
+                .foregroundStyle(isOn ? Color.accentColor : Color.secondary)
+                .frame(width: 16, height: 16)
+        }
+        .disabled(disabled)
+        .accessibilityLabel(label)
+        .accessibilityValue(isOn ? "On" : "Off")
+        .accessibilityAddTraits(isOn ? .isSelected : [])
+    }
+}
+
 /// How diffs are laid out: unified or split, unchanged lines collapsed, long lines wrapped.
 struct DiffToolbarItems: ToolbarContent {
     let app: AppModel
     var placement: ToolbarItemPlacement = .automatic
 
     var body: some ToolbarContent {
+        ToolbarItem(placement: placement) {
+            ToolbarToggleButton(
+                label: "Collapse Unchanged",
+                systemImage: "arrow.down.and.line.horizontal.and.arrow.up",
+                isOn: app.collapseUnchanged
+            ) {
+                app.setCollapseUnchanged(!app.collapseUnchanged)
+            }
+            .help(app.collapseUnchanged ? "Show whole files (E)" : "Collapse unchanged lines (E)")
+        }
+        ToolbarItem(placement: placement) {
+            ToolbarToggleButton(
+                label: "Wrap Lines",
+                systemImage: "arrow.turn.down.left",
+                isOn: app.wrapLines
+            ) {
+                app.setWrapLines(!app.wrapLines)
+            }
+            .help(app.wrapLines ? "Stop wrapping lines (W)" : "Wrap long lines (W)")
+        }
         ToolbarItem(placement: placement) {
             Picker("Layout", selection: Binding(get: { app.viewMode }, set: { app.setViewMode($0) })) {
                 // The segments show only their symbols, so each is named for assistive apps.
@@ -126,18 +169,6 @@ struct DiffToolbarItems: ToolbarContent {
             }
             .pickerStyle(.segmented)
             .help("Unified or split view (S)")
-        }
-        ToolbarItem(placement: placement) {
-            Toggle(isOn: Binding(get: { app.collapseUnchanged }, set: { app.setCollapseUnchanged($0) })) {
-                Label("Collapse Unchanged", systemImage: "arrow.down.and.line.horizontal.and.arrow.up")
-            }
-            .help("Collapse unchanged lines (E)")
-        }
-        ToolbarItem(placement: placement) {
-            Toggle(isOn: Binding(get: { app.wrapLines }, set: { app.setWrapLines($0) })) {
-                Label("Wrap Lines", systemImage: "arrow.turn.down.left")
-            }
-            .help("Wrap long lines (W)")
         }
     }
 }
@@ -415,14 +446,14 @@ private struct PullView: View {
             }
             ToolbarItem(placement: .primaryAction) {
                 let pinned = model.session.map { app.saved.isSessionPinned($0.id) } ?? false
-                Toggle(
-                    isOn: Binding(
-                        get: { pinned },
-                        set: { _ in if let session = model.session { app.togglePin(session) } })
+                ToolbarToggleButton(
+                    label: pinned ? "Unpin" : "Pin",
+                    systemImage: pinned ? "pin.fill" : "pin",
+                    isOn: pinned,
+                    disabled: model.session == nil
                 ) {
-                    Label(pinned ? "Unpin" : "Pin", systemImage: pinned ? "pin.fill" : "pin")
+                    if let session = model.session { app.togglePin(session) }
                 }
-                .disabled(model.session == nil)
                 .help(pinned ? "Unpin (⇧P)" : "Pin (⇧P)")
             }
         } else {
@@ -461,14 +492,14 @@ private struct PullView: View {
         }
         ToolbarItem {
             let pinned = model.detail.map { app.saved.isPinned($0.summary.id) } ?? false
-            Toggle(
-                isOn: Binding(
-                    get: { pinned },
-                    set: { _ in if let summary = model.detail?.summary { app.togglePin(summary) } })
+            ToolbarToggleButton(
+                label: pinned ? "Unpin" : "Pin",
+                systemImage: pinned ? "pin.fill" : "pin",
+                isOn: pinned,
+                disabled: model.detail == nil
             ) {
-                Label(pinned ? "Unpin" : "Pin", systemImage: pinned ? "pin.fill" : "pin")
+                if let summary = model.detail?.summary { app.togglePin(summary) }
             }
-            .disabled(model.detail == nil)
             .help(pinned ? "Unpin (⇧P)" : "Pin (⇧P)")
         }
         ToolbarItem(placement: .primaryAction) {
