@@ -48,12 +48,24 @@ export function pullHref(ref: PullRef): string {
 
 const PULL_URL = /github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)/;
 const PULL_SHORT = /^([\w.-]+)\/([\w.-]+)#(\d+)$/;
+const STRICT_PULL_URL = /^https?:\/\/(?:www\.)?github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)\/?$/i;
 
 /** Recognizes a pull request URL or an `owner/repo#123` reference. */
 export function parsePullRef(input: string): PullRef | null {
   const text = input.trim();
   const match = PULL_URL.exec(text) ?? PULL_SHORT.exec(text);
   return match ? { owner: match[1], repo: match[2], number: Number(match[3]) } : null;
+}
+
+/**
+ * Matches a direct GitHub pull request URL (`https://github.com/owner/repo/pull/123`),
+ * excluding sub-pages like `/commits/<sha>` and comment anchors like `#discussion_r...`.
+ */
+export function parsePullLink(href: string): PullRef | null {
+  const match = STRICT_PULL_URL.exec(href.trim());
+  if (!match) return null;
+  const number = Number(match[3]);
+  return number > 0 ? { owner: match[1], repo: match[2], number } : null;
 }
 
 /**

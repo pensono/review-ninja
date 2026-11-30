@@ -16,6 +16,16 @@ public struct Viewer: Hashable, Sendable {
     public var avatarURL: URL?
 }
 
+public struct RepoRef: Hashable, Codable, Sendable {
+    public var owner: String
+    public var repo: String
+
+    public init(owner: String, repo: String) {
+        self.owner = owner
+        self.repo = repo
+    }
+}
+
 public struct PullRef: Hashable, Codable, Sendable, CustomStringConvertible {
     public var owner: String
     public var repo: String
@@ -27,7 +37,25 @@ public struct PullRef: Hashable, Codable, Sendable, CustomStringConvertible {
         self.number = number
     }
 
+    public var repoRef: RepoRef { RepoRef(owner: owner, repo: repo) }
+
     public var description: String { "\(owner)/\(repo)#\(number)" }
+
+    /// Matches a direct GitHub pull request URL (`https://github.com/owner/repo/pull/123`), excluding
+    /// sub-pages like `/commits/<sha>` and comment anchors like `#discussion_r...`.
+    public init?(pullURL url: URL) {
+        guard let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http",
+              let host = url.host?.lowercased(), host == "github.com" || host == "www.github.com",
+              url.fragment == nil,
+              url.query == nil
+        else { return nil }
+        let parts = url.pathComponents.filter { $0 != "/" }
+        guard parts.count == 4,
+              parts[2] == "pull",
+              let number = Int(parts[3]), number > 0
+        else { return nil }
+        self.init(owner: parts[0], repo: parts[1], number: number)
+    }
 
     /// Accepts a pull request URL or the `owner/repo#123` shorthand.
     public init?(parsing text: String) {

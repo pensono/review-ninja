@@ -268,6 +268,8 @@ private struct PullView: View {
         .navigationSubtitle(subtitle)
         .toolbarTitleRemoved()
         .toolbar { toolbar }
+        .environment(\.openPull, { app.open($0) })
+        .environment(\.pullRepo, model.isSession ? nil : model.ref.repoRef)
         .onChange(of: model.ref) { _, _ in
             tabTransition.reset()
         }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { nextTimeAgoChange, timeAgo } from "./util";
+import { nextTimeAgoChange, parsePullLink, timeAgo } from "./util";
 
 describe("nextTimeAgoChange", () => {
   const at = "2026-11-25T12:00:00.000Z";
@@ -23,5 +23,27 @@ describe("nextTimeAgoChange", () => {
 
   it("waits for a time in the future to be ten seconds old", () => {
     expect(nextTimeAgoChange(at, after(-60))).toBe(after(9.5));
+  });
+});
+
+describe("parsePullLink", () => {
+  it("matches direct GitHub pull request URLs", () => {
+    expect(parsePullLink("https://github.com/regbase/regbase-research/pull/1429")).toEqual({
+      owner: "regbase",
+      repo: "regbase-research",
+      number: 1429,
+    });
+    expect(parsePullLink("https://www.github.com/org/repo/pull/42/")).toEqual({
+      owner: "org",
+      repo: "repo",
+      number: 42,
+    });
+  });
+
+  it("ignores issues, commit sub-pages, and comment anchors", () => {
+    expect(parsePullLink("https://github.com/regbase/regbase-research/issues/1429")).toBeNull();
+    expect(parsePullLink("https://github.com/regbase/regbase-research/pull/1429/commits/abc123")).toBeNull();
+    expect(parsePullLink("https://github.com/regbase/regbase-research/pull/1429#discussion_r123")).toBeNull();
+    expect(parsePullLink("https://example.com/regbase/regbase-research/pull/1429")).toBeNull();
   });
 });

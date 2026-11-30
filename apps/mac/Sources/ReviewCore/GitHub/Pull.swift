@@ -152,6 +152,7 @@ private struct WireThread: Decodable, Sendable {
             viewerCanUnresolve: viewerCanUnresolve,
             comments: comments.nodes.map {
                 MarkdownImageMap.shared.register(body: $0.body, bodyHTML: $0.bodyHTML)
+                MarkdownReferenceMap.shared.register(bodyHTML: $0.bodyHTML)
                 return ReviewComment(
                     id: $0.id, author: $0.author?.actor, body: $0.body, createdAt: $0.createdAt,
                     isPending: $0.state == "PENDING", viewerCanDelete: $0.viewerCanDelete, url: $0.url)
@@ -405,6 +406,7 @@ private struct WirePull: Decodable, Sendable {
         ]
         entries += comments.nodes.map {
             MarkdownImageMap.shared.register(body: $0.body, bodyHTML: $0.bodyHTML)
+            MarkdownReferenceMap.shared.register(bodyHTML: $0.bodyHTML)
             return ActivityEntry(
                 id: $0.id, author: $0.author?.actor, date: $0.createdAt, kind: .comment, body: $0.body,
                 isAutomated: isAutomated($0.id, $0.author),
@@ -412,6 +414,7 @@ private struct WirePull: Decodable, Sendable {
         }
         for review in reviews.nodes {
             MarkdownImageMap.shared.register(body: review.body, bodyHTML: review.bodyHTML)
+            MarkdownReferenceMap.shared.register(bodyHTML: review.bodyHTML)
             guard let date = review.submittedAt, let state = ReviewState(rawValue: review.state) else { continue }
             let count = review.comments.totalCount
             if state == .commented && review.body.isEmpty && count == 0 { continue }
@@ -503,6 +506,7 @@ private struct WirePull: Decodable, Sendable {
                 entries.append(ActivityEntry(id: item.id, author: actor, date: date, kind: .mergeQueue(added: false)))
             case "CrossReferencedEvent":
                 if let source = item.source, let number = source.number, let title = source.title {
+                    MarkdownReferenceMap.shared.register(url: source.url)
                     let repo = item.isCrossRepository == true ? source.repository?.nameWithOwner : nil
                     entries.append(
                         ActivityEntry(
@@ -795,6 +799,7 @@ extension GitHubClient {
 
         let lastViewerReview = pull.reviews.nodes.last { $0.viewerDidAuthor == true && $0.commit != nil }
         MarkdownImageMap.shared.register(body: pull.body, bodyHTML: pull.bodyHTML)
+        MarkdownReferenceMap.shared.register(bodyHTML: pull.bodyHTML)
 
         return PullDetail(
             summary: summary,

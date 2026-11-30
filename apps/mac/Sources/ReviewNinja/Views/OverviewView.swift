@@ -357,6 +357,7 @@ struct ActivityRow: View {
     @State private var open: Bool
     @State private var showBoilerplate = false
     @State private var hovered = false
+    @Environment(\.openPull) private var openPull
 
     init(
         entry: ActivityEntry, isFirst: Bool, isLast: Bool,
@@ -743,7 +744,19 @@ struct ActivityRow: View {
                 monoPill(branch)
             case .crossReferenced(let number, let title, let repo, let url):
                 let refLabel = repo.map { "\($0)#\(number)" } ?? "#\(number)"
-                if let url {
+                if let pullRef = url.flatMap(PullRef.init(pullURL:)), let openPull {
+                    Button {
+                        openPull(pullRef)
+                    } label: {
+                        Text(refLabel)
+                            .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                            .foregroundStyle(Color.accentColor)
+                    }
+                    .buttonStyle(.plain)
+                    .fixedSize()
+                    .handCursor()
+                    .help(title)
+                } else if let url {
                     Link(destination: url) {
                         Text(refLabel)
                             .font(.system(size: 11.5, weight: .medium, design: .monospaced))

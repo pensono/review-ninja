@@ -120,6 +120,151 @@ public final class MarkdownImageMap: @unchecked Sendable {
     }
 }
 
+/// Remembers whether GitHub resolved `#123` / `owner/repo#123` references in `bodyHTML` to
+/// pull requests (`/pull/123`) or issues (`/issues/123`), and auto-links references in plain Markdown text.
+public final class MarkdownReferenceMap: @unchecked Sendable {
+    public static let shared = MarkdownReferenceMap()
+
+    private let lock = NSLock()
+    private var urlsByKey: [String: URL] = [:]
+
+    public init() {}
+
+    private static func key(owner: String, repo: String, number: Int) -> String {
+        "\(owner.lowercased())/\(repo.lowercased())#\(number)"
+    }
+
+    public func url(owner: String, repo: String, number: Int) -> URL? {
+        let k = Self.key(owner: owner, repo: repo, number: number)
+        lock.lock()
+        defer { lock.unlock() }
+        return urlsByKey[k]
+    }
+
+    public func register(url: URL?) {
+        guard let url, let parsed = Self.parseIssueOrPullURL(url) else { return }
+        let k = Self.key(owner: parsed.owner, repo: parsed.repo, number: parsed.number)
+        lock.lock()
+        defer { lock.unlock() }
+        if urlsByKey.count > 4000 {
+            urlsByKey.removeAll(keepingCapacity: true)
+        }
+        urlsByKey[k] = url
+    }
+
+    public func register(bodyHTML: String?) {
+        guard let bodyHTML, bodyHTML.contains("github.com/") else { return }
+        let extracted = Self.extractLinks(in: bodyHTML)
+        guard !extracted.isEmpty else { return }
+        lock.lock()
+        defer { lock.unlock() }
+        if urlsByKey.count > 4000 {
+            urlsByKey.removeAll(keepingCapacity: true)
+        }
+        for item in extracted {
+            urlsByKey[Self.key(owner: item.owner, repo: item.repo, number: item.number)] = item.url
+        }
+    }
+
+    private static let hrefRegex = try! NSRegularExpression(
+        pattern: #"href="(https?://(?:www\.)?github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/(pull|issues)/([0-9]+))/?""#,
+        options: [.caseInsensitive]
+    )
+
+    static func extractLinks(in html: String) -> [(owner: String, repo: String, number: Int, url: URL)] {
+        let range = NSRange(html.startIndex..., in: html)
+        var out: [(String, String, Int, URL)] = []
+        for match in hrefRegex.matches(in: html, range: range) {
+            guard let urlRange = Range(match.range(at: 1), in: html),
+                  let ownerRange = Range(match.range(at: 2), in: html),
+                  let repoRange = Range(match.range(at: 3), in: html),
+                  let numRange = Range(match.range(at: 5), in: html),
+                  let number = Int(html[numRange]), number > 0,
+                  let url = URL(string: String(html[urlRange]))
+            else { continue }
+            out.append((String(html[ownerRange]), String(html[repoRange]), number, url))
+        }
+        return out
+    }
+
+    private static func parseIssueOrPullURL(_ url: URL) -> (owner: String, repo: String, number: Int)? {
+        guard let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http",
+              let host = url.host?.lowercased(), host == "github.com" || host == "www.github.com",
+              url.fragment == nil,
+              url.query == nil
+        else { return nil }
+        let parts = url.pathComponents.filter { $0 != "/" }
+        guard parts.count == 4,
+              parts[2] == "pull" || parts[2] == "issues",
+              let number = Int(parts[3]), number > 0
+        else { return nil }
+        return (parts[0], parts[1], number)
+    }
+
+    /// Matches bare GitHub PR URLs, `owner/repo#123`, or `#123` inside plain (non-code, non-link) text.
+    private static let referenceRegex = try! NSRegularExpression(
+        pattern: #"(https?://(?:www\.)?github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/pull/([0-9]+)/?)(?![A-Za-z0-9_/#?])|(?<![A-Za-z0-9_./&#])([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)#([0-9]+)\b|(?<![A-Za-z0-9_/#&])#([0-9]+)\b"#
+    )
+
+    /// Splits a plain text run into unlinked and linked segments for PR/issue references.
+    public static func linkSegments(
+        in text: String,
+        defaultRepo: RepoRef?,
+        lookup: ((String, String, Int) -> URL?)? = nil
+    ) -> [(text: String, url: URL?)] {
+        guard text.contains("#") || text.contains("github.com/") else {
+            return [(text, nil)]
+        }
+        let resolve = lookup ?? { owner, repo, number in
+            MarkdownReferenceMap.shared.url(owner: owner, repo: repo, number: number)
+        }
+        let nsRange = NSRange(text.startIndex..., in: text)
+        let matches = referenceRegex.matches(in: text, range: nsRange)
+        guard !matches.isEmpty else { return [(text, nil)] }
+
+        var segments: [(String, URL?)] = []
+        var cursor = text.startIndex
+
+        for match in matches {
+            guard let fullRange = Range(match.range, in: text) else { continue }
+            let targetURL: URL?
+
+            if let urlRange = Range(match.range(at: 1), in: text) {
+                targetURL = URL(string: String(text[urlRange]))
+            } else if let ownerRange = Range(match.range(at: 5), in: text),
+                      let repoRange = Range(match.range(at: 6), in: text),
+                      let numRange = Range(match.range(at: 7), in: text),
+                      let number = Int(text[numRange]), number > 0
+            {
+                let owner = String(text[ownerRange])
+                let repo = String(text[repoRange])
+                targetURL = resolve(owner, repo, number)
+                    ?? URL(string: "https://github.com/\(owner)/\(repo)/pull/\(number)")
+            } else if let numRange = Range(match.range(at: 8), in: text),
+                      let defaultRepo,
+                      let number = Int(text[numRange]), number > 0
+            {
+                targetURL = resolve(defaultRepo.owner, defaultRepo.repo, number)
+                    ?? URL(string: "https://github.com/\(defaultRepo.owner)/\(defaultRepo.repo)/pull/\(number)")
+            } else {
+                targetURL = nil
+            }
+
+            guard let targetURL else { continue }
+            if cursor < fullRange.lowerBound {
+                segments.append((String(text[cursor..<fullRange.lowerBound]), nil))
+            }
+            segments.append((String(text[fullRange]), targetURL))
+            cursor = fullRange.upperBound
+        }
+
+        if cursor < text.endIndex {
+            segments.append((String(text[cursor...]), nil))
+        }
+        return segments.isEmpty ? [(text, nil)] : segments
+    }
+}
+
 /// A block of GitHub-flavored Markdown. Text keeps Foundation's inline
 /// attributes (emphasis, code spans, images and links) for the view to style.
 public indirect enum MarkdownBlock: Hashable {

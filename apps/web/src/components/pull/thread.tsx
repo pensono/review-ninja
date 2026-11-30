@@ -2,7 +2,8 @@
 
 import DOMPurify from "dompurify";
 import { Check, ChevronRight, MessageSquare, Trash2 } from "lucide-react";
-import { memo, type RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
+import { memo, type MouseEvent, type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import { MermaidDiagram } from "@/components/pull/mermaid";
@@ -12,7 +13,7 @@ import type { ReviewComment, ReviewThread } from "@/lib/github/types";
 import { findMermaidBlocks, hasMermaidMarkup } from "@/lib/mermaid";
 import { usePrefs } from "@/lib/prefs";
 import type { PullActions } from "@/lib/pull-hooks";
-import { cn } from "@/lib/util";
+import { cn, parsePullLink, pullHref } from "@/lib/util";
 
 let hooked = false;
 
@@ -25,8 +26,17 @@ function sanitize(html: string): string {
     hooked = true;
     DOMPurify.addHook("afterSanitizeAttributes", (node) => {
       if (node.tagName === "A") {
-        node.setAttribute("target", "_blank");
-        node.setAttribute("rel", "noopener noreferrer");
+        const href = node.getAttribute("href");
+        const pullRef = href ? parsePullLink(href) : null;
+        if (pullRef) {
+          node.setAttribute("href", pullHref(pullRef));
+          node.setAttribute("data-pull-href", "true");
+          node.removeAttribute("target");
+          node.removeAttribute("rel");
+        } else {
+          node.setAttribute("target", "_blank");
+          node.setAttribute("rel", "noopener noreferrer");
+        }
       }
     });
   }
@@ -44,14 +54,16 @@ const MarkdownHtml = memo(function MarkdownHtml({
   html,
   className,
   containerRef,
+  onClick,
 }: {
   html: string;
   className?: string;
   containerRef: RefObject<HTMLDivElement | null>;
+  onClick?: (event: MouseEvent<HTMLDivElement>) => void;
 }) {
   const markup = useMemo(() => ({ __html: html }), [html]);
   return (
-    <div ref={containerRef} className={cn("markdown", className)} dangerouslySetInnerHTML={markup} />
+    <div ref={containerRef} className={cn("markdown", className)} onClick={onClick} dangerouslySetInnerHTML={markup} />
   );
 });
 
@@ -62,9 +74,26 @@ export const Markdown = memo(function Markdown({
   html: string;
   className?: string;
 }) {
+  const router = useRouter();
   const clean = useMemo(() => sanitize(html), [html]);
   const containerRef = useRef<HTMLDivElement>(null);
   const [slots, setSlots] = useState<MermaidSlot[]>([]);
+
+  const handleClick = useCallback(
+    (event: MouseEvent<HTMLDivElement>) => {
+      if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
+        return;
+      }
+      const target = event.target;
+      if (!(target instanceof Element)) return;
+      const anchor = target.closest<HTMLAnchorElement>("a[data-pull-href='true']");
+      const href = anchor?.getAttribute("href");
+      if (!href) return;
+      event.preventDefault();
+      router.push(href);
+    },
+    [router],
+  );
 
   useLayoutEffect(() => {
     const root = containerRef.current;
@@ -103,7 +132,7 @@ export const Markdown = memo(function Markdown({
 
   return (
     <>
-      <MarkdownHtml html={clean} className={className} containerRef={containerRef} />
+      <MarkdownHtml html={clean} className={className} containerRef={containerRef} onClick={handleClick} />
       {slots.map((slot) =>
         createPortal(
           <MermaidDiagram source={slot.source} originalHtml={slot.originalHtml} />,

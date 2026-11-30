@@ -244,6 +244,8 @@ struct ThreadCard: View {
         .font(.system(size: 13))
         .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
         .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(Color(nsColor: .separatorColor)) }
+        .environment(\.openPull, { model.openPull($0) })
+        .environment(\.pullRepo, model.isSession ? nil : model.ref.repoRef)
     }
 
     private var collapsed: some View {

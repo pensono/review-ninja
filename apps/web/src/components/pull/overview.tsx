@@ -29,6 +29,7 @@ import {
   Zap,
   ZapOff,
 } from "lucide-react";
+import Link from "next/link";
 import { useRef, useState } from "react";
 
 import {
@@ -45,7 +46,7 @@ import {
 import { collapsedByDefault } from "@/lib/github/activity";
 import { botDisplayName, CODEX_LOGIN } from "@/lib/github/bots";
 import type { ActivityEntry, ActivityKind, PullDetail, ReviewerState, ReviewState, ReviewThread } from "@/lib/github/types";
-import { cn } from "@/lib/util";
+import { cn, parsePullLink, pullHref } from "@/lib/util";
 
 import { useDismiss } from "./pull-header";
 import {
@@ -313,26 +314,38 @@ function ActivityItem({
           {kind.branch}
         </span>
       )}
-      {kind.type === "cross-referenced" && (
-        <>
-          {kind.url ? (
-            <a
-              href={kind.url}
-              target="_blank"
-              rel="noopener noreferrer"
-              title={kind.title}
-              className="shrink-0 font-mono text-[11.5px] font-medium text-accent hover:underline"
-            >
-              {kind.repo ? `${kind.repo}#${kind.number}` : `#${kind.number}`}
-            </a>
-          ) : (
-            <span className="shrink-0 rounded bg-active px-1.5 py-0.5 font-mono text-[11px] text-fg-2">
-              {kind.repo ? `${kind.repo}#${kind.number}` : `#${kind.number}`}
-            </span>
-          )}
-          <span className="min-w-0 flex-1 truncate text-fg-3">{kind.title}</span>
-        </>
-      )}
+      {kind.type === "cross-referenced" && (() => {
+        const refLabel = kind.repo ? `${kind.repo}#${kind.number}` : `#${kind.number}`;
+        const pullRef = kind.url ? parsePullLink(kind.url) : null;
+        return (
+          <>
+            {pullRef ? (
+              <Link
+                href={pullHref(pullRef)}
+                title={kind.title}
+                className="shrink-0 font-mono text-[11.5px] font-medium text-accent hover:underline"
+              >
+                {refLabel}
+              </Link>
+            ) : kind.url ? (
+              <a
+                href={kind.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                title={kind.title}
+                className="shrink-0 font-mono text-[11.5px] font-medium text-accent hover:underline"
+              >
+                {refLabel}
+              </a>
+            ) : (
+              <span className="shrink-0 rounded bg-active px-1.5 py-0.5 font-mono text-[11px] text-fg-2">
+                {refLabel}
+              </span>
+            )}
+            <span className="min-w-0 flex-1 truncate text-fg-3">{kind.title}</span>
+          </>
+        );
+      })()}
       {kind.type === "labeled" && (
         <span className="flex shrink-0 items-center gap-1.5 rounded-full bg-active px-2 py-0.5 text-[11px] font-medium text-fg-2">
           {kind.color && /^[0-9a-f]{6}$/i.test(kind.color) && (

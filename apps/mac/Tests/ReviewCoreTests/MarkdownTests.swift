@@ -245,4 +245,53 @@ private func fail(_ message: Comment) {
                 == "https://camo.githubusercontent.com/hash123"
         )
     }
+
+    @Test func parsesDirectGitHubPullURLsOnly() {
+        #expect(
+            PullRef(pullURL: URL(string: "https://github.com/regbase/regbase-research/pull/1429")!)
+                == PullRef(owner: "regbase", repo: "regbase-research", number: 1429)
+        )
+        #expect(
+            PullRef(pullURL: URL(string: "https://www.github.com/org/repo/pull/42/")!)
+                == PullRef(owner: "org", repo: "repo", number: 42)
+        )
+        #expect(PullRef(pullURL: URL(string: "https://github.com/regbase/regbase-research/issues/1429")!) == nil)
+        #expect(
+            PullRef(pullURL: URL(string: "https://github.com/regbase/regbase-research/pull/1429/commits/abc123")!)
+                == nil
+        )
+        #expect(
+            PullRef(pullURL: URL(string: "https://github.com/regbase/regbase-research/pull/1429#discussion_r1")!) == nil
+        )
+    }
+
+    @Test func linksPRReferencesAndHonorsBodyHTMLIssueResolution() {
+        let map = MarkdownReferenceMap()
+        map.register(
+            bodyHTML: """
+                <p>See <a href="https://github.com/regbase/regbase-research/pull/1429">#1429</a> and
+                <a href="https://github.com/regbase/regbase-research/issues/99">#99</a></p>
+                """
+        )
+        let repo = RepoRef(owner: "regbase", repo: "regbase-research")
+        let segments = MarkdownReferenceMap.linkSegments(
+            in: "I think #1429 fixes #99 (also other/repo#7 and https://github.com/a/b/pull/3)",
+            defaultRepo: repo
+        ) { owner, repo, number in
+            map.url(owner: owner, repo: repo, number: number)
+        }
+        let linked = segments.compactMap { seg -> (String, String)? in
+            guard let url = seg.url else { return nil }
+            return (seg.text, url.absoluteString)
+        }
+        #expect(linked.count == 4)
+        #expect(linked[0].0 == "#1429")
+        #expect(linked[0].1 == "https://github.com/regbase/regbase-research/pull/1429")
+        #expect(linked[1].0 == "#99")
+        #expect(linked[1].1 == "https://github.com/regbase/regbase-research/issues/99")
+        #expect(linked[2].0 == "other/repo#7")
+        #expect(linked[2].1 == "https://github.com/other/repo/pull/7")
+        #expect(linked[3].0 == "https://github.com/a/b/pull/3")
+        #expect(linked[3].1 == "https://github.com/a/b/pull/3")
+    }
 }

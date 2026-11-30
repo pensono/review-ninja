@@ -32,14 +32,16 @@ struct MarkdownRendering {
         width: CGFloat?,
         syntax: SyntaxColors,
         dark: Bool = false,
-        sourceOnlyMermaid: Set<String> = []
+        sourceOnlyMermaid: Set<String> = [],
+        repo: RepoRef? = nil
     ) -> MarkdownRendering {
         var renderer = MarkdownRenderer(
             style: MarkdownStyle(size: size),
             width: width,
             syntax: syntax,
             dark: dark,
-            sourceOnlyMermaid: sourceOnlyMermaid
+            sourceOnlyMermaid: sourceOnlyMermaid,
+            repo: repo
         )
         renderer.append(Markdown.blocks(source), Context(), firstGap: 0)
         return renderer.finish()
@@ -116,6 +118,7 @@ private struct MarkdownRenderer {
     let syntax: SyntaxColors
     let dark: Bool
     let sourceOnlyMermaid: Set<String>
+    let repo: RepoRef?
     private let output = NSMutableAttributedString()
     private var rows: [MarkdownTableRow] = []
     private var marker: Marker?
@@ -129,13 +132,15 @@ private struct MarkdownRenderer {
         width: CGFloat?,
         syntax: SyntaxColors,
         dark: Bool,
-        sourceOnlyMermaid: Set<String>
+        sourceOnlyMermaid: Set<String>,
+        repo: RepoRef?
     ) {
         self.style = style
         self.width = width
         self.syntax = syntax
         self.dark = dark
         self.sourceOnlyMermaid = sourceOnlyMermaid
+        self.repo = repo
     }
 
     func finish() -> MarkdownRendering {
@@ -544,7 +549,15 @@ private struct MarkdownRenderer {
             }
 
             let string = String(text[run.range].characters).replacingOccurrences(of: "\n", with: "\u{2028}")
-            result.append(NSAttributedString(string: string, attributes: attributes))
+            if run.link == nil, !intent.contains(.code) {
+                for segment in MarkdownReferenceMap.linkSegments(in: string, defaultRepo: repo) {
+                    var segAttrs = attributes
+                    if let url = segment.url { segAttrs[.link] = url }
+                    result.append(NSAttributedString(string: segment.text, attributes: segAttrs))
+                }
+            } else {
+                result.append(NSAttributedString(string: string, attributes: attributes))
+            }
         }
         return result
     }

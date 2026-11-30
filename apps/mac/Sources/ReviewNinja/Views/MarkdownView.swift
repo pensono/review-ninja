@@ -1,11 +1,36 @@
 import AppKit
+import ReviewCore
 import SwiftUI
+
+private struct OpenPullKey: EnvironmentKey {
+    static let defaultValue: ((PullRef) -> Void)? = nil
+}
+
+private struct PullRepoKey: EnvironmentKey {
+    static let defaultValue: RepoRef? = nil
+}
+
+extension EnvironmentValues {
+    /// Opens another pull request within the app when clicking a PR reference or link.
+    var openPull: ((PullRef) -> Void)? {
+        get { self[OpenPullKey.self] }
+        set { self[OpenPullKey.self] = newValue }
+    }
+    /// The repository of the pull request currently shown, used to resolve bare `#123` references.
+    var pullRepo: RepoRef? {
+        get { self[PullRepoKey.self] }
+        set { self[PullRepoKey.self] = newValue }
+    }
+}
 
 /// Markdown in one read-only text view, so a selection can run across its blocks (including Mermaid diagrams).
 struct MarkdownView: NSViewRepresentable {
     let source: String
     /// The size of body text; headings and code are sized from it.
     var size: CGFloat = 13
+
+    @Environment(\.openPull) private var openPull
+    @Environment(\.pullRepo) private var pullRepo
 
     func makeNSView(context: Context) -> MarkdownTextView {
         // Tables need TextKit 1.
@@ -24,7 +49,8 @@ struct MarkdownView: NSViewRepresentable {
     }
 
     func updateNSView(_ view: MarkdownTextView, context: Context) {
-        view.show(source, size: size)
+        view.onOpenPull = openPull
+        view.show(source, size: size, repo: pullRepo)
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: MarkdownTextView, context: Context) -> CGSize? {
@@ -37,7 +63,9 @@ struct MarkdownView: NSViewRepresentable {
 final class MarkdownTextView: NSTextView {
     private static let svgPasteboardType = NSPasteboard.PasteboardType("public.svg-image")
 
-    private var shown: (source: String, size: CGFloat)?
+    var onOpenPull: ((PullRef) -> Void)?
+
+    private var shown: (source: String, size: CGFloat, repo: RepoRef?)?
     private var renderedWidth: CGFloat?
     private var renderedDark: Bool?
     private var fitsWidth = false
@@ -58,10 +86,10 @@ final class MarkdownTextView: NSTextView {
         return (width * 2).rounded() / 2
     }
 
-    func show(_ source: String, size: CGFloat) {
-        if let shown, shown.source == source, shown.size == size { return }
+    func show(_ source: String, size: CGFloat, repo: RepoRef? = nil) {
+        if let shown, shown.source == source, shown.size == size, shown.repo == repo { return }
         if shown?.source != source { sourceOnlyMermaid.removeAll() }
-        shown = (source, size)
+        shown = (source, size, repo)
         cachedSizes.removeAll(keepingCapacity: true)
         needsRender = true
         if bounds.width > 0 {
@@ -78,7 +106,8 @@ final class MarkdownTextView: NSTextView {
             width: width,
             syntax: SyntaxColors.current(dark: dark),
             dark: dark,
-            sourceOnlyMermaid: sourceOnlyMermaid
+            sourceOnlyMermaid: sourceOnlyMermaid,
+            repo: shown.repo
         )
         textStorage?.setAttributedString(rendering.text)
         rows = rendering.rows
@@ -322,7 +351,16 @@ final class MarkdownTextView: NSTextView {
         return rep.representation(using: .png, properties: [:])
     }
 
-    // MARK: - Context menu on Mermaid diagrams
+    override func clicked(onLink link: Any, at charIndex: Int) {
+        let url = (link as? URL) ?? (link as? String).flatMap(URL.init(string:))
+        if let url, let ref = PullRef(pullURL: url), let onOpenPull {
+            onOpenPull(ref)
+            return
+        }
+        super.clicked(onLink: link, at: charIndex)
+    }
+
+    // MARK: - Context menu on Mermaid diagrams and images
 
     override func menu(for event: NSEvent) -> NSMenu? {
         let baseMenu = super.menu(for: event) ?? NSMenu()
@@ -401,7 +439,38 @@ final class MarkdownTextView: NSTextView {
             return baseMenu
         }
 
+        if let rawLink = textStorage.attribute(.link, at: index, effectiveRange: nil),
+           let url = (rawLink as? URL) ?? (rawLink as? String).flatMap(URL.init(string:)),
+           let ref = PullRef(pullURL: url),
+           onOpenPull != nil
+        {
+            var items: [NSMenuItem] = []
+
+            let openInAppItem = NSMenuItem(
+                title: "Open Pull Request #\(ref.number)", action: #selector(openPullFromMenu(_:)), keyEquivalent: "")
+            openInAppItem.target = self
+            openInAppItem.representedObject = ref
+            items.append(openInAppItem)
+
+            let openOnGitHubItem = NSMenuItem(
+                title: "Open on GitHub", action: #selector(openMarkdownImage(_:)), keyEquivalent: "")
+            openOnGitHubItem.target = self
+            openOnGitHubItem.representedObject = url
+            items.append(openOnGitHubItem)
+
+            if !baseMenu.items.isEmpty { items.append(.separator()) }
+            for (offset, item) in items.enumerated() {
+                baseMenu.insertItem(item, at: offset)
+            }
+            return baseMenu
+        }
+
         return baseMenu
+    }
+
+    @objc private func openPullFromMenu(_ sender: NSMenuItem) {
+        guard let ref = sender.representedObject as? PullRef else { return }
+        onOpenPull?(ref)
     }
 
     @objc private func copyMermaidImage(_ sender: NSMenuItem) {

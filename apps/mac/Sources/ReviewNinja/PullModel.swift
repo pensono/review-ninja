@@ -208,6 +208,10 @@ private struct LayoutKey: Equatable, Sendable {
 final class PullModel {
     let ref: PullRef
     private unowned let app: AppModel
+
+    func openPull(_ target: PullRef) {
+        app.open(target)
+    }
     /// GitHub, or only what was kept from it until a token is at hand.
     private var client: GitHubClient { app.client ?? app.keptClient }
     /// For what a commit fixes, like a file's content, which once kept never needs asking for again.
