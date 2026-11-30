@@ -5,11 +5,14 @@ import { Bot, Copy, FileText, MessageSquarePlus, Pin } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
 
 import { CommitPicker, type ChangePreset } from "@/components/pull/commit-picker";
+import type { DefinitionClickRequest } from "@/components/pull/definition-link";
+import { DefinitionPopover } from "@/components/pull/definition-popover";
 import { DiffView, type DiffViewHandle, type InitialPosition, type RevealTarget } from "@/components/pull/diff-view";
 import { FileFrame, Placeholder, type ShownCommits } from "@/components/pull/file-pane";
 import { FileTree, type TreeWords } from "@/components/pull/file-tree";
 import { DiffControls, PageHeader } from "@/components/pull/pull-header";
 import { SearchPanel, type SearchHit } from "@/components/pull/search-panel";
+import { useGoToDefinition } from "@/components/pull/use-go-to-definition";
 import { EMPTY_QUERY } from "@/components/query-input";
 import { Resizer } from "@/components/resizer";
 import { Button, IconButton, Spinner } from "@/components/ui";
@@ -319,6 +322,12 @@ function SessionWorkspace({ session, folder }: { session: CursorSession; folder:
     [data, target.path, byPath, open],
   );
 
+  const definition = useGoToDefinition({
+    sessionId: session.id,
+    currentPath: target.path,
+    onOpenHit: openHit,
+  });
+
   useEffect(() => {
     const url = new URL(window.location.href);
     for (const name of ["file", "preset", "from", "to"]) url.searchParams.delete(name);
@@ -565,6 +574,7 @@ function SessionWorkspace({ session, folder }: { session: CursorSession; folder:
         slow={slowStaging(selectedFile)}
         onNavigateChange={stepChange}
         onCommentOnFile={() => diffView.current?.commentOnFile()}
+        onGoToDefinition={definition.handleGoToDefinition}
       />
     );
   } else if (target.path && target.unchanged) {
@@ -580,6 +590,7 @@ function SessionWorkspace({ session, folder }: { session: CursorSession; folder:
         initialPosition={target.position}
         scrollMemory={scrollMemory}
         onCommentOnFile={() => diffView.current?.commentOnFile()}
+        onGoToDefinition={definition.handleGoToDefinition}
       />
     );
   } else if (files.length === 0) {
@@ -678,6 +689,13 @@ function SessionWorkspace({ session, folder }: { session: CursorSession; folder:
           </div>
         </>
       )}
+      {definition.picker && (
+        <DefinitionPopover
+          picker={definition.picker}
+          onSelect={definition.jumpTo}
+          onClose={definition.closePicker}
+        />
+      )}
     </div>
   );
 }
@@ -717,6 +735,7 @@ export function LocalFilePane({
   slow,
   onNavigateChange,
   onCommentOnFile,
+  onGoToDefinition,
 }: {
   id: string;
   changes: SessionChanges;
@@ -737,6 +756,7 @@ export function LocalFilePane({
   slow?: boolean;
   onNavigateChange: (direction: 1 | -1) => void;
   onCommentOnFile?: () => void;
+  onGoToDefinition?: (request: DefinitionClickRequest) => void;
 }) {
   const state = useSessionFileDiff(id, changes, file);
   return (
@@ -775,6 +795,7 @@ export function LocalFilePane({
           collapseUnchanged={collapseUnchanged}
           initialPosition={initialPosition}
           scrollMemory={scrollMemory}
+          onGoToDefinition={onGoToDefinition}
         />
       )}
     </FileFrame>
@@ -798,6 +819,7 @@ export function LocalUnchangedFilePane({
   initialPosition,
   scrollMemory,
   onCommentOnFile,
+  onGoToDefinition,
 }: {
   id: string;
   path: string;
@@ -808,6 +830,7 @@ export function LocalUnchangedFilePane({
   initialPosition: InitialPosition;
   scrollMemory: Map<string, number>;
   onCommentOnFile?: () => void;
+  onGoToDefinition?: (request: DefinitionClickRequest) => void;
 }) {
   const state = useSessionUnchangedFile(id, path, side);
   const directory = dirname(path);
@@ -862,6 +885,7 @@ export function LocalUnchangedFilePane({
           collapseUnchanged={false}
           initialPosition={initialPosition}
           scrollMemory={scrollMemory}
+          onGoToDefinition={onGoToDefinition}
         />
       )}
     </div>

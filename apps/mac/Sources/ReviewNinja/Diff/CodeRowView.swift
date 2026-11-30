@@ -375,6 +375,9 @@ final class CodeRowView: NSView {
                 part.draw(at: NSPoint(x: originX, y: CGFloat(number) * Theme.lineHeight + textY))
             }
         }
+        if let cmdHover = coordinator.cmdHover, cmdHover.row == cell.index, cmdHover.side == side {
+            drawCmdUnderline(cmdHover.token.range, lines: lines, x: originX, textY: textY)
+        }
         if row.noEol, let last = lines.last {
             let note = NSAttributedString(
                 string: "No newline at end of file",
@@ -386,6 +389,23 @@ final class CodeRowView: NSView {
         NSGraphicsContext.restoreGraphicsState()
     }
 
+    /// Draws an accent underline beneath a Command-hovered identifier.
+    private func drawCmdUnderline(
+        _ range: Range<Int>, lines: [DiffCoordinator.VisualLine], x originX: CGFloat, textY: CGFloat
+    ) {
+        let underlineY = textY + Theme.codeFont.ascender + 1.5
+        NSColor.controlAccentColor.setFill()
+        for (number, line) in lines.enumerated() {
+            let lower = max(range.lowerBound, line.range.lowerBound)
+            let upper = min(range.upperBound, line.range.upperBound)
+            guard lower < upper else { continue }
+            let start = originX + CTLineGetOffsetForStringIndex(line.line, lower, nil)
+            let end = originX + CTLineGetOffsetForStringIndex(line.line, upper, nil)
+            let top = CGFloat(number) * Theme.lineHeight + underlineY
+            NSRect(x: start, y: top, width: max(1, end - start), height: 1).fill()
+        }
+    }
+
     /// The selected text, other places it appears, and find matches, behind the code.
     private func drawMarks(
         _ row: Int, lines: [DiffCoordinator.VisualLine], side: DiffSide, x originX: CGFloat,
@@ -395,11 +415,26 @@ final class CodeRowView: NSView {
         let same = coordinator.sameText[row] ?? []
         let find = coordinator.findHighlights
         let matches = find?.byRow[row] ?? []
-        guard selected != nil || !same.isEmpty || !matches.isEmpty else { return }
+        let defHighlight = coordinator.definitionHighlightRange(row: row, side: side)
+        guard selected != nil || !same.isEmpty || !matches.isEmpty || defHighlight != nil else { return }
         for (number, line) in lines.enumerated() {
             let top = CGFloat(number) * Theme.lineHeight
             let x = { (offset: Int) in originX + CTLineGetOffsetForStringIndex(line.line, offset, nil) }
             let isLast = number == lines.count - 1
+            if let defHighlight {
+                let lower = max(defHighlight.lowerBound, line.range.lowerBound)
+                let upper = min(defHighlight.upperBound, line.range.upperBound)
+                if lower < upper {
+                    let start = x(lower)
+                    let box = NSRect(x: start - 1, y: top + 1, width: max(4, x(upper) - start + 2), height: Theme.lineHeight - 2)
+                    let path = NSBezierPath(roundedRect: box, xRadius: 3, yRadius: 3)
+                    NSColor.controlAccentColor.withAlphaComponent(0.22).setFill()
+                    path.fill()
+                    NSColor.controlAccentColor.withAlphaComponent(0.55).setStroke()
+                    path.lineWidth = 1
+                    path.stroke()
+                }
+            }
             Theme.sameText.setFill()
             for range in same {
                 let lower = max(range.lowerBound, line.range.lowerBound)
@@ -510,18 +545,31 @@ final class CodeRowView: NSView {
 
     override func mouseEntered(with event: NSEvent) {
         setHover(convert(event.locationInWindow, from: nil))
+        coordinator?.updateCmdHover(windowPoint: event.locationInWindow)
     }
 
     override func mouseMoved(with event: NSEvent) {
         setHover(convert(event.locationInWindow, from: nil))
+        coordinator?.updateCmdHover(windowPoint: event.locationInWindow)
     }
 
     override func mouseExited(with event: NSEvent) {
         setHover(nil)
+        coordinator?.refreshCmdHover()
     }
 
     override func resetCursorRects() {
-        for rect in codeRects { addCursorRect(rect, cursor: .iBeam) }
+        let isCmdHovered: Bool =
+            if let cmdHover = coordinator?.cmdHover {
+                switch item {
+                case .line(let cell): cell.index == cmdHover.row
+                case .pair(let left, let right): left?.index == cmdHover.row || right?.index == cmdHover.row
+                default: false
+                }
+            } else {
+                false
+            }
+        for rect in codeRects { addCursorRect(rect, cursor: isCmdHovered ? .pointingHand : .iBeam) }
         for mark in threadMarks { addCursorRect(mark.rect, cursor: .pointingHand) }
     }
 
@@ -550,6 +598,9 @@ final class CodeRowView: NSView {
         }
         guard codeRects.contains(where: { $0.contains(point) }) else {
             super.mouseDown(with: event)
+            return
+        }
+        if event.modifierFlags.contains(.command), event.clickCount == 1, coordinator.cmdClick(event) {
             return
         }
         selectingText = true

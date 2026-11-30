@@ -44,8 +44,8 @@ final class AppModel {
 
     /// The open pull request. Nil shows the empty state.
     private(set) var pull: PullModel?
-    /// Back/forward history of visited pull requests and sessions.
-    private(set) var history = NavigationHistory<PullRef>()
+    /// Back/forward history of visited pull requests, sessions, and code jump locations.
+    private(set) var history = NavigationHistory<NavigationLocation>()
 
     private(set) var viewMode: ViewMode
     private(set) var collapseUnchanged: Bool
@@ -263,14 +263,14 @@ final class AppModel {
         if let id = ref.sessionID {
             if let session = saved.session(for: id) {
                 pull = PullModel(session: session, app: self)
-                history.visit(ref)
+                history.visit(NavigationLocation(pull: ref))
             }
             return
         }
         let model = PullModel(ref: ref, app: self)
         if let detail = waitForKept({ try await kept.pull(ref) }) { model.restore(detail) }
         pull = model
-        history.visit(ref)
+        history.visit(NavigationLocation(pull: ref))
     }
 
     static func clampSplit(_ ratio: CGFloat) -> CGFloat {
@@ -1016,31 +1016,53 @@ final class AppModel {
 
     // MARK: Pull request
 
-    var backTarget: PullRef? { history.back.last(where: isReachable) }
-    var forwardTarget: PullRef? { history.forward.last(where: isReachable) }
+    var backTarget: NavigationLocation? { history.back.last(where: isReachable) }
+    var forwardTarget: NavigationLocation? { history.forward.last(where: isReachable) }
     var canGoBack: Bool { backTarget != nil }
     var canGoForward: Bool { forwardTarget != nil }
 
-    func navigationLabel(for ref: PullRef) -> String {
-        if let id = ref.sessionID {
+    func navigationLabel(for location: NavigationLocation) -> String {
+        if location.pull == pull?.ref, let file = location.file {
+            let name = (file as NSString).lastPathComponent
+            if let line = location.line { return "\(name):\(line)" }
+            return name
+        }
+        if let id = location.pull.sessionID {
             return sessions?.first(where: { $0.id == id })?.name ?? saved.session(for: id)?.name ?? "Session"
         }
-        return "#\(ref.number)"
+        return "#\(location.pull.number)"
     }
 
-    private func isReachable(_ ref: PullRef) -> Bool {
-        guard let id = ref.sessionID else { return true }
+    private func isReachable(_ location: NavigationLocation) -> Bool {
+        guard let id = location.pull.sessionID else { return true }
         return sessions?.first(where: { $0.id == id }) != nil || saved.session(for: id) != nil
+    }
+
+    /// Records a Go-to-Definition (or similar) code jump so Back returns to the exact origin file and line.
+    func recordNavigationJump(fromFile: String, fromLine: Int?, toFile: String, toLine: Int?) {
+        guard let ref = pull?.ref else { return }
+        history.replaceCurrent(NavigationLocation(pull: ref, file: fromFile, line: fromLine))
+        history.visit(NavigationLocation(pull: ref, file: toFile, line: toLine))
     }
 
     func goBack() {
         guard let target = history.goBack(where: isReachable) else { return }
-        open(target, recordHistory: false)
+        navigate(to: target)
     }
 
     func goForward() {
         guard let target = history.goForward(where: isReachable) else { return }
-        open(target, recordHistory: false)
+        navigate(to: target)
+    }
+
+    private func navigate(to location: NavigationLocation) {
+        if pull?.ref != location.pull {
+            open(location.pull, recordHistory: false)
+        }
+        if let file = location.file, let pull {
+            let position: InitialPosition = location.line.map { .line($0) } ?? .automatic
+            pull.navigateToFile(file, position: position)
+        }
     }
 
     func open(_ ref: PullRef?) {
@@ -1058,11 +1080,11 @@ final class AppModel {
         if let outgoing { previewCache.touch(outgoing, activeKey: ref) }
         if let id = ref.sessionID {
             if openSession(id), recordHistory {
-                history.visit(ref)
+                history.visit(NavigationLocation(pull: ref))
             }
             return
         }
-        if recordHistory { history.visit(ref) }
+        if recordHistory { history.visit(NavigationLocation(pull: ref)) }
         pull = PullModel(ref: ref, app: self)
         defaults.set(ref.description, forKey: "lastPull")
         pull?.reload()

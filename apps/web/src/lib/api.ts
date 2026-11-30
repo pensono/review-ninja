@@ -13,6 +13,7 @@ import type {
   ReviewerCandidate,
   Viewer,
 } from "@/lib/github/types";
+import type { DefinitionResult, SymbolToken } from "@/lib/definition";
 import type { SearchQuery, SearchResults } from "@/lib/search";
 import {
   shownParams,
@@ -118,6 +119,22 @@ export const api = {
     if (query.regex) params.set("regex", "1");
     return request<SearchResults>(`${pullPath(ref)}/search?${params}`);
   },
+  /** Resolves Go-to-Definition candidates at `sha`. */
+  definition: (
+    ref: PullRef,
+    sha: string,
+    token: SymbolToken,
+    currentPath: string,
+    currentLine: number | null,
+    signal?: AbortSignal,
+  ) => {
+    const params = new URLSearchParams({ sha, symbol: token.name, path: currentPath });
+    if (currentLine !== null) params.set("line", String(currentLine));
+    if (token.qualifier) params.set("qualifier", token.qualifier);
+    if (token.isMemberAccess) params.set("member", "1");
+    if (token.isImportPath) params.set("import", "1");
+    return request<DefinitionResult>(`${pullPath(ref)}/definition?${params}`, { signal });
+  },
   /** Candidates for a custom section's rule; `query` narrows people, `repos` scopes people and labels. */
   suggestions: (kind: SuggestionKind, query: string, repos: readonly string[]) =>
     request<string[]>(`/api/suggestions/${kind}?${new URLSearchParams({ q: query, repos: repos.join(",") })}`),
@@ -149,6 +166,21 @@ export const api = {
     if (query.wholeWord) params.set("word", "1");
     if (query.regex) params.set("regex", "1");
     return request<SearchResults>(`/api/sessions/${id}/search?${params}`, { signal });
+  },
+  /** Resolves Go-to-Definition candidates in a pinned local session's checkout. */
+  sessionDefinition: (
+    id: string,
+    token: SymbolToken,
+    currentPath: string,
+    currentLine: number | null,
+    signal?: AbortSignal,
+  ) => {
+    const params = new URLSearchParams({ symbol: token.name, path: currentPath });
+    if (currentLine !== null) params.set("line", String(currentLine));
+    if (token.qualifier) params.set("qualifier", token.qualifier);
+    if (token.isMemberAccess) params.set("member", "1");
+    if (token.isImportPath) params.set("import", "1");
+    return request<DefinitionResult>(`/api/sessions/${id}/definition?${params}`, { signal });
   },
   stage: (id: string, body: StageRequest) => request<{ ok: true }>(`/api/sessions/${id}/stage`, change(body)),
 };

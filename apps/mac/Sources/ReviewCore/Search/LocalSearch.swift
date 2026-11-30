@@ -126,6 +126,104 @@ extension Checkout {
         return results
     }
 
+    /// Finds candidate definitions for `token` in a local checkout using `rg` or `git grep` to narrow files first.
+    public static func findDefinitions(
+        in folder: String,
+        token: SymbolToken,
+        currentPath: String,
+        currentLine: Int? = nil,
+        currentText: String? = nil,
+        cancellation: SearchCancellation? = nil
+    ) throws -> DefinitionResult {
+        let root = try root(of: folder)
+        guard let realRoot = realPath(root) else { return DefinitionResult() }
+        if cancellation?.isCancelled == true { return DefinitionResult() }
+
+        func readSafeFile(_ relativePath: String) -> String? {
+            guard isSafePath(relativePath) else { return nil }
+            guard let real = realPath((root as NSString).appendingPathComponent(relativePath)),
+                real.hasPrefix(realRoot + "/"),
+                let info = try? FileManager.default.attributesOfItem(atPath: real),
+                info[.type] as? FileAttributeType == .typeRegular,
+                (info[.size] as? Int ?? 0) <= maxTextBytes,
+                let data = FileManager.default.contents(atPath: real)
+            else { return nil }
+            return content(data).text
+        }
+
+        let sourceText = currentText ?? readSafeFile(currentPath) ?? ""
+
+        var candidatePaths = Set<String>()
+        if !currentPath.isEmpty { candidatePaths.insert(currentPath) }
+
+        // Resolve import paths against repository file list when clicking an import path or imported binding.
+        let imports = extractImports(from: sourceText, path: currentPath)
+        let relevantSpecifiers: [String] =
+            if token.isImportPath {
+                [token.name]
+            } else {
+                imports.compactMap { binding -> String? in
+                    if !token.isMemberAccess, binding.localName == token.name { return binding.specifier }
+                    if token.isMemberAccess, let q = token.qualifier, binding.isNamespace, binding.localName == q {
+                        return binding.specifier
+                    }
+                    return nil
+                }
+            }
+
+        var repoPaths: Set<String> = []
+        if !relevantSpecifiers.isEmpty {
+            let lsArgs = ["-c", "core.quotepath=off", "ls-files", "-z", "--cached", "--others", "--exclude-standard"]
+            if case .paths(let listed) = runGrep(
+                executable: gitPath, directory: root, arguments: lsArgs, cancellation: cancellation)
+            {
+                repoPaths = Set(listed)
+            }
+            for spec in relevantSpecifiers {
+                for resolved in resolveImportPaths(specifier: spec, from: currentPath, knownPaths: repoPaths) {
+                    candidatePaths.insert(resolved)
+                }
+            }
+        }
+
+        if !token.isImportPath {
+            let symbols = extraDefinitionSymbols(for: token, currentPath: currentPath, currentText: sourceText)
+            for sym in symbols {
+                if cancellation?.isCancelled == true { return DefinitionResult() }
+                let query = SearchQuery(text: sym, matchCase: true, wholeWord: true, regex: false)
+                let matched = try matchingPaths(in: root, query: query, cancellation: cancellation)
+                candidatePaths.formUnion(matched)
+            }
+        }
+
+        if cancellation?.isCancelled == true { return DefinitionResult() }
+
+        // Read candidate files (and include any other known repo paths with nil text so import resolution knows them).
+        var searchable: [SearchableFile] = []
+        searchable.reserveCapacity(max(candidatePaths.count, repoPaths.count))
+        for relativePath in candidatePaths.sorted() {
+            if cancellation?.isCancelled == true { return DefinitionResult() }
+            if relativePath == currentPath {
+                searchable.append(SearchableFile(path: relativePath, text: sourceText))
+            } else if let text = readSafeFile(relativePath) {
+                searchable.append(SearchableFile(path: relativePath, text: text))
+            }
+        }
+        // Follow barrel re-exports if any resolved import file is an index/barrel pointing to another file.
+        if !repoPaths.isEmpty {
+            for path in repoPaths where !candidatePaths.contains(path) {
+                searchable.append(SearchableFile(path: path, text: nil))
+            }
+        }
+
+        return ReviewCore.findDefinitions(
+            in: searchable,
+            token: token,
+            currentPath: currentPath,
+            currentLine: currentLine,
+            currentText: sourceText)
+    }
+
     private static func matchingPaths(
         in root: String, query: SearchQuery, cancellation: SearchCancellation?
     ) throws -> [String] {

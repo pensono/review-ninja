@@ -340,6 +340,15 @@ a {
   background-color: var(--same-text-bg);
 }
 
+::highlight(def-link) {
+  color: var(--accent);
+  text-decoration: underline;
+}
+
+.diff[data-def-hover="true"] .diff-code {
+  cursor: pointer;
+}
+
 /* The comment button takes the place of the +/- marker while a line is hovered. */
 .diff-add-comment {
   position: absolute;

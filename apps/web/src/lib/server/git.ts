@@ -6,6 +6,14 @@ import { accessSync, constants } from "node:fs";
 import { readdir, readFile, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 
+import {
+  extraDefinitionSymbols,
+  extractImports,
+  findDefinitions,
+  resolveImportPaths,
+  type DefinitionResult,
+  type SymbolToken,
+} from "@/lib/definition";
 import type { FileContent } from "@/lib/github/types";
 import type { DirectoryEntry } from "@/lib/tree";
 import {
@@ -13,6 +21,7 @@ import {
   MAX_MATCHES,
   compileQuery,
   searchText,
+  type SearchableFile,
   type SearchQuery,
   type SearchResults,
 } from "@/lib/search";
@@ -681,4 +690,100 @@ export async function searchCheckout(
     }
   }
   return results;
+}
+
+/** Finds candidate definitions for `token` in a local checkout using `rg` or `git grep`. */
+export async function findDefinitionsInCheckout(
+  folder: string,
+  options: {
+    token: SymbolToken;
+    currentPath: string;
+    currentLine?: number | null;
+    signal?: AbortSignal;
+  },
+): Promise<DefinitionResult> {
+  const { token, currentPath, currentLine = null, signal } = options;
+  const root = await checkoutRoot(folder);
+  const realRoot = await realpath(root);
+  if (signal?.aborted) return { targets: [], alreadyAtDefinition: false };
+
+  const readSafeFile = async (relativePath: string): Promise<string | null> => {
+    if (!isSafePath(relativePath)) return null;
+    try {
+      const real = await realpath(path.join(root, relativePath));
+      if (!real.startsWith(realRoot + path.sep)) return null;
+      const info = await stat(real);
+      if (!info.isFile() || info.size > MAX_TEXT_BYTES) return null;
+      return content(await readFile(real)).text;
+    } catch {
+      return null;
+    }
+  };
+
+  const sourceText = (await readSafeFile(currentPath)) ?? "";
+  const candidatePaths = new Set<string>();
+  if (currentPath) candidatePaths.add(currentPath);
+
+  const imports = extractImports(sourceText, currentPath);
+  const relevantSpecifiers: string[] = token.isImportPath
+    ? [token.name]
+    : imports
+        .filter(
+          (b) =>
+            (!token.isMemberAccess && b.localName === token.name) ||
+            (token.isMemberAccess && token.qualifier && b.isNamespace && b.localName === token.qualifier),
+        )
+        .map((b) => b.specifier);
+
+  let repoPaths: Set<string> = new Set();
+  if (relevantSpecifiers.length > 0) {
+    const ls = await runGrep(
+      "git",
+      root,
+      ["-c", "core.quotepath=off", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+      signal,
+    );
+    if (ls.kind === "paths") repoPaths = new Set(ls.paths);
+    for (const spec of relevantSpecifiers) {
+      for (const resolved of resolveImportPaths(spec, currentPath, repoPaths)) {
+        candidatePaths.add(resolved);
+      }
+    }
+  }
+
+  if (!token.isImportPath) {
+    const symbols = extraDefinitionSymbols(token, currentPath, sourceText);
+    for (const sym of symbols) {
+      if (signal?.aborted) return { targets: [], alreadyAtDefinition: false };
+      const matched = await matchingCheckoutPaths(
+        root,
+        { text: sym, matchCase: true, wholeWord: true, regex: false },
+        signal,
+      );
+      for (const p of matched) candidatePaths.add(p);
+    }
+  }
+
+  if (signal?.aborted) return { targets: [], alreadyAtDefinition: false };
+
+  const searchable: SearchableFile[] = [];
+  for (const relativePath of [...candidatePaths].sort()) {
+    if (signal?.aborted) return { targets: [], alreadyAtDefinition: false };
+    if (relativePath === currentPath) {
+      searchable.push({ path: relativePath, text: sourceText });
+    } else {
+      const text = await readSafeFile(relativePath);
+      if (text !== null) searchable.push({ path: relativePath, text });
+    }
+  }
+  for (const p of repoPaths) {
+    if (!candidatePaths.has(p)) searchable.push({ path: p, text: null });
+  }
+
+  return findDefinitions(searchable, {
+    token,
+    currentPath,
+    currentLine,
+    currentText: sourceText,
+  });
 }

@@ -62,7 +62,9 @@ import { LocalFilePane, LocalUnchangedFilePane } from "../session/session-view";
 
 import { CommentsView, type CommentsHandle, type CommentsPlace } from "./comments";
 import { CommitPicker, pullPresets, type PullPreset } from "./commit-picker";
+import { DefinitionPopover } from "./definition-popover";
 import type { DiffViewHandle, InitialPosition, RevealTarget } from "./diff-view";
+import { useGoToDefinition } from "./use-go-to-definition";
 import { FilePane, UnchangedFilePane, type ShownCommits } from "./file-pane";
 import { FileTree, type TreeWords } from "./file-tree";
 import { MergePopover } from "./merge-popover";
@@ -618,6 +620,14 @@ function PullWorkspace({
     [target.path, open, unreviewed, changedByPath],
   );
 
+  const definition = useGoToDefinition({
+    pullRef,
+    sha: pull.headRefOid,
+    sessionId: isPending ? (sessionId ?? undefined) : undefined,
+    currentPath: target.path,
+    onOpenHit: openHit,
+  });
+
   const openThread = useCallback(
     (thread: ReviewThread) => {
       // The file the conversation is shown in, if it is on what is shown.
@@ -1118,6 +1128,7 @@ function PullWorkspace({
               }
               onNavigateChange={stepChange}
               onCommentOnFile={() => diffView.current?.commentOnFile()}
+              onGoToDefinition={definition.handleGoToDefinition}
             />
           ) : selectedFile ? (
             <FilePane
@@ -1141,6 +1152,7 @@ function PullWorkspace({
               onToggleViewed={() => toggleViewed(selectedFile)}
               onNavigateChange={stepChange}
               onCommentOnFile={() => diffView.current?.commentOnFile()}
+              onGoToDefinition={definition.handleGoToDefinition}
             />
           ) : showingFile ? (
             isPending && sessionId && local.data ? (
@@ -1154,6 +1166,7 @@ function PullWorkspace({
                 diffRef={diffView}
                 initialPosition={target.position}
                 scrollMemory={scrollMemory}
+                onGoToDefinition={definition.handleGoToDefinition}
               />
             ) : (
               <UnchangedFilePane
@@ -1168,6 +1181,7 @@ function PullWorkspace({
                 diffRef={diffView}
                 initialPosition={target.position}
                 scrollMemory={scrollMemory}
+                onGoToDefinition={definition.handleGoToDefinition}
               />
             )
           ) : tab === "comments" ? (
@@ -1222,6 +1236,13 @@ function PullWorkspace({
             />
           </div>
         </>
+      )}
+      {definition.picker && (
+        <DefinitionPopover
+          picker={definition.picker}
+          onSelect={definition.jumpTo}
+          onClose={definition.closePicker}
+        />
       )}
     </div>
   );

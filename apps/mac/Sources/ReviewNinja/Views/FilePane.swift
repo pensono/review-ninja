@@ -162,6 +162,7 @@ struct FilePane: View {
                     selection: model.lineSelection,
                     highlight: model.highlight(for: file.path, diffID: id), syntax: app.syntaxColors(dark: dark),
                     scrollRequest: model.scrollRequest, find: model.find, revealRequest: model.revealRequest,
+                    definitionHighlight: model.definitionHighlight, definitionPicker: model.definitionPicker,
                     splitRatio: app.splitRatio, onSplitChange: { app.setSplitRatio($0) }
                 )
                 .equatable()

@@ -27,6 +27,7 @@ import type { CursorSession } from "@/lib/sessions";
 import { showToast } from "@/lib/toast";
 import { basename, cn, dirname } from "@/lib/util";
 
+import type { DefinitionClickRequest } from "./definition-link";
 import { DiffView, type DiffViewHandle, type InitialPosition } from "./diff-view";
 import { StatusBadge } from "./file-tree";
 
@@ -58,6 +59,7 @@ interface FilePaneProps {
   onToggleViewed: () => void;
   onNavigateChange: (direction: 1 | -1) => void;
   onCommentOnFile: () => void;
+  onGoToDefinition?: (request: DefinitionClickRequest) => void;
 }
 
 /** GitHub anchors each file in a pull request's diff by the SHA-256 of its path. */
@@ -124,6 +126,7 @@ export function FilePane({
   onToggleViewed,
   onNavigateChange,
   onCommentOnFile,
+  onGoToDefinition,
 }: FilePaneProps) {
   const state = useFileDiff(pullRef, revision, file);
   const loaded = state.status === "ready" ? state.diff : null;
@@ -188,6 +191,7 @@ export function FilePane({
           initialPosition={initialPosition}
           scrollMemory={scrollMemory}
           run={run}
+          onGoToDefinition={onGoToDefinition}
         />
       )}
     </FileFrame>
@@ -329,6 +333,7 @@ export function UnchangedFilePane({
   diffRef,
   initialPosition,
   scrollMemory,
+  onGoToDefinition,
 }: {
   pullRef: PullRef;
   pull: PullDetail;
@@ -340,6 +345,7 @@ export function UnchangedFilePane({
   diffRef: Ref<DiffViewHandle>;
   initialPosition: InitialPosition;
   scrollMemory: Map<string, number>;
+  onGoToDefinition?: (request: DefinitionClickRequest) => void;
 }) {
   const state = useUnchangedFile(pullRef, pull, path, sha);
   const directory = dirname(path);
@@ -395,6 +401,7 @@ export function UnchangedFilePane({
           collapseUnchanged={false}
           initialPosition={initialPosition}
           scrollMemory={scrollMemory}
+          onGoToDefinition={onGoToDefinition}
         />
       )}
     </div>

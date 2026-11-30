@@ -28,6 +28,8 @@ struct DiffTable: NSViewRepresentable, Equatable {
     let scrollRequest: ScrollRequest?
     let find: FindState?
     let revealRequest: RevealRequest?
+    let definitionHighlight: DefinitionHighlight?
+    let definitionPicker: DefinitionPickerState?
     let splitRatio: CGFloat
     /// Called once the user finishes dragging the line between the halves of split view.
     let onSplitChange: (CGFloat) -> Void
@@ -51,6 +53,8 @@ struct DiffTable: NSViewRepresentable, Equatable {
             && lhs.scrollRequest?.id == rhs.scrollRequest?.id
             && lhs.find == rhs.find
             && lhs.revealRequest?.id == rhs.revealRequest?.id
+            && lhs.definitionHighlight == rhs.definitionHighlight
+            && lhs.definitionPicker?.id == rhs.definitionPicker?.id
             && lhs.splitRatio == rhs.splitRatio
     }
 
@@ -90,8 +94,15 @@ struct TextSelection: Equatable {
     var end: TextPoint { max(anchor, head) }
 }
 
+/// The identifier currently underlined while holding Command over code.
+struct CmdHover: Equatable {
+    var row: Int
+    var side: DiffSide
+    var token: SymbolToken
+}
+
 @MainActor
-final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate, DiffNavigating {
+final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSPopoverDelegate, DiffNavigating {
     private var parent: DiffTable
     let container = DiffContainerView()
     private let scrollView = DiffScrollView()
@@ -137,6 +148,11 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
     private(set) var findHighlights: FindHighlights?
     /// Where the text selected within one line appears, by row.
     private(set) var sameText: [Int: [Range<Int>]] = [:]
+    private(set) var cmdHover: CmdHover?
+    private var flagsMonitor: Any?
+    private var definitionPopover: NSPopover?
+    private var appliedDefinitionHighlight: DefinitionHighlight?
+    private var appliedDefinitionPickerID: Int?
     private var appliedFind: FindState?
     private var appliedReveal: Int?
     private var pendingReveal: RevealRequest?
@@ -262,10 +278,18 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
         parent.model.diffNavigator = self
         // A request made for whatever was showing before is not for this table.
         appliedReveal = parent.revealRequest?.id
+        flagsMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
+            MainActor.assumeIsolated { self?.refreshCmdHover() }
+            return event
+        }
     }
 
     func teardown() {
         NotificationCenter.default.removeObserver(self)
+        if let flagsMonitor { NSEvent.removeMonitor(flagsMonitor) }
+        flagsMonitor = nil
+        definitionPopover?.close()
+        definitionPopover = nil
         widthSettled?.cancel()
         if parent.model.diffNavigator === self { parent.model.diffNavigator = nil }
     }
@@ -324,6 +348,10 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
             lineDrag = nil
             findHighlights = nil
             sameText.removeAll(keepingCapacity: true)
+            cmdHover = nil
+            definitionPopover?.close()
+            definitionPopover = nil
+            appliedDefinitionPickerID = nil
             appliedFind = nil
             appliedReveal = new.revealRequest?.id
             pendingReveal = nil
@@ -378,6 +406,14 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
             appliedFind = new.find
             findHighlights = model.findHighlights()
             redrawVisibleRows()
+        }
+        if appliedDefinitionHighlight != new.definitionHighlight {
+            appliedDefinitionHighlight = new.definitionHighlight
+            redrawVisibleRows()
+        }
+        if appliedDefinitionPickerID != new.definitionPicker?.id {
+            appliedDefinitionPickerID = new.definitionPicker?.id
+            syncDefinitionPopover(new.definitionPicker)
         }
         positionIfNeeded()
         if let request = new.revealRequest, request.id != appliedReveal {
@@ -725,6 +761,7 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
         for row in visible.location..<NSMaxRange(visible) {
             (tableView.view(atColumn: 0, row: row, makeIfNecessary: false) as? CodeRowView)?.refreshHover()
         }
+        refreshCmdHover()
     }
 
     @objc private func tableFrameChanged() {
@@ -1316,6 +1353,180 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
         return true
+    }
+
+    // MARK: Go to Definition (Command-hover & Command-click)
+
+    func definitionHighlightRange(row: Int, side: DiffSide) -> Range<Int>? {
+        guard let highlight = parent.definitionHighlight,
+            highlight.path == parent.path,
+            side == .right,
+            parent.diff.rows.indices.contains(row),
+            parent.diff.rows[row].newLine == highlight.line
+        else { return nil }
+        let len = length(row)
+        guard highlight.range.lowerBound >= 0, highlight.range.upperBound <= len, !highlight.range.isEmpty else {
+            return nil
+        }
+        return highlight.range
+    }
+
+    private func codeSymbol(at tablePoint: NSPoint) -> (row: Int, side: DiffSide, token: SymbolToken, rect: NSRect)? {
+        guard !items.isEmpty else { return nil }
+        let itemIndex = tableView.row(at: tablePoint)
+        guard itemIndex >= 0, items.indices.contains(itemIndex) else { return nil }
+
+        let half = splitX(column.width)
+        let side: DiffSide = mode == .split && tablePoint.x < half ? .left : .right
+        guard let cell = cell(at: itemIndex, side) else { return nil }
+
+        let origin = mode == .split && side == .right ? half : 0
+        let codeStartX = origin + Theme.gutterWidth(mode)
+        guard tablePoint.x >= codeStartX else { return nil }
+        if mode == .split, side == .left, tablePoint.x >= half { return nil }
+
+        let x = tablePoint.x - codeStartX - Theme.codePadding + hOffset
+        guard x >= 0 else { return nil }
+
+        let rowRect = tableView.rect(ofRow: itemIndex)
+        let lines = visualLines(cell.index, in: mode == .split ? side : nil)
+        let number = Int((tablePoint.y - rowRect.minY) / Theme.lineHeight)
+        guard lines.indices.contains(number) else { return nil }
+        let line = lines[number]
+        let lineWidth = CGFloat(CTLineGetTypographicBounds(line.line, nil, nil, nil))
+        guard x <= lineWidth else { return nil }
+
+        var offset = CTLineGetStringIndexForPosition(line.line, CGPoint(x: x, y: 0))
+        guard offset != kCFNotFound else { return nil }
+        // CTLineGetStringIndexForPosition rounds to the nearest glyph boundary; step back when x lies left of offset.
+        if offset > line.range.lowerBound {
+            let boundaryX = CTLineGetOffsetForStringIndex(line.line, offset, nil)
+            if x < boundaryX { offset -= 1 }
+        }
+        offset = min(max(line.range.lowerBound, offset), max(line.range.lowerBound, line.range.upperBound - 1))
+
+        guard let token = symbolAt(line: cell.row.text, offset: offset) else { return nil }
+
+        let tokStart = max(token.range.lowerBound, line.range.lowerBound)
+        let tokEnd = min(token.range.upperBound, line.range.upperBound)
+        let startX = codeStartX + Theme.codePadding - hOffset + CTLineGetOffsetForStringIndex(line.line, tokStart, nil)
+        let endX = codeStartX + Theme.codePadding - hOffset + CTLineGetOffsetForStringIndex(line.line, tokEnd, nil)
+        let rect = NSRect(
+            x: startX,
+            y: rowRect.minY + CGFloat(number) * Theme.lineHeight,
+            width: max(8, endX - startX),
+            height: Theme.lineHeight)
+        return (cell.index, side, token, rect)
+    }
+
+    func updateCmdHover(windowPoint: NSPoint?) {
+        let next: CmdHover?
+        if let windowPoint,
+            let window = container.window,
+            window.isKeyWindow,
+            window.attachedSheet == nil,
+            lineDrag == nil,
+            definitionPopover?.isShown != true,
+            NSEvent.modifierFlags.contains(.command)
+        {
+            let tablePoint = tableView.convert(windowPoint, from: nil)
+            if tableView.visibleRect.contains(tablePoint), let hit = codeSymbol(at: tablePoint) {
+                next = CmdHover(row: hit.row, side: hit.side, token: hit.token)
+            } else {
+                next = nil
+            }
+        } else {
+            next = nil
+        }
+
+        guard next != cmdHover else { return }
+        let old = cmdHover
+        cmdHover = next
+        redrawRowsForCmdHover(old: old, new: next)
+        if next != nil {
+            NSCursor.pointingHand.set()
+        } else if let window = container.window {
+            let point = scrollView.convert(window.mouseLocationOutsideOfEventStream, from: nil)
+            if scrollView.bounds.contains(point) {
+                NSCursor.iBeam.set()
+            }
+        }
+    }
+
+    func refreshCmdHover() {
+        guard let window = container.window, window.isKeyWindow else {
+            updateCmdHover(windowPoint: nil)
+            return
+        }
+        updateCmdHover(windowPoint: window.mouseLocationOutsideOfEventStream)
+    }
+
+    private func redrawRowsForCmdHover(old: CmdHover?, new: CmdHover?) {
+        let live = tableView.rows(in: tableView.visibleRect)
+        guard live.length > 0 else { return }
+        var targetRows = Set<Int>()
+        if let old { targetRows.insert(old.row) }
+        if let new { targetRows.insert(new.row) }
+        for itemIndex in live.location..<NSMaxRange(live) {
+            guard items.indices.contains(itemIndex) else { continue }
+            let matches: Bool =
+                switch items[itemIndex] {
+                case .line(let cell): targetRows.contains(cell.index)
+                case .pair(let left, let right):
+                    (left.map { targetRows.contains($0.index) } ?? false)
+                        || (right.map { targetRows.contains($0.index) } ?? false)
+                default: false
+                }
+            if matches, let view = tableView.view(atColumn: 0, row: itemIndex, makeIfNecessary: false) as? CodeRowView {
+                view.needsDisplay = true
+                container.window?.invalidateCursorRects(for: view)
+            }
+        }
+    }
+
+    func cmdClick(_ event: NSEvent) -> Bool {
+        let location = tableView.convert(event.locationInWindow, from: nil)
+        guard let hit = codeSymbol(at: location) else { return false }
+        let old = cmdHover
+        cmdHover = nil
+        redrawRowsForCmdHover(old: old, new: nil)
+        let line = parent.diff.rows.indices.contains(hit.row) ? parent.diff.rows[hit.row].newLine : nil
+        model.goToDefinition(token: hit.token, in: parent.path, line: line, diff: parent.diff, anchorRect: hit.rect)
+        return true
+    }
+
+    private func syncDefinitionPopover(_ picker: DefinitionPickerState?) {
+        definitionPopover?.close()
+        definitionPopover = nil
+        guard let picker, tableView.window != nil else { return }
+
+        let popover = NSPopover()
+        popover.behavior = .transient
+        popover.delegate = self
+        popover.contentViewController = NSHostingController(
+            rootView: DefinitionPickerView(
+                picker: picker,
+                onSelect: { [weak self] target in
+                    self?.model.jumpToDefinition(target, fromPath: picker.fromPath, fromLine: picker.fromLine)
+                },
+                onDismiss: { [weak self] in
+                    self?.model.dismissDefinitionPicker()
+                }
+            )
+        )
+        let rect = picker.anchorRect.intersection(tableView.visibleRect)
+        let anchor = rect.isNull || rect.isEmpty ? NSRect(x: tableView.visibleRect.midX, y: tableView.visibleRect.midY, width: 1, height: 1) : rect
+        popover.show(relativeTo: anchor, of: tableView, preferredEdge: .maxY)
+        definitionPopover = popover
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        if let popover = notification.object as? NSPopover, popover === definitionPopover {
+            definitionPopover = nil
+            if model.definitionPicker != nil {
+                model.dismissDefinitionPicker()
+            }
+        }
     }
 
     private func isHosted(_ item: DisplayItem) -> Bool {

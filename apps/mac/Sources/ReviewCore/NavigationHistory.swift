@@ -1,6 +1,20 @@
 import Foundation
 
-/// Back/forward navigation stack for visited pull requests and sessions.
+/// A place in the app that Back/Forward history can return to: a pull request or session,
+/// and optionally a specific file and one-based line number within it.
+public struct NavigationLocation: Equatable, Sendable {
+    public var pull: PullRef
+    public var file: String?
+    public var line: Int?
+
+    public init(pull: PullRef, file: String? = nil, line: Int? = nil) {
+        self.pull = pull
+        self.file = file
+        self.line = line
+    }
+}
+
+/// Back/forward navigation stack for visited locations.
 public struct NavigationHistory<Item: Equatable & Sendable>: Equatable, Sendable {
     public private(set) var back: [Item] = []
     public private(set) var forward: [Item] = []
@@ -58,6 +72,11 @@ public struct NavigationHistory<Item: Equatable & Sendable>: Equatable, Sendable
             return candidate
         }
         return nil
+    }
+
+    /// Updates the current location in place (for example, refining the line number before a jump).
+    public mutating func replaceCurrent(_ item: Item) {
+        current = item
     }
 
     public mutating func clear() {

@@ -43,6 +43,7 @@ import type { CursorSession } from "@/lib/sessions";
 import { showToast } from "@/lib/toast";
 import { cn } from "@/lib/util";
 
+import { useDefinitionLink, type DefinitionClickRequest } from "./definition-link";
 import { LineRow, PairRow, renderCode, rowSide, type FoundInLine } from "./diff-rows";
 import { FindBar } from "./find-bar";
 import { useSameTextHighlight } from "./same-text";
@@ -145,6 +146,8 @@ interface DiffViewProps {
    * where comments go; its rows say which lines do. Null when none do.
    */
   run?: RunLines | null;
+  /** Called when the user Command/Ctrl-clicks an identifier or import path in the code. */
+  onGoToDefinition?: (request: DefinitionClickRequest) => void;
 }
 
 function lineOf(row: DiffRow, side: DiffSide): number | null {
@@ -219,6 +222,7 @@ export function DiffView({
   initialPosition,
   scrollMemory,
   run,
+  onGoToDefinition,
 }: DiffViewProps) {
   const githubReadOnly = run === null || !pull || !actions;
   const allowAllLines = Boolean(cursorSession);
@@ -238,6 +242,7 @@ export function DiffView({
 
   const highlight = useDiffHighlight(path, diff);
   useSameTextHighlight(scroller, diff.rows);
+  useDefinitionLink(scroller, diff.rows, onGoToDefinition);
   // Split view always wraps: each half is too narrow to scroll sideways usefully.
   const wrapping = wrap || mode === "split";
 

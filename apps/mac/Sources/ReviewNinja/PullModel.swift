@@ -83,6 +83,26 @@ enum InitialPosition: Equatable {
     case line(Int)
 }
 
+/// A brief highlight on the symbol just jumped to via Go to Definition.
+struct DefinitionHighlight: Equatable {
+    var id: Int
+    var path: String
+    /// One-based line number in the head file.
+    var line: Int
+    var range: Range<Int>
+}
+
+/// Multiple candidate definitions shown in a popover anchored at the clicked symbol.
+struct DefinitionPickerState: Equatable {
+    var id: Int
+    var symbol: String
+    var fromPath: String
+    var fromLine: Int?
+    var targets: [DefinitionTarget]
+    /// Rect in the diff table's coordinate space where the clicked identifier lives.
+    var anchorRect: CGRect
+}
+
 /// Find within the open file.
 struct FindState: Equatable {
     var query: SearchQuery
@@ -1324,6 +1344,7 @@ final class PullModel {
         scrollRequest = nil
         find = nil
         selectedText = nil
+        definitionPicker = nil
         initialPosition = position
         if case .file(let path) = new { lastFile = path }
         if case .file(let path) = new, let file = displayedFile(at: path) {
@@ -2160,6 +2181,135 @@ final class PullModel {
             app.handleAuthFailure(error)
             searchResults = nil
             searchError = error.localizedDescription
+        }
+    }
+
+    /// Opens a file and jumps to a position (used by Back/Forward navigation and Go to Definition).
+    func navigateToFile(_ path: String, position: InitialPosition) {
+        if isSession {
+            if sessionChanges?.head != .worktree { setSessionShown(.all) }
+            openedUnchangedPath = file(at: path) == nil ? path : nil
+        } else {
+            showCommits(nil)
+            openedUnchangedPath = nil
+        }
+        select(.file(path), position: position)
+    }
+
+    // MARK: Go to Definition
+
+    private(set) var definitionPicker: DefinitionPickerState?
+    private(set) var definitionHighlight: DefinitionHighlight?
+    @ObservationIgnored private var definitionTask: Task<Void, Never>?
+    @ObservationIgnored private var definitionHighlightTask: Task<Void, Never>?
+    @ObservationIgnored private var definitionID = 0
+
+    func dismissDefinitionPicker() {
+        definitionPicker = nil
+    }
+
+    /// Resolves and jumps to the definition of `token` clicked in `path` at `line` (1-based head line, if any).
+    func goToDefinition(
+        token: SymbolToken, in path: String, line: Int?, diff: FileDiff, anchorRect: CGRect
+    ) {
+        definitionTask?.cancel()
+        definitionPicker = nil
+
+        // Reconstruct full head text only when the diff has no gaps; otherwise let repo archive/checkout supply it.
+        let fullText: String? =
+            diff.gaps.isEmpty
+            ? diff.rows.compactMap { $0.kind == .del ? nil : $0.text }.joined(separator: "\n")
+            : nil
+
+        definitionTask = Task { [weak self] in
+            guard let self else { return }
+            let result: DefinitionResult
+            if isSession {
+                guard let folder = session?.folder else { return }
+                let cancellation = SearchCancellation()
+                let work = Task.detached(priority: .userInitiated) {
+                    try Checkout.findDefinitions(
+                        in: folder, token: token, currentPath: path, currentLine: line, currentText: fullText,
+                        cancellation: cancellation)
+                }
+                do {
+                    result = try await withTaskCancellationHandler {
+                        try await work.value
+                    } onCancel: {
+                        cancellation.cancel()
+                    }
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    app.showToast("Could not search for \"\(token.name)\": \(error.localizedDescription)")
+                    return
+                }
+            } else {
+                guard let detail else { return }
+                let ref = ref
+                let client = client
+                let head = detail.headOid
+                // Show a subtle loading notice only if downloading the repo archive takes a moment.
+                let slowToast = Task { [weak self] in
+                    try? await Task.sleep(for: .milliseconds(350))
+                    guard !Task.isCancelled else { return }
+                    self?.app.showToast("Loading repository files for \"\(token.name)\"…")
+                }
+                defer { slowToast.cancel() }
+                do {
+                    let files = try await RepositoryFilesCache.shared.files(ref, sha: head) {
+                        try await client.repositoryFiles(ref, sha: head)
+                    }
+                    slowToast.cancel()
+                    guard !Task.isCancelled, self.detail?.headOid == head else { return }
+                    result = await Task.detached(priority: .userInitiated) {
+                        findDefinitions(
+                            in: files, token: token, currentPath: path, currentLine: line, currentText: fullText)
+                    }.value
+                } catch {
+                    slowToast.cancel()
+                    guard !Task.isCancelled else { return }
+                    app.handleAuthFailure(error)
+                    app.showToast("Could not look up \"\(token.name)\": \(error.localizedDescription)")
+                    return
+                }
+            }
+
+            guard !Task.isCancelled else { return }
+            if let immediate = result.immediateTarget {
+                jumpToDefinition(immediate, fromPath: path, fromLine: line)
+            } else if !result.targets.isEmpty {
+                definitionID += 1
+                definitionPicker = DefinitionPickerState(
+                    id: definitionID,
+                    symbol: token.name,
+                    fromPath: path,
+                    fromLine: line,
+                    targets: result.targets,
+                    anchorRect: anchorRect)
+            } else if result.alreadyAtDefinition {
+                app.showToast("Already at definition of \(token.name)")
+            } else {
+                app.showToast("No definition found for \"\(token.name)\"")
+            }
+        }
+    }
+
+    func jumpToDefinition(_ target: DefinitionTarget, fromPath: String, fromLine: Int?) {
+        definitionPicker = nil
+        app.recordNavigationJump(fromFile: fromPath, fromLine: fromLine, toFile: target.path, toLine: target.line)
+        navigateToFile(target.path, position: .line(target.line))
+
+        if target.length > 0 {
+            definitionID += 1
+            let highlightID = definitionID
+            let range = target.column..<(target.column + target.length)
+            definitionHighlight = DefinitionHighlight(id: highlightID, path: target.path, line: target.line, range: range)
+            definitionHighlightTask?.cancel()
+            definitionHighlightTask = Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(1600))
+                guard !Task.isCancelled, self?.definitionHighlight?.id == highlightID else { return }
+                self?.definitionHighlight = nil
+            }
         }
     }
 
