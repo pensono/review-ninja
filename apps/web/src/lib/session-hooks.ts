@@ -139,9 +139,26 @@ export function useSessionFileDiff(id: string, changes: SessionChanges, file: Se
   );
 }
 
-/** Loads a file from the local session's working tree that is not in the current list of changes. */
-export function useSessionUnchangedFile(id: string, path: string): FileDiffState {
-  const head = useQuery(sessionFileQuery(id, path, "worktree", "unchanged"));
+/** Lists direct files and subdirectories of a folder in a pinned local session. */
+export function sessionDirectoryQuery(id: string, path: string, side: FileSide) {
+  const fixed = typeof side === "object";
+  return {
+    queryKey: keys.sessionDirectory(id, path, sideKey(side)),
+    queryFn: () => api.sessionDirectoryEntries(id, path, side),
+    staleTime: fixed ? Infinity : 15_000,
+    gcTime: 10 * 60_000,
+    meta: { persist: false },
+  };
+}
+
+/** Warms the cache for an unchanged file in a local session. */
+export function prefetchSessionUnchangedFile(client: QueryClient, id: string, path: string, side: FileSide) {
+  void client.prefetchQuery(sessionFileQuery(id, path, side, "unchanged"));
+}
+
+/** Loads a file from the local session that is not in the current list of changes. */
+export function useSessionUnchangedFile(id: string, path: string, side: FileSide = "worktree"): FileDiffState {
+  const head = useQuery(sessionFileQuery(id, path, side, "unchanged"));
   const text = head.data?.text ?? null;
   const diff = useMemo(
     () =>

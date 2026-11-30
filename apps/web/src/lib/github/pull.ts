@@ -1,4 +1,5 @@
 import { DEFAULT_PRIORITY, mergeSearches, priorityQueries, type PriorityRules } from "@/lib/priority";
+import type { DirectoryEntry } from "@/lib/tree";
 
 import { buildActivity, hiddenReason, type TimelineCommit, withoutStatusReports } from "./activity";
 import { CODEX_LOGIN, isSummarizedBot, summarizeBots } from "./bots";
@@ -776,6 +777,51 @@ export async function fetchFileContents(
     });
   }
   return results;
+}
+
+const DIRECTORY_ENTRIES_QUERY = `
+  query DirectoryEntries($owner: String!, $repo: String!, $expr: String!) {
+    repository(owner: $owner, name: $repo) {
+      object(expression: $expr) {
+        ... on Tree {
+          entries {
+            name
+            type
+          }
+        }
+      }
+    }
+  }
+`;
+
+/** Lists direct files and subdirectories inside `dirPath` at commit `sha`. */
+export async function fetchDirectoryEntries(
+  token: string,
+  ref: PullRef,
+  dirPath: string,
+  sha: string,
+): Promise<DirectoryEntry[]> {
+  const normalized = dirPath.replace(/^\/+|\/+$/g, "");
+  const data = await graphql<{
+    repository: {
+      object: { entries?: Array<{ name: string; type: string }> } | null;
+    } | null;
+  }>(
+    token,
+    DIRECTORY_ENTRIES_QUERY,
+    { owner: ref.owner, repo: ref.repo, expr: `${sha}:${normalized}` },
+    { allowMissing: true },
+  );
+  const prefix = normalized ? `${normalized}/` : "";
+  const entries: DirectoryEntry[] = [];
+  for (const entry of data.repository?.object?.entries ?? []) {
+    if (entry.type === "tree") {
+      entries.push({ name: entry.name, path: `${prefix}${entry.name}`, kind: "dir" });
+    } else if (entry.type === "blob") {
+      entries.push({ name: entry.name, path: `${prefix}${entry.name}`, kind: "file" });
+    }
+  }
+  return entries;
 }
 
 /** Git's own heuristic: a NUL byte in the first 8000 bytes means binary. */

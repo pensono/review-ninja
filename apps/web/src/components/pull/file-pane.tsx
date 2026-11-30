@@ -317,11 +317,12 @@ export function FileFrame({
   );
 }
 
-/** A file the pull request does not change, opened from search results. */
+/** A file the pull request does not change, opened from search results or the file tree. */
 export function UnchangedFilePane({
   pullRef,
   pull,
   path,
+  sha = pull.headRefOid,
   actions,
   cursorSession,
   wrap,
@@ -332,6 +333,7 @@ export function UnchangedFilePane({
   pullRef: PullRef;
   pull: PullDetail;
   path: string;
+  sha?: string;
   actions: PullActions;
   cursorSession?: CursorSession | null;
   wrap: boolean;
@@ -339,9 +341,9 @@ export function UnchangedFilePane({
   initialPosition: InitialPosition;
   scrollMemory: Map<string, number>;
 }) {
-  const state = useUnchangedFile(pullRef, pull, path);
+  const state = useUnchangedFile(pullRef, pull, path, sha);
   const directory = dirname(path);
-  const blobUrl = `https://github.com/${pullRef.owner}/${pullRef.repo}/blob/${pull.headRefOid}/${path
+  const blobUrl = `https://github.com/${pullRef.owner}/${pullRef.repo}/blob/${sha}/${path
     .split("/")
     .map(encodeURIComponent)
     .join("/")}`;

@@ -23,6 +23,7 @@ import {
   type StageRequest,
 } from "@/lib/sessions";
 import type { SuggestionKind } from "@/lib/suggestions";
+import type { DirectoryEntry } from "@/lib/tree";
 
 /** A failed call to this app's own API. `status` mirrors the HTTP status. */
 export class ApiFailure extends Error {
@@ -101,6 +102,8 @@ export const api = {
     request<CompareResult>(`${pullPath(ref)}/compare?${new URLSearchParams({ base, head })}`),
   filesBatch: (ref: PullRef, sha: string, paths: string[]) =>
     request<Record<string, FileContent>>(`${pullPath(ref)}/file`, change({ sha, paths })),
+  directoryEntries: (ref: PullRef, path: string, sha: string) =>
+    request<DirectoryEntry[]>(`${pullPath(ref)}/tree?${new URLSearchParams({ path, sha })}`),
   act: (ref: PullRef, action: PullAction) =>
     request<{ ok: true }>(`${pullPath(ref)}/actions`, change(action)),
   reviewerCandidates: (ref: PullRef) => request<ReviewerCandidate[]>(`${pullPath(ref)}/reviewers`),
@@ -135,6 +138,10 @@ export const api = {
     const query = new URLSearchParams({ path, side: typeof side === "object" ? side.oid : side });
     return request<FileContent>(`/api/sessions/${id}/file?${query}`);
   },
+  sessionDirectoryEntries: (id: string, path: string, side: FileSide) => {
+    const query = new URLSearchParams({ path, side: typeof side === "object" ? side.oid : side });
+    return request<DirectoryEntry[]>(`/api/sessions/${id}/tree?${query}`);
+  },
   /** Searches tracked and untracked non-ignored files in a pinned local session's checkout. */
   sessionSearch: (id: string, query: SearchQuery, context: number, signal?: AbortSignal) => {
     const params = new URLSearchParams({ q: query.text, context: String(context) });
@@ -157,6 +164,8 @@ export const keys = {
   notifications: ["notifications"] as const,
   file: (ref: PullRef, path: string, sha: string, base?: string) =>
     ["file", ref.owner, ref.repo, sha, base ?? "", path] as const,
+  directory: (ref: PullRef, path: string, sha: string) =>
+    ["directory", ref.owner, ref.repo, sha, path] as const,
   compare: (ref: PullRef, base: string, head: string) => ["compare", ref.owner, ref.repo, base, head] as const,
   mergeOptions: (ref: PullRef) => ["merge-options", ref.owner, ref.repo, ref.number] as const,
   search: (ref: PullRef, sha: string, query: SearchQuery, context: number) =>
@@ -171,6 +180,8 @@ export const keys = {
   sessionChangesIn: (id: string, shown: SessionShown) => ["sessions", id, "changes", shownParams(shown)] as const,
   sessionFile: (id: string, path: string, side: string, version: string) =>
     ["sessions", id, "file", side, path, version] as const,
+  sessionDirectory: (id: string, path: string, side: string) =>
+    ["sessions", id, "directory", side, path] as const,
   sessionSearch: (id: string, query: SearchQuery, context: number) =>
     ["sessions", id, "search", query, context] as const,
 };

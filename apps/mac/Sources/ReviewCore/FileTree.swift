@@ -1,5 +1,23 @@
 import Foundation
 
+/// A direct child of a directory in a branch or working tree.
+public struct DirectoryEntry: Hashable, Sendable, Codable {
+    public enum Kind: String, Hashable, Sendable, Codable {
+        case file
+        case dir
+    }
+
+    public var name: String
+    public var path: String
+    public var kind: Kind
+
+    public init(name: String, path: String, kind: Kind) {
+        self.name = name
+        self.path = path
+        self.kind = kind
+    }
+}
+
 public struct TreeNode: Identifiable, Hashable, Sendable {
     /// The full path, which is unique among both directories and files.
     public var id: String
@@ -9,6 +27,22 @@ public struct TreeNode: Identifiable, Hashable, Sendable {
     public var file: ChangedFile?
     /// Set for directories; nil for files.
     public var children: [TreeNode]?
+    /// True for directories added solely from unchanged branch entries.
+    public var isUnchanged: Bool
+
+    public init(
+        id: String,
+        name: String,
+        file: ChangedFile?,
+        children: [TreeNode]?,
+        isUnchanged: Bool = false
+    ) {
+        self.id = id
+        self.name = name
+        self.file = file
+        self.children = children
+        self.isUnchanged = isUnchanged
+    }
 
     public var path: String { id }
 }
@@ -61,6 +95,56 @@ private func nodes(_ directory: Directory, prefix: String) -> [TreeNode] {
         out.append(TreeNode(id: file.path, name: String(file.path.dropFirst(prefix.count)), file: file, children: nil))
     }
     return out
+}
+
+/// Merges direct unchanged entries into directories whose paths appear in `entriesByDir`,
+/// without duplicating files or collapsed directory chains already present in `nodes`.
+public func withUnchanged(_ nodes: [TreeNode], entriesByDir: [String: [DirectoryEntry]]) -> [TreeNode] {
+    guard !entriesByDir.isEmpty else { return nodes }
+    return nodes.map { mergeNode($0, entriesByDir: entriesByDir) }
+}
+
+private func mergeNode(_ node: TreeNode, entriesByDir: [String: [DirectoryEntry]]) -> TreeNode {
+    guard node.file == nil else { return node }
+    let existing = (node.children ?? []).map { mergeNode($0, entriesByDir: entriesByDir) }
+    guard let entries = entriesByDir[node.path] else {
+        var copy = node
+        copy.children = existing
+        return copy
+    }
+
+    let prefix = node.path.isEmpty ? "" : node.path + "/"
+    var seenNames = Set<String>()
+    for child in existing {
+        let relative = child.path.hasPrefix(prefix) ? child.path.dropFirst(prefix.count) : Substring(child.name)
+        if let first = relative.split(separator: "/", maxSplits: 1).first {
+            seenNames.insert(String(first))
+        }
+    }
+
+    var merged = existing
+    for entry in entries where !seenNames.contains(entry.name) {
+        seenNames.insert(entry.name)
+        switch entry.kind {
+        case .dir:
+            let dirNode = TreeNode(id: entry.path, name: entry.name, file: nil, children: [], isUnchanged: true)
+            merged.append(mergeNode(dirNode, entriesByDir: entriesByDir))
+        case .file:
+            let file = ChangedFile(path: entry.path, status: "unchanged")
+            merged.append(TreeNode(id: entry.path, name: entry.name, file: file, children: nil))
+        }
+    }
+
+    merged.sort { a, b in
+        let aIsDir = a.file == nil
+        let bIsDir = b.file == nil
+        if aIsDir != bIsDir { return aIsDir }
+        return compareNames(a.name, b.name)
+    }
+
+    var copy = node
+    copy.children = merged
+    return copy
 }
 
 /// Every file in the order the tree displays them, which is the order navigation follows.

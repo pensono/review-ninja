@@ -220,6 +220,8 @@ final class PullModel {
     private(set) var reloadAsked = false
 
     private(set) var tree: [TreeNode] = []
+    /// `tree` with unchanged branch entries merged into folders where "Show Unchanged Files" is enabled.
+    private(set) var displayTree: [TreeNode] = []
     /// Changes when the tree gets different files. SwiftUI's outline list leaves
     /// rows overlapping when its nested folders change wholesale, so the list is
     /// rebuilt rather than updated.
@@ -228,6 +230,11 @@ final class PullModel {
     /// Files in the order the tree shows them, which is the order navigation follows.
     private(set) var orderedFiles: [ChangedFile] = []
     var collapsedDirectories: Set<String> = []
+    /// Folders where the user enabled "Show Unchanged Files" (or expanded an unchanged subfolder).
+    private(set) var unchangedDirectories: Set<String> = []
+    private(set) var loadingDirectories: Set<String> = []
+    @ObservationIgnored private var directoryEntries: [String: [DirectoryEntry]] = [:]
+    @ObservationIgnored private var directoryEntriesKey: String?
     var fileFilter = ""
     var focusFileFilter = 0
     /// The last focus request the filter field acted on. The field comes and goes with the
@@ -821,20 +828,140 @@ final class PullModel {
         patches = Dictionary(files.map { ($0.path, $0.patch) }, uniquingKeysWith: { $1 })
         tree = buildTree(files)
         orderedFiles = filesInTreeOrder(tree)
-        let paths = Set(files.map(\.path))
-        if paths != treePaths {
-            treePaths = paths
-            treeID += 1
-        }
+        syncUnchangedDirectoriesForRevision()
+        rebuildDisplayTree()
         guard !isLoadingCommits else { return }
         if tab == .changes { warmFiles() }
         guard case .file(let path) = selection else { return }
-        if commitRange != nil || pendingShown != nil || unreviewedPaths != nil, file(at: path) == nil,
+        if commitRange != nil || pendingShown != nil || unreviewedPaths != nil,
+            file(at: path) == nil, openedUnchangedPath != path,
             let first = orderedFiles.first
         {
             select(.file(first.path))
         } else if let file = displayedFile(at: path) {
             loadDiff(file, showPreview: true)
+        }
+    }
+
+    private var currentDirectoryKey: String? {
+        if let (folder, changes) = checkoutSource {
+            return "checkout:\(folder):\(changes.head.name)"
+        }
+        if let revision {
+            return "gh:\(revision.head)"
+        }
+        return nil
+    }
+
+    private func syncUnchangedDirectoriesForRevision() {
+        let key = currentDirectoryKey
+        guard key != directoryEntriesKey else { return }
+        directoryEntriesKey = key
+        directoryEntries.removeAll(keepingCapacity: true)
+        loadingDirectories.removeAll(keepingCapacity: true)
+        guard key != nil else { return }
+        for path in unchangedDirectories {
+            loadDirectoryEntries(for: path)
+        }
+    }
+
+    private func rebuildDisplayTree() {
+        let activeEntries = directoryEntries.filter { unchangedDirectories.contains($0.key) }
+        displayTree = withUnchanged(tree, entriesByDir: activeEntries)
+        let paths = Set(filesInTreeOrder(displayTree).map(\.path))
+        if paths != treePaths {
+            treePaths = paths
+            treeID += 1
+        }
+    }
+
+    func isShowingUnchanged(in path: String) -> Bool {
+        unchangedDirectories.contains(path)
+    }
+
+    func toggleShowUnchanged(in path: String) {
+        if unchangedDirectories.contains(path) {
+            unchangedDirectories.remove(path)
+            // Also collapse any unchanged subdirectories opened beneath this folder.
+            let changedDirs = Self.directoryPaths(in: tree)
+            let prefix = path + "/"
+            unchangedDirectories = unchangedDirectories.filter { candidate in
+                !candidate.hasPrefix(prefix) || changedDirs.contains(candidate)
+            }
+            rebuildDisplayTree()
+        } else {
+            unchangedDirectories.insert(path)
+            collapsedDirectories.remove(path)
+            if directoryEntries[path] != nil {
+                collapseNewUnchangedSubdirs(in: directoryEntries[path] ?? [])
+                rebuildDisplayTree()
+            } else {
+                loadDirectoryEntries(for: path)
+            }
+        }
+    }
+
+    func expandUnchangedDirectory(_ path: String) {
+        collapsedDirectories.remove(path)
+        unchangedDirectories.insert(path)
+        if directoryEntries[path] != nil {
+            collapseNewUnchangedSubdirs(in: directoryEntries[path] ?? [])
+            rebuildDisplayTree()
+        } else {
+            loadDirectoryEntries(for: path)
+        }
+    }
+
+    private func collapseNewUnchangedSubdirs(in entries: [DirectoryEntry]) {
+        let changedDirs = Self.directoryPaths(in: tree)
+        for entry in entries where entry.kind == .dir {
+            if !changedDirs.contains(entry.path), !unchangedDirectories.contains(entry.path) {
+                collapsedDirectories.insert(entry.path)
+            }
+        }
+    }
+
+    private static func directoryPaths(in nodes: [TreeNode]) -> Set<String> {
+        var out = Set<String>()
+        func walk(_ list: [TreeNode]) {
+            for node in list where node.file == nil {
+                out.insert(node.path)
+                if let children = node.children { walk(children) }
+            }
+        }
+        walk(nodes)
+        return out
+    }
+
+    private func loadDirectoryEntries(for path: String) {
+        guard let key = currentDirectoryKey, !loadingDirectories.contains(path) else { return }
+        let checkout = checkoutSource
+        let revision = revision
+        let pullRef = ref
+        let client = fixedClient
+        loadingDirectories.insert(path)
+        Task { @MainActor [weak self] in
+            defer { self?.loadingDirectories.remove(path) }
+            do {
+                let entries: [DirectoryEntry]
+                if let (folder, changes) = checkout {
+                    entries = try await Checkout.directoryEntries(in: folder, path: path, side: changes.head)
+                } else if let revision {
+                    entries = try await client.directoryEntries(pullRef, path: path, sha: revision.head)
+                } else {
+                    return
+                }
+                guard let self, self.currentDirectoryKey == key else { return }
+                self.directoryEntries[path] = entries
+                if self.unchangedDirectories.contains(path) {
+                    self.collapseNewUnchangedSubdirs(in: entries)
+                    self.rebuildDisplayTree()
+                }
+            } catch {
+                guard let self, self.currentDirectoryKey == key else { return }
+                self.unchangedDirectories.remove(path)
+                self.app.showToast("Could not list files in \(path): \(error.localizedDescription)")
+            }
         }
     }
 
@@ -1180,7 +1307,11 @@ final class PullModel {
         }
         selection = new
         if case .file(let path) = new {
-            if openedUnchangedPath != path { openedUnchangedPath = nil }
+            if file(at: path) == nil {
+                openedUnchangedPath = path
+            } else if openedUnchangedPath != path {
+                openedUnchangedPath = nil
+            }
         } else {
             openedUnchangedPath = nil
         }

@@ -11,6 +11,7 @@ struct StatusBadge: View {
         case "removed": "D"
         case "renamed": "R"
         case "copied": "C"
+        case "unchanged": "·"
         default: "M"
         }
     }
@@ -20,6 +21,7 @@ struct StatusBadge: View {
         case "added": .diffAdd
         case "removed": .diffDel
         case "renamed", "copied": .accentColor
+        case "unchanged": Color(nsColor: .tertiaryLabelColor)
         default: .warning
         }
     }
@@ -89,14 +91,16 @@ private struct FileRow: View {
     let model: PullModel
 
     var body: some View {
-        let viewed = model.isViewed(file.path)
-        let threads = model.threads(for: file.path).filter { !$0.isResolved }.count
+        let unchanged = file.status == "unchanged"
+        let viewed = !unchanged && model.isViewed(file.path)
+        let threads = unchanged ? 0 : model.threads(for: file.path).filter { !$0.isResolved }.count
         HStack(spacing: 6) {
             FileIcon(path: file.path)
+                .opacity(unchanged ? 0.55 : 1)
             Text(name)
                 .lineLimit(1)
                 .truncationMode(.middle)
-                .foregroundStyle(viewed ? .secondary : .primary)
+                .foregroundStyle(unchanged || viewed ? .secondary : .primary)
             Spacer(minLength: 4)
             if threads > 0 {
                 Label(String(threads), systemImage: "bubble.left")
@@ -104,10 +108,12 @@ private struct FileRow: View {
                     .font(.system(size: 10))
                     .foregroundStyle(.secondary)
             }
-            let slow = model.isSlow(.viewed(path: file.path, viewed))
-            if viewed || slow {
-                SlowSwap(slow: slow) {
-                    Image(systemName: "checkmark").font(.system(size: 9, weight: .bold)).foregroundStyle(.tertiary)
+            if !unchanged {
+                let slow = model.isSlow(.viewed(path: file.path, viewed))
+                if viewed || slow {
+                    SlowSwap(slow: slow) {
+                        Image(systemName: "checkmark").font(.system(size: 9, weight: .bold)).foregroundStyle(.tertiary)
+                    }
                 }
             }
             StatusBadge(status: file.status)
@@ -125,20 +131,34 @@ private struct FileMenu: View {
     let model: PullModel
 
     var body: some View {
-        let viewed = model.isViewed(file.path)
-        if model.stagesFiles {
-            Button(viewed ? "Unstage" : "Stage") { model.setViewed(file.path, !viewed) }
-        } else {
-            Button(viewed ? "Mark as Not Viewed" : "Mark as Viewed") { model.setViewed(file.path, !viewed) }
-                .disabled(!model.isInPull(file.path))
+        let unchanged = file.status == "unchanged"
+        if !unchanged {
+            let viewed = model.isViewed(file.path)
+            if model.stagesFiles {
+                Button(viewed ? "Unstage" : "Stage") { model.setViewed(file.path, !viewed) }
+            } else {
+                Button(viewed ? "Mark as Not Viewed" : "Mark as Viewed") { model.setViewed(file.path, !viewed) }
+                    .disabled(!model.isInPull(file.path))
+            }
+            Divider()
         }
-        Divider()
         PlaceItems(path: file.path, model: model)
-        if !model.isSession, let pull = model.detail?.summary.url, model.isInPull(file.path) {
-            // GitHub names each file's place in the changes by the SHA-256 of its path.
-            let hash = SHA256.hash(data: Data(file.path.utf8)).map { String(format: "%02x", $0) }.joined()
-            if let url = URL(string: "\(pull.absoluteString)/files#diff-\(hash)") {
-                Link("Open on GitHub", destination: url)
+        if !model.isSession, let pull = model.detail?.summary.url {
+            if !unchanged, model.isInPull(file.path) {
+                // GitHub names each file's place in the changes by the SHA-256 of its path.
+                let hash = SHA256.hash(data: Data(file.path.utf8)).map { String(format: "%02x", $0) }.joined()
+                if let url = URL(string: "\(pull.absoluteString)/files#diff-\(hash)") {
+                    Link("Open on GitHub", destination: url)
+                }
+            } else if unchanged, let head = model.revision?.head ?? model.detail?.headOid {
+                let encoded = file.path.split(separator: "/").map {
+                    String($0).addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? String($0)
+                }.joined(separator: "/")
+                if let url = URL(
+                    string: "https://github.com/\(model.ref.owner)/\(model.ref.repo)/blob/\(head)/\(encoded)"
+                ) {
+                    Link("Open on GitHub", destination: url)
+                }
             }
         }
     }
@@ -150,16 +170,28 @@ private struct FolderMenu: View {
     let model: PullModel
 
     var body: some View {
-        let files = Self.files(in: node).filter { model.stagesFiles || model.isInPull($0.path) }
-        let allViewed = files.allSatisfy { model.isViewed($0.path) }
-        let title = model.stagesFiles
-            ? (allViewed ? "Unstage All" : "Stage All")
-            : (allViewed ? "Mark All as Not Viewed" : "Mark All as Viewed")
-        Button(title) {
-            for file in files where model.isViewed(file.path) == allViewed { model.setViewed(file.path, !allViewed) }
+        if !node.isUnchanged {
+            let files = Self.files(in: node).filter {
+                $0.status != "unchanged" && (model.stagesFiles || model.isInPull($0.path))
+            }
+            let allViewed = files.allSatisfy { model.isViewed($0.path) }
+            let title = model.stagesFiles
+                ? (allViewed ? "Unstage All" : "Stage All")
+                : (allViewed ? "Mark All as Not Viewed" : "Mark All as Viewed")
+            Button(title) {
+                for file in files where model.isViewed(file.path) == allViewed { model.setViewed(file.path, !allViewed) }
+            }
+            .disabled(files.isEmpty)
+            Divider()
+            Toggle(
+                "Show Unchanged Files",
+                isOn: Binding(
+                    get: { model.isShowingUnchanged(in: node.path) },
+                    set: { _ in model.toggleShowUnchanged(in: node.path) }
+                )
+            )
+            Divider()
         }
-        .disabled(files.isEmpty)
-        Divider()
         PlaceItems(path: node.path, model: model)
     }
 
@@ -200,7 +232,11 @@ private struct TreeRows: View {
                         get: { !model.collapsedDirectories.contains(node.path) },
                         set: { expanded in
                             if expanded {
-                                model.collapsedDirectories.remove(node.path)
+                                if node.isUnchanged {
+                                    model.expandUnchangedDirectory(node.path)
+                                } else {
+                                    model.collapsedDirectories.remove(node.path)
+                                }
                             } else {
                                 model.collapsedDirectories.insert(node.path)
                             }
@@ -208,13 +244,19 @@ private struct TreeRows: View {
                 ) {
                     TreeRows(nodes: node.children ?? [], model: model)
                 } label: {
-                    Label(node.name, systemImage: "folder")
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .contentShape(Rectangle())
-                        .contextMenu { FolderMenu(node: node, model: model) }
+                    HStack(spacing: 6) {
+                        Label(node.name, systemImage: "folder")
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .foregroundStyle(node.isUnchanged ? .tertiary : .secondary)
+                        Spacer(minLength: 4)
+                        if model.loadingDirectories.contains(node.path) {
+                            ProgressView().controlSize(.mini)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                    .contextMenu { FolderMenu(node: node, model: model) }
                 }
             }
         }
@@ -297,7 +339,7 @@ struct FileTreeView: View {
                     }
                     if matches.isEmpty { Text("No matching files").foregroundStyle(.tertiary) }
                 } else {
-                    TreeRows(nodes: model.tree, model: model)
+                    TreeRows(nodes: model.displayTree, model: model)
                     if let truncationNote {
                         Text(truncationNote)
                             .font(.caption)
@@ -308,7 +350,7 @@ struct FileTreeView: View {
             .listStyle(.sidebar)
             .scrollContentBackground(.hidden)
             .contextMenu(forSelectionType: PullSelection.self) { items in
-                if case .file(let path) = items.first, let file = model.file(at: path) {
+                if case .file(let path) = items.first, let file = model.displayedFile(at: path) {
                     FileMenu(file: file, model: model)
                 }
             }

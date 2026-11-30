@@ -382,6 +382,112 @@ public enum Checkout {
         return content(data)
     }
 
+    /// Direct files and subdirectories inside `path` in the working tree or at a commit.
+    public static func directoryEntries(
+        in folder: String, path: String, side: FileSide
+    ) async throws -> [DirectoryEntry] {
+        try await Task.detached(priority: .userInitiated) {
+            try directoryEntriesNow(in: folder, path: path, side: side)
+        }.value
+    }
+
+    static func directoryEntriesNow(in folder: String, path: String, side: FileSide) throws -> [DirectoryEntry] {
+        let normalized = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        if !normalized.isEmpty, !isSafePath(normalized) { return [] }
+        let root = try root(of: folder)
+
+        switch side {
+        case .worktree:
+            guard let realRoot = realPath(root) else { return [] }
+            let target = normalized.isEmpty ? root : (root as NSString).appendingPathComponent(normalized)
+            guard let realTarget = realPath(target),
+                  realTarget == realRoot || realTarget.hasPrefix(realRoot + "/")
+            else { return [] }
+
+            let names = (try? FileManager.default.contentsOfDirectory(atPath: realTarget)) ?? []
+            let prefix = normalized.isEmpty ? "" : "\(normalized)/"
+            var candidates: [(entry: DirectoryEntry, checkPath: String)] = []
+            for name in names where name != ".git" {
+                let full = (realTarget as NSString).appendingPathComponent(name)
+                guard let realChild = realPath(full),
+                      realChild.hasPrefix(realRoot + "/"),
+                      let info = try? FileManager.default.attributesOfItem(atPath: realChild),
+                      let type = info[.type] as? FileAttributeType
+                else { continue }
+                let relPath = prefix + name
+                if type == .typeDirectory {
+                    candidates.append((DirectoryEntry(name: name, path: relPath, kind: .dir), relPath + "/"))
+                } else if type == .typeRegular {
+                    candidates.append((DirectoryEntry(name: name, path: relPath, kind: .file), relPath))
+                }
+            }
+            let ignored = ignoredPaths(in: root, paths: candidates.map(\.checkPath))
+            return candidates
+                .filter { !ignored.contains($0.checkPath) && !ignored.contains($0.entry.path) }
+                .map(\.entry)
+        case .commit(let oid):
+            let spec = normalized.isEmpty ? oid : "\(oid):\(normalized)"
+            guard let data = try? run(root, ["ls-tree", "-z", spec]) else { return [] }
+            return parseLsTree(data, prefix: normalized.isEmpty ? "" : "\(normalized)/")
+        case .index:
+            // Fall back to HEAD tree for index snapshots when browsing directories.
+            guard let oid = maybe(root, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]) else { return [] }
+            let spec = normalized.isEmpty ? oid : "\(oid):\(normalized)"
+            guard let data = try? run(root, ["ls-tree", "-z", spec]) else { return [] }
+            return parseLsTree(data, prefix: normalized.isEmpty ? "" : "\(normalized)/")
+        }
+    }
+
+    static func parseLsTree(_ data: Data, prefix: String) -> [DirectoryEntry] {
+        var entries: [DirectoryEntry] = []
+        for record in data.split(separator: 0) {
+            guard let line = String(data: Data(record), encoding: .utf8),
+                  let tab = line.firstIndex(of: "\t")
+            else { continue }
+            let meta = line[..<tab].split(separator: " ")
+            guard meta.count >= 2 else { continue }
+            let kind: DirectoryEntry.Kind
+            switch meta[1] {
+            case "tree": kind = .dir
+            case "blob": kind = .file
+            default: continue
+            }
+            let name = String(line[line.index(after: tab)...])
+            entries.append(DirectoryEntry(name: name, path: prefix + name, kind: kind))
+        }
+        return entries
+    }
+
+    private static func ignoredPaths(in root: String, paths: [String]) -> Set<String> {
+        guard !paths.isEmpty else { return [] }
+        var ignored = Set<String>()
+        for start in stride(from: 0, to: paths.count, by: 200) {
+            let chunk = Array(paths[start..<min(start + 200, paths.count)])
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: gitPath)
+            process.arguments = ["-c", "core.quotepath=off", "check-ignore", "-z", "--"] + chunk
+            process.currentDirectoryURL = URL(fileURLWithPath: root)
+            var environment = ProcessInfo.processInfo.environment
+            environment["GIT_OPTIONAL_LOCKS"] = "0"
+            process.environment = environment
+            let output = Pipe()
+            process.standardOutput = output
+            process.standardError = FileHandle.nullDevice
+            process.standardInput = FileHandle.nullDevice
+            guard (try? process.run()) != nil else { continue }
+            let data = output.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            // git check-ignore exits 0 when matches exist, 1 when none are ignored.
+            guard process.terminationStatus == 0 else { continue }
+            for record in data.split(separator: 0) {
+                if let path = String(data: Data(record), encoding: .utf8), !path.isEmpty {
+                    ignored.insert(path)
+                }
+            }
+        }
+        return ignored
+    }
+
     /// Whether a folder has `branch` checked out, in a checkout with a remote on GitHub for one of `repos`, given
     /// as "owner/repo" in lower case.
     public static func isCheckout(_ folder: String, of repos: [String], on branch: String) async -> Bool {

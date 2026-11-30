@@ -407,21 +407,37 @@ function unreadableReason(content: FileContent | undefined) {
   return content?.reason ?? null;
 }
 
-/** Loads a file that the pull request does not change, as it is at the head commit. */
-export function useUnchangedFile(ref: PullRef, pull: PullDetail, path: string): FileDiffState {
-  const head = useQuery(fileQueryOptions(ref, path, pull.headRefOid));
+/** Lists direct files and subdirectories in `path` at commit `sha`. */
+export function directoryQueryOptions(ref: PullRef, path: string, sha: string) {
+  return {
+    queryKey: keys.directory(ref, path, sha),
+    queryFn: () => api.directoryEntries(ref, path, sha),
+    staleTime: Infinity,
+    gcTime: 10 * 60_000,
+    meta: { persist: false },
+  };
+}
+
+/** Warms the cache for an unchanged file the user is hovering in the tree. */
+export function prefetchUnchangedFile(client: QueryClient, ref: PullRef, sha: string, path: string) {
+  void client.prefetchQuery(fileQueryOptions(ref, path, sha));
+}
+
+/** Loads a file that the pull request does not change, as it is at `sha` (defaulting to the head commit). */
+export function useUnchangedFile(ref: PullRef, pull: PullDetail, path: string, sha = pull.headRefOid): FileDiffState {
+  const head = useQuery(fileQueryOptions(ref, path, sha));
   const text = head.data?.text ?? null;
   const diff = useMemo(
     () =>
       text === null
         ? null
-        : cachedDiff(`${ref.owner}/${ref.repo}:${pull.headRefOid}:${path}:unchanged`, {
+        : cachedDiff(`${ref.owner}/${ref.repo}:${sha}:${path}:unchanged`, {
             status: "unchanged",
             patch: null,
             headText: text,
             baseText: null,
           }),
-    [ref.owner, ref.repo, pull.headRefOid, path, text],
+    [ref.owner, ref.repo, sha, path, text],
   );
 
   if (head.isPending) return { status: "loading" };

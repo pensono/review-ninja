@@ -825,6 +825,87 @@ extension GitHubClient {
         FileContentCache.shared.set(ref, path: path, sha: sha, value: result)
         return result
     }
+
+    /// Lists direct files and subdirectories inside `path` at commit `sha`.
+    public func directoryEntries(_ ref: PullRef, path: String, sha: String) async throws -> [DirectoryEntry] {
+        let normalized = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        if let cached = DirectoryEntriesCache.shared.get(ref, path: normalized, sha: sha) {
+            return cached
+        }
+        let query = """
+            query DirectoryEntries($owner: String!, $repo: String!, $expr: String!) {
+              repository(owner: $owner, name: $repo) {
+                object(expression: $expr) {
+                  ... on Tree {
+                    entries {
+                      name
+                      type
+                    }
+                  }
+                }
+              }
+            }
+            """
+        let response = try await graphql(
+            query,
+            variables: [
+                "owner": .string(ref.owner),
+                "repo": .string(ref.repo),
+                "expr": .string("\(sha):\(normalized)"),
+            ],
+            as: DirectoryEntriesResponse.self,
+            allowMissing: true
+        )
+        let prefix = normalized.isEmpty ? "" : "\(normalized)/"
+        let entries: [DirectoryEntry] = (response.repository?.object?.entries ?? []).compactMap { entry in
+            let kind: DirectoryEntry.Kind
+            switch entry.type {
+            case "tree": kind = .dir
+            case "blob": kind = .file
+            default: return nil
+            }
+            return DirectoryEntry(name: entry.name, path: prefix + entry.name, kind: kind)
+        }
+        DirectoryEntriesCache.shared.set(ref, path: normalized, sha: sha, value: entries)
+        return entries
+    }
+}
+
+private struct DirectoryEntriesResponse: Decodable {
+    struct Repo: Decodable {
+        struct TreeObject: Decodable {
+            struct Entry: Decodable {
+                let name: String
+                let type: String
+            }
+            let entries: [Entry]?
+        }
+        let object: TreeObject?
+    }
+    let repository: Repo?
+}
+
+private final class DirectoryEntriesCache: @unchecked Sendable {
+    static let shared = DirectoryEntriesCache()
+    private let lock = NSLock()
+    private var values: [String: [DirectoryEntry]] = [:]
+
+    private func key(_ ref: PullRef, path: String, sha: String) -> String {
+        "\(ref.owner)/\(ref.repo)#\(sha):\(path)"
+    }
+
+    func get(_ ref: PullRef, path: String, sha: String) -> [DirectoryEntry]? {
+        lock.lock()
+        defer { lock.unlock() }
+        return values[key(ref, path: path, sha: sha)]
+    }
+
+    func set(_ ref: PullRef, path: String, sha: String, value: [DirectoryEntry]) {
+        lock.lock()
+        defer { lock.unlock() }
+        if values.count >= 500 { values.removeAll(keepingCapacity: true) }
+        values[key(ref, path: path, sha: sha)] = value
+    }
 }
 
 /// Git's own heuristic: a NUL byte in the first 8000 bytes means binary.

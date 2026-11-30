@@ -3,10 +3,11 @@ import "server-only";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { accessSync, constants } from "node:fs";
-import { readFile, realpath, stat } from "node:fs/promises";
+import { readdir, readFile, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 
 import type { FileContent } from "@/lib/github/types";
+import type { DirectoryEntry } from "@/lib/tree";
 import {
   MAX_CONTEXT_LINES,
   MAX_MATCHES,
@@ -357,6 +358,123 @@ export async function fileText(folder: string, file: string, side: FileSide): Pr
     return content(await git(root, ["cat-file", "blob", object]));
   } catch {
     return { text: null, reason: "missing" };
+  }
+}
+
+function parseLsTree(bytes: Buffer, prefix: string): DirectoryEntry[] {
+  const entries: DirectoryEntry[] = [];
+  for (const record of bytes.toString("utf8").split("\0")) {
+    if (!record) continue;
+    const tab = record.indexOf("\t");
+    if (tab === -1) continue;
+    const meta = record.slice(0, tab).split(" ");
+    const name = record.slice(tab + 1);
+    if (!name || meta.length < 2) continue;
+    if (meta[1] === "tree") entries.push({ name, path: `${prefix}${name}`, kind: "dir" });
+    else if (meta[1] === "blob") entries.push({ name, path: `${prefix}${name}`, kind: "file" });
+  }
+  return entries;
+}
+
+async function ignoredPaths(root: string, candidates: string[]): Promise<Set<string>> {
+  const ignored = new Set<string>();
+  for (let start = 0; start < candidates.length; start += 200) {
+    const chunk = candidates.slice(start, start + 200);
+    const stdout = await new Promise<string>((resolve) => {
+      execFile(
+        "git",
+        ["-c", "core.quotepath=off", "check-ignore", "-z", "--", ...chunk],
+        {
+          cwd: root,
+          encoding: "utf8",
+          maxBuffer: MAX_OUTPUT,
+          env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" },
+        },
+        (error, out) => {
+          // git check-ignore exits 0 when matches exist, 1 when none are ignored.
+          if (!error) resolve(out);
+          else resolve("");
+        },
+      );
+    });
+    for (const item of stdout.split("\0")) {
+      if (item) ignored.add(item);
+    }
+  }
+  return ignored;
+}
+
+/** Direct files and subdirectories inside `dirPath` in the working tree or at a commit. */
+export async function directoryEntries(
+  folder: string,
+  dirPath: string,
+  side: FileSide,
+): Promise<DirectoryEntry[]> {
+  const normalized = dirPath.replace(/^\/+|\/+$/g, "");
+  const root = await checkoutRoot(folder);
+  const prefix = normalized ? `${normalized}/` : "";
+
+  if (side === "worktree") {
+    const realRoot = await realpath(root);
+    let realTarget: string;
+    try {
+      realTarget = await realpath(normalized ? path.join(root, normalized) : root);
+    } catch {
+      return [];
+    }
+    if (realTarget !== realRoot && !realTarget.startsWith(realRoot + path.sep)) return [];
+
+    let names: string[];
+    try {
+      names = await readdir(realTarget);
+    } catch {
+      return [];
+    }
+
+    const candidates: Array<{ entry: DirectoryEntry; checkPath: string }> = [];
+    for (const name of names) {
+      if (name === ".git") continue;
+      let realChild: string;
+      try {
+        realChild = await realpath(path.join(realTarget, name));
+      } catch {
+        continue;
+      }
+      if (!realChild.startsWith(realRoot + path.sep)) continue;
+      let info;
+      try {
+        info = await stat(realChild);
+      } catch {
+        continue;
+      }
+      const relPath = `${prefix}${name}`;
+      if (info.isDirectory()) {
+        candidates.push({ entry: { name, path: relPath, kind: "dir" }, checkPath: `${relPath}/` });
+      } else if (info.isFile()) {
+        candidates.push({ entry: { name, path: relPath, kind: "file" }, checkPath: relPath });
+      }
+    }
+    const ignored = await ignoredPaths(
+      root,
+      candidates.map((c) => c.checkPath),
+    );
+    return candidates
+      .filter((c) => !ignored.has(c.checkPath) && !ignored.has(c.entry.path))
+      .map((c) => c.entry);
+  }
+
+  let oid: string | null;
+  if (side === "index") {
+    oid = await maybe(root, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]);
+  } else {
+    oid = side.oid;
+  }
+  if (!oid) return [];
+  const spec = normalized ? `${oid}:${normalized}` : oid;
+  try {
+    return parseLsTree(await git(root, ["ls-tree", "-z", spec]), prefix);
+  } catch {
+    return [];
   }
 }
 

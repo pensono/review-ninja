@@ -1,6 +1,6 @@
 "use client";
 
-import { useQueryClient } from "@tanstack/react-query";
+import { useQueries, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { EMPTY_QUERY } from "@/components/query-input";
@@ -26,7 +26,9 @@ import type { ChangedFile, PullCommit, PullDetail, PullRef, ReviewThread } from 
 import { useProvidePaletteFiles } from "@/lib/palette";
 import { setPrefs, usePrefs } from "@/lib/prefs";
 import {
+  directoryQueryOptions,
   prefetchFile,
+  prefetchUnchangedFile,
   pullRevision,
   useCompare,
   useMergeOptions,
@@ -42,6 +44,8 @@ import { togglePin, usePinned, visitPull } from "@/lib/saved-pulls";
 import type { SearchQuery } from "@/lib/search";
 import {
   prefetchSessionFile,
+  prefetchSessionUnchangedFile,
+  sessionDirectoryQuery,
   useSessionChanges,
   useSessionForPull,
   useSessions,
@@ -51,10 +55,10 @@ import {
 } from "@/lib/session-hooks";
 import { STAGED, UNSTAGED, isLocalChange, sessionForPull, type SessionFile, type SessionShown } from "@/lib/sessions";
 import { showToast } from "@/lib/toast";
-import { buildTree, filesInTreeOrder } from "@/lib/tree";
+import { buildTree, filesInTreeOrder, withUnchanged, type DirectoryEntry } from "@/lib/tree";
 import { selectedText } from "@/lib/util";
 
-import { LocalFilePane } from "../session/session-view";
+import { LocalFilePane, LocalUnchangedFilePane } from "../session/session-view";
 
 import { CommentsView, type CommentsHandle, type CommentsPlace } from "./comments";
 import { CommitPicker, pullPresets, type PullPreset } from "./commit-picker";
@@ -292,6 +296,51 @@ function PullWorkspace({
 
   const tree = useMemo(() => buildTree(files), [files]);
   const ordered = useMemo(() => filesInTreeOrder(tree), [tree]);
+  const [unchangedDirs, setUnchangedDirs] = useState<ReadonlySet<string>>(() => new Set());
+  const activeUnchangedDirs = useMemo(() => [...unchangedDirs], [unchangedDirs]);
+  const dirQueries = useQueries({
+    queries: activeUnchangedDirs.map((dir) =>
+      isPending && sessionId && local.data
+        ? sessionDirectoryQuery(sessionId, dir, local.data.head)
+        : directoryQueryOptions(pullRef, dir, revision.head),
+    ),
+  });
+  const { displayTree, loadingDirs } = useMemo(() => {
+    const entriesByDir = new Map<string, readonly DirectoryEntry[]>();
+    const loading = new Set<string>();
+    for (let i = 0; i < activeUnchangedDirs.length; i++) {
+      const dir = activeUnchangedDirs[i];
+      const q = dirQueries[i];
+      if (q?.data) entriesByDir.set(dir, q.data);
+      else if (q?.isPending) loading.add(dir);
+    }
+    return { displayTree: withUnchanged(tree, entriesByDir), loadingDirs: loading };
+  }, [tree, activeUnchangedDirs, dirQueries]);
+
+  const toggleUnchangedDir = useCallback((dirPath: string) => {
+    setUnchangedDirs((current) => {
+      const next = new Set(current);
+      if (next.has(dirPath)) {
+        next.delete(dirPath);
+        const prefix = `${dirPath}/`;
+        for (const candidate of next) {
+          if (candidate.startsWith(prefix)) next.delete(candidate);
+        }
+      } else {
+        next.add(dirPath);
+      }
+      return next;
+    });
+  }, []);
+
+  const expandUnchangedDir = useCallback((dirPath: string) => {
+    setUnchangedDirs((current) => {
+      if (current.has(dirPath)) return current;
+      const next = new Set(current);
+      next.add(dirPath);
+      return next;
+    });
+  }, []);
   const orderedPaths = useMemo(() => ordered.map((file) => file.path), [ordered]);
   const changedByPath = useMemo(() => new Map(files.map((file) => [file.path, file])), [files]);
   const selectedIndex = ordered.findIndex((file) => file.path === target.path);
@@ -953,10 +1002,14 @@ function PullWorkspace({
                     }
                   />
                 }
-                tree={tree}
+                tree={displayTree}
                 selected={target.path}
                 openThreads={openThreads}
                 filterRef={filter}
+                unchangedDirs={unchangedDirs}
+                loadingDirs={loadingDirs}
+                onToggleUnchangedDir={toggleUnchangedDir}
+                onExpandUnchangedDir={expandUnchangedDir}
                 onSelect={(path) => open(path)}
                 onToggleViewed={(file) => {
                   if (showsUncommitted) {
@@ -976,8 +1029,14 @@ function PullWorkspace({
                 onHover={(file) => {
                   if (isPending) {
                     if (!sessionId || !local.data) return;
+                    if (file.status === "unchanged") {
+                      prefetchSessionUnchangedFile(client, sessionId, file.path, local.data.head);
+                      return;
+                    }
                     const sessionFile = pendingFiles?.find((other) => other.path === file.path);
                     if (sessionFile) prefetchSessionFile(client, sessionId, local.data, sessionFile);
+                  } else if (file.status === "unchanged") {
+                    prefetchUnchangedFile(client, pullRef, revision.head, file.path);
                   } else {
                     prefetchFile(client, pullRef, revision, file);
                   }
@@ -1084,18 +1143,33 @@ function PullWorkspace({
               onCommentOnFile={() => diffView.current?.commentOnFile()}
             />
           ) : showingFile ? (
-            <UnchangedFilePane
-              key={target.path}
-              pullRef={pullRef}
-              pull={pull}
-              path={target.path}
-              actions={actions}
-              cursorSession={cursorSession}
-              wrap={prefs.wrapLines}
-              diffRef={diffView}
-              initialPosition={target.position}
-              scrollMemory={scrollMemory}
-            />
+            isPending && sessionId && local.data ? (
+              <LocalUnchangedFilePane
+                key={`local-unchanged:${target.path}`}
+                id={sessionId}
+                path={target.path}
+                side={local.data.head}
+                cursorSession={cursorSession}
+                wrap={prefs.wrapLines}
+                diffRef={diffView}
+                initialPosition={target.position}
+                scrollMemory={scrollMemory}
+              />
+            ) : (
+              <UnchangedFilePane
+                key={`${revision.head}:${target.path}`}
+                pullRef={pullRef}
+                pull={pull}
+                path={target.path}
+                sha={revision.head}
+                actions={actions}
+                cursorSession={cursorSession}
+                wrap={prefs.wrapLines}
+                diffRef={diffView}
+                initialPosition={target.position}
+                scrollMemory={scrollMemory}
+              />
+            )
           ) : tab === "comments" ? (
             <CommentsView
               pull={pull}

@@ -185,6 +185,32 @@ private func describe(_ item: DisplayItem) -> String {
         #expect(name > scattered)
         #expect(fuzzyScore("", "anything") == 0)
     }
+
+    @Test func mergesUnchangedEntriesWithoutDuplicatingChangedFilesOrCollapsedDirs() {
+        let base = buildTree([
+            file("src/lib/diff/model.ts"),
+            file("src/app/page.tsx"),
+        ])
+        let merged = withUnchanged(base, entriesByDir: [
+            "src": [
+                DirectoryEntry(name: "app", path: "src/app", kind: .dir),
+                DirectoryEntry(name: "lib", path: "src/lib", kind: .dir),
+                DirectoryEntry(name: "utils", path: "src/utils", kind: .dir),
+                DirectoryEntry(name: "index.ts", path: "src/index.ts", kind: .file),
+            ],
+            "src/utils": [
+                DirectoryEntry(name: "format.ts", path: "src/utils/format.ts", kind: .file),
+            ],
+        ])
+        let src = merged[0]
+        // `lib` is already represented by collapsed `lib/diff`, so it must not be duplicated.
+        #expect(src.children?.map(\.name) == ["app", "lib/diff", "utils", "index.ts"])
+        #expect(src.children?[0].isUnchanged == false)
+        #expect(src.children?[1].isUnchanged == false)
+        #expect(src.children?[2].isUnchanged == true)
+        #expect(src.children?[2].children?.map(\.path) == ["src/utils/format.ts"])
+        #expect(src.children?[3].file?.status == "unchanged")
+    }
 }
 
 @Suite struct PullRefTests {

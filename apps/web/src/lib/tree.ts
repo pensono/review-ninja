@@ -1,7 +1,13 @@
 import type { ChangedFile } from "@/lib/github/types";
 
+export interface DirectoryEntry {
+  name: string;
+  path: string;
+  kind: "file" | "dir";
+}
+
 export type TreeNode =
-  | { type: "dir"; name: string; path: string; children: TreeNode[] }
+  | { type: "dir"; name: string; path: string; children: TreeNode[]; unchanged?: boolean }
   | { type: "file"; name: string; path: string; file: ChangedFile };
 
 interface Dir {
@@ -57,6 +63,72 @@ function toNodes(dir: Dir, prefix: string): TreeNode[] {
   return nodes;
 }
 
+/**
+ * Merges direct unchanged entries into directories present in `entriesByDir`,
+ * without duplicating files or collapsed directory chains already in `nodes`.
+ */
+export function withUnchanged(
+  nodes: readonly TreeNode[],
+  entriesByDir: ReadonlyMap<string, readonly DirectoryEntry[]>,
+): TreeNode[] {
+  if (entriesByDir.size === 0) return [...nodes];
+  return nodes.map((node) => mergeNode(node, entriesByDir));
+}
+
+function mergeNode(
+  node: TreeNode,
+  entriesByDir: ReadonlyMap<string, readonly DirectoryEntry[]>,
+): TreeNode {
+  if (node.type === "file") return node;
+  const existing = node.children.map((child) => mergeNode(child, entriesByDir));
+  const entries = entriesByDir.get(node.path);
+  if (!entries) return { ...node, children: existing };
+
+  const prefix = node.path ? `${node.path}/` : "";
+  const seenNames = new Set<string>();
+  for (const child of existing) {
+    const relative = child.path.startsWith(prefix) ? child.path.slice(prefix.length) : child.name;
+    const first = relative.split("/", 1)[0];
+    if (first) seenNames.add(first);
+  }
+
+  const merged: TreeNode[] = [...existing];
+  for (const entry of entries) {
+    if (seenNames.has(entry.name)) continue;
+    seenNames.add(entry.name);
+    if (entry.kind === "dir") {
+      merged.push(
+        mergeNode(
+          { type: "dir", name: entry.name, path: entry.path, children: [], unchanged: true },
+          entriesByDir,
+        ),
+      );
+    } else {
+      merged.push({
+        type: "file",
+        name: entry.name,
+        path: entry.path,
+        file: {
+          path: entry.path,
+          previousPath: null,
+          status: "unchanged",
+          additions: 0,
+          deletions: 0,
+          patch: null,
+          viewed: "UNVIEWED",
+        },
+      });
+    }
+  }
+
+  merged.sort((a, b) => {
+    if (a.type !== b.type) return a.type === "dir" ? -1 : 1;
+    return compareNames(a.name, b.name);
+  });
+
+  return { ...node, children: merged };
+}
+
 function compareNames(a: string, b: string): number {
   return a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" });
 }
@@ -85,11 +157,13 @@ export function flattenTree(
   collapsed: ReadonlySet<string>,
   depth = 0,
   out: FlatNode[] = [],
+  expandedUnchanged?: ReadonlySet<string>,
 ): FlatNode[] {
   for (const node of nodes) {
     out.push({ node, depth });
-    if (node.type === "dir" && !collapsed.has(node.path)) {
-      flattenTree(node.children, collapsed, depth + 1, out);
+    const isCollapsed = node.type === "dir" && (node.unchanged ? !expandedUnchanged?.has(node.path) : collapsed.has(node.path));
+    if (node.type === "dir" && !isCollapsed) {
+      flattenTree(node.children, collapsed, depth + 1, out, expandedUnchanged);
     }
   }
   return out;

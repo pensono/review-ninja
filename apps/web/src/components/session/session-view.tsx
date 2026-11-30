@@ -1,6 +1,6 @@
 "use client";
 
-import { useQueryClient } from "@tanstack/react-query";
+import { useQueries, useQueryClient } from "@tanstack/react-query";
 import { Bot, Copy, FileText, MessageSquarePlus, Pin } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
 
@@ -23,6 +23,8 @@ import { togglePinSession, useSessionPinned, visitSession } from "@/lib/saved-pu
 import type { SearchQuery } from "@/lib/search";
 import {
   prefetchSessionFile,
+  prefetchSessionUnchangedFile,
+  sessionDirectoryQuery,
   useSessionChanges,
   useSessionFileDiff,
   useSessionUnchangedFile,
@@ -35,13 +37,14 @@ import {
   STAGED,
   UNSTAGED,
   type CursorSession,
+  type FileSide,
   type SessionChanges,
   type SessionFile,
   type SessionPreset,
   type SessionShown,
 } from "@/lib/sessions";
 import { showToast } from "@/lib/toast";
-import { buildTree, filesInTreeOrder } from "@/lib/tree";
+import { buildTree, filesInTreeOrder, withUnchanged, type DirectoryEntry } from "@/lib/tree";
 import { useDelayed } from "@/lib/use-delayed";
 import { basename, cn, dirname, selectedText } from "@/lib/util";
 
@@ -207,6 +210,48 @@ function SessionWorkspace({ session, folder }: { session: CursorSession; folder:
   const byPath = useMemo(() => new Map(files.map((file) => [file.path, file])), [files]);
   const tree = useMemo(() => buildTree(files), [files]);
   const ordered = useMemo(() => filesInTreeOrder(tree), [tree]);
+  const [unchangedDirs, setUnchangedDirs] = useState<ReadonlySet<string>>(() => new Set());
+  const activeUnchangedDirs = useMemo(() => [...unchangedDirs], [unchangedDirs]);
+  const headSide: FileSide = data?.head ?? "worktree";
+  const dirQueries = useQueries({
+    queries: activeUnchangedDirs.map((dir) => sessionDirectoryQuery(session.id, dir, headSide)),
+  });
+  const { displayTree, loadingDirs } = useMemo(() => {
+    const entriesByDir = new Map<string, readonly DirectoryEntry[]>();
+    const loading = new Set<string>();
+    for (let i = 0; i < activeUnchangedDirs.length; i++) {
+      const dir = activeUnchangedDirs[i];
+      const q = dirQueries[i];
+      if (q?.data) entriesByDir.set(dir, q.data);
+      else if (q?.isPending) loading.add(dir);
+    }
+    return { displayTree: withUnchanged(tree, entriesByDir), loadingDirs: loading };
+  }, [tree, activeUnchangedDirs, dirQueries]);
+
+  const toggleUnchangedDir = useCallback((dirPath: string) => {
+    setUnchangedDirs((current) => {
+      const next = new Set(current);
+      if (next.has(dirPath)) {
+        next.delete(dirPath);
+        const prefix = `${dirPath}/`;
+        for (const candidate of next) {
+          if (candidate.startsWith(prefix)) next.delete(candidate);
+        }
+      } else {
+        next.add(dirPath);
+      }
+      return next;
+    });
+  }, []);
+
+  const expandUnchangedDir = useCallback((dirPath: string) => {
+    setUnchangedDirs((current) => {
+      if (current.has(dirPath)) return current;
+      const next = new Set(current);
+      next.add(dirPath);
+      return next;
+    });
+  }, []);
 
   const [target, setTarget] = useState<Target>(() => ({
     path: new URLSearchParams(window.location.search).get("file"),
@@ -528,6 +573,7 @@ function SessionWorkspace({ session, folder }: { session: CursorSession; folder:
         key={`unchanged:${target.path}`}
         id={session.id}
         path={target.path}
+        side={headSide}
         cursorSession={session.canSend ? session : null}
         wrap={prefs.wrapLines}
         diffRef={diffView}
@@ -577,11 +623,15 @@ function SessionWorkspace({ session, folder }: { session: CursorSession; folder:
                 onSelectUncommitted={() => choosePreset("uncommitted")}
               />
             }
-            tree={tree}
+            tree={displayTree}
             selected={target.path ?? ""}
             openThreads={NO_COUNTS}
             filterRef={filter}
-            onSelect={(path) => open(path)}
+            unchangedDirs={unchangedDirs}
+            loadingDirs={loadingDirs}
+            onToggleUnchangedDir={toggleUnchangedDir}
+            onExpandUnchangedDir={expandUnchangedDir}
+            onSelect={(path) => open(path, null, !byPath.has(path))}
             onToggleViewed={(file: ChangedFile) => {
               const found = byPath.get(file.path);
               if (found) toggleStaged(found, false);
@@ -592,6 +642,10 @@ function SessionWorkspace({ session, folder }: { session: CursorSession; folder:
             }}
             onHover={(file: ChangedFile) => {
               if (!data) return;
+              if (file.status === "unchanged") {
+                prefetchSessionUnchangedFile(client, session.id, file.path, data.head);
+                return;
+              }
               const found = byPath.get(file.path);
               if (found) prefetchSessionFile(client, session.id, data, found);
             }}
@@ -733,10 +787,11 @@ const UNAVAILABLE = {
   missing: "This file could not be found.",
 } as const;
 
-/** A file in the local checkout not changed in the current view, opened from search results. */
-function LocalUnchangedFilePane({
+/** A file in the local checkout not changed in the current view, opened from search results or the file tree. */
+export function LocalUnchangedFilePane({
   id,
   path,
+  side = "worktree",
   cursorSession,
   wrap,
   diffRef,
@@ -746,6 +801,7 @@ function LocalUnchangedFilePane({
 }: {
   id: string;
   path: string;
+  side?: FileSide;
   cursorSession?: CursorSession | null;
   wrap: boolean;
   diffRef: Ref<DiffViewHandle>;
@@ -753,7 +809,7 @@ function LocalUnchangedFilePane({
   scrollMemory: Map<string, number>;
   onCommentOnFile?: () => void;
 }) {
-  const state = useSessionUnchangedFile(id, path);
+  const state = useSessionUnchangedFile(id, path, side);
   const directory = dirname(path);
 
   return (
