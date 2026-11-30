@@ -18,15 +18,15 @@ export function HeroStage() {
             </div>
 
             <h1 className="text-[38px] font-semibold leading-[1.03] tracking-[-0.042em] text-fg sm:text-[50px] lg:text-[56px]">
-              Writing code got faster.
+              Code review for software
               <br />
-              Reading it should too.
+              with consequences.
             </h1>
           </div>
 
           <div className="lg:col-span-5">
-            <p className="max-w-[36ch] text-[16px] leading-relaxed text-fg-2">
-              Review changes in the context of your whole repo, before a pull request exists, with live previews beside the diff.
+            <p className="max-w-[38ch] text-[16px] leading-relaxed text-fg-2">
+              Built for the people who keep production standing. Read every change in whole-repo context, before the PR exists, with live previews beside the diff.
             </p>
             <div className="mt-7 flex flex-wrap items-center gap-3">
               <a

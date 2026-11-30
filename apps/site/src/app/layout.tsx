@@ -17,9 +17,9 @@ const jetbrainsMono = JetBrains_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Review Ninja — Writing code got faster. Reading it should too.",
+  title: "Review Ninja — Code review for software with consequences.",
   description:
-    "GitHub pull requests and local Cursor branches, in a fast Mac and web diff reader.",
+    "Built for the people who keep production standing. Review GitHub pull requests and local Cursor branches in whole-repo context, with live previews beside the diff.",
 };
 
 export const viewport: Viewport = {
