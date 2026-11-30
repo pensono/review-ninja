@@ -21,6 +21,8 @@ struct MarkdownRendering {
     let uncolored: [(code: String, language: String)]
     /// Mermaid blocks that have not been rendered for the current appearance yet.
     let unrenderedMermaid: [String]
+    /// Remote image URLs that have not been downloaded yet.
+    let unloadedImages: [URL]
 
     /// Tables and Mermaid diagrams are fitted to `width`, or left at their natural width without one.
     @MainActor
@@ -120,6 +122,7 @@ private struct MarkdownRenderer {
     private var fitsWidth = false
     private var uncolored: [(code: String, language: String)] = []
     private var unrenderedMermaid: [String] = []
+    private var unloadedImages: [URL] = []
 
     init(
         style: MarkdownStyle,
@@ -141,7 +144,8 @@ private struct MarkdownRenderer {
             rows: rows,
             fitsWidth: fitsWidth,
             uncolored: uncolored,
-            unrenderedMermaid: unrenderedMermaid
+            unrenderedMermaid: unrenderedMermaid,
+            unloadedImages: unloadedImages
         )
     }
 
@@ -156,10 +160,15 @@ private struct MarkdownRenderer {
         switch block {
         case .paragraph(let text):
             let paragraph = paragraphStyle(context, gap: gap, lineSpacing: style.lineSpacing)
-            add(inline(text, size: style.size, weight: .regular, color: context.color), paragraph)
+            let available = width.map { max($0 - context.inset - context.indent - 4, 80) }
+            add(inline(text, size: style.size, weight: .regular, color: context.color, maxWidth: available), paragraph)
         case .heading(let level, let text):
             let paragraph = paragraphStyle(context, gap: gap, lineSpacing: style.lineSpacing * 0.5)
-            add(inline(text, size: style.headingSize(level), weight: .semibold, color: context.color), paragraph)
+            let available = width.map { max($0 - context.inset - context.indent - 4, 80) }
+            add(
+                inline(text, size: style.headingSize(level), weight: .semibold, color: context.color, maxWidth: available),
+                paragraph
+            )
         case .code(let code, let language):
             let trimmed = code.trimmingCharacters(in: .whitespacesAndNewlines)
             if Markdown.isMermaidLanguage(language), !trimmed.isEmpty, !sourceOnlyMermaid.contains(code) {
@@ -344,12 +353,29 @@ private struct MarkdownRenderer {
         table.setBorderColor(.separatorColor)
         table.setWidth(gap, type: .absoluteValueType, for: .margin, edge: .minY)
         table.setWidth(context.indent, type: .absoluteValueType, for: .margin, edge: .minX)
-        let texts = source.rows.enumerated().map { index, cells in
-            cells.map { inline($0, size: style.size, weight: index == 0 ? .semibold : .regular, color: context.color) }
+        let padding: CGFloat = 10
+        let cellMaxWidth: CGFloat? = width.map {
+            let columns = max(CGFloat(source.alignments.count), 1)
+            return max(($0 - context.inset - context.indent) / columns - padding * 2 - 4, 60)
+        }
+        var texts: [[NSMutableAttributedString]] = []
+        for (index, cells) in source.rows.enumerated() {
+            var rowTexts: [NSMutableAttributedString] = []
+            for cell in cells {
+                rowTexts.append(
+                    inline(
+                        cell,
+                        size: style.size,
+                        weight: index == 0 ? .semibold : .regular,
+                        color: context.color,
+                        maxWidth: cellMaxWidth
+                    )
+                )
+            }
+            texts.append(rowTexts)
         }
         // TextKit spreads a table across the width, and narrows it to fit by squeezing whichever column it likes,
         // so each column is given its width.
-        let padding: CGFloat = 10
         let ideal = (0..<table.numberOfColumns).map { column in
             texts.map { ceil($0[column].size().width) + 1 }.max() ?? 0
         }
@@ -448,8 +474,8 @@ private struct MarkdownRenderer {
         return 0
     }
 
-    private func inline(
-        _ text: AttributedString, size: CGFloat, weight: NSFont.Weight, color: NSColor
+    private mutating func inline(
+        _ text: AttributedString, size: CGFloat, weight: NSFont.Weight, color: NSColor, maxWidth: CGFloat?
     ) -> NSMutableAttributedString {
         let result = NSMutableAttributedString()
         for run in text.runs {
@@ -465,6 +491,58 @@ private struct MarkdownRenderer {
             if intent.contains(.code) { attributes[.backgroundColor] = NSColor.labelColor.withAlphaComponent(0.07) }
             if intent.contains(.strikethrough) { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
             if let link = run.link { attributes[.link] = link }
+
+            if let imageURL = run.imageURL {
+                let rawAlt = String(text[run.range].characters)
+                let alt = rawAlt == "\u{FFFC}" ? "" : rawAlt
+                switch MarkdownImageLoader.shared.entry(for: imageURL) {
+                case .loaded(let loaded):
+                    var display = loaded.image.size
+                    if let hint = run[MarkdownImageWidthKey.self], hint > 0, display.width > 0 {
+                        let scale = CGFloat(hint) / display.width
+                        display = CGSize(width: CGFloat(hint), height: display.height * scale)
+                    }
+                    if let maxWidth {
+                        fitsWidth = true
+                        if display.width > maxWidth, display.width > 0 {
+                            let scale = maxWidth / display.width
+                            display = CGSize(width: floor(display.width * scale), height: floor(display.height * scale))
+                        }
+                    }
+                    display = CGSize(width: max(ceil(display.width), 1), height: max(ceil(display.height), 1))
+                    let isInline = display.height <= 34
+                    let baseline = isInline ? (font.capHeight - display.height) / 2 : 0
+                    let attachment = MarkdownImageAttachment(
+                        url: imageURL,
+                        loaded: loaded,
+                        alt: alt,
+                        displaySize: display,
+                        isInline: isInline,
+                        baselineOffset: baseline
+                    )
+                    let imgText = NSMutableAttributedString(attachment: attachment)
+                    if let link = run.link {
+                        imgText.addAttribute(.link, value: link, range: NSRange(location: 0, length: imgText.length))
+                    }
+                    result.append(imgText)
+                    continue
+                case nil:
+                    let resolved = MarkdownImageMap.shared.resolvedURL(for: imageURL)
+                    if let scheme = resolved.scheme?.lowercased(), scheme == "https" || scheme == "http" {
+                        unloadedImages.append(imageURL)
+                    }
+                    if !alt.isEmpty {
+                        result.append(NSAttributedString(string: alt, attributes: attributes))
+                    }
+                    continue
+                case .failed:
+                    if !alt.isEmpty {
+                        result.append(NSAttributedString(string: alt, attributes: attributes))
+                    }
+                    continue
+                }
+            }
+
             let string = String(text[run.range].characters).replacingOccurrences(of: "\n", with: "\u{2028}")
             result.append(NSAttributedString(string: string, attributes: attributes))
         }

@@ -95,6 +95,7 @@ private struct WireThread: Decodable, Sendable {
     struct Comment: Decodable, Sendable {
         var id: String
         var body: String
+        var bodyHTML: String?
         var createdAt: Date
         var state: String
         var url: URL?
@@ -150,7 +151,8 @@ private struct WireThread: Decodable, Sendable {
             viewerCanResolve: viewerCanResolve,
             viewerCanUnresolve: viewerCanUnresolve,
             comments: comments.nodes.map {
-                ReviewComment(
+                MarkdownImageMap.shared.register(body: $0.body, bodyHTML: $0.bodyHTML)
+                return ReviewComment(
                     id: $0.id, author: $0.author?.actor, body: $0.body, createdAt: $0.createdAt,
                     isPending: $0.state == "PENDING", viewerCanDelete: $0.viewerCanDelete, url: $0.url)
             },
@@ -230,6 +232,7 @@ private struct WirePull: Decodable, Sendable {
         var viewerDidAuthor: Bool?
         var commit: Commit?
         var body: String
+        var bodyHTML: String?
         var submittedAt: Date?
         var url: URL?
         var isMinimized: Bool
@@ -254,6 +257,7 @@ private struct WirePull: Decodable, Sendable {
     struct Comment: Decodable, Sendable {
         var id: String
         var body: String
+        var bodyHTML: String?
         var createdAt: Date
         var updatedAt: Date
         var url: URL?
@@ -298,6 +302,7 @@ private struct WirePull: Decodable, Sendable {
     var deletions: Int
     var changedFiles: Int
     var body: String
+    var bodyHTML: String?
     var baseRefName: String
     var baseRefOid: String
     var headRefName: String
@@ -331,12 +336,14 @@ private struct WirePull: Decodable, Sendable {
             }
         }
         var entries = comments.nodes.map {
-            ActivityEntry(
+            MarkdownImageMap.shared.register(body: $0.body, bodyHTML: $0.bodyHTML)
+            return ActivityEntry(
                 id: $0.id, author: $0.author?.actor, date: $0.createdAt, kind: .comment, body: $0.body,
                 isAutomated: isAutomated($0.id, $0.author),
                 hiddenReason: hiddenReason(isMinimized: $0.isMinimized, reason: $0.minimizedReason))
         }
         for review in reviews.nodes {
+            MarkdownImageMap.shared.register(body: review.body, bodyHTML: review.bodyHTML)
             guard let date = review.submittedAt, let state = ReviewState(rawValue: review.state) else { continue }
             let count = review.comments.totalCount
             if state == .commented && review.body.isEmpty && count == 0 { continue }
@@ -598,6 +605,7 @@ extension GitHubClient {
             }
 
         let lastViewerReview = pull.reviews.nodes.last { $0.viewerDidAuthor == true && $0.commit != nil }
+        MarkdownImageMap.shared.register(body: pull.body, bodyHTML: pull.bodyHTML)
 
         return PullDetail(
             summary: combined.summary.summary,

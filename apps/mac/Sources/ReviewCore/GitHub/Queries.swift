@@ -55,6 +55,7 @@ enum Queries {
             nodes {
               id
               body
+              bodyHTML
               createdAt
               state
               url
@@ -105,6 +106,7 @@ enum Queries {
               deletions
               changedFiles
               body
+              bodyHTML
               baseRefName
               baseRefOid
               headRefName
@@ -131,6 +133,7 @@ enum Queries {
                   viewerDidAuthor
                   commit { oid }
                   body
+                  bodyHTML
                   submittedAt
                   url
                   isMinimized
@@ -158,6 +161,7 @@ enum Queries {
                 nodes {
                   id
                   body
+                  bodyHTML
                   createdAt
                   updatedAt
                   url

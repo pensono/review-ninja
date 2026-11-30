@@ -145,4 +145,104 @@ private func fail(_ message: Comment) {
             fail("empty mermaid block should remain a normal code block")
         }
     }
+
+    @Test func preservesMarkdownAndHTMLImageAttributes() {
+        let source = """
+            Inline ![badge](https://example.com/badge.svg) and ![](https://example.com/empty.png)
+
+            [![Open in Web](https://example.com/button.svg)](https://example.com/app)
+
+            <img width="640" alt="Screenshot" src="https://example.com/shot.png" />
+
+            <a href="https://example.com/target"><img src="https://example.com/card.png" alt="Card"></a>
+            """
+        let blocks = Markdown.blocks(source)
+        #expect(blocks.count == 4)
+
+        // Paragraph 1: inline image with alt and empty-alt image
+        if case .paragraph(let p1) = blocks[0] {
+            let images = p1.runs.compactMap { run -> (URL, String)? in
+                guard let url = run.imageURL else { return nil }
+                return (url, String(p1[run.range].characters))
+            }
+            #expect(images.count == 2)
+            #expect(images[0].0.absoluteString == "https://example.com/badge.svg")
+            #expect(images[0].1 == "badge")
+            #expect(images[1].0.absoluteString == "https://example.com/empty.png")
+            #expect(images[1].1 == "\u{FFFC}")
+        } else {
+            fail("expected paragraph 1")
+        }
+
+        // Paragraph 2: linked Markdown image preserves both imageURL and link
+        if case .paragraph(let p2) = blocks[1] {
+            let run = p2.runs.first { $0.imageURL != nil }
+            #expect(run?.imageURL?.absoluteString == "https://example.com/button.svg")
+            #expect(run?.link?.absoluteString == "https://example.com/app")
+        } else {
+            fail("expected paragraph 2")
+        }
+
+        // Paragraph 3: HTML <img> preserves imageURL, alt, and width hint
+        if case .paragraph(let p3) = blocks[2] {
+            let run = p3.runs.first { $0.imageURL != nil }
+            #expect(run?.imageURL?.absoluteString == "https://example.com/shot.png")
+            #expect(run?[MarkdownImageWidthKey.self] == 640)
+            #expect(text(blocks[2]) == "Screenshot")
+        } else {
+            fail("expected paragraph 3")
+        }
+
+        // Paragraph 4: HTML <a><img></a> preserves both imageURL and link
+        if case .paragraph(let p4) = blocks[3] {
+            let run = p4.runs.first { $0.imageURL != nil }
+            #expect(run?.imageURL?.absoluteString == "https://example.com/card.png")
+            #expect(run?.link?.absoluteString == "https://example.com/target")
+            #expect(text(blocks[3]) == "Card")
+        } else {
+            fail("expected paragraph 4")
+        }
+    }
+
+    @Test func leavesImagesInsideCodeUntouched() {
+        let source = """
+            Use `![alt](https://example.com/inline.png)` or `<img src="https://example.com/tag.png">`.
+
+            ```markdown
+            ![fenced](https://example.com/fenced.png)
+            ```
+            """
+        let blocks = Markdown.blocks(source)
+        #expect(blocks.count == 2)
+        if case .paragraph(let p) = blocks[0] {
+            #expect(p.runs.allSatisfy { $0.imageURL == nil })
+        } else {
+            fail("expected paragraph")
+        }
+        #expect(blocks[1] == .code("![fenced](https://example.com/fenced.png)", language: "markdown"))
+    }
+
+    @Test func matchesGitHubSignedImageURLsFromBodyHTML() {
+        let body = """
+            ![shot](https://github.com/user-attachments/assets/11111111-2222-3333-4444-555555555555)
+            <img src="https://github.com/org/repo/assets/123/aaaa-bbbb" />
+            """
+        let html = """
+            <p><img class="emoji" src="https://github.githubassets.com/images/icons/emoji/unicode/1f44d.png"></p>
+            <p><img src="https://private-user-images.githubusercontent.com/99/11111111-2222-3333-4444-555555555555.png?jwt=abc" alt="shot"></p>
+            <p><img src="https://camo.githubusercontent.com/hash123" data-canonical-src="https://github.com/org/repo/assets/123/aaaa-bbbb"></p>
+            """
+        let pairs = Dictionary(
+            MarkdownImageMap.match(body: body, bodyHTML: html).map { ($0.raw, $0.resolved.absoluteString) },
+            uniquingKeysWith: { _, latest in latest }
+        )
+        #expect(
+            pairs["https://github.com/user-attachments/assets/11111111-2222-3333-4444-555555555555"]
+                == "https://private-user-images.githubusercontent.com/99/11111111-2222-3333-4444-555555555555.png?jwt=abc"
+        )
+        #expect(
+            pairs["https://github.com/org/repo/assets/123/aaaa-bbbb"]
+                == "https://camo.githubusercontent.com/hash123"
+        )
+    }
 }

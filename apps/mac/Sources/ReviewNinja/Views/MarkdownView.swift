@@ -91,6 +91,9 @@ final class MarkdownTextView: NSTextView {
         if !rendering.unrenderedMermaid.isEmpty {
             renderMermaid(rendering.unrenderedMermaid, dark: dark, of: shown.source)
         }
+        if !rendering.unloadedImages.isEmpty {
+            loadImages(rendering.unloadedImages, of: shown.source)
+        }
         if syntaxObserver == nil {
             syntaxObserver = NotificationCenter.default.addObserver(
                 forName: SyntaxColors.changed, object: nil, queue: .main
@@ -121,6 +124,18 @@ final class MarkdownTextView: NSTextView {
     private func renderMermaid(_ sources: [String], dark: Bool, of source: String) {
         Task { @MainActor [weak self] in
             await MermaidRenderer.shared.render(sources: sources, dark: dark)
+            guard let self, self.shown?.source == source, !self.needsRender else { return }
+            self.cachedSizes.removeAll(keepingCapacity: true)
+            self.render(width: self.renderedWidth)
+            self.invalidateIntrinsicContentSize()
+            self.needsLayout = true
+        }
+    }
+
+    /// Renders again once remote Markdown images finish downloading, updating SwiftUI's fitted height.
+    private func loadImages(_ urls: [URL], of source: String) {
+        Task { @MainActor [weak self] in
+            await MarkdownImageLoader.shared.load(urls: urls)
             guard let self, self.shown?.source == source, !self.needsRender else { return }
             self.cachedSizes.removeAll(keepingCapacity: true)
             self.render(width: self.renderedWidth)
@@ -198,29 +213,57 @@ final class MarkdownTextView: NSTextView {
               let selected = attributedSubstring(forProposedRange: range, actualRange: nil)
         else { return wrote }
 
-        var attachments: [(range: NSRange, attachment: MermaidAttachment)] = []
+        var mermaidAttachments: [(range: NSRange, attachment: MermaidAttachment)] = []
+        var imageAttachments: [MarkdownImageAttachment] = []
         selected.enumerateAttribute(.attachment, in: NSRange(location: 0, length: selected.length)) { value, attrRange, _ in
             if let attachment = value as? MermaidAttachment {
-                attachments.append((attrRange, attachment))
+                mermaidAttachments.append((attrRange, attachment))
+            } else if let attachment = value as? MarkdownImageAttachment {
+                imageAttachments.append(attachment)
             }
         }
-        guard !attachments.isEmpty else { return wrote }
 
-        // Check whether the selection contains only a single Mermaid diagram (plus optional whitespace).
+        // Check whether the selection contains only a single image or Mermaid diagram (plus optional whitespace).
         let strippedText = selected.string
             .replacingOccurrences(of: "\u{FFFC}", with: "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
 
-        if attachments.count == 1, strippedText.isEmpty {
-            writeMermaidImage(attachments[0].attachment.diagram, to: pboard, replace: false)
+        if mermaidAttachments.count == 1, imageAttachments.isEmpty, strippedText.isEmpty {
+            writeMermaidImage(mermaidAttachments[0].attachment.diagram, to: pboard, replace: false)
             return true
         }
 
-        if let htmlData = htmlWithSvgImages(from: selected, attachments: attachments) {
+        if imageAttachments.count == 1, mermaidAttachments.isEmpty, strippedText.isEmpty {
+            writeMarkdownImage(imageAttachments[0], to: pboard, replace: false)
+            return true
+        }
+
+        guard !mermaidAttachments.isEmpty else { return wrote }
+
+        if let htmlData = htmlWithSvgImages(from: selected, attachments: mermaidAttachments) {
             pboard.addTypes([.html], owner: nil)
             pboard.setData(htmlData, forType: .html)
         }
         return wrote
+    }
+
+    private func writeMarkdownImage(_ attachment: MarkdownImageAttachment, to pboard: NSPasteboard, replace: Bool) {
+        var types: [NSPasteboard.PasteboardType] = []
+        if attachment.loaded.isSVG { types.append(Self.svgPasteboardType) }
+        let pngData = pngRepresentation(of: attachment.loaded.image)
+        if pngData != nil { types.append(.png) }
+        let tiffData = attachment.loaded.image.tiffRepresentation
+        if tiffData != nil { types.append(.tiff) }
+        guard !types.isEmpty else { return }
+
+        if replace {
+            pboard.declareTypes(types, owner: nil)
+        } else {
+            pboard.addTypes(types, owner: nil)
+        }
+        if attachment.loaded.isSVG { pboard.setData(attachment.loaded.data, forType: Self.svgPasteboardType) }
+        if let pngData { pboard.setData(pngData, forType: .png) }
+        if let tiffData { pboard.setData(tiffData, forType: .tiff) }
     }
 
     private func writeMermaidImage(_ diagram: RenderedMermaid, to pboard: NSPasteboard, replace: Bool) {
@@ -320,6 +363,34 @@ final class MarkdownTextView: NSTextView {
             return baseMenu
         }
 
+        if let attachment = textStorage.attribute(.attachment, at: index, effectiveRange: nil) as? MarkdownImageAttachment {
+            var items: [NSMenuItem] = []
+
+            let copyImageItem = NSMenuItem(
+                title: "Copy Image", action: #selector(copyMarkdownImage(_:)), keyEquivalent: "")
+            copyImageItem.target = self
+            copyImageItem.representedObject = attachment
+            items.append(copyImageItem)
+
+            let openItem = NSMenuItem(
+                title: "Open Image in Browser", action: #selector(openMarkdownImage(_:)), keyEquivalent: "")
+            openItem.target = self
+            openItem.representedObject = attachment.url
+            items.append(openItem)
+
+            let copyURLItem = NSMenuItem(
+                title: "Copy Image URL", action: #selector(copyMarkdownImageURL(_:)), keyEquivalent: "")
+            copyURLItem.target = self
+            copyURLItem.representedObject = attachment.url
+            items.append(copyURLItem)
+
+            if !baseMenu.items.isEmpty { items.append(.separator()) }
+            for (offset, item) in items.enumerated() {
+                baseMenu.insertItem(item, at: offset)
+            }
+            return baseMenu
+        }
+
         if let source = textStorage.attribute(.mermaidSource, at: index, effectiveRange: nil) as? String {
             let showDiagramItem = NSMenuItem(
                 title: "Show Mermaid Diagram", action: #selector(toggleMermaidSource(_:)), keyEquivalent: "")
@@ -342,6 +413,22 @@ final class MarkdownTextView: NSTextView {
         guard let source = sender.representedObject as? String else { return }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(source, forType: .string)
+    }
+
+    @objc private func copyMarkdownImage(_ sender: NSMenuItem) {
+        guard let attachment = sender.representedObject as? MarkdownImageAttachment else { return }
+        writeMarkdownImage(attachment, to: .general, replace: true)
+    }
+
+    @objc private func openMarkdownImage(_ sender: NSMenuItem) {
+        guard let url = sender.representedObject as? URL else { return }
+        NSWorkspace.shared.open(url)
+    }
+
+    @objc private func copyMarkdownImageURL(_ sender: NSMenuItem) {
+        guard let url = sender.representedObject as? URL else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(url.absoluteString, forType: .string)
     }
 
     @objc private func toggleMermaidSource(_ sender: NSMenuItem) {
