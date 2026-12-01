@@ -8,6 +8,8 @@ export interface BotPost {
   body: string;
   url: string | null;
   at: string;
+  /** Commit SHA the post reviewed, when it came from a pull request review. */
+  commitOid?: string | null;
 }
 
 interface Reading {
@@ -19,6 +21,8 @@ interface Reading {
   authoritative?: boolean;
   /** True only when dedicated UI replaces this specific comment in the timeline. Defaults to true. */
   handled?: boolean;
+  /** Explicit commit SHAs parsed from the post body; undefined falls back to `BotPost.commitOid`. */
+  reviewedOids?: string[];
 }
 
 interface Bot {
@@ -177,6 +181,7 @@ function readTesterArmy(body: string): Reading | null {
 }
 
 interface CodexReview {
+  commit_sha?: string | null;
   status: string | null;
   has_any_findings: boolean | null;
   has_unresolved_findings: boolean | null;
@@ -209,15 +214,24 @@ function readCodex(body: string, { openCodexFindings }: { openCodexFindings: num
     } catch {
       return null;
     }
+    const active = [parsed.code_review, parsed.security_review].filter(
+      (r): r is CodexReview => Boolean(r?.status),
+    );
     const readings = [
       codexReview("Code review", parsed.code_review, openCodexFindings),
       codexReview("Security review", parsed.security_review, null),
     ].filter((r): r is Reading => r !== null);
-    if (readings.length === 0) return { status: "neutral", text: "No reviews yet", authoritative: true };
+    if (readings.length === 0) {
+      return { status: "neutral", text: "No reviews yet", authoritative: true, reviewedOids: [] };
+    }
+    const shas = active
+      .map((r) => r.commit_sha)
+      .filter((sha): sha is string => typeof sha === "string" && sha.length > 0);
     return {
       status: worst(readings.map((r) => r.status)),
       text: readings.map((r) => r.text).join(" · "),
       authoritative: true,
+      reviewedOids: shas.length === active.length ? shas : [],
     };
   }
   if (!body.includes("codex-review-receipt")) return null;
@@ -272,6 +286,7 @@ export function summarizeBots(
     const found = best.get(bot);
     if (!found) return [];
     const { reading, post } = found;
+    const reviewedOids = reading.reviewedOids ?? (post.commitOid ? [post.commitOid] : []);
     return [
       {
         id: post.id,
@@ -282,6 +297,7 @@ export function summarizeBots(
         links: reading.links ?? [],
         url: post.url,
         at: post.at,
+        reviewedOids,
       },
     ];
   });

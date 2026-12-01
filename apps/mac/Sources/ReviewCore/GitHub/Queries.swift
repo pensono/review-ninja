@@ -349,7 +349,8 @@ enum Queries {
               latestReviews(first: 50) {
                 nodes {
                   state
-                  author { ...ActorFields }
+                  commit { oid }
+                  author { __typename ...ActorFields }
                 }
               }
               reviewRequests(first: 50) {

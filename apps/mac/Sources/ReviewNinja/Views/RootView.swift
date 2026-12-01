@@ -484,7 +484,7 @@ private struct PullView: View {
         }
         ToolbarItem {
             if let detail = model.detail {
-                StatusItems(model: model, detail: detail)
+                StatusItems(app: app, model: model, detail: detail)
             }
         }
         if #available(macOS 26, *) {

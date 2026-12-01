@@ -288,6 +288,29 @@ describe("Codex", () => {
     expect(one([post(CODEX_LOGIN, suggestions)], 3).text).toBe("Code review: 3 open findings");
   });
 
+  it("records reviewed commit SHAs from review state and review receipts", () => {
+    const stateResult = summarizeBots([post(CODEX_LOGIN, summary(done(false, false)))], 0);
+    expect(stateResult.bots[0]?.reviewedOids).toEqual(["665d4b0"]);
+
+    const bothResult = summarizeBots(
+      [post(CODEX_LOGIN, summary(done(false, false), { ...done(false, false), commit_sha: "999eeee" }))],
+      0,
+    );
+    expect(bothResult.bots[0]?.reviewedOids).toEqual(["665d4b0", "999eeee"]);
+
+    const receiptResult = summarizeBots(
+      [
+        post(
+          CODEX_LOGIN,
+          "<!-- codex-review-receipt:v1 -->\n\nCodex Review: Didn't find any major issues. :rocket:",
+          { commitOid: "abcdef1234567890" },
+        ),
+      ],
+      0,
+    );
+    expect(receiptResult.bots[0]?.reviewedOids).toEqual(["abcdef1234567890"]);
+  });
+
   it("leaves Codex's other comments, such as task replies, in the timeline", () => {
     expect(summarizeBots([post(CODEX_LOGIN, "I've updated the PR to address the feedback.")], 0).handled.size).toBe(0);
   });

@@ -242,8 +242,17 @@ private struct WirePull: Decodable, Sendable {
         var author: Author?
     }
     struct LatestReview: Decodable, Sendable {
+        struct Reviewer: Decodable, Sendable {
+            /// Optional so cached responses written before `__typename` was requested still decode.
+            var __typename: String?
+            var login: String
+            var avatarUrl: URL?
+
+            var actor: Actor { Actor(login: login, avatarURL: avatarUrl) }
+        }
         var state: String
-        var author: WireActor?
+        var commit: Review.Commit?
+        var author: Reviewer?
     }
     struct ReviewRequest: Decodable, Sendable {
         struct Reviewer: Decodable, Sendable {
@@ -760,7 +769,7 @@ extension GitHubClient {
             + pull.reviews.nodes.map {
                 BotPost(
                     id: $0.id, login: $0.author?.login ?? "", avatarURL: $0.author?.avatarUrl, body: $0.body,
-                    url: $0.url, date: $0.submittedAt ?? .distantPast)
+                    url: $0.url, date: $0.submittedAt ?? .distantPast, commitOid: $0.commit?.oid)
             }
         let (bots, handled, previews) = summarizeBots(posts, openCodexFindings: openCodexFindings)
 
@@ -776,7 +785,15 @@ extension GitHubClient {
         }
         for review in pull.latestReviews?.nodes ?? [] {
             guard let author = review.author, !isSummarizedBot(author.login) else { continue }
-            setReviewer(author.login, ReviewerState(reviewer: author.actor, state: ReviewState(rawValue: review.state)))
+            setReviewer(
+                author.login,
+                ReviewerState(
+                    reviewer: author.actor,
+                    state: ReviewState(rawValue: review.state),
+                    reviewedOid: review.commit?.oid,
+                    isBot: author.__typename == "Bot"
+                )
+            )
         }
         for request in pull.reviewRequests?.nodes ?? [] {
             guard let who = request.requestedReviewer else { continue }
@@ -786,7 +803,14 @@ extension GitHubClient {
                     ReviewerState(reviewer: Actor(login: name, avatarURL: who.avatarUrl), state: nil, teamSlug: who.slug)
                 )
             } else if let login = who.login {
-                setReviewer(login, ReviewerState(reviewer: Actor(login: login, avatarURL: who.avatarUrl), state: nil))
+                setReviewer(
+                    login,
+                    ReviewerState(
+                        reviewer: Actor(login: login, avatarURL: who.avatarUrl),
+                        state: nil,
+                        isBot: who.__typename == "Bot"
+                    )
+                )
             }
         }
 

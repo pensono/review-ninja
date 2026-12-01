@@ -7,7 +7,16 @@ let reviewingBots: Set<String> = ["Codex"]
 extension PullDetail {
     var reviewBots: [BotSummary] { bots.filter { reviewingBots.contains($0.name) } }
 
-    var featured: FeaturedReviewers { featuredReviewers(reviewers, threads: threads, reviewingBots: reviewBots) }
+    func featured(rules: ReviewReadyRules = .default) -> FeaturedReviewers {
+        featuredReviewers(
+            reviewers,
+            threads: threads,
+            reviewingBots: reviewBots,
+            headOid: headOid,
+            reviewDecision: summary.reviewDecision,
+            rules: rules
+        )
+    }
 }
 
 private func reviewLabel(_ state: ReviewState?) -> String {

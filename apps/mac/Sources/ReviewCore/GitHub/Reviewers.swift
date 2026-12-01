@@ -11,18 +11,60 @@ public func openThreadStarters(_ threads: [ReviewThread]) -> Set<String> {
     return starters
 }
 
+/// What makes a group of reviewers (humans or bots) count as ready (green) on the Reviews status dot.
+public enum ReviewReadyRule: String, CaseIterable, Codable, Sendable {
+    /// Any approved review on the pull request counts, even if newer commits were pushed since.
+    case anyCommit = "any-commit"
+    /// An approval must cover the pull request's latest commit (`headOid`).
+    case lastCommit = "last-commit"
+    /// Follow GitHub's repository review requirements (`reviewDecision`).
+    case repository = "repository"
+
+    public var label: String {
+        switch self {
+        case .anyCommit: "Any commit approves"
+        case .lastCommit: "Last commit approves"
+        case .repository: "Follow repository requirements"
+        }
+    }
+}
+
+/// Separate readiness rules for human reviewers and bot reviewers.
+public struct ReviewReadyRules: Equatable, Sendable {
+    public var humans: ReviewReadyRule
+    public var bots: ReviewReadyRule
+
+    public static let `default` = ReviewReadyRules(humans: .anyCommit, bots: .lastCommit)
+
+    public init(humans: ReviewReadyRule = .anyCommit, bots: ReviewReadyRule = .lastCommit) {
+        self.humans = humans
+        self.bots = bots
+    }
+}
+
 public struct FeaturedReviewers: Equatable, Sendable {
     public var people: [ReviewerState]
     public var bots: [BotSummary]
     /// Red with changes requested, amber with anything else shown or anyone yet to review, and green once someone
-    /// approved and no one is left.
+    /// approved under the active readiness rules and no one is left.
     public var tone: BotStatus?
+}
+
+/// Matches two commit SHAs when either is an abbreviated prefix (at least 7 chars) of the other.
+func commitOidMatches(_ a: String?, _ b: String?) -> Bool {
+    guard let a = a?.lowercased(), let b = b?.lowercased(), a.count >= 7, b.count >= 7 else { return false }
+    return a == b || a.hasPrefix(b) || b.hasPrefix(a)
 }
 
 /// Who the Reviews button shows: only reviewers with a problem, a change request or a finding or comment still
 /// open, so a pull request in good standing shows just its dot.
 public func featuredReviewers(
-    _ reviewers: [ReviewerState], threads: [ReviewThread], reviewingBots: [BotSummary]
+    _ reviewers: [ReviewerState],
+    threads: [ReviewThread],
+    reviewingBots: [BotSummary],
+    headOid: String? = nil,
+    reviewDecision: ReviewDecision? = nil,
+    rules: ReviewReadyRules = .default
 ) -> FeaturedReviewers {
     let open = openThreadStarters(threads)
     let people = reviewers.filter { $0.state == .changesRequested || open.contains($0.reviewer.login) }
@@ -32,8 +74,48 @@ public func featuredReviewers(
     }
     if !people.isEmpty || !bots.isEmpty { return FeaturedReviewers(people: people, bots: bots, tone: .warning) }
     let waiting = reviewers.contains { $0.state == nil } || reviewingBots.contains { $0.status == .pending }
-    let approved = reviewers.contains { $0.state == .approved } || reviewingBots.contains { $0.status == .success }
-    return FeaturedReviewers(people: people, bots: bots, tone: waiting ? .warning : approved ? .success : nil)
+    if waiting { return FeaturedReviewers(people: people, bots: bots, tone: .warning) }
+
+    let humanReviewers = reviewers.filter { !$0.isBot }
+    let botReviewers = reviewers.filter { $0.isBot }
+
+    let humanAnyApproved = humanReviewers.contains { $0.state == .approved }
+    let humanReady: Bool =
+        switch rules.humans {
+        case .anyCommit:
+            humanAnyApproved
+        case .lastCommit:
+            humanReviewers.contains { $0.state == .approved && commitOidMatches($0.reviewedOid, headOid) }
+        case .repository:
+            switch reviewDecision {
+            case .approved: humanAnyApproved
+            case .reviewRequired, .changesRequested: false
+            case nil: humanAnyApproved
+            }
+        }
+
+    let botAnyApproved =
+        reviewingBots.contains { $0.status == .success }
+        || botReviewers.contains { $0.state == .approved }
+    let botReady: Bool =
+        switch rules.bots {
+        case .anyCommit:
+            botAnyApproved
+        case .lastCommit:
+            reviewingBots.contains {
+                $0.status == .success && !$0.reviewedOids.isEmpty
+                    && $0.reviewedOids.allSatisfy { commitOidMatches($0, headOid) }
+            }
+                || botReviewers.contains { $0.state == .approved && commitOidMatches($0.reviewedOid, headOid) }
+        case .repository:
+            switch reviewDecision {
+            case .approved: botAnyApproved
+            case .reviewRequired, .changesRequested: false
+            case nil: botAnyApproved
+            }
+        }
+
+    return FeaturedReviewers(people: people, bots: bots, tone: (humanReady || botReady) ? .success : nil)
 }
 
 /// Scores how well `query` matches a reviewer candidate's login or display name (substring and fuzzy).

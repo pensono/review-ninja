@@ -19,6 +19,7 @@ import { Button, Dialog } from "@/components/ui";
 import { forgetSection } from "@/lib/inbox";
 import { getPrefs, setPrefs, usePrefs } from "@/lib/prefs";
 import { hasPriorityRules, parseLabels, parsePeople, parseRepos, type PriorityRules } from "@/lib/priority";
+import { REVIEW_READY_RULES, type ReviewReadyRule } from "@/lib/review";
 import { MAX_CONTEXT_LINES } from "@/lib/search";
 import { MAX_STICKY_MAX_LINES, MIN_STICKY_MAX_LINES, type StickyModel } from "@/lib/diff/sticky-scopes";
 import { moveSection, newSection, sidebarSections, type CustomSection } from "@/lib/sections";
@@ -562,6 +563,40 @@ function CommentSettings() {
           <option value="review">Start a review</option>
         </select>
       </Setting>
+      <section aria-label="Show as Ready if" className="mt-2 border-t border-line-soft pt-2">
+        <div className="pt-1.5 font-medium">Show as Ready if</div>
+        <div className="text-xs text-fg-3">
+          Controls when human or bot approvals turn the Reviews status dot green.
+        </div>
+        <Setting label="Human reviewers">
+          <select
+            aria-label="Human reviewers"
+            value={prefs.humanReviewReadyRule}
+            onChange={(event) => setPrefs({ humanReviewReadyRule: event.target.value as ReviewReadyRule })}
+            className="h-7 rounded-md border border-line bg-bg px-2 text-[13px]"
+          >
+            {REVIEW_READY_RULES.map((rule) => (
+              <option key={rule.value} value={rule.value}>
+                {rule.label}
+              </option>
+            ))}
+          </select>
+        </Setting>
+        <Setting label="Bot reviewers">
+          <select
+            aria-label="Bot reviewers"
+            value={prefs.botReviewReadyRule}
+            onChange={(event) => setPrefs({ botReviewReadyRule: event.target.value as ReviewReadyRule })}
+            className="h-7 rounded-md border border-line bg-bg px-2 text-[13px]"
+          >
+            {REVIEW_READY_RULES.map((rule) => (
+              <option key={rule.value} value={rule.value}>
+                {rule.label}
+              </option>
+            ))}
+          </select>
+        </Setting>
+      </section>
       <CursorKeySetting />
     </>
   );

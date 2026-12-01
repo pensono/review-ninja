@@ -255,6 +255,29 @@ private func one(_ posts: [BotPost], openFindings: Int = 0) throws -> BotSummary
         #expect(try one([post(codexLogin, suggestions)], openFindings: 3).text == "Code review: 3 open findings")
     }
 
+    @Test func recordsReviewedCommitShasFromStateAndReceipts() throws {
+        let fromState = try one([post(codexLogin, summary(done(false, false)))])
+        #expect(fromState.reviewedOids == ["665d4b0"])
+
+        let fromBoth = try one([
+            post(
+                codexLogin,
+                summary(
+                    done(false, false),
+                    security: #"{"commit_sha":"999eeee","status":"completed","has_any_findings":false,"has_unresolved_findings":false}"#
+                )
+            )
+        ])
+        #expect(fromBoth.reviewedOids == ["665d4b0", "999eeee"])
+
+        let fromReceipt = try one([
+            BotPost(
+                id: "r1", login: codexLogin, body: receipt, date: Date(timeIntervalSince1970: 10),
+                commitOid: "abcdef1234567890")
+        ])
+        #expect(fromReceipt.reviewedOids == ["abcdef1234567890"])
+    }
+
     @Test func leavesOtherCodexCommentsInTheActivity() {
         let result = summarizeBots(
             [post(codexLogin, "I've updated the PR to address the feedback.")], openCodexFindings: 0)

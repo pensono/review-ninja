@@ -265,6 +265,7 @@ function ReviewFaces({ featured }: { featured: FeaturedReviewers }) {
 /** One button for the checks, then one for the reviews, then one per other automation, each with its details a click away. */
 function StatusItems({
   pull,
+  reviewReadyRules,
   open,
   onOpenChange,
   onOpenInPreview,
@@ -272,6 +273,7 @@ function StatusItems({
   onRemoveReviewer,
 }: {
   pull: PullDetail;
+  reviewReadyRules: { humans: Prefs["humanReviewReadyRule"]; bots: Prefs["botReviewReadyRule"] };
   open: string | null;
   onOpenChange: (item: string | null) => void;
   onOpenInPreview?: (url: string) => void;
@@ -282,7 +284,7 @@ function StatusItems({
   const reviewing = pull.bots.filter((bot) => REVIEWING_BOTS.has(bot.name));
   const others = pull.bots.filter((bot) => !REVIEWING_BOTS.has(bot.name));
   const decision = reviewDecisionLabel(pull.reviewDecision);
-  const featured = featuredReviewers(pull, reviewing);
+  const featured = featuredReviewers(pull, reviewing, reviewReadyRules);
 
   return (
     <>
@@ -482,6 +484,7 @@ export function PullHeader({
 
       <StatusItems
         pull={pull}
+        reviewReadyRules={{ humans: prefs.humanReviewReadyRule, bots: prefs.botReviewReadyRule }}
         open={statusOpen}
         onOpenChange={onStatusOpenChange}
         onOpenInPreview={onOpenInPreview}

@@ -3,8 +3,10 @@ import Testing
 
 @testable import ReviewCore
 
-private func person(_ login: String, _ state: ReviewState?) -> ReviewerState {
-    ReviewerState(reviewer: Actor(login: login), state: state)
+private func person(
+    _ login: String, _ state: ReviewState?, reviewedOid: String? = nil, isBot: Bool = false
+) -> ReviewerState {
+    ReviewerState(reviewer: Actor(login: login), state: state, reviewedOid: reviewedOid, isBot: isBot)
 }
 
 private func thread(_ id: String, by login: String, resolved: Bool = false, pending: Bool = false) -> ReviewThread {
@@ -13,8 +15,10 @@ private func thread(_ id: String, by login: String, resolved: Bool = false, pend
         comments: [ReviewComment(id: id, author: Actor(login: login), body: "", isPending: pending)])
 }
 
-private func codex(_ status: BotStatus) -> BotSummary {
-    BotSummary(id: "c", name: "Codex", avatarURL: nil, status: status, text: "", links: [], url: nil, date: .now)
+private func codex(_ status: BotStatus, reviewedOids: [String] = ["665d4b0"]) -> BotSummary {
+    BotSummary(
+        id: "c", name: "Codex", avatarURL: nil, status: status, text: "", links: [], url: nil, date: .now,
+        reviewedOids: reviewedOids)
 }
 
 @Suite struct FeaturedReviewersTests {
@@ -44,15 +48,100 @@ private func codex(_ status: BotStatus) -> BotSummary {
     }
 
     @Test func showsNoOneWithoutAProblemAmberWhileAnyoneIsYetToReviewGreenOnceSomeoneApproved() {
-        let approved = featuredReviewers([person("ann", .approved)], threads: [], reviewingBots: [codex(.success)])
+        let head = "665d4b01234567890abcdef1234567890abcdef1"
+        let approved = featuredReviewers(
+            [person("ann", .approved)], threads: [], reviewingBots: [codex(.success)], headOid: head)
         #expect(approved.people.isEmpty && approved.bots.isEmpty && approved.tone == .success)
-        #expect(featuredReviewers([], threads: [], reviewingBots: [codex(.success)]).tone == .success)
+        #expect(featuredReviewers([], threads: [], reviewingBots: [codex(.success)], headOid: head).tone == .success)
         let unreviewed = featuredReviewers(
-            [person("ann", .approved), person("bob", nil)], threads: [], reviewingBots: [])
+            [person("ann", .approved), person("bob", nil)], threads: [], reviewingBots: [], headOid: head)
         #expect(unreviewed.tone == .warning)
-        let running = featuredReviewers([person("ann", .approved)], threads: [], reviewingBots: [codex(.pending)])
+        let running = featuredReviewers(
+            [person("ann", .approved)], threads: [], reviewingBots: [codex(.pending)], headOid: head)
         #expect(running.tone == .warning)
-        #expect(featuredReviewers([person("cat", .commented)], threads: [], reviewingBots: []).tone == nil)
+        #expect(featuredReviewers([person("cat", .commented)], threads: [], reviewingBots: [], headOid: head).tone == nil)
+    }
+
+    @Test func botReadyRuleDefaultsToLastCommitAndCanBeConfigured() {
+        let oldOid = "1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        let headOid = "2222222bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        let staleCodex = codex(.success, reviewedOids: ["1111111"])
+        let freshCodex = codex(.success, reviewedOids: ["2222222"])
+        let mixedCodex = codex(.success, reviewedOids: ["2222222", "1111111"])
+        let staleAppBot = person("coderabbitai", .approved, reviewedOid: oldOid, isBot: true)
+        let freshAppBot = person("coderabbitai", .approved, reviewedOid: headOid, isBot: true)
+
+        // Default rules (humans: anyCommit, bots: lastCommit): stale bot approval is not green.
+        #expect(featuredReviewers([], threads: [], reviewingBots: [staleCodex], headOid: headOid).tone == nil)
+        #expect(featuredReviewers([], threads: [], reviewingBots: [mixedCodex], headOid: headOid).tone == nil)
+        #expect(featuredReviewers([staleAppBot], threads: [], reviewingBots: [], headOid: headOid).tone == nil)
+        #expect(featuredReviewers([], threads: [], reviewingBots: [freshCodex], headOid: headOid).tone == .success)
+        #expect(featuredReviewers([freshAppBot], threads: [], reviewingBots: [], headOid: headOid).tone == .success)
+
+        // Bots set to anyCommit: stale bot approval counts as green.
+        let anyBot = ReviewReadyRules(humans: .anyCommit, bots: .anyCommit)
+        #expect(
+            featuredReviewers([], threads: [], reviewingBots: [staleCodex], headOid: headOid, rules: anyBot).tone
+                == .success)
+        #expect(
+            featuredReviewers([staleAppBot], threads: [], reviewingBots: [], headOid: headOid, rules: anyBot).tone
+                == .success)
+
+        // Bots set to repository: follows GitHub reviewDecision when a bot approved.
+        let repoBot = ReviewReadyRules(humans: .lastCommit, bots: .repository)
+        #expect(
+            featuredReviewers(
+                [], threads: [], reviewingBots: [freshCodex], headOid: headOid, reviewDecision: .reviewRequired,
+                rules: repoBot
+            ).tone == nil)
+        #expect(
+            featuredReviewers(
+                [], threads: [], reviewingBots: [freshCodex], headOid: headOid, reviewDecision: .approved,
+                rules: repoBot
+            ).tone == .success)
+        // A human-only repo approval must not bypass the human lastCommit rule through the bot repository rule.
+        #expect(
+            featuredReviewers(
+                [person("ann", .approved, reviewedOid: oldOid)], threads: [], reviewingBots: [], headOid: headOid,
+                reviewDecision: .approved, rules: repoBot
+            ).tone == nil)
+    }
+
+    @Test func humanReadyRuleSupportsAnyCommitLastCommitAndRepository() {
+        let oldOid = "1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        let headOid = "2222222bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        let staleHuman = person("ann", .approved, reviewedOid: oldOid)
+        let freshHuman = person("ann", .approved, reviewedOid: headOid)
+
+        // Default humans: anyCommit.
+        #expect(featuredReviewers([staleHuman], threads: [], reviewingBots: [], headOid: headOid).tone == .success)
+
+        // Humans: lastCommit.
+        let lastHuman = ReviewReadyRules(humans: .lastCommit, bots: .lastCommit)
+        #expect(
+            featuredReviewers([staleHuman], threads: [], reviewingBots: [], headOid: headOid, rules: lastHuman).tone
+                == nil)
+        #expect(
+            featuredReviewers([freshHuman], threads: [], reviewingBots: [], headOid: headOid, rules: lastHuman).tone
+                == .success)
+
+        // Humans: repository.
+        let repoHuman = ReviewReadyRules(humans: .repository, bots: .lastCommit)
+        #expect(
+            featuredReviewers(
+                [freshHuman], threads: [], reviewingBots: [], headOid: headOid, reviewDecision: .reviewRequired,
+                rules: repoHuman
+            ).tone == nil)
+        #expect(
+            featuredReviewers(
+                [staleHuman], threads: [], reviewingBots: [], headOid: headOid, reviewDecision: .approved,
+                rules: repoHuman
+            ).tone == .success)
+        // Without repository review requirements (reviewDecision == nil), falls back to approval.
+        #expect(
+            featuredReviewers(
+                [staleHuman], threads: [], reviewingBots: [], headOid: headOid, reviewDecision: nil, rules: repoHuman
+            ).tone == .success)
     }
 
     @Test func fuzzyAndSubstringMatchesOrgMembersAndRepoParticipantsInOrder() {

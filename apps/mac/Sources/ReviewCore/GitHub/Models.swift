@@ -486,6 +486,30 @@ public struct BotSummary: Identifiable, Hashable, Sendable {
     /// The full comment on GitHub.
     public var url: URL?
     public var date: Date
+    /// Commit SHAs covered by the bot's active review state (may be abbreviated, e.g. 7-char SHAs).
+    public var reviewedOids: [String]
+
+    public init(
+        id: String,
+        name: String,
+        avatarURL: URL?,
+        status: BotStatus,
+        text: String,
+        links: [BotLink],
+        url: URL?,
+        date: Date,
+        reviewedOids: [String] = []
+    ) {
+        self.id = id
+        self.name = name
+        self.avatarURL = avatarURL
+        self.status = status
+        self.text = text
+        self.links = links
+        self.url = url
+        self.date = date
+        self.reviewedOids = reviewedOids
+    }
 }
 
 /// A project's ready deployment of the pull request.
@@ -518,11 +542,23 @@ public struct ReviewerState: Hashable, Sendable {
     public var state: ReviewState?
     /// Non-nil when the reviewer is a team, holding the slug GitHub expects in review-request endpoints.
     public var teamSlug: String?
+    /// Commit SHA the reviewer's latest review was submitted on, when available.
+    public var reviewedOid: String?
+    /// True when the reviewer is a GitHub App/bot account (`__typename == "Bot"`).
+    public var isBot: Bool
 
-    public init(reviewer: Actor, state: ReviewState?, teamSlug: String? = nil) {
+    public init(
+        reviewer: Actor,
+        state: ReviewState?,
+        teamSlug: String? = nil,
+        reviewedOid: String? = nil,
+        isBot: Bool = false
+    ) {
         self.reviewer = reviewer
         self.state = state
         self.teamSlug = teamSlug
+        self.reviewedOid = reviewedOid
+        self.isBot = isBot
     }
 }
 

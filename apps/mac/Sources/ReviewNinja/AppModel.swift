@@ -63,6 +63,10 @@ final class AppModel {
     private(set) var stickyScrollWithEditor: Bool
     /// Whether a new comment starts a review rather than being posted at once, while no review is under way.
     private(set) var commentsStartReview: Bool
+    /// What makes human approvals count as ready (green) on the Reviews status dot.
+    private(set) var humanReviewReadyRule: ReviewReadyRule
+    /// What makes bot approvals count as ready (green) on the Reviews status dot.
+    private(set) var botReviewReadyRule: ReviewReadyRule
     /// Cursor Cloud Agents API key kept in the Keychain, when set.
     private(set) var cursorKeychainKey: String?
     /// Lines shown around each repository search result.
@@ -108,6 +112,10 @@ final class AppModel {
         stickyScrollWithEditor =
             defaults.object(forKey: "stickyScrollWithEditor") == nil || defaults.bool(forKey: "stickyScrollWithEditor")
         commentsStartReview = defaults.bool(forKey: "commentsStartReview")
+        humanReviewReadyRule =
+            defaults.string(forKey: "humanReviewReadyRule").flatMap(ReviewReadyRule.init(rawValue:)) ?? .anyCommit
+        botReviewReadyRule =
+            defaults.string(forKey: "botReviewReadyRule").flatMap(ReviewReadyRule.init(rawValue:)) ?? .lastCommit
         cursorKeychainKey = Credentials.cursorKeychainKey()
         searchContext = defaults.object(forKey: "searchContext") == nil ? 1 : defaults.integer(forKey: "searchContext")
         splitRatio = defaults.object(forKey: "splitRatio") == nil ? 0.5 : Self.clampSplit(defaults.double(forKey: "splitRatio"))
@@ -327,6 +335,20 @@ final class AppModel {
     func setCommentsStartReview(_ startReview: Bool) {
         commentsStartReview = startReview
         defaults.set(startReview, forKey: "commentsStartReview")
+    }
+
+    var reviewReadyRules: ReviewReadyRules {
+        ReviewReadyRules(humans: humanReviewReadyRule, bots: botReviewReadyRule)
+    }
+
+    func setHumanReviewReadyRule(_ rule: ReviewReadyRule) {
+        humanReviewReadyRule = rule
+        defaults.set(rule.rawValue, forKey: "humanReviewReadyRule")
+    }
+
+    func setBotReviewReadyRule(_ rule: ReviewReadyRule) {
+        botReviewReadyRule = rule
+        defaults.set(rule.rawValue, forKey: "botReviewReadyRule")
     }
 
     /// API key for sending replies directly to Cursor Cloud Agents (`bc-*`).

@@ -329,6 +329,7 @@ private struct StatusItem<Face: View, Details: View>: View {
 
 /// Toolbar buttons for the checks, the reviews, and each other automation, with their details a click away.
 struct StatusItems: View {
+    let app: AppModel
     let model: PullModel
     let detail: PullDetail
 
@@ -352,7 +353,7 @@ struct StatusItems: View {
                 }
             }
             StatusItem(model: model, id: PullModel.reviewsStatus, label: "Reviews", help: "Reviews") {
-                let featured = detail.featured
+                let featured = detail.featured(rules: app.reviewReadyRules)
                 ReviewFaces(featured: featured).cornerBadge(featured.tone)
             } details: {
                 ReviewsPopover(model: model, detail: detail)

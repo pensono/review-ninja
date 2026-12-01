@@ -105,13 +105,20 @@ describe("threadPlace", () => {
 });
 
 describe("featuredReviewers", () => {
-  const person = (login: string, state: ReviewerState["state"]): ReviewerState => ({
+  const HEAD = "665d4b01234567890abcdef1234567890abcdef1";
+  const OLD = "1111111aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+  const person = (
+    login: string,
+    state: ReviewerState["state"],
+    options: Partial<ReviewerState> = {},
+  ): ReviewerState => ({
     reviewer: { login, avatarUrl: "" },
     state,
+    ...options,
   });
   const by = (login: string, options: Partial<ReviewComment> = {}) =>
     comment(login, { author: { login, avatarUrl: "" }, isPending: false, ...options });
-  const codex = (status: BotSummary["status"]): BotSummary => ({
+  const codex = (status: BotSummary["status"], reviewedOids: string[] = ["665d4b0"]): BotSummary => ({
     id: "c",
     name: "Codex",
     avatarUrl: null,
@@ -120,8 +127,13 @@ describe("featuredReviewers", () => {
     links: [],
     url: null,
     at: "",
+    reviewedOids,
   });
-  const pull = (reviewers: ReviewerState[], threads: ReviewThread[] = []) => ({ reviewers, threads }) as PullDetail;
+  const pull = (
+    reviewers: ReviewerState[],
+    threads: ReviewThread[] = [],
+    options: Partial<PullDetail> = {},
+  ) => ({ reviewers, threads, headRefOid: HEAD, reviewDecision: null, ...options }) as PullDetail;
 
   it("shows only those requesting changes, in red", () => {
     const featured = featuredReviewers(
@@ -163,6 +175,57 @@ describe("featuredReviewers", () => {
     expect(featuredReviewers(pull([person("ann", "APPROVED"), person("bob", null)]), []).tone).toBe("warning");
     expect(featuredReviewers(pull([person("ann", "APPROVED")]), [codex("pending")]).tone).toBe("warning");
     expect(featuredReviewers(pull([person("cat", "COMMENTED")]), []).tone).toBeNull();
+  });
+
+  it("defaults bot readiness to last commit and respects configurable bot rules", () => {
+    const staleCodex = codex("success", ["1111111"]);
+    const freshCodex = codex("success", ["665d4b0"]);
+    const mixedCodex = codex("success", ["665d4b0", "1111111"]);
+    const staleAppBot = person("coderabbitai", "APPROVED", { reviewedOid: OLD, isBot: true });
+    const freshAppBot = person("coderabbitai", "APPROVED", { reviewedOid: HEAD, isBot: true });
+
+    // Default (humans: any-commit, bots: last-commit): stale bot approval is not green.
+    expect(featuredReviewers(pull([]), [staleCodex]).tone).toBeNull();
+    expect(featuredReviewers(pull([]), [mixedCodex]).tone).toBeNull();
+    expect(featuredReviewers(pull([staleAppBot]), []).tone).toBeNull();
+    expect(featuredReviewers(pull([]), [freshCodex]).tone).toBe("success");
+    expect(featuredReviewers(pull([freshAppBot]), []).tone).toBe("success");
+
+    // Bots set to any-commit: stale bot approval counts as green.
+    expect(featuredReviewers(pull([]), [staleCodex], { humans: "any-commit", bots: "any-commit" }).tone).toBe("success");
+    expect(featuredReviewers(pull([staleAppBot]), [], { humans: "any-commit", bots: "any-commit" }).tone).toBe("success");
+
+    // Bots set to repository: follows GitHub reviewDecision when a bot approved.
+    const repoBot = { humans: "last-commit", bots: "repository" } as const;
+    expect(featuredReviewers(pull([], [], { reviewDecision: "REVIEW_REQUIRED" }), [freshCodex], repoBot).tone).toBeNull();
+    expect(featuredReviewers(pull([], [], { reviewDecision: "APPROVED" }), [freshCodex], repoBot).tone).toBe("success");
+    // A human-only repo approval does not bypass the human last-commit rule via the bot repository rule.
+    expect(
+      featuredReviewers(
+        pull([person("ann", "APPROVED", { reviewedOid: OLD })], [], { reviewDecision: "APPROVED" }),
+        [],
+        repoBot,
+      ).tone,
+    ).toBeNull();
+  });
+
+  it("supports any-commit, last-commit, and repository rules for human reviewers", () => {
+    const staleHuman = person("ann", "APPROVED", { reviewedOid: OLD });
+    const freshHuman = person("ann", "APPROVED", { reviewedOid: HEAD });
+
+    // Default humans: any-commit.
+    expect(featuredReviewers(pull([staleHuman]), []).tone).toBe("success");
+
+    // Humans: last-commit.
+    const lastHuman = { humans: "last-commit", bots: "last-commit" } as const;
+    expect(featuredReviewers(pull([staleHuman]), [], lastHuman).tone).toBeNull();
+    expect(featuredReviewers(pull([freshHuman]), [], lastHuman).tone).toBe("success");
+
+    // Humans: repository.
+    const repoHuman = { humans: "repository", bots: "last-commit" } as const;
+    expect(featuredReviewers(pull([freshHuman], [], { reviewDecision: "REVIEW_REQUIRED" }), [], repoHuman).tone).toBeNull();
+    expect(featuredReviewers(pull([staleHuman], [], { reviewDecision: "APPROVED" }), [], repoHuman).tone).toBe("success");
+    expect(featuredReviewers(pull([staleHuman], [], { reviewDecision: null }), [], repoHuman).tone).toBe("success");
   });
 });
 

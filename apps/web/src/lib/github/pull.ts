@@ -281,7 +281,7 @@ interface GqlPull extends GqlPullSummary {
       author: GqlAuthor | null;
     }[];
   };
-  latestReviews: { nodes: { state: ReviewState; author: GqlActor | null }[] } | null;
+  latestReviews: { nodes: { state: ReviewState; commit: { oid: string } | null; author: GqlAuthor | null }[] } | null;
   reviewRequests: {
     nodes: {
       requestedReviewer:
@@ -646,7 +646,12 @@ function reviewers(p: GqlPull): ReviewerState[] {
   const byLogin = new Map<string, ReviewerState>();
   for (const r of p.latestReviews?.nodes ?? []) {
     if (r.author && !isSummarizedBot(r.author.login)) {
-      byLogin.set(r.author.login, { reviewer: r.author, state: r.state });
+      byLogin.set(r.author.login, {
+        reviewer: { login: r.author.login, avatarUrl: r.author.avatarUrl },
+        state: r.state,
+        reviewedOid: r.commit?.oid ?? null,
+        isBot: r.author.__typename === "Bot",
+      });
     }
   }
   // A pending request wins over an earlier review: the author is waiting on a re-review.
@@ -663,6 +668,7 @@ function reviewers(p: GqlPull): ReviewerState[] {
       byLogin.set(who.login, {
         reviewer: { login: who.login, avatarUrl: who.avatarUrl },
         state: null,
+        isBot: who.__typename === "Bot",
       });
     }
   }
@@ -870,6 +876,7 @@ export async function fetchPull(token: string, ref: PullRef): Promise<PullDetail
         body: r.body,
         url: r.url,
         at: r.submittedAt ?? "",
+        commitOid: r.commit?.oid ?? null,
       })),
     ],
     openCodexFindings,

@@ -492,7 +492,11 @@ export const PULL_QUERY = /* GraphQL */ `
         latestReviews(first: 50) {
           nodes {
             state
+            commit {
+              oid
+            }
             author {
+              __typename
               ...ActorFields
             }
           }

@@ -107,6 +107,31 @@ struct SettingsView: View {
         }
 
         Section {
+            Picker(
+                "Human reviewers",
+                selection: Binding(get: { app.humanReviewReadyRule }, set: { app.setHumanReviewReadyRule($0) })
+            ) {
+                ForEach(ReviewReadyRule.allCases, id: \.self) { rule in
+                    Text(rule.label).tag(rule)
+                }
+            }
+            Picker(
+                "Bot reviewers",
+                selection: Binding(get: { app.botReviewReadyRule }, set: { app.setBotReviewReadyRule($0) })
+            ) {
+                ForEach(ReviewReadyRule.allCases, id: \.self) { rule in
+                    Text(rule.label).tag(rule)
+                }
+            }
+        } header: {
+            Text("Show as Ready if")
+        } footer: {
+            Text("Controls when human or bot approvals turn the Reviews status dot green.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+
+        Section {
             if let source = app.cursorAPIKeySource {
                 LabeledContent("Cloud Agents API key") {
                     HStack(spacing: 8) {

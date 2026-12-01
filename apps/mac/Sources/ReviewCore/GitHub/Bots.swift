@@ -8,14 +8,25 @@ public struct BotPost: Sendable {
     public var body: String
     public var url: URL?
     public var date: Date
+    /// Commit SHA the post reviewed, when it came from a pull request review.
+    public var commitOid: String?
 
-    public init(id: String, login: String, avatarURL: URL? = nil, body: String, url: URL? = nil, date: Date) {
+    public init(
+        id: String,
+        login: String,
+        avatarURL: URL? = nil,
+        body: String,
+        url: URL? = nil,
+        date: Date,
+        commitOid: String? = nil
+    ) {
         self.id = id
         self.login = login
         self.avatarURL = avatarURL
         self.body = body
         self.url = url
         self.date = date
+        self.commitOid = commitOid
     }
 }
 
@@ -30,6 +41,8 @@ private struct Reading {
     /// True only when dedicated UI replaces this specific comment in the timeline.
     var handled = true
     var previews: [Preview] = []
+    /// Explicit commit SHAs parsed from the post body; nil falls back to `BotPost.commitOid`.
+    var reviewedOids: [String]? = nil
 }
 
 private struct Bot: Sendable {
@@ -218,6 +231,7 @@ private func readTesterArmy(_ body: String, _: Int) -> Reading? {
 // MARK: Codex
 
 private struct CodexReview: Decodable {
+    var commit_sha: String?
     var status: String?
     var has_any_findings: Bool?
     var has_unresolved_findings: Bool?
@@ -247,15 +261,27 @@ private func readCodex(_ body: String, _ openFindings: Int) -> Reading? {
     }
     if let json = body.firstMatch(of: #/<!-- codex-review-state:v1 (\{.*?\}) -->/#)?.output.1 {
         guard let state = try? JSONDecoder().decode(State.self, from: Data(json.utf8)) else { return nil }
+        let active = [state.code_review, state.security_review].compactMap { review -> CodexReview? in
+            guard let review, review.status != nil else { return nil }
+            return review
+        }
         let readings = [
             codexReview("Code review", state.code_review, open: openFindings),
             codexReview("Security review", state.security_review, open: nil),
         ].compactMap { $0 }
-        if readings.isEmpty { return Reading(status: .neutral, text: "No reviews yet", authoritative: true) }
+        if readings.isEmpty {
+            return Reading(status: .neutral, text: "No reviews yet", authoritative: true, reviewedOids: [])
+        }
+        let shas = active.compactMap { sha -> String? in
+            guard let sha = sha.commit_sha, !sha.isEmpty else { return nil }
+            return sha
+        }
         return Reading(
             status: readings.map(\.status).max() ?? .neutral,
             text: readings.map(\.text).joined(separator: " · "),
-            authoritative: true)
+            authoritative: true,
+            reviewedOids: shas.count == active.count ? shas : []
+        )
     }
     guard body.contains("codex-review-receipt") else { return nil }
     // Individual review receipts stay in the timeline; only the live summary comment above is replaced by UI.
@@ -309,9 +335,10 @@ public func summarizeBots(_ posts: [BotPost], openCodexFindings: Int) -> (
     }
     let summaries = bots.compactMap { bot -> BotSummary? in
         guard let (reading, post) = best[bot.login] else { return nil }
+        let reviewedOids = reading.reviewedOids ?? (post.commitOid.map { [$0] } ?? [])
         return BotSummary(
             id: post.id, name: bot.name, avatarURL: post.avatarURL, status: reading.status, text: reading.text,
-            links: reading.links, url: post.url, date: post.date)
+            links: reading.links, url: post.url, date: post.date, reviewedOids: reviewedOids)
     }
     return (summaries, handled, bots.flatMap { best[$0.login]?.reading.previews ?? [] })
 }

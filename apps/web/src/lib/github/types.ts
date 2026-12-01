@@ -249,6 +249,8 @@ export interface BotSummary {
   /** The full comment on GitHub. */
   url: string | null;
   at: string;
+  /** Commit SHAs covered by the bot's active review state (may be abbreviated, e.g. 7-char SHAs). */
+  reviewedOids?: string[];
 }
 
 export interface ReviewerState {
@@ -257,6 +259,10 @@ export interface ReviewerState {
   state: ReviewState | null;
   /** Set when the reviewer is a team, holding the slug GitHub expects in review-request endpoints. */
   teamSlug?: string | null;
+  /** Commit SHA the reviewer's latest review was submitted on, when available. */
+  reviewedOid?: string | null;
+  /** True when the reviewer is a GitHub App/bot account (`__typename === "Bot"`). */
+  isBot?: boolean;
 }
 
 export type ReviewerCandidateGroup = "org" | "participant" | "github";

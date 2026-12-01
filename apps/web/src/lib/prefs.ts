@@ -3,6 +3,12 @@ import { useSyncExternalStore } from "react";
 import type { ViewMode } from "@/lib/diff/layout";
 import { clampStickyMaxLines, DEFAULT_STICKY_MAX_LINES, type StickyModel } from "@/lib/diff/sticky-scopes";
 import { DEFAULT_PRIORITY, type PriorityRules } from "@/lib/priority";
+import {
+  DEFAULT_BOT_REVIEW_RULE,
+  DEFAULT_HUMAN_REVIEW_RULE,
+  isReviewReadyRule,
+  type ReviewReadyRule,
+} from "@/lib/review";
 import { DEFAULT_SECTIONS, type CustomSection } from "@/lib/sections";
 import { DEFAULT_DARK_THEME, DEFAULT_LIGHT_THEME, type SyntaxTheme } from "@/lib/syntax-theme";
 
@@ -23,6 +29,10 @@ export interface Prefs {
   stickyScrollWithEditor: boolean;
   /** Whether a new comment starts a review rather than being posted at once, while no review is under way. */
   commentsStartReview: boolean;
+  /** What makes human approvals count as ready (green) on the Reviews status dot. */
+  humanReviewReadyRule: ReviewReadyRule;
+  /** What makes bot approvals count as ready (green) on the Reviews status dot. */
+  botReviewReadyRule: ReviewReadyRule;
   sidebarOpen: boolean;
   sidebarWidth: number;
   treeWidth: number;
@@ -55,6 +65,8 @@ const DEFAULTS: Prefs = {
   stickyMaxLines: DEFAULT_STICKY_MAX_LINES,
   stickyScrollWithEditor: true,
   commentsStartReview: false,
+  humanReviewReadyRule: DEFAULT_HUMAN_REVIEW_RULE,
+  botReviewReadyRule: DEFAULT_BOT_REVIEW_RULE,
   sidebarOpen: true,
   sidebarWidth: 280,
   treeWidth: 270,
@@ -92,6 +104,12 @@ function load(): Prefs {
         current.stickyModel = DEFAULTS.stickyModel;
       }
       current.stickyMaxLines = clampStickyMaxLines(current.stickyMaxLines);
+      if (!isReviewReadyRule(current.humanReviewReadyRule)) {
+        current.humanReviewReadyRule = DEFAULTS.humanReviewReadyRule;
+      }
+      if (!isReviewReadyRule(current.botReviewReadyRule)) {
+        current.botReviewReadyRule = DEFAULTS.botReviewReadyRule;
+      }
       // Before custom sections there was only High Priority, with its rules here.
       if (!stored.customSections && priority) {
         current.customSections = [{ ...DEFAULT_SECTIONS[0], rules: { ...DEFAULT_PRIORITY, ...priority } }];

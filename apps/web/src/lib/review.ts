@@ -19,12 +19,46 @@ export function openThreadStarters(threads: readonly ReviewThread[]): Set<string
   return starters;
 }
 
+/** What makes a group of reviewers (humans or bots) count as ready (green) on the Reviews status dot. */
+export type ReviewReadyRule = "any-commit" | "last-commit" | "repository";
+
+export const REVIEW_READY_RULES: readonly { value: ReviewReadyRule; label: string }[] = [
+  { value: "any-commit", label: "Any commit approves" },
+  { value: "last-commit", label: "Last commit approves" },
+  { value: "repository", label: "Follow repository requirements" },
+];
+
+export const DEFAULT_HUMAN_REVIEW_RULE: ReviewReadyRule = "any-commit";
+export const DEFAULT_BOT_REVIEW_RULE: ReviewReadyRule = "last-commit";
+
+export interface ReviewReadyRules {
+  humans: ReviewReadyRule;
+  bots: ReviewReadyRule;
+}
+
+export const DEFAULT_REVIEW_READY_RULES: ReviewReadyRules = {
+  humans: DEFAULT_HUMAN_REVIEW_RULE,
+  bots: DEFAULT_BOT_REVIEW_RULE,
+};
+
+export function isReviewReadyRule(value: unknown): value is ReviewReadyRule {
+  return value === "any-commit" || value === "last-commit" || value === "repository";
+}
+
+/** Matches two commit SHAs when either is an abbreviated prefix (at least 7 chars) of the other. */
+function commitOidMatches(a: string | null | undefined, b: string | null | undefined): boolean {
+  if (!a || !b || a.length < 7 || b.length < 7) return false;
+  const la = a.toLowerCase();
+  const lb = b.toLowerCase();
+  return la === lb || la.startsWith(lb) || lb.startsWith(la);
+}
+
 export interface FeaturedReviewers {
   people: ReviewerState[];
   bots: BotSummary[];
   /**
    * Red with changes requested, amber with anything else shown or anyone yet to review, and green once someone
-   * approved and no one is left.
+   * approved under the active readiness rules and no one is left.
    */
   tone: "failure" | "warning" | "success" | null;
 }
@@ -33,7 +67,11 @@ export interface FeaturedReviewers {
  * Who the Reviews button shows: only reviewers with a problem, a change request or a finding or comment still
  * open, so a pull request in good standing shows just its dot.
  */
-export function featuredReviewers(pull: PullDetail, reviewingBots: readonly BotSummary[]): FeaturedReviewers {
+export function featuredReviewers(
+  pull: PullDetail,
+  reviewingBots: readonly BotSummary[],
+  rules: ReviewReadyRules = DEFAULT_REVIEW_READY_RULES,
+): FeaturedReviewers {
   const open = openThreadStarters(pull.threads);
   const people = pull.reviewers.filter(
     ({ reviewer, state }) => state === "CHANGES_REQUESTED" || open.has(reviewer.login),
@@ -43,9 +81,62 @@ export function featuredReviewers(pull: PullDetail, reviewingBots: readonly BotS
   if (people.length > 0 || bots.length > 0) return { people, bots, tone: "warning" };
   const waiting =
     pull.reviewers.some(({ state }) => state === null) || reviewingBots.some((bot) => bot.status === "pending");
-  const approved =
-    pull.reviewers.some(({ state }) => state === "APPROVED") || reviewingBots.some((bot) => bot.status === "success");
-  return { people, bots, tone: waiting ? "warning" : approved ? "success" : null };
+  if (waiting) return { people, bots, tone: "warning" };
+
+  const humanReviewers = pull.reviewers.filter((r) => !r.isBot);
+  const botReviewers = pull.reviewers.filter((r) => r.isBot);
+
+  const humanAnyApproved = humanReviewers.some(({ state }) => state === "APPROVED");
+  let humanReady = false;
+  switch (rules.humans) {
+    case "any-commit":
+      humanReady = humanAnyApproved;
+      break;
+    case "last-commit":
+      humanReady = humanReviewers.some(
+        ({ state, reviewedOid }) => state === "APPROVED" && commitOidMatches(reviewedOid, pull.headRefOid),
+      );
+      break;
+    case "repository":
+      humanReady =
+        pull.reviewDecision === "APPROVED"
+          ? humanAnyApproved
+          : pull.reviewDecision === "REVIEW_REQUIRED" || pull.reviewDecision === "CHANGES_REQUESTED"
+            ? false
+            : humanAnyApproved;
+      break;
+  }
+
+  const botAnyApproved =
+    reviewingBots.some((bot) => bot.status === "success") || botReviewers.some(({ state }) => state === "APPROVED");
+  let botReady = false;
+  switch (rules.bots) {
+    case "any-commit":
+      botReady = botAnyApproved;
+      break;
+    case "last-commit":
+      botReady =
+        reviewingBots.some(
+          (bot) =>
+            bot.status === "success" &&
+            (bot.reviewedOids?.length ?? 0) > 0 &&
+            bot.reviewedOids!.every((oid) => commitOidMatches(oid, pull.headRefOid)),
+        ) ||
+        botReviewers.some(
+          ({ state, reviewedOid }) => state === "APPROVED" && commitOidMatches(reviewedOid, pull.headRefOid),
+        );
+      break;
+    case "repository":
+      botReady =
+        pull.reviewDecision === "APPROVED"
+          ? botAnyApproved
+          : pull.reviewDecision === "REVIEW_REQUIRED" || pull.reviewDecision === "CHANGES_REQUESTED"
+            ? false
+            : botAnyApproved;
+      break;
+  }
+
+  return { people, bots, tone: humanReady || botReady ? "success" : null };
 }
 
 export interface PendingComment {
