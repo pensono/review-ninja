@@ -151,18 +151,19 @@ export function canOfferAutoMerge(options: MergeOptions, isDraft: boolean): bool
 /** What the header's merge button says and looks like for the viewer's own open pull request. */
 export type MergeButton =
   | { type: "ready" }
+  | { type: "draft" }
   | { type: "merge" }
   | { type: "enable-auto-merge" }
   | { type: "auto-merging"; method: MergeMethod }
   | { type: "conflicts" };
 
 export function mergeButton(options: MergeOptions | undefined, isDraft: boolean): MergeButton {
+  if (options?.status === "DIRTY") return { type: "conflicts" };
+  if (isDraft) return { type: "draft" };
   if (!options) return { type: "merge" };
-  if (options.status === "DIRTY") return { type: "conflicts" };
   if (options.autoMerge) return { type: "auto-merging", method: options.autoMerge.method };
   if (canOfferAutoMerge(options, isDraft)) return { type: "enable-auto-merge" };
   if (
-    !isDraft &&
     options.methods.length > 0 &&
     (options.status === "CLEAN" || options.status === "HAS_HOOKS" || options.status === "UNSTABLE")
   ) {

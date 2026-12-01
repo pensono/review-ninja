@@ -114,6 +114,7 @@ function PullRow({ pull, active, pinned }: { pull: PullSummary; active: boolean;
       onContextMenu={(event) => {
         if (menu.length === 0) return;
         event.preventDefault();
+        event.stopPropagation();
         setMenuAt({ x: event.clientX, y: event.clientY });
       }}
     >
@@ -397,6 +398,7 @@ function Section({
         className="group flex h-6 items-center"
         onContextMenu={(event) => {
           event.preventDefault();
+          event.stopPropagation();
           setMenuAt({ x: event.clientX, y: event.clientY });
         }}
       >
@@ -469,6 +471,8 @@ export function Sidebar({ session }: { session: Session }) {
   const client = useQueryClient();
   const pathname = usePathname();
   const [filter, setFilter] = useState("");
+  const [emptyMenuAt, setEmptyMenuAt] = useState<{ x: number; y: number } | null>(null);
+  const closeEmptyMenu = useCallback(() => setEmptyMenuAt(null), []);
   const sessions = useSessions();
   useEffect(() => {
     if (sessions.data) refreshSavedSessions(sessions.data);
@@ -533,12 +537,9 @@ export function Sidebar({ session }: { session: Session }) {
         total: data?.total,
         error: section.error,
         needsSetup: section.needsSetup,
-        actions: [
-          ...(section.needsSetup ? [] : [{ label: "Refresh", onSelect: () => inbox.refreshSection(section.id) }]),
-          ...(section.custom
-            ? [{ label: "Edit section…", onSelect: () => showSettings({ section: section.id }) }]
-            : []),
-        ],
+        actions: section.needsSetup
+          ? []
+          : [{ label: "Refresh", onSelect: () => inbox.refreshSection(section.id) }],
       };
     }),
   ];
@@ -568,6 +569,8 @@ export function Sidebar({ session }: { session: Session }) {
             ...(sidebarSection === id ? { sidebarSection: null } : {}),
           }),
       },
+      "separator",
+      { label: "Settings", onSelect: () => showSettings({ tab: "sidebar" }) },
     ];
     const actions = section.actions ?? [];
     const separated: MenuItem[] = actions.length > 0 && moves.length > 0 ? ["separator"] : [];
@@ -615,7 +618,24 @@ export function Sidebar({ session }: { session: Session }) {
         </label>
       </div>
 
-      <nav className="min-h-0 flex-1 overflow-y-auto px-2 pb-2" aria-label="Pull requests">
+      <nav
+        className="min-h-0 flex-1 overflow-y-auto px-2 pb-2"
+        aria-label="Pull requests"
+        onContextMenu={(event) => {
+          if (event.defaultPrevented) return;
+          if ((event.target as Element | null)?.closest("a, button, [role='menu']")) return;
+          event.preventDefault();
+          setEmptyMenuAt({ x: event.clientX, y: event.clientY });
+        }}
+      >
+        {emptyMenuAt && (
+          <ContextMenu
+            at={emptyMenuAt}
+            items={[{ label: "Settings", onSelect: () => showSettings({ tab: "sidebar" }) }]}
+            label="Sidebar options"
+            onClose={closeEmptyMenu}
+          />
+        )}
         {shownSections.map((section) => (
           <Section
             key={section.id}

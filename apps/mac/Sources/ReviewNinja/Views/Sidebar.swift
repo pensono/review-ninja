@@ -329,6 +329,12 @@ struct Sidebar: View {
         return app.shownSectionIDs.compactMap { id in all.first { $0.id == id } }
     }
 
+    private func openSidebarSettings() {
+        app.settingsTab = .sidebar
+        app.editingSectionID = nil
+        openSettings()
+    }
+
     private func editSection(_ id: String) {
         app.settingsTab = .sidebar
         app.editingSectionID = id
@@ -344,14 +350,9 @@ struct Sidebar: View {
             Divider()
             Button("Refresh") { app.refreshSessions() }
         }
-        if InboxSectionID(rawValue: section.id) != nil || section.custom {
+        if (InboxSectionID(rawValue: section.id) != nil || section.custom) && !section.needsSetup {
             Divider()
-            if !section.needsSetup {
-                Button("Refresh") { app.refreshInbox([section.id], asked: true) }
-            }
-            if section.custom {
-                Button("Edit Section…") { editSection(section.id) }
-            }
+            Button("Refresh") { app.refreshInbox([section.id], asked: true) }
         }
         let up = moveSection(app.sectionIDs, section.id, by: -1, shown: listed)
         let down = moveSection(app.sectionIDs, section.id, by: 1, shown: listed)
@@ -359,6 +360,8 @@ struct Sidebar: View {
         if let up { Button("Move Up") { app.setSectionOrder(up) } }
         if let down { Button("Move Down") { app.setSectionOrder(down) } }
         Button("Hide Section") { app.setSectionHidden(section.id, true) }
+        Divider()
+        Button("Settings") { openSidebarSettings() }
     }
 
     private func sidebarRow(_ item: SidebarItem, in section: String, dragging: Bool = false) -> some View {
@@ -640,9 +643,15 @@ struct Sidebar: View {
                     }
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .topLeading)
             .padding(.horizontal, 10)
             .padding(.top, 4)
             .padding(.bottom, 10)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .contentShape(Rectangle())
+        .contextMenu {
+            Button("Settings") { openSidebarSettings() }
         }
         .focusable()
         .focusEffectDisabled()

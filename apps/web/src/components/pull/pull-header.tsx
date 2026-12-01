@@ -535,9 +535,11 @@ export function PullHeader({
             variant={
               mergeState.type === "conflicts"
                 ? "warn"
-                : mergeState.type === "ready" || mergeState.type === "auto-merging"
-                  ? "merge"
-                  : "default"
+                : mergeState.type === "draft"
+                  ? "draft"
+                  : mergeState.type === "ready" || mergeState.type === "auto-merging"
+                    ? "merge"
+                    : "default"
             }
             aria-expanded={reviewOpen}
             aria-haspopup="dialog"
@@ -545,21 +547,25 @@ export function PullHeader({
             title={
               mergeState.type === "conflicts"
                 ? "This branch has conflicts to resolve first (R)"
-                : mergeState.type === "auto-merging"
-                  ? `Set to ${MERGE_METHOD_ACTION[mergeState.method].toLowerCase()} once requirements are met (R)`
-                  : mergeState.type === "enable-auto-merge"
-                    ? "Enable auto-merge for this pull request (R)"
-                    : "Merge this pull request (R)"
+                : mergeState.type === "draft"
+                  ? "Mark this pull request ready for review (R)"
+                  : mergeState.type === "auto-merging"
+                    ? `Set to ${MERGE_METHOD_ACTION[mergeState.method].toLowerCase()} once requirements are met (R)`
+                    : mergeState.type === "enable-auto-merge"
+                      ? "Enable auto-merge for this pull request (R)"
+                      : "Merge this pull request (R)"
             }
           >
-            {mergeState.type !== "auto-merging" && <GitMerge size={13} />}
+            {mergeState.type !== "auto-merging" && mergeState.type !== "draft" && <GitMerge size={13} />}
             {mergeState.type === "conflicts"
               ? "Merge Conflicts"
-              : mergeState.type === "auto-merging"
-                ? "Auto-Merge Enabled"
-                : mergeState.type === "enable-auto-merge"
-                  ? "Enable Auto Merge"
-                  : "Merge"}
+              : mergeState.type === "draft"
+                ? "Ready for Review"
+                : mergeState.type === "auto-merging"
+                  ? "Auto-Merge Enabled"
+                  : mergeState.type === "enable-auto-merge"
+                    ? "Enable Auto Merge"
+                    : "Merge"}
           </Button>
         )}
         {action.type === "merged" && (

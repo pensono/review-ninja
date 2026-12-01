@@ -358,6 +358,21 @@ struct ActivityRow: View {
     @State private var showBoilerplate = false
     @State private var hovered = false
     @Environment(\.openPull) private var openPull
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private static let disclosureAnimation = Animation.snappy(duration: 0.24, extraBounce: 0)
+
+    private func toggleOpen() {
+        withAnimation(reduceMotion ? nil : Self.disclosureAnimation) {
+            open.toggle()
+        }
+    }
+
+    private func toggleBoilerplate() {
+        withAnimation(reduceMotion ? nil : Self.disclosureAnimation) {
+            showBoilerplate.toggle()
+        }
+    }
 
     init(
         entry: ActivityEntry, isFirst: Bool, isLast: Bool,
@@ -480,11 +495,45 @@ struct ActivityRow: View {
     var body: some View {
         HStack(alignment: .top, spacing: 4) {
             railNode.frame(width: 20, height: 32)
-            Group {
-                if isCard {
-                    cardContent
-                } else {
-                    compactContent
+            VStack(alignment: .leading, spacing: 0) {
+                VStack(alignment: .leading, spacing: 0) {
+                    headerRow
+                        .background(
+                            isCard
+                                ? headerFill
+                                : ((expandable && hovered) ? Color.primary.opacity(0.05) : .clear)
+                        )
+                    if isCard {
+                        cardBody
+                            .transition(.opacity.combined(with: .offset(y: -4)))
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    isCard ? Color(nsColor: .controlBackgroundColor) : .clear,
+                    in: RoundedRectangle(cornerRadius: 8)
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 8)
+                        .strokeBorder(isCard ? Color(nsColor: .separatorColor) : .clear)
+                }
+
+                if open && !commits.isEmpty {
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(commits, id: \.oid) { commit in
+                            CommitRow(commit: commit) { onOpenCommits([commit.oid]) }
+                        }
+                    }
+                    .padding(.vertical, 4)
+                    .background(Color.panel.opacity(0.6), in: RoundedRectangle(cornerRadius: 7))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 7)
+                            .strokeBorder(Color(nsColor: .separatorColor).opacity(0.7))
+                    }
+                    .padding(.top, 4)
+                    .padding(.bottom, 4)
+                    .transition(.opacity.combined(with: .offset(y: -4)))
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -571,47 +620,59 @@ struct ActivityRow: View {
         .contentShape(Rectangle())
     }
 
-    private var cardContent: some View {
-        Card {
-            VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: 0) {
-                    Button { open.toggle() } label: {
-                        header.contentShape(Rectangle())
-                    }
+    private var headerRow: some View {
+        HStack(spacing: 0) {
+            if expandable {
+                Button(action: toggleOpen) { header.contentShape(Rectangle()) }
                     .buttonStyle(.plain)
-                    .accessibilityValue("Expanded")
-                    if !inline.isEmpty {
-                        actionButton("View Comments", help: "Open comments in the Comments tab") {
-                            onOpenComments(inline)
-                        }
-                        .padding(.trailing, 8)
-                    }
-                    Button { open.toggle() } label: { trailingMeta }
-                        .buttonStyle(.plain)
-                }
-                .background(headerFill)
-                if hasBody {
-                    Divider()
-                    if hidesBodyAsBoilerplate {
-                        boilerplateSection
-                    } else {
-                        MarkdownView(source: entry.body).padding(.horizontal, 10).padding(.vertical, 12)
-                    }
-                }
-                if !inline.isEmpty {
-                    ForEach(inline, id: \.comment.id) { item in
-                        Divider()
-                        inlineComment(item)
-                    }
-                }
+                    .accessibilityValue(open ? "Expanded" : "Collapsed")
+            } else {
+                header
             }
-            .clipShape(RoundedRectangle(cornerRadius: 8))
+            if !commits.isEmpty {
+                actionButton(
+                    "View Changes",
+                    help: "Show the changes of \(commits.count == 1 ? "this commit" : "these commits")"
+                ) {
+                    onOpenCommits(commits.map(\.oid))
+                }
+                .padding(.trailing, 8)
+            } else if !inline.isEmpty {
+                actionButton("View Comments", help: "Open comments in the Comments tab") {
+                    onOpenComments(inline)
+                }
+                .padding(.trailing, 8)
+            }
+            if expandable {
+                Button(action: toggleOpen) { trailingMeta }
+                    .buttonStyle(.plain)
+            } else {
+                trailingMeta
+            }
+        }
+        .onHover { hovered = $0 }
+    }
+
+    @ViewBuilder private var cardBody: some View {
+        if hasBody {
+            Divider()
+            if hidesBodyAsBoilerplate {
+                boilerplateSection
+            } else {
+                MarkdownView(source: entry.body).padding(.horizontal, 10).padding(.vertical, 12)
+            }
+        }
+        if !inline.isEmpty {
+            ForEach(inline, id: \.comment.id) { item in
+                Divider()
+                inlineComment(item)
+            }
         }
     }
 
     private var boilerplateSection: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Button { showBoilerplate.toggle() } label: {
+            Button(action: toggleBoilerplate) {
                 HStack(spacing: 6) {
                     Image(systemName: "chevron.right")
                         .font(.system(size: 9, weight: .semibold))
@@ -628,58 +689,10 @@ struct ActivityRow: View {
             .buttonStyle(.plain)
             if showBoilerplate {
                 Divider()
-                MarkdownView(source: entry.body).padding(.horizontal, 10).padding(.vertical, 10)
-            }
-        }
-    }
-
-    private var compactContent: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 0) {
-                if expandable {
-                    Button { open.toggle() } label: { header.contentShape(Rectangle()) }
-                        .buttonStyle(.plain)
-                        .accessibilityValue(open ? "Expanded" : "Collapsed")
-                } else {
-                    header
-                }
-                if !commits.isEmpty {
-                    actionButton(
-                        "View Changes",
-                        help: "Show the changes of \(commits.count == 1 ? "this commit" : "these commits")"
-                    ) {
-                        onOpenCommits(commits.map(\.oid))
-                    }
-                    .padding(.trailing, 8)
-                } else if !inline.isEmpty {
-                    actionButton("View Comments", help: "Open comments in the Comments tab") {
-                        onOpenComments(inline)
-                    }
-                    .padding(.trailing, 8)
-                }
-                if expandable {
-                    Button { open.toggle() } label: { trailingMeta }
-                        .buttonStyle(.plain)
-                } else {
-                    trailingMeta
-                }
-            }
-            .background(
-                (expandable && hovered) ? Color.primary.opacity(0.05) : .clear,
-                in: RoundedRectangle(cornerRadius: 8)
-            )
-            .onHover { hovered = $0 }
-
-            if open && !commits.isEmpty {
-                VStack(alignment: .leading, spacing: 0) {
-                    ForEach(commits, id: \.oid) { commit in
-                        CommitRow(commit: commit) { onOpenCommits([commit.oid]) }
-                    }
-                }
-                .padding(.vertical, 4)
-                .background(Color.panel.opacity(0.6), in: RoundedRectangle(cornerRadius: 7))
-                .overlay { RoundedRectangle(cornerRadius: 7).strokeBorder(Color(nsColor: .separatorColor).opacity(0.7)) }
-                .padding(.bottom, 4)
+                MarkdownView(source: entry.body)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 10)
+                    .transition(.opacity.combined(with: .offset(y: -4)))
             }
         }
     }

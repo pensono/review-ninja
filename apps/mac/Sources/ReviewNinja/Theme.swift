@@ -77,6 +77,7 @@ enum Theme {
     static let merged = NSColor.dynamic(light: 0x8250DF, dark: 0xA371F7)
     /// Apple's system green, darkened by a fifth: the merge button.
     static let merge = NSColor.dynamic(light: 0x2A9F47, dark: 0x26A746)
+    static let draft = NSColor.dynamic(light: 0x6E7781, dark: 0x636366)
 }
 
 extension Color {
@@ -86,6 +87,7 @@ extension Color {
     static let warning = Color(nsColor: Theme.warning)
     static let merged = Color(nsColor: Theme.merged)
     static let merge = Color(nsColor: Theme.merge)
+    static let draft = Color(nsColor: Theme.draft)
 }
 
 extension View {

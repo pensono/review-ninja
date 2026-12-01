@@ -158,16 +158,18 @@ describe("mergeButton", () => {
 
   it("accounts for auto-merge when blocked or already enabled", () => {
     expect(mergeButton(undefined, false)).toEqual({ type: "merge" });
+    expect(mergeButton(undefined, true)).toEqual({ type: "draft" });
     expect(mergeButton(options({ status: "CLEAN" }), false)).toEqual({ type: "ready" });
     expect(mergeButton(options({ status: "HAS_HOOKS" }), false)).toEqual({ type: "ready" });
     expect(mergeButton(options({ status: "UNSTABLE" }), false)).toEqual({ type: "ready" });
     expect(mergeButton(options({ status: "CLEAN", methods: [] }), false)).toEqual({ type: "merge" });
-    expect(mergeButton(options({ status: "CLEAN" }), true)).toEqual({ type: "merge" });
+    expect(mergeButton(options({ status: "CLEAN" }), true)).toEqual({ type: "draft" });
     expect(mergeButton(options({ status: "BLOCKED" }), false)).toEqual({ type: "enable-auto-merge" });
     expect(mergeButton(options({ status: "BEHIND" }), false)).toEqual({ type: "enable-auto-merge" });
     expect(mergeButton(options({ status: "BLOCKED", canEnableAutoMerge: false }), false)).toEqual({ type: "merge" });
     expect(mergeButton(options({ status: "BLOCKED", methods: [] }), false)).toEqual({ type: "merge" });
-    expect(mergeButton(options({ status: "BLOCKED" }), true)).toEqual({ type: "merge" });
+    expect(mergeButton(options({ status: "BLOCKED" }), true)).toEqual({ type: "draft" });
+    expect(mergeButton(options({ status: "DIRTY" }), true)).toEqual({ type: "conflicts" });
     expect(mergeButton(options({ status: "UNKNOWN" }), false)).toEqual({ type: "merge" });
     expect(
       mergeButton(options({ status: "BLOCKED", autoMerge: { method: "SQUASH", enabledBy: "alice" } }), false),

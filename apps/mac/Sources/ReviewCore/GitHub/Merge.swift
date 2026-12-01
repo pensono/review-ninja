@@ -140,7 +140,9 @@ public struct AutoMerge: Equatable, Sendable {
 public enum MergeButton: Equatable, Sendable {
     /// Ready for a regular merge right now.
     case ready
-    /// Not ready for a regular merge (draft, blocked without auto-merge, unknown, or still loading).
+    /// A draft pull request, waiting to be marked ready for review.
+    case draft
+    /// Not ready for a regular merge (blocked without auto-merge, unknown, or still loading).
     case merge
     /// Blocked on requirements, and the viewer can turn auto-merge on.
     case enableAutoMerge
@@ -194,11 +196,12 @@ public struct MergeOptions: Equatable, Sendable {
 }
 
 public func mergeButton(options: MergeOptions?, isDraft: Bool) -> MergeButton {
+    if options?.status == .dirty { return .conflicts }
+    if isDraft { return .draft }
     guard let options else { return .merge }
-    if options.status == .dirty { return .conflicts }
     if let autoMerge = options.autoMerge { return .autoMerging(autoMerge.method) }
     if options.canOfferAutoMerge(isDraft: isDraft) { return .enableAutoMerge }
-    if !isDraft, !options.methods.isEmpty,
+    if !options.methods.isEmpty,
         options.status == .clean || options.status == .hasHooks || options.status == .unstable
     {
         return .ready

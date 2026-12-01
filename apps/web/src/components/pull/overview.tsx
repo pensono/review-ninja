@@ -30,7 +30,7 @@ import {
   ZapOff,
 } from "lucide-react";
 import Link from "next/link";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import {
   Ago,
@@ -159,6 +159,44 @@ function splitPath(path: string): { dir: string; file: string } {
   return { dir: path.slice(0, slash + 1), file: path.slice(slash + 1) };
 }
 
+/** Smoothly animates height and opacity when expanding or collapsing timeline details. */
+function Collapsible({ open, className, children }: { open: boolean; className?: string; children: ReactNode }) {
+  const [mounted, setMounted] = useState(open);
+  const [shown, setShown] = useState(open);
+  if (open && !mounted) setMounted(true);
+  if (!open && shown) setShown(false);
+
+  useEffect(() => {
+    if (!open) return;
+    let inner = 0;
+    const outer = requestAnimationFrame(() => {
+      inner = requestAnimationFrame(() => setShown(true));
+    });
+    return () => {
+      cancelAnimationFrame(outer);
+      cancelAnimationFrame(inner);
+    };
+  }, [open]);
+
+  if (!mounted) return null;
+  return (
+    <div
+      onTransitionEnd={(event) => {
+        if (event.target === event.currentTarget && event.propertyName === "grid-template-rows" && !open) {
+          setMounted(false);
+        }
+      }}
+      className={cn(
+        "grid transition-[grid-template-rows,opacity] duration-200 ease-out motion-reduce:transition-none",
+        shown ? "grid-rows-[1fr] opacity-100" : "grid-rows-[0fr] opacity-0",
+        className,
+      )}
+    >
+      <div className="min-h-0 overflow-hidden">{children}</div>
+    </div>
+  );
+}
+
 /** A post, push or force push on the vertical timeline rail. Compact events sit lightly beside the rail; open posts render as cards. */
 function ActivityItem({
   entry,
@@ -181,8 +219,9 @@ function ActivityItem({
   const inline = kind.type === "review" ? kind.inline : [];
   const reviewInlineCount = kind.type === "review" ? kind.inlineComments : 0;
   const reviewState = kind.type === "review" ? kind.state : null;
-  const expandable = !!entry.bodyHTML || kind.type === "push" || inline.length > 0;
-  const isCard = open && (!!entry.bodyHTML || inline.length > 0);
+  const cardCapable = !!entry.bodyHTML || inline.length > 0;
+  const expandable = cardCapable || kind.type === "push";
+  const isCard = open && cardCapable;
   const hidesBodyAsBoilerplate = entry.automated && !!entry.bodyHTML && inline.length > 0;
   const replyOnly =
     reviewState === "COMMENTED" && !entry.bodyHTML && inline.length > 0 && inline.every((item) => item.replyTo !== null);
@@ -392,7 +431,12 @@ function ActivityItem({
   );
 
   return (
-    <div className={cn("relative flex gap-1", !isLast && (isCard ? "pb-2.5" : "pb-0.5"))}>
+    <div
+      className={cn(
+        "relative flex gap-1 transition-[padding] duration-200 ease-out motion-reduce:transition-none",
+        !isLast && (isCard ? "pb-2.5" : "pb-0.5"),
+      )}
+    >
       <div className="relative flex w-5 shrink-0 justify-center">
         {!isFirst && <span aria-hidden className="absolute top-0 left-1/2 h-4 w-px -translate-x-1/2 bg-line" />}
         {!isLast && <span aria-hidden className="absolute top-4 bottom-0 left-1/2 w-px -translate-x-1/2 bg-line" />}
@@ -400,27 +444,49 @@ function ActivityItem({
       </div>
 
       <div className="min-w-0 flex-1">
-        {isCard ? (
-          <div className="overflow-hidden rounded-lg border border-line bg-bg">
-            <div
-              className={cn(
-                "flex h-8 w-full items-center text-fg-2",
-                reviewState === "APPROVED"
+        <div
+          className={cn(
+            "overflow-hidden rounded-lg border transition-colors duration-200 ease-out motion-reduce:transition-none",
+            isCard ? "border-line bg-bg" : "border-transparent",
+          )}
+        >
+          <div
+            className={cn(
+              "flex h-8 w-full items-center text-fg-2 transition-colors duration-200 ease-out motion-reduce:transition-none",
+              isCard
+                ? reviewState === "APPROVED"
                   ? "bg-add-bg/45"
                   : reviewState === "CHANGES_REQUESTED"
                     ? "bg-del-bg/45"
-                    : "bg-panel",
-              )}
-            >
+                    : "bg-panel"
+                : expandable && "hover:bg-hover/60",
+            )}
+          >
+            {expandable ? (
               <button
                 type="button"
                 aria-expanded={open}
-                onClick={() => setOpen(false)}
-                className="flex h-full min-w-0 flex-1 items-center gap-2 pr-2 pl-2.5 text-left hover:bg-hover/60"
+                onClick={() => setOpen((value) => !value)}
+                className={cn(
+                  "flex h-full min-w-0 flex-1 items-center gap-2 pr-2 pl-2.5 text-left",
+                  isCard && "hover:bg-hover/60",
+                )}
               >
                 {headerContent}
               </button>
-              {inline.length > 0 && (
+            ) : (
+              <div className="flex h-full min-w-0 flex-1 items-center gap-2 pr-2 pl-2.5">{headerContent}</div>
+            )}
+            {kind.type === "push" ? (
+              <button
+                type="button"
+                onClick={() => onOpenCommits(kind.commits.map((commit) => commit.oid))}
+                className="mr-2 h-6 shrink-0 rounded bg-hover px-2 text-[11.5px] text-fg-2 hover:bg-active hover:text-fg"
+              >
+                View changes
+              </button>
+            ) : (
+              inline.length > 0 && (
                 <button
                   type="button"
                   title="Open comments in the Comments tab"
@@ -429,162 +495,123 @@ function ActivityItem({
                 >
                   View comments
                 </button>
-              )}
+              )
+            )}
+            {expandable ? (
               <button
                 type="button"
-                aria-label="Collapse"
-                onClick={() => setOpen(false)}
+                aria-label={open ? "Collapse" : "Expand"}
+                onClick={() => setOpen((value) => !value)}
                 className="flex h-full shrink-0 items-center gap-1.5 pr-2.5"
               >
                 {trailingMetaContent}
               </button>
-            </div>
-            {entry.bodyHTML &&
-              (hidesBodyAsBoilerplate ? (
-                <div className="border-t border-line-soft">
-                  <button
-                    type="button"
-                    aria-expanded={showBoilerplate}
-                    onClick={() => setShowBoilerplate((value) => !value)}
-                    className="flex h-7 w-full items-center gap-1.5 px-2.5 text-left text-[11.5px] text-fg-3 hover:bg-hover/60 hover:text-fg-2"
-                  >
-                    <ChevronRight
-                      size={11}
-                      aria-hidden
-                      className={cn("shrink-0 transition-transform", showBoilerplate && "rotate-90")}
-                    />
-                    <span>{showBoilerplate ? "Hide bot summary" : "Show bot summary"}</span>
-                  </button>
-                  {showBoilerplate && (
-                    <div className="border-t border-line-soft px-2.5 py-2.5">
-                      <Markdown html={entry.bodyHTML} />
-                    </div>
-                  )}
-                </div>
-              ) : (
-                <div className="border-t border-line-soft px-2.5 py-3">
-                  <Markdown html={entry.bodyHTML} />
-                </div>
-              ))}
-            {inline.length > 0 && (
-              <div className="divide-y divide-line-soft border-t border-line-soft">
-                {inline.map(({ threadId, path, line, replyTo, comment, isResolved, isOutdated }) => {
-                  const { dir, file } = splitPath(path);
-                  return (
-                    <div key={comment.id} className="px-2.5 py-2.5">
-                      <button
-                        type="button"
-                        onClick={() => onOpenThread(threadId)}
-                        title={`Open ${path}`}
-                        className="mb-1.5 flex w-full items-center gap-2 text-left text-[11.5px] hover:text-fg"
-                      >
-                        <span className="flex min-w-0 items-baseline font-mono">
-                          {dir && <span className="truncate text-fg-3">{dir}</span>}
-                          <span className="shrink-0 font-medium text-fg-2">
-                            {file}
-                            {line !== null && `:${line}`}
-                          </span>
-                        </span>
-                        {replyTo && (
-                          <span className="shrink-0 text-[11px] text-fg-3">
-                            replying to {botDisplayName(replyTo) ?? replyTo}
-                          </span>
-                        )}
-                        <span className="min-w-0 flex-1" />
-                        {isResolved && (
-                          <span className="flex shrink-0 items-center gap-1 text-[11px] text-fg-3">
-                            <Check size={11} className="text-add" />
-                            Resolved
-                          </span>
-                        )}
-                        {isOutdated && <Badge>Outdated</Badge>}
-                      </button>
-                      <Markdown html={comment.bodyHTML} />
-                    </div>
-                  );
-                })}
-              </div>
+            ) : (
+              <div className="flex h-full shrink-0 items-center gap-1.5 pr-2.5">{trailingMetaContent}</div>
             )}
           </div>
-        ) : (
-          <div className="flex flex-col gap-1">
-            <div className="flex items-center rounded-lg border border-transparent transition-colors hover:bg-hover/60">
-              {expandable ? (
-                <button
-                  type="button"
-                  aria-expanded={open}
-                  onClick={() => setOpen((value) => !value)}
-                  className="flex h-8 min-w-0 flex-1 items-center gap-2 pr-2 pl-2.5 text-left text-fg-2"
-                >
-                  {headerContent}
-                </button>
-              ) : (
-                <div className="flex h-8 min-w-0 flex-1 items-center gap-2 pr-2 pl-2.5 text-fg-2">{headerContent}</div>
-              )}
-              {kind.type === "push" ? (
-                <button
-                  type="button"
-                  onClick={() => onOpenCommits(kind.commits.map((commit) => commit.oid))}
-                  className="mr-2 h-6 shrink-0 rounded bg-hover px-2 text-[11.5px] text-fg-2 hover:bg-active hover:text-fg"
-                >
-                  View changes
-                </button>
-              ) : (
-                inline.length > 0 && (
-                  <button
-                    type="button"
-                    title="Open comments in the Comments tab"
-                    onClick={() => onOpenComments(inline.map((item) => item.threadId))}
-                    className="mr-2 h-6 shrink-0 rounded bg-hover px-2 text-[11.5px] text-fg-2 hover:bg-active hover:text-fg"
-                  >
-                    View comments
-                  </button>
-                )
-              )}
-              {expandable ? (
-                <button
-                  type="button"
-                  aria-label={open ? "Collapse" : "Expand"}
-                  onClick={() => setOpen((value) => !value)}
-                  className="flex h-8 shrink-0 items-center gap-1.5 pr-2.5"
-                >
-                  {trailingMetaContent}
-                </button>
-              ) : (
-                <div className="flex h-8 shrink-0 items-center gap-1.5 pr-2.5">{trailingMetaContent}</div>
-              )}
-            </div>
-            {open && kind.type === "push" && (
-              <div className="mb-1 overflow-hidden rounded-lg border border-line-soft bg-panel/50 py-1">
-                {kind.commits.map((commit) => (
-                  <div key={commit.oid} className="group/commit flex h-6 items-center hover:bg-hover">
+          {cardCapable && (
+            <Collapsible open={isCard}>
+              {entry.bodyHTML &&
+                (hidesBodyAsBoilerplate ? (
+                  <div className="border-t border-line-soft">
                     <button
                       type="button"
-                      title="View this commit's changes"
-                      onClick={() => onOpenCommits([commit.oid])}
-                      className="flex h-full min-w-0 flex-1 items-center gap-2 pl-2.5 text-left"
+                      aria-expanded={showBoilerplate}
+                      onClick={() => setShowBoilerplate((value) => !value)}
+                      className="flex h-7 w-full items-center gap-1.5 px-2.5 text-left text-[11.5px] text-fg-3 hover:bg-hover/60 hover:text-fg-2"
                     >
-                      <code className="shrink-0 font-mono text-[11px] text-fg-3">{commit.shortOid}</code>
-                      <span className="truncate">{commit.headline}</span>
-                      <span className="ml-auto shrink-0 text-xs text-fg-3" title={new Date(commit.at).toLocaleString()}>
-                        <Ago at={commit.at} phrase />
-                      </span>
+                      <ChevronRight
+                        size={11}
+                        aria-hidden
+                        className={cn("shrink-0 transition-transform duration-200", showBoilerplate && "rotate-90")}
+                      />
+                      <span>{showBoilerplate ? "Hide bot summary" : "Show bot summary"}</span>
                     </button>
-                    <a
-                      href={commit.url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      aria-label="Open on GitHub"
-                      title="Open on GitHub"
-                      className="flex h-full w-8 shrink-0 items-center justify-center text-fg-3 opacity-0 group-hover/commit:opacity-100 hover:text-fg focus-visible:opacity-100"
-                    >
-                      <ExternalLink size={12} />
-                    </a>
+                    <Collapsible open={showBoilerplate}>
+                      <div className="border-t border-line-soft px-2.5 py-2.5">
+                        <Markdown html={entry.bodyHTML} />
+                      </div>
+                    </Collapsible>
+                  </div>
+                ) : (
+                  <div className="border-t border-line-soft px-2.5 py-3">
+                    <Markdown html={entry.bodyHTML} />
                   </div>
                 ))}
-              </div>
-            )}
-          </div>
+              {inline.length > 0 && (
+                <div className="divide-y divide-line-soft border-t border-line-soft">
+                  {inline.map(({ threadId, path, line, replyTo, comment, isResolved, isOutdated }) => {
+                    const { dir, file } = splitPath(path);
+                    return (
+                      <div key={comment.id} className="px-2.5 py-2.5">
+                        <button
+                          type="button"
+                          onClick={() => onOpenThread(threadId)}
+                          title={`Open ${path}`}
+                          className="mb-1.5 flex w-full items-center gap-2 text-left text-[11.5px] hover:text-fg"
+                        >
+                          <span className="flex min-w-0 items-baseline font-mono">
+                            {dir && <span className="truncate text-fg-3">{dir}</span>}
+                            <span className="shrink-0 font-medium text-fg-2">
+                              {file}
+                              {line !== null && `:${line}`}
+                            </span>
+                          </span>
+                          {replyTo && (
+                            <span className="shrink-0 text-[11px] text-fg-3">
+                              replying to {botDisplayName(replyTo) ?? replyTo}
+                            </span>
+                          )}
+                          <span className="min-w-0 flex-1" />
+                          {isResolved && (
+                            <span className="flex shrink-0 items-center gap-1 text-[11px] text-fg-3">
+                              <Check size={11} className="text-add" />
+                              Resolved
+                            </span>
+                          )}
+                          {isOutdated && <Badge>Outdated</Badge>}
+                        </button>
+                        <Markdown html={comment.bodyHTML} />
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </Collapsible>
+          )}
+        </div>
+        {kind.type === "push" && (
+          <Collapsible open={open}>
+            <div className="mt-1 mb-1 overflow-hidden rounded-lg border border-line-soft bg-panel/50 py-1">
+              {kind.commits.map((commit) => (
+                <div key={commit.oid} className="group/commit flex h-6 items-center hover:bg-hover">
+                  <button
+                    type="button"
+                    title="View this commit's changes"
+                    onClick={() => onOpenCommits([commit.oid])}
+                    className="flex h-full min-w-0 flex-1 items-center gap-2 pl-2.5 text-left"
+                  >
+                    <code className="shrink-0 font-mono text-[11px] text-fg-3">{commit.shortOid}</code>
+                    <span className="truncate">{commit.headline}</span>
+                    <span className="ml-auto shrink-0 text-xs text-fg-3" title={new Date(commit.at).toLocaleString()}>
+                      <Ago at={commit.at} phrase />
+                    </span>
+                  </button>
+                  <a
+                    href={commit.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    aria-label="Open on GitHub"
+                    title="Open on GitHub"
+                    className="flex h-full w-8 shrink-0 items-center justify-center text-fg-3 opacity-0 group-hover/commit:opacity-100 hover:text-fg focus-visible:opacity-100"
+                  >
+                    <ExternalLink size={12} />
+                  </a>
+                </div>
+              ))}
+            </div>
+          </Collapsible>
         )}
       </div>
     </div>

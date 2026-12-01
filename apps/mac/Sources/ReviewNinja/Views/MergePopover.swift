@@ -54,6 +54,8 @@ struct HeaderActionButton: View {
             switch merge {
             case .conflicts:
                 Text("Merge Conflicts").help("This branch has conflicts to resolve first (R)")
+            case .draft:
+                Text("Ready for Review").help("Mark this pull request ready for review (R)")
             case .autoMerging(let method):
                 Text("Auto-Merge Enabled")
                     .help("Set to \(method.action.lowercased()) once requirements are met (R)")
@@ -75,6 +77,7 @@ struct HeaderActionButton: View {
         case .merge:
             switch merge {
             case .conflicts: button.buttonStyle(.borderedProminent).tint(.warning)
+            case .draft: button.buttonStyle(.borderedProminent).tint(.draft)
             case .ready, .autoMerging: button.buttonStyle(.borderedProminent).tint(.merge)
             case .merge, .enableAutoMerge: button
             }
