@@ -14,6 +14,8 @@
     "mac:build": "pnpm --filter @review-ninja/mac build",
     "mac:run": "pnpm --filter @review-ninja/mac start",
     "mac:test": "pnpm --filter @review-ninja/mac test",
+    "mac:signing-secrets": "./apps/mac/scripts/export-signing-secrets.sh",
+    "mac:signing-secrets:upload": "./apps/mac/scripts/export-signing-secrets.sh --upload",
     "site:dev": "pnpm --filter @review-ninja/site dev",
     "site:build": "pnpm --filter @review-ninja/site build",
     "site:lint": "pnpm --filter @review-ninja/site lint",

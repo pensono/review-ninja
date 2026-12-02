@@ -1,0 +1,249 @@
+name: Mac Nightly
+
+# Publishes a signed & notarized macOS build nightly (when apps/mac has changed
+# on main since the last Mac release) or on demand via workflow_dispatch
+# (including cutting a non-prerelease direct release).
+
+on:
+  schedule:
+    # Daily at 08:00 UTC.
+    - cron: "0 8 * * *"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (leave blank for automatic nightly version)"
+        required: false
+        type: string
+      prerelease:
+        description: "Mark GitHub release as a prerelease"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: mac-nightly
+  cancel-in-progress: true
+
+jobs:
+  # Cheap Linux gate job so we don't spin up a macOS runner on nights with no Mac changes.
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      should_build: ${{ steps.decide.outputs.should_build }}
+      sha: ${{ steps.decide.outputs.sha }}
+    steps:
+      - name: Check whether apps/mac changed since the last Mac release
+        id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          sha="${GITHUB_SHA:0:7}"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+          if [[ "${{ github.event_name }}" != "schedule" ]]; then
+            echo "Manual dispatch: proceeding with build."
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          last_tag=$(gh release list --repo "$REPO" --limit 20 --json tagName,isDraft \
+            --jq '[.[] | select(.isDraft == false and (.tagName | startswith("mac-v")))][0].tagName // ""')
+
+          if [[ -z "$last_tag" ]]; then
+            echo "No prior mac-v* release found: proceeding with build."
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [[ "$last_tag" == *"+sha.$sha" ]]; then
+            echo "Skipping scheduled nightly: commit $sha was already published as $last_tag."
+            echo "should_build=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if ! compare_json=$(gh api "repos/$REPO/compare/${last_tag}...${GITHUB_SHA}" 2>/dev/null); then
+            echo "Could not compare against $last_tag: proceeding with build."
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          total_files=$(jq '.files | length' <<< "$compare_json")
+          mac_files=$(jq '[.files[].filename | select(startswith("apps/mac/"))] | length' <<< "$compare_json")
+
+          if (( total_files < 300 && mac_files == 0 )); then
+            echo "Skipping scheduled nightly: no files under apps/mac/ changed since $last_tag ($total_files other file(s))."
+            echo "should_build=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          echo "Found $mac_files changed file(s) under apps/mac/ since $last_tag: proceeding with build."
+          echo "should_build=true" >> "$GITHUB_OUTPUT"
+
+  nightly:
+    needs: check
+    if: needs.check.outputs.should_build == 'true'
+    # The app uses macOS 26 APIs, so it needs the macOS 26 SDK.
+    runs-on: macos-26
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: apps/mac
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Choose version and signing mode
+        id: meta
+        env:
+          HAS_CERT: ${{ secrets.APPLE_DEVELOPER_ID_CERT_P12_BASE64 != '' && secrets.APPLE_DEVELOPER_ID_IDENTITY != '' }}
+          HAS_NOTARY: ${{ secrets.APPLE_API_KEY_BASE64 != '' && secrets.APPLE_API_KEY_ID != '' && secrets.APPLE_API_ISSUER_ID != '' }}
+        run: |
+          marketing=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" Resources/Info.plist)
+          stamp=$(TZ=UTC date +%Y%m%d%H%M%S)
+          day=$(TZ=UTC date +%Y%m%d)
+          sha="${{ needs.check.outputs.sha }}"
+
+          if [[ -n "${{ inputs.version }}" ]]; then
+            version="${{ inputs.version }}"
+            marketing="${{ inputs.version }}"
+            tag="mac-v$version"
+          else
+            version="$marketing-nightly.$day+sha.$sha"
+            tag="mac-v$version"
+          fi
+
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            prerelease="${{ inputs.prerelease }}"
+          else
+            prerelease="true"
+          fi
+
+          echo "marketing=$marketing" >> "$GITHUB_OUTPUT"
+          echo "build=$stamp" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
+          echo "sign=$HAS_CERT" >> "$GITHUB_OUTPUT"
+          echo "notarize=$([[ "$HAS_CERT" == "true" && "$HAS_NOTARY" == "true" ]] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
+      - name: Test
+        run: ./scripts/test.sh
+
+      - name: Import Developer ID certificate
+        if: steps.meta.outputs.sign == 'true'
+        env:
+          CERT_P12_BASE64: ${{ secrets.APPLE_DEVELOPER_ID_CERT_P12_BASE64 }}
+          CERT_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_CERT_PASSWORD }}
+        run: |
+          KEYCHAIN_PATH="$RUNNER_TEMP/build-signing.keychain-db"
+          KEYCHAIN_PASSWORD="$(openssl rand -hex 24)"
+          CERT_PATH="$RUNNER_TEMP/developer-id.p12"
+
+          echo "$CERT_P12_BASE64" | base64 --decode > "$CERT_PATH"
+
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+
+          security import "$CERT_PATH" \
+            -P "$CERT_PASSWORD" \
+            -A -t cert -f pkcs12 \
+            -k "$KEYCHAIN_PATH" \
+            -T /usr/bin/codesign \
+            -T /usr/bin/security
+
+          security list-keychains -d user -s "$KEYCHAIN_PATH" login.keychain
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security find-identity -v -p codesigning "$KEYCHAIN_PATH"
+          rm -f "$CERT_PATH"
+
+      - name: Build and sign app
+        env:
+          MARKETING_VERSION: ${{ steps.meta.outputs.marketing }}
+          BUILD_NUMBER: ${{ steps.meta.outputs.build }}
+          CODESIGN_IDENTITY: ${{ steps.meta.outputs.sign == 'true' && secrets.APPLE_DEVELOPER_ID_IDENTITY || '-' }}
+          CODESIGN_ENTITLEMENTS: Resources/ReviewNinja.entitlements
+        run: |
+          ./scripts/bundle.sh
+          codesign --verify --deep --strict --verbose=2 "dist/Review Ninja.app"
+
+      - name: Notarize and staple app and DMG
+        if: steps.meta.outputs.notarize == 'true'
+        env:
+          CODESIGN_IDENTITY: ${{ secrets.APPLE_DEVELOPER_ID_IDENTITY }}
+          API_KEY_BASE64: ${{ secrets.APPLE_API_KEY_BASE64 }}
+          API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          KEY_PATH="$RUNNER_TEMP/AuthKey_${API_KEY_ID}.p8"
+          echo "$API_KEY_BASE64" | base64 --decode > "$KEY_PATH"
+
+          # Notarize the app bundle first so the stapled ticket is inside both the DMG and ZIP.
+          ditto -c -k --keepParent "dist/Review Ninja.app" "$RUNNER_TEMP/app-notarize.zip"
+          xcrun notarytool submit "$RUNNER_TEMP/app-notarize.zip" \
+            --key "$KEY_PATH" \
+            --key-id "$API_KEY_ID" \
+            --issuer "$API_ISSUER_ID" \
+            --wait
+          xcrun stapler staple "dist/Review Ninja.app"
+          spctl --assess --type execute --verbose=2 "dist/Review Ninja.app"
+
+          # Package, sign, notarize, and staple the DMG.
+          ./scripts/dmg.sh "dist/Review-Ninja.dmg"
+          xcrun notarytool submit "dist/Review-Ninja.dmg" \
+            --key "$KEY_PATH" \
+            --key-id "$API_KEY_ID" \
+            --issuer "$API_ISSUER_ID" \
+            --wait
+          xcrun stapler staple "dist/Review-Ninja.dmg"
+
+          # Zip the already-stapled app bundle.
+          ditto -c -k --keepParent "dist/Review Ninja.app" "dist/Review-Ninja-${VERSION}.zip"
+          rm -f "$KEY_PATH" "$RUNNER_TEMP/app-notarize.zip"
+
+      - name: Package DMG and ZIP (without notarization)
+        if: steps.meta.outputs.notarize != 'true'
+        env:
+          CODESIGN_IDENTITY: ${{ steps.meta.outputs.sign == 'true' && secrets.APPLE_DEVELOPER_ID_IDENTITY || '-' }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          ./scripts/dmg.sh "dist/Review-Ninja.dmg"
+          ditto -c -k --keepParent "dist/Review Ninja.app" "dist/Review-Ninja-${VERSION}.zip"
+
+      - name: Clean up signing keychain and keys
+        if: always()
+        run: |
+          security delete-keychain "$RUNNER_TEMP/build-signing.keychain-db" 2>/dev/null || true
+          rm -f "$RUNNER_TEMP/developer-id.p12" "$RUNNER_TEMP/AuthKey_"*.p8 "$RUNNER_TEMP/app-notarize.zip"
+
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          PRERELEASE: ${{ steps.meta.outputs.prerelease }}
+          NOTARIZED: ${{ steps.meta.outputs.notarize }}
+        run: |
+          if [[ "$NOTARIZED" == "true" ]]; then
+            notes="Built from ${GITHUB_SHA::7}. Signed and notarized with Apple Developer ID."
+          else
+            notes="Built from ${GITHUB_SHA::7}. This build is not notarized: the first time, open it from Finder with Control-click, Open, or allow it in System Settings, Privacy & Security."
+          fi
+
+          args=(
+            release create "$TAG"
+            "dist/Review-Ninja.dmg"
+            "dist/Review-Ninja-$VERSION.zip"
+            --target "$GITHUB_SHA"
+            --title "Review Ninja $VERSION"
+            --notes "$notes"
+          )
+          if [[ "$PRERELEASE" == "true" ]]; then
+            args+=(--prerelease)
+          fi
+          gh "${args[@]}"

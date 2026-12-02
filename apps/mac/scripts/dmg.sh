@@ -1,6 +1,7 @@
 #!/bin/bash
 # Packages dist/"Review Ninja.app" into a drag-to-Applications disk image at
 # dist/Review-Ninja.dmg (or the path passed as the first argument).
+# Set CODESIGN_IDENTITY (other than "-") to also code-sign the resulting DMG.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -25,5 +26,9 @@ hdiutil create \
   -ov \
   -format UDZO \
   "$out"
+
+if [[ -n "${CODESIGN_IDENTITY:-}" && "${CODESIGN_IDENTITY}" != "-" ]]; then
+  codesign --force --timestamp --sign "$CODESIGN_IDENTITY" "$out"
+fi
 
 echo "Built $(pwd)/$out"
