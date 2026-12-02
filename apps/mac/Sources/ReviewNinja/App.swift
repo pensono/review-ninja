@@ -123,7 +123,9 @@ final class KeyCommands {
 
     private func handleMouseOrSwipe(_ event: NSEvent) -> Bool {
         let window = event.window ?? NSApp.keyWindow ?? NSApp.mainWindow ?? NSApp.windows.first { $0.canBecomeMain }
-        guard let app, let window, window.attachedSheet == nil, window.sheetParent == nil, !app.showQuickOpen else {
+        guard let app, let window, window.attachedSheet == nil, window.sheetParent == nil,
+            !app.showQuickOpen, app.lightboxImage == nil
+        else {
             return false
         }
         switch event.type {
@@ -227,6 +229,13 @@ final class KeyCommands {
             default: return false
             }
             return true
+        }
+        if app.lightboxImage != nil {
+            if code == escape {
+                app.lightboxImage = nil
+                return true
+            }
+            return false
         }
 
         let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])

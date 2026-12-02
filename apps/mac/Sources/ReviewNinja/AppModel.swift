@@ -91,6 +91,7 @@ final class AppModel {
 
     var showQuickOpen = false
     var showReview = false
+    var lightboxImage: LightboxImage?
     var toast: Toast?
 
     private let defaults = UserDefaults.standard

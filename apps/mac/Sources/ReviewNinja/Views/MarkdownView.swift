@@ -6,6 +6,10 @@ private struct OpenPullKey: EnvironmentKey {
     static let defaultValue: ((PullRef) -> Void)? = nil
 }
 
+private struct OpenImageKey: EnvironmentKey {
+    static let defaultValue: ((LightboxImage) -> Void)? = nil
+}
+
 private struct PullRepoKey: EnvironmentKey {
     static let defaultValue: RepoRef? = nil
 }
@@ -15,6 +19,11 @@ extension EnvironmentValues {
     var openPull: ((PullRef) -> Void)? {
         get { self[OpenPullKey.self] }
         set { self[OpenPullKey.self] = newValue }
+    }
+    /// Opens an image or Mermaid diagram larger in the lightbox overlay.
+    var openImage: ((LightboxImage) -> Void)? {
+        get { self[OpenImageKey.self] }
+        set { self[OpenImageKey.self] = newValue }
     }
     /// The repository of the pull request currently shown, used to resolve bare `#123` references.
     var pullRepo: RepoRef? {
@@ -30,6 +39,7 @@ struct MarkdownView: NSViewRepresentable {
     var size: CGFloat = 13
 
     @Environment(\.openPull) private var openPull
+    @Environment(\.openImage) private var openImage
     @Environment(\.pullRepo) private var pullRepo
 
     func makeNSView(context: Context) -> MarkdownTextView {
@@ -50,6 +60,7 @@ struct MarkdownView: NSViewRepresentable {
 
     func updateNSView(_ view: MarkdownTextView, context: Context) {
         view.onOpenPull = openPull
+        view.onOpenImage = openImage
         view.show(source, size: size, repo: pullRepo)
     }
 
@@ -64,6 +75,7 @@ final class MarkdownTextView: NSTextView {
     private static let svgPasteboardType = NSPasteboard.PasteboardType("public.svg-image")
 
     var onOpenPull: ((PullRef) -> Void)?
+    var onOpenImage: ((LightboxImage) -> Void)?
 
     private var shown: (source: String, size: CGFloat, repo: RepoRef?)?
     private var renderedWidth: CGFloat?
@@ -379,6 +391,71 @@ final class MarkdownTextView: NSTextView {
         super.clicked(onLink: link, at: charIndex)
     }
 
+    // MARK: - Double-click to enlarge images and Mermaid diagrams
+
+    private func attachment(at windowPoint: NSPoint) -> NSTextAttachment? {
+        guard let textStorage, let layoutManager, let textContainer else { return nil }
+        let point = convert(windowPoint, from: nil)
+        let containerPoint = NSPoint(x: point.x - textContainerOrigin.x, y: point.y - textContainerOrigin.y)
+        var fraction: CGFloat = 0
+        let glyphIndex = layoutManager.glyphIndex(
+            for: containerPoint, in: textContainer, fractionOfDistanceThroughGlyph: &fraction)
+        guard glyphIndex < layoutManager.numberOfGlyphs else { return nil }
+        let glyphRect = layoutManager.boundingRect(
+            forGlyphRange: NSRange(location: glyphIndex, length: 1), in: textContainer)
+        guard glyphRect.contains(containerPoint) else { return nil }
+        let charIndex = layoutManager.characterIndexForGlyph(at: glyphIndex)
+        guard charIndex < textStorage.length else { return nil }
+        return textStorage.attribute(.attachment, at: charIndex, effectiveRange: nil) as? NSTextAttachment
+    }
+
+    private func lightboxItem(for attachment: NSTextAttachment) -> LightboxImage? {
+        if let imageAttachment = attachment as? MarkdownImageAttachment {
+            let resolvedImageURL = MarkdownImageMap.shared.resolvedURL(for: imageAttachment.url)
+            let fullResURL: URL? =
+                if let link = imageAttachment.linkURL,
+                   LightboxImage.looksLikeImageURL(link),
+                   link.absoluteString != imageAttachment.url.absoluteString,
+                   link.absoluteString != resolvedImageURL.absoluteString
+                {
+                    link
+                } else {
+                    nil
+                }
+            return LightboxImage(
+                image: imageAttachment.loaded.image,
+                data: imageAttachment.loaded.data,
+                alt: imageAttachment.alt,
+                url: fullResURL ?? resolvedImageURL,
+                fullResURL: fullResURL,
+                svgData: imageAttachment.loaded.isSVG ? imageAttachment.loaded.data : nil
+            )
+        }
+        if let mermaidAttachment = attachment as? MermaidAttachment {
+            return LightboxImage(
+                image: mermaidAttachment.diagram.image,
+                data: nil,
+                alt: "Mermaid diagram",
+                url: nil,
+                fullResURL: nil,
+                svgData: mermaidAttachment.diagram.svg
+            )
+        }
+        return nil
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        if event.clickCount == 2,
+           let onOpenImage,
+           let hit = attachment(at: event.locationInWindow),
+           let item = lightboxItem(for: hit)
+        {
+            onOpenImage(item)
+            return
+        }
+        super.mouseDown(with: event)
+    }
+
     // MARK: - Context menu on Mermaid diagrams and images
 
     override func menu(for event: NSEvent) -> NSMenu? {
@@ -394,6 +471,14 @@ final class MarkdownTextView: NSTextView {
 
         if let attachment = textStorage.attribute(.attachment, at: index, effectiveRange: nil) as? MermaidAttachment {
             var items: [NSMenuItem] = []
+
+            if onOpenImage != nil {
+                let viewLargerItem = NSMenuItem(
+                    title: "View Larger", action: #selector(viewLargerAttachment(_:)), keyEquivalent: "")
+                viewLargerItem.target = self
+                viewLargerItem.representedObject = attachment
+                items.append(viewLargerItem)
+            }
 
             let copyImageItem = NSMenuItem(
                 title: "Copy SVG Image", action: #selector(copyMermaidImage(_:)), keyEquivalent: "")
@@ -422,6 +507,14 @@ final class MarkdownTextView: NSTextView {
 
         if let attachment = textStorage.attribute(.attachment, at: index, effectiveRange: nil) as? MarkdownImageAttachment {
             var items: [NSMenuItem] = []
+
+            if onOpenImage != nil {
+                let viewLargerItem = NSMenuItem(
+                    title: "View Larger", action: #selector(viewLargerAttachment(_:)), keyEquivalent: "")
+                viewLargerItem.target = self
+                viewLargerItem.representedObject = attachment
+                items.append(viewLargerItem)
+            }
 
             let copyImageItem = NSMenuItem(
                 title: "Copy Image", action: #selector(copyMarkdownImage(_:)), keyEquivalent: "")
@@ -490,6 +583,13 @@ final class MarkdownTextView: NSTextView {
     @objc private func openPullFromMenu(_ sender: NSMenuItem) {
         guard let ref = sender.representedObject as? PullRef else { return }
         onOpenPull?(ref)
+    }
+
+    @objc private func viewLargerAttachment(_ sender: NSMenuItem) {
+        guard let attachment = sender.representedObject as? NSTextAttachment,
+              let item = lightboxItem(for: attachment)
+        else { return }
+        onOpenImage?(item)
     }
 
     @objc private func copyMermaidImage(_ sender: NSMenuItem) {

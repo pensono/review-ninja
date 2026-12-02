@@ -614,6 +614,7 @@ a {
   max-width: 100%;
   height: auto;
   border-radius: 4px;
+  cursor: zoom-in;
 }
 .markdown table {
   border-collapse: collapse;

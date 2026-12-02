@@ -1,0 +1,257 @@
+"use client";
+
+import { ExternalLink, X, ZoomIn, ZoomOut } from "lucide-react";
+import { type MouseEvent, type PointerEvent, useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+
+export interface LightboxImage {
+  /** Overview image URL shown immediately while any higher-resolution `fullSrc` loads. */
+  src: string;
+  /** Optional linked full-resolution image URL (`<a href="full.png"><img src="thumb.png"></a>`). */
+  fullSrc?: string | null;
+  alt: string;
+  href: string | null;
+}
+
+const MIN_ZOOM = 0.5;
+const MAX_ZOOM = 5;
+
+function clampZoom(value: number): number {
+  return Math.min(Math.max(value, MIN_ZOOM), MAX_ZOOM);
+}
+
+/**
+ * Full-viewport overlay showing an enlarged Markdown image or Mermaid diagram
+ * with zoom, pan, keyboard shortcuts (Esc, +, -, 0), and backdrop dismissal.
+ */
+export function ImageLightbox({ image, onClose }: { image: LightboxImage; onClose: () => void }) {
+  const [zoom, setZoom] = useState(1);
+  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const [dragging, setDragging] = useState(false);
+  const [loadedFull, setLoadedFull] = useState<{ src: string; width: number; height: number } | null>(null);
+  const [loadedNatural, setLoadedNatural] = useState<{ src: string; width: number; height: number } | null>(null);
+  const [viewport, setViewport] = useState(() => ({
+    width: typeof window === "undefined" ? 1200 : window.innerWidth,
+    height: typeof window === "undefined" ? 800 : window.innerHeight,
+  }));
+  const dragStart = useRef<{ x: number; y: number; panX: number; panY: number } | null>(null);
+
+  useEffect(() => {
+    const onResize = () => setViewport({ width: window.innerWidth, height: window.innerHeight });
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+
+  // Show the overview image immediately, then swap in a linked full-resolution URL once loaded.
+  useEffect(() => {
+    const fullSrc = image.fullSrc;
+    if (!fullSrc || fullSrc === image.src) return;
+    let cancelled = false;
+    const preloader = new window.Image();
+    preloader.onload = () => {
+      if (cancelled) return;
+      setLoadedFull({ src: fullSrc, width: preloader.naturalWidth, height: preloader.naturalHeight });
+    };
+    preloader.src = fullSrc;
+    return () => {
+      cancelled = true;
+    };
+  }, [image.src, image.fullSrc]);
+
+  const upgraded = image.fullSrc && loadedFull?.src === image.fullSrc ? loadedFull : null;
+  const activeSrc = upgraded ? upgraded.src : image.src;
+  const natural =
+    upgraded && upgraded.width > 0 && upgraded.height > 0
+      ? { width: upgraded.width, height: upgraded.height }
+      : loadedNatural?.src === activeSrc
+        ? { width: loadedNatural.width, height: loadedNatural.height }
+        : null;
+
+  const reset = useCallback(() => {
+    setZoom(1);
+    setPan({ x: 0, y: 0 });
+  }, []);
+
+  const adjustZoom = useCallback((factor: number) => {
+    setZoom((prev) => {
+      const next = clampZoom(prev * factor);
+      if (next <= 1.01) setPan({ x: 0, y: 0 });
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    const previous = document.activeElement as HTMLElement | null;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        onClose();
+      } else if (event.key === "+" || event.key === "=") {
+        event.preventDefault();
+        adjustZoom(1.25);
+      } else if (event.key === "-" || event.key === "_") {
+        event.preventDefault();
+        adjustZoom(1 / 1.25);
+      } else if (event.key === "0") {
+        event.preventDefault();
+        reset();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown, true);
+      previous?.focus?.();
+    };
+  }, [onClose, adjustZoom, reset]);
+
+  const handleImageDoubleClick = (event: MouseEvent<HTMLImageElement>) => {
+    event.stopPropagation();
+    if (zoom > 1.05) {
+      reset();
+    } else {
+      setZoom(2);
+    }
+  };
+
+  const handlePointerDown = (event: PointerEvent<HTMLImageElement>) => {
+    if (zoom <= 1.01 || event.button !== 0) return;
+    event.preventDefault();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    dragStart.current = { x: event.clientX, y: event.clientY, panX: pan.x, panY: pan.y };
+    setDragging(true);
+  };
+
+  const handlePointerMove = (event: PointerEvent<HTMLImageElement>) => {
+    const start = dragStart.current;
+    if (!start) return;
+    setPan({
+      x: start.panX + (event.clientX - start.x),
+      y: start.panY + (event.clientY - start.y),
+    });
+  };
+
+  const handlePointerUp = () => {
+    dragStart.current = null;
+    setDragging(false);
+  };
+
+  const caption = image.alt.trim();
+  const isSvg = activeSrc.startsWith("data:image/svg+xml") || /\.svg(?:[?#]|$)/i.test(activeSrc);
+  const fitSize = (() => {
+    if (!natural || natural.width <= 0 || natural.height <= 0) return null;
+    const maxW = Math.max(viewport.width - 80, 120);
+    const maxH = Math.max(viewport.height - 112, 120);
+    const fitScale = Math.min(maxW / natural.width, maxH / natural.height);
+    // Vector SVGs scale crisply to the viewport; cap raster Fit at 1:1 native pixels to avoid blurry upscaling.
+    const scale = isSvg ? fitScale : Math.min(fitScale, 1);
+    return { width: Math.floor(natural.width * scale), height: Math.floor(natural.height * scale) };
+  })();
+
+  const displayWidth = fitSize ? Math.round(fitSize.width * zoom) : undefined;
+  const displayHeight = fitSize ? Math.round(fitSize.height * zoom) : undefined;
+
+  return createPortal(
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={caption || "Enlarged image"}
+      className="fixed inset-0 z-50 flex items-center justify-center overflow-hidden bg-black/75 p-10 backdrop-blur-[2px]"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget) onClose();
+      }}
+    >
+      <div className="fixed top-4 right-4 z-10 flex items-center gap-0.5 rounded-lg border border-line bg-raised/95 p-1 text-fg shadow-popover backdrop-blur-md">
+        <button
+          type="button"
+          onClick={() => adjustZoom(1 / 1.25)}
+          disabled={zoom <= MIN_ZOOM + 0.01}
+          title="Zoom out (-)"
+          aria-label="Zoom out"
+          className="inline-flex size-7 items-center justify-center rounded-md text-fg-2 hover:bg-hover hover:text-fg disabled:opacity-40"
+        >
+          <ZoomOut size={14} />
+        </button>
+        <button
+          type="button"
+          onClick={reset}
+          title="Reset zoom (0)"
+          className="inline-flex h-7 min-w-11 items-center justify-center rounded-md px-1.5 font-mono text-[11px] font-medium text-fg-2 hover:bg-hover hover:text-fg"
+        >
+          {Math.abs(zoom - 1) < 0.01 ? "Fit" : `${Math.round(zoom * 100)}%`}
+        </button>
+        <button
+          type="button"
+          onClick={() => adjustZoom(1.25)}
+          disabled={zoom >= MAX_ZOOM - 0.01}
+          title="Zoom in (+)"
+          aria-label="Zoom in"
+          className="inline-flex size-7 items-center justify-center rounded-md text-fg-2 hover:bg-hover hover:text-fg disabled:opacity-40"
+        >
+          <ZoomIn size={14} />
+        </button>
+        {image.href && (
+          <>
+            <div className="mx-1 h-4 w-px bg-line" />
+            <a
+              href={image.href}
+              target="_blank"
+              rel="noopener noreferrer"
+              title="Open image in new tab"
+              aria-label="Open image in new tab"
+              className="inline-flex size-7 items-center justify-center rounded-md text-fg-2 hover:bg-hover hover:text-fg"
+            >
+              <ExternalLink size={14} />
+            </a>
+          </>
+        )}
+        <div className="mx-1 h-4 w-px bg-line" />
+        <button
+          type="button"
+          onClick={onClose}
+          title="Close (Esc)"
+          aria-label="Close"
+          className="inline-flex size-7 items-center justify-center rounded-md text-fg-2 hover:bg-hover hover:text-fg"
+        >
+          <X size={14} />
+        </button>
+      </div>
+
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img
+        src={activeSrc}
+        alt={caption}
+        draggable={false}
+        onLoad={(event) => {
+          const el = event.currentTarget;
+          if (el.naturalWidth > 0 && el.naturalHeight > 0) {
+            setLoadedNatural({ src: activeSrc, width: el.naturalWidth, height: el.naturalHeight });
+          }
+        }}
+        onDoubleClick={handleImageDoubleClick}
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerUp}
+        onPointerCancel={handlePointerUp}
+        style={{
+          width: displayWidth ? `${displayWidth}px` : undefined,
+          height: displayHeight ? `${displayHeight}px` : undefined,
+          maxWidth: displayWidth ? "none" : "calc(100vw - 5rem)",
+          maxHeight: displayHeight ? "none" : "calc(100vh - 7rem)",
+          transform: `translate3d(${pan.x}px, ${pan.y}px, 0)`,
+        }}
+        className={
+          "shrink-0 select-none rounded-lg bg-bg object-contain shadow-2xl " +
+          (dragging ? "cursor-grabbing" : zoom > 1.01 ? "cursor-grab" : "cursor-zoom-in")
+        }
+      />
+
+      {caption && (
+        <div className="fixed bottom-4 left-1/2 z-10 max-w-[min(calc(100vw-4rem),620px)] -translate-x-1/2 truncate rounded-lg border border-line bg-raised/95 px-3 py-1.5 text-xs text-fg shadow-popover backdrop-blur-md">
+          {caption}
+        </div>
+      )}
+    </div>,
+    document.body,
+  );
+}

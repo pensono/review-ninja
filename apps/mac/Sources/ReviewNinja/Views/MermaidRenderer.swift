@@ -477,9 +477,14 @@ final class MermaidRenderer: NSObject, WKNavigationDelegate {
 
         // Note: do NOT await requestAnimationFrame here — WebKit pauses rAF in invisible offscreen windows.
         // `afterScreenUpdates = true` flushes WebKit's layout and paint synchronously for the snapshot.
+        // Offscreen windows sit off-display at 1x backing scale; scale `snapshotWidth` so Retina displays stay sharp.
+        let backingScale = max(NSScreen.main?.backingScaleFactor ?? 2, 1)
+        let windowScale = max(window?.backingScaleFactor ?? 1, 1)
+        let snapshotWidth = min(max(ceil(size.width * backingScale) / windowScale, 1), 4096)
+
         let snapConfig = WKSnapshotConfiguration()
         snapConfig.rect = CGRect(origin: .zero, size: size)
-        snapConfig.snapshotWidth = NSNumber(value: Double(size.width))
+        snapConfig.snapshotWidth = NSNumber(value: Double(snapshotWidth))
         snapConfig.afterScreenUpdates = true
 
         let image = try await webView.takeSnapshot(configuration: snapConfig)

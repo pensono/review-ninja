@@ -18,12 +18,14 @@ enum MarkdownImageCacheEntry {
 /// and width-fitted rounded content images while keeping continuous text selection intact.
 final class MarkdownImageAttachment: NSTextAttachment {
     let url: URL
+    let linkURL: URL?
     let loaded: LoadedMarkdownImage
     let alt: String
     let isInline: Bool
 
     init(
         url: URL,
+        linkURL: URL? = nil,
         loaded: LoadedMarkdownImage,
         alt: String,
         displaySize: CGSize,
@@ -31,6 +33,7 @@ final class MarkdownImageAttachment: NSTextAttachment {
         baselineOffset: CGFloat
     ) {
         self.url = url
+        self.linkURL = linkURL
         self.loaded = loaded
         self.alt = alt
         self.isInline = isInline
@@ -221,6 +224,11 @@ final class MarkdownImageLoader {
         return await task.value
     }
 
+    /// Rasterizes raw SVG bytes at a specific target pixel width (for crisp full-size/zoomed lightbox rendering).
+    func rasterizeSVG(_ data: Data, targetPixelWidth: CGFloat) async -> NSImage? {
+        await SVGRasterizer.shared.rasterize(data, targetPixelWidth: targetPixelWidth)
+    }
+
     private func fetch(url: URL) async -> MarkdownImageCacheEntry {
         let resolved = MarkdownImageMap.shared.resolvedURL(for: url)
         guard let scheme = resolved.scheme?.lowercased(), scheme == "https" || scheme == "http" else {
@@ -293,12 +301,14 @@ private final class SVGRasterizer: NSObject, WKNavigationDelegate {
         super.init()
     }
 
-    func rasterize(_ data: Data) async -> NSImage? {
+    func rasterize(_ data: Data, targetPixelWidth: CGFloat? = nil) async -> NSImage? {
         let svg = String(decoding: data, as: UTF8.self)
-        if var hit = svgCache[svg] {
+        let quantizedWidth = targetPixelWidth.map { Int(min(max(($0 / 64).rounded(.up) * 64, 64), 4096)) }
+        let cacheKey = quantizedWidth.map { "\($0)\0\(svg)" } ?? svg
+        if var hit = svgCache[cacheKey] {
             svgTick &+= 1
             hit.tick = svgTick
-            svgCache[svg] = hit
+            svgCache[cacheKey] = hit
             return hit.image
         }
 
@@ -313,15 +323,16 @@ private final class SVGRasterizer: NSObject, WKNavigationDelegate {
                 self.scheduleIdleTeardownIfNeeded()
             }
             await previous?.value
-            if var hit = self.svgCache[svg] {
+            if var hit = self.svgCache[cacheKey] {
                 self.svgTick &+= 1
                 hit.tick = self.svgTick
-                self.svgCache[svg] = hit
+                self.svgCache[cacheKey] = hit
                 return hit.image
             }
-            guard let image = try? await self.performRasterize(svg) else { return nil }
+            guard let image = try? await self.performRasterize(svg, targetPixelWidth: quantizedWidth.map(CGFloat.init))
+            else { return nil }
             self.svgTick &+= 1
-            self.svgCache[svg] = CachedSVG(image: image, tick: self.svgTick)
+            self.svgCache[cacheKey] = CachedSVG(image: image, tick: self.svgTick)
             if self.svgCache.count > Self.maxCachedSVGs {
                 let overflow = self.svgCache.count - Self.maxCachedSVGs
                 for (key, _) in self.svgCache.sorted(by: { $0.value.tick < $1.value.tick }).prefix(overflow) {
@@ -458,7 +469,7 @@ private final class SVGRasterizer: NSObject, WKNavigationDelegate {
         webView.loadHTMLString(html, baseURL: nil)
     }
 
-    private func performRasterize(_ svg: String) async throws -> NSImage? {
+    private func performRasterize(_ svg: String, targetPixelWidth: CGFloat? = nil) async throws -> NSImage? {
         let webView = try await ensureLoaded()
         ensureSurfaceFits(Self.initialSize)
 
@@ -477,9 +488,15 @@ private final class SVGRasterizer: NSObject, WKNavigationDelegate {
         let size = CGSize(width: ceil(width), height: ceil(height))
         ensureSurfaceFits(size)
 
+        // Offscreen windows sit off-display at 1x backing scale; scale `snapshotWidth` so Retina displays stay sharp.
+        let backingScale = max(NSScreen.main?.backingScaleFactor ?? 2, 1)
+        let windowScale = max(window?.backingScaleFactor ?? 1, 1)
+        let desiredPixels = targetPixelWidth ?? ceil(size.width * backingScale)
+        let snapshotWidth = min(max(desiredPixels / windowScale, 1), 4096)
+
         let snap = WKSnapshotConfiguration()
         snap.rect = CGRect(origin: .zero, size: size)
-        snap.snapshotWidth = NSNumber(value: Double(size.width))
+        snap.snapshotWidth = NSNumber(value: Double(snapshotWidth))
         snap.afterScreenUpdates = true
 
         let image = try await webView.takeSnapshot(configuration: snap)

@@ -519,6 +519,7 @@ private struct MarkdownRenderer {
                     let baseline = isInline ? (font.capHeight - display.height) / 2 : 0
                     let attachment = MarkdownImageAttachment(
                         url: imageURL,
+                        linkURL: run.link,
                         loaded: loaded,
                         alt: alt,
                         displaySize: display,

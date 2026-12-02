@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { memo, type MouseEvent, type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
+import { ImageLightbox, type LightboxImage } from "@/components/pull/image-lightbox";
 import { MermaidDiagram } from "@/components/pull/mermaid";
 import { Ago, Avatar, Badge, Button, IconButton, Kbd, SlowSwap, Spinner } from "@/components/ui";
 import { CODEX_LOGIN } from "@/lib/github/bots";
@@ -55,17 +56,58 @@ const MarkdownHtml = memo(function MarkdownHtml({
   className,
   containerRef,
   onClick,
+  onDoubleClick,
 }: {
   html: string;
   className?: string;
   containerRef: RefObject<HTMLDivElement | null>;
   onClick?: (event: MouseEvent<HTMLDivElement>) => void;
+  onDoubleClick?: (event: MouseEvent<HTMLDivElement>) => void;
 }) {
   const markup = useMemo(() => ({ __html: html }), [html]);
   return (
-    <div ref={containerRef} className={cn("markdown", className)} onClick={onClick} dangerouslySetInnerHTML={markup} />
+    <div
+      ref={containerRef}
+      className={cn("markdown", className)}
+      onClick={onClick}
+      onDoubleClick={onDoubleClick}
+      dangerouslySetInnerHTML={markup}
+    />
   );
 });
+
+function looksLikeImageUrl(raw: string): boolean {
+  try {
+    const url = new URL(raw);
+    if (url.protocol !== "http:" && url.protocol !== "https:") return false;
+    if (/\.(?:png|jpe?g|webp|gif|avif|bmp|tiff?|svg)$/i.test(url.pathname)) return true;
+    const host = url.hostname.toLowerCase();
+    if (
+      host === "private-user-images.githubusercontent.com" ||
+      host === "user-images.githubusercontent.com" ||
+      host === "camo.githubusercontent.com"
+    ) {
+      return true;
+    }
+    return url.pathname.includes("/user-attachments/assets/");
+  } catch {
+    return false;
+  }
+}
+
+function isSelfImageLink(anchor: HTMLAnchorElement, img: HTMLImageElement): boolean {
+  if ((anchor.textContent ?? "").trim().length > 0) return false;
+  const href = anchor.getAttribute("href");
+  if (!href) return false;
+  const rawSrc = img.getAttribute("src");
+  const canonical = img.getAttribute("data-canonical-src");
+  return (
+    anchor.href === img.src ||
+    href === rawSrc ||
+    (canonical !== null && href === canonical) ||
+    looksLikeImageUrl(anchor.href)
+  );
+}
 
 export const Markdown = memo(function Markdown({
   html,
@@ -78,6 +120,7 @@ export const Markdown = memo(function Markdown({
   const clean = useMemo(() => sanitize(html), [html]);
   const containerRef = useRef<HTMLDivElement>(null);
   const [slots, setSlots] = useState<MermaidSlot[]>([]);
+  const [lightbox, setLightbox] = useState<LightboxImage | null>(null);
 
   const handleClick = useCallback(
     (event: MouseEvent<HTMLDivElement>) => {
@@ -86,6 +129,15 @@ export const Markdown = memo(function Markdown({
       }
       const target = event.target;
       if (!(target instanceof Element)) return;
+      if (target instanceof HTMLImageElement) {
+        const anchor = target.closest<HTMLAnchorElement>("a");
+        // GitHub wraps uploaded screenshots in `<a href="..."><img src="..."></a>`; suppress plain
+        // navigation so double-clicking to enlarge doesn't open a new tab on the first click.
+        if (anchor && isSelfImageLink(anchor, target)) {
+          event.preventDefault();
+          return;
+        }
+      }
       const anchor = target.closest<HTMLAnchorElement>("a[data-pull-href='true']");
       const href = anchor?.getAttribute("href");
       if (!href) return;
@@ -94,6 +146,26 @@ export const Markdown = memo(function Markdown({
     },
     [router],
   );
+
+  const handleDoubleClick = useCallback((event: MouseEvent<HTMLDivElement>) => {
+    const target = event.target;
+    if (!(target instanceof HTMLImageElement)) return;
+    const src = target.currentSrc || target.src;
+    if (!src) return;
+    event.preventDefault();
+    event.stopPropagation();
+    window.getSelection()?.removeAllRanges();
+    const anchor = target.closest<HTMLAnchorElement>("a");
+    const linkedFullSrc =
+      anchor &&
+      (anchor.textContent ?? "").trim().length === 0 &&
+      anchor.href !== src &&
+      looksLikeImageUrl(anchor.href)
+        ? anchor.href
+        : null;
+    const href = linkedFullSrc ?? (src.startsWith("http://") || src.startsWith("https://") ? src : null);
+    setLightbox({ src, fullSrc: linkedFullSrc, alt: target.alt || "", href });
+  }, []);
 
   useLayoutEffect(() => {
     const root = containerRef.current;
@@ -132,7 +204,13 @@ export const Markdown = memo(function Markdown({
 
   return (
     <>
-      <MarkdownHtml html={clean} className={className} containerRef={containerRef} onClick={handleClick} />
+      <MarkdownHtml
+        html={clean}
+        className={className}
+        containerRef={containerRef}
+        onClick={handleClick}
+        onDoubleClick={handleDoubleClick}
+      />
       {slots.map((slot) =>
         createPortal(
           <MermaidDiagram source={slot.source} originalHtml={slot.originalHtml} />,
@@ -140,6 +218,7 @@ export const Markdown = memo(function Markdown({
           slot.key,
         ),
       )}
+      {lightbox && <ImageLightbox image={lightbox} onClose={() => setLightbox(null)} />}
     </>
   );
 });

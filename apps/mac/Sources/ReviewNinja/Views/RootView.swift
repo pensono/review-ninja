@@ -17,6 +17,7 @@ struct RootView: View {
             }
         }
         .frame(minWidth: 900, minHeight: 540)
+        .environment(\.openImage, { app.lightboxImage = $0 })
         .overlay(alignment: .top) {
             if app.showQuickOpen {
                 ZStack(alignment: .top) {
@@ -27,6 +28,15 @@ struct RootView: View {
                 }
             }
         }
+        .overlay {
+            if let lightbox = app.lightboxImage {
+                ImageLightboxOverlay(item: lightbox) {
+                    app.lightboxImage = nil
+                }
+                .transition(.opacity)
+            }
+        }
+        .animation(.easeOut(duration: 0.14), value: app.lightboxImage)
         .overlay(alignment: .bottom) {
             if let toast = app.toast {
                 HStack(spacing: 8) {
