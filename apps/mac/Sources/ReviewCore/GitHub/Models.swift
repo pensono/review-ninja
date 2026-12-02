@@ -209,10 +209,12 @@ public struct ReviewComment: Identifiable, Hashable, Sendable {
     public var isPending: Bool
     public var viewerCanDelete: Bool
     public var url: URL?
+    /// True while the comment is shown optimistically before GitHub confirms it.
+    public var isSending: Bool
 
     public init(
         id: String, author: Actor? = nil, body: String, createdAt: Date = .now, isPending: Bool = false,
-        viewerCanDelete: Bool = false, url: URL? = nil
+        viewerCanDelete: Bool = false, url: URL? = nil, isSending: Bool = false
     ) {
         self.id = id
         self.author = author
@@ -221,6 +223,7 @@ public struct ReviewComment: Identifiable, Hashable, Sendable {
         self.isPending = isPending
         self.viewerCanDelete = viewerCanDelete
         self.url = url
+        self.isSending = isSending
     }
 }
 
@@ -339,10 +342,12 @@ public struct ActivityEntry: Identifiable, Hashable, Sendable {
     public var isAutomated: Bool
     /// Why the post is hidden on GitHub, such as "outdated"; empty when GitHub gives no reason.
     public var hiddenReason: String?
+    /// True while the entry is shown optimistically before GitHub confirms it.
+    public var isSending: Bool
 
     public init(
         id: String, author: Actor? = nil, date: Date, kind: Kind, body: String = "", isAutomated: Bool = false,
-        hiddenReason: String? = nil
+        hiddenReason: String? = nil, isSending: Bool = false
     ) {
         self.id = id
         self.author = author
@@ -351,6 +356,7 @@ public struct ActivityEntry: Identifiable, Hashable, Sendable {
         self.body = body
         self.isAutomated = isAutomated
         self.hiddenReason = hiddenReason
+        self.isSending = isSending
     }
 
     /// Pushes, lifecycle events, automated posts and hidden posts start collapsed; people's posts start open.

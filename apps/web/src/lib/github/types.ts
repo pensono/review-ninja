@@ -94,6 +94,8 @@ export interface ReviewComment {
   isPending: boolean;
   viewerCanDelete: boolean;
   url: string;
+  /** True while the comment is shown optimistically before GitHub confirms it. */
+  isSending?: boolean;
 }
 
 export interface ReviewThread {
@@ -206,6 +208,8 @@ export interface ActivityEntry {
   automated: boolean;
   /** Why the post is hidden on GitHub, such as "outdated"; null when it isn't. */
   hiddenReason: string | null;
+  /** True while the entry is shown optimistically before GitHub confirms it. */
+  isSending?: boolean;
 }
 
 export interface CheckItem {

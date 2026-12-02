@@ -828,6 +828,10 @@ final class PullModel {
         detail = new
         viewedPaths = Set(new.files.filter(\.viewed).map(\.path))
         // Changes still on their way to GitHub are newer than what it just reported.
+        if !optimisticComments.isEmpty, var overlaid = detail {
+            for entry in optimisticComments { entry.apply(&overlaid) }
+            detail = overlaid
+        }
         for change in unsent.values { change.show(change.on) }
         runLinesCache = [:]
         loadLaterFiles()
@@ -2563,9 +2567,73 @@ final class PullModel {
         }
         let headPath = run?.headPath ?? path
         let change = PullChange.addThread(path: headPath, target: target, body: body, publish: publish)
-        if await send(change, id: "composer") {
-            drafts[key] = nil
-            closeComposer()
+        let optimisticID = "optimistic-\(UUID().uuidString)"
+        let isPending = !publish || detail?.pendingReviewID != nil
+        let optimisticComment = ReviewComment(
+            id: optimisticID,
+            author: viewerActor,
+            body: body,
+            createdAt: .now,
+            isPending: isPending,
+            viewerCanDelete: false,
+            isSending: true
+        )
+        let optimisticThread: ReviewThread
+        switch target {
+        case .file:
+            optimisticThread = ReviewThread(
+                id: optimisticID,
+                path: headPath,
+                line: nil,
+                isFileLevel: true,
+                viewerCanReply: false,
+                viewerCanResolve: false,
+                viewerCanUnresolve: false,
+                comments: [optimisticComment]
+            )
+        case .line(let line, let side):
+            optimisticThread = ReviewThread(
+                id: optimisticID,
+                path: headPath,
+                line: line,
+                side: side,
+                viewerCanReply: false,
+                viewerCanResolve: false,
+                viewerCanUnresolve: false,
+                comments: [optimisticComment]
+            )
+        case .lines(let start, let startSide, let line, let side):
+            optimisticThread = ReviewThread(
+                id: optimisticID,
+                path: headPath,
+                line: line,
+                startLine: start,
+                side: side,
+                startSide: startSide,
+                viewerCanReply: false,
+                viewerCanResolve: false,
+                viewerCanUnresolve: false,
+                comments: [optimisticComment]
+            )
+        }
+        threadExpanded[optimisticID] = true
+        drafts[key] = nil
+        closeComposer()
+
+        let ok = await sendOptimistic(
+            change,
+            id: optimisticID,
+            apply: { detail in
+                guard !detail.threads.contains(where: { $0.id == optimisticID }) else { return }
+                detail.threads.append(optimisticThread)
+            },
+            remove: { detail in
+                detail.threads.removeAll { $0.id == optimisticID }
+            }
+        )
+        threadExpanded.removeValue(forKey: optimisticID)
+        if !ok, (drafts[key] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            drafts[key] = body
         }
     }
 
@@ -2633,8 +2701,30 @@ final class PullModel {
         let key = "comment"
         let body = (drafts[key] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !body.isEmpty else { return }
-        if await send(.comment(body: body), id: key) {
-            drafts[key] = nil
+        let optimisticID = "optimistic-\(UUID().uuidString)"
+        let entry = ActivityEntry(
+            id: optimisticID,
+            author: viewerActor,
+            date: .now,
+            kind: .comment,
+            body: body,
+            isSending: true
+        )
+        drafts[key] = nil
+
+        let ok = await sendOptimistic(
+            .comment(body: body),
+            id: optimisticID,
+            apply: { detail in
+                guard !detail.activity.contains(where: { $0.id == optimisticID }) else { return }
+                detail.activity.append(entry)
+            },
+            remove: { detail in
+                detail.activity.removeAll { $0.id == optimisticID }
+            }
+        )
+        if !ok, (drafts[key] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            drafts[key] = body
         }
     }
 
@@ -2642,9 +2732,38 @@ final class PullModel {
         let key = "reply:\(thread.id)"
         let body = (drafts[key] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !body.isEmpty else { return }
-        if await send(.reply(threadID: thread.id, body: body, publish: publish), id: key) {
-            drafts[key] = nil
-            replyingTo.remove(thread.id)
+        let optimisticID = "optimistic-\(UUID().uuidString)"
+        let threadID = thread.id
+        let isPending = !publish || detail?.pendingReviewID != nil
+        let optimisticComment = ReviewComment(
+            id: optimisticID,
+            author: viewerActor,
+            body: body,
+            createdAt: .now,
+            isPending: isPending,
+            viewerCanDelete: false,
+            isSending: true
+        )
+        drafts[key] = nil
+        replyingTo.remove(threadID)
+
+        let ok = await sendOptimistic(
+            .reply(threadID: threadID, body: body, publish: publish),
+            id: optimisticID,
+            apply: { detail in
+                guard let index = detail.threads.firstIndex(where: { $0.id == threadID }),
+                    !detail.threads[index].comments.contains(where: { $0.id == optimisticID })
+                else { return }
+                detail.threads[index].comments.append(optimisticComment)
+            },
+            remove: { detail in
+                guard let index = detail.threads.firstIndex(where: { $0.id == threadID }) else { return }
+                detail.threads[index].comments.removeAll { $0.id == optimisticID }
+            }
+        )
+        if !ok, (drafts[key] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            drafts[key] = body
+            replyingTo.insert(threadID)
         }
     }
 
@@ -2683,9 +2802,15 @@ final class PullModel {
     /// On/off changes on their way, by key: which way was asked for last, and how to show it. Every load is shown
     /// with them on top.
     @ObservationIgnored private var unsent: [String: (on: Bool, show: (Bool) -> Void)] = [:]
+    /// Comments currently being posted to GitHub, re-applied on top of any refresh until their send succeeds.
+    @ObservationIgnored private var optimisticComments: [(id: String, apply: (inout PullDetail) -> Void)] = []
     /// The one-off change sent last, which the next waits for, so that they reach GitHub in the order they were
     /// made: a comment added just before submitting the review is in it.
     @ObservationIgnored private var lastOneOff: Task<Void, Never>?
+
+    private var viewerActor: Actor? {
+        app.viewer.map { Actor(login: $0.login, avatarURL: $0.avatarURL) }
+    }
     /// On/off changes that have been on their way long enough to show it, which a quick one never does.
     private(set) var slow: Set<String> = []
     private static let slowAfter = Duration.seconds(2)
@@ -2762,6 +2887,54 @@ final class PullModel {
             return false
         }
         Logger.pull.info("\(id, privacy: .public) done")
+        await app.invalidate(change.affects, for: ref)
+        return true
+    }
+
+    /// Shows a new comment optimistically with a sending indicator, posts it in order after any earlier one-off
+    /// changes, then refreshes from GitHub so the confirmed comment replaces it without flickering.
+    private func sendOptimistic(
+        _ change: PullChange,
+        id: String,
+        apply: @escaping (inout PullDetail) -> Void,
+        remove: @escaping (inout PullDetail) -> Void
+    ) async -> Bool {
+        optimisticComments.append((id: id, apply: apply))
+        if var current = detail {
+            apply(&current)
+            detail = current
+        }
+
+        let client = client
+        let ref = ref
+        let previous = lastOneOff
+        let request = Task { () -> (any Error)? in
+            await previous?.value
+            do {
+                try await client.send(change, to: ref)
+                return nil
+            } catch {
+                return error
+            }
+        }
+        lastOneOff = Task { _ = await request.value }
+
+        if let error = await request.value {
+            optimisticComments.removeAll { $0.id == id }
+            if var current = detail {
+                remove(&current)
+                detail = current
+            }
+            Logger.pull.error("\(id, privacy: .public) failed: \(error)")
+            app.handleAuthFailure(error)
+            app.showToast(error.localizedDescription)
+            return false
+        }
+
+        Logger.pull.info("\(id, privacy: .public) done")
+        // Drop the overlay before invalidating (without removing it from the current `detail` yet) so the
+        // optimistic comment stays visible while the refresh fetches, then swaps cleanly to GitHub's version.
+        optimisticComments.removeAll { $0.id == id }
         await app.invalidate(change.affects, for: ref)
         return true
     }

@@ -42,6 +42,7 @@ import {
   PullStateIcon,
   ReviewStateIcon,
   SlowSwap,
+  Spinner,
   useAnchoredMenu,
 } from "@/components/ui";
 import { collapsedByDefault } from "@/lib/github/activity";
@@ -412,12 +413,19 @@ function ActivityItem({
 
   const trailingMetaContent = (
     <>
-      <span
-        className="w-[56px] shrink-0 text-right text-xs whitespace-nowrap text-fg-3 tabular-nums"
-        title={new Date(entry.at).toLocaleString()}
-      >
-        <Ago at={entry.at} phrase />
-      </span>
+      {entry.isSending ? (
+        <span className="inline-flex shrink-0 items-center gap-1.5 text-xs whitespace-nowrap text-fg-2">
+          <Spinner size={11} />
+          <span>Posting…</span>
+        </span>
+      ) : (
+        <span
+          className="w-[56px] shrink-0 text-right text-xs whitespace-nowrap text-fg-3 tabular-nums"
+          title={new Date(entry.at).toLocaleString()}
+        >
+          <Ago at={entry.at} phrase />
+        </span>
+      )}
       <ChevronRight
         size={12}
         aria-hidden
@@ -535,7 +543,7 @@ function ActivityItem({
                     </Collapsible>
                   </div>
                 ) : (
-                  <div className="border-t border-line-soft px-2.5 py-3">
+                  <div className={cn("border-t border-line-soft px-2.5 py-3", entry.isSending && "opacity-75")}>
                     <Markdown html={entry.bodyHTML} />
                   </div>
                 ))}

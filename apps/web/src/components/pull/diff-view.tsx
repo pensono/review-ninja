@@ -849,11 +849,12 @@ export function DiffView({
   }, []);
 
   const submitComment = useCallback(
-    async (body: string, publish: boolean) => {
-      if (composer === null || run === null || !actions) return;
+    (body: string, publish: boolean) => {
+      if (composer === null || run === null || !actions) return Promise.resolve();
       const headPath = run?.headPath ?? path;
+      let request: Promise<void>;
       if (composer === "file") {
-        await actions.addThread({ path: headPath, body, publish });
+        request = actions.addThread({ path: headPath, body, publish });
       } else {
         const { side, startRowIndex, rowIndex } = composer;
         const headLine = (index: number) => {
@@ -862,8 +863,8 @@ export function DiffView({
         };
         const line = headLine(rowIndex);
         const startLine = headLine(startRowIndex);
-        if (line === null) return;
-        await actions.addThread({
+        if (line === null) return Promise.resolve();
+        request = actions.addThread({
           path: headPath,
           body,
           publish,
@@ -873,6 +874,7 @@ export function DiffView({
         });
       }
       closeComposer();
+      return request;
     },
     [composer, actions, path, rows, run, closeComposer],
   );

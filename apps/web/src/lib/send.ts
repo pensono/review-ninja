@@ -30,11 +30,15 @@ interface Unsent {
 /** On/off changes on their way, by the query key they show in, then by their own key. */
 const unsent = new Map<string, Map<string, Unsent>>();
 
-/** `data` as just loaded for `queryKey`, with the on/off changes still on their way on top, which are newer. */
+/** One-off optimistic overlays still in flight, by the query key they show in, then by overlay id. */
+const overlays = new Map<string, Map<string, (data: never) => unknown>>();
+
+/** `data` as just loaded for `queryKey`, with the changes still on their way on top, which are newer. */
 export function withUnsent<T>(queryKey: QueryKey, data: T): T {
-  const changes = unsent.get(JSON.stringify(queryKey));
+  const scope = JSON.stringify(queryKey);
   let result = data;
-  for (const change of changes?.values() ?? []) result = change.show(result as never, change.on) as T;
+  for (const change of unsent.get(scope)?.values() ?? []) result = change.show(result as never, change.on) as T;
+  for (const apply of overlays.get(scope)?.values() ?? []) result = apply(result as never) as T;
   return result;
 }
 
@@ -126,4 +130,52 @@ export function inOrder<T>(queue: string, send: () => Promise<T>): Promise<T> {
     if (queues.get(queue) === tail) queues.delete(queue);
   });
   return result;
+}
+
+export interface OptimisticSend<T> {
+  /** Every query starting with this key shows the overlay, and must load through `withUnsent` with it. */
+  queryKey: QueryKey;
+  /** Queue key passed to `inOrder` so requests arrive in the order made. */
+  queue: string;
+  /** Unique id for this in-flight overlay. */
+  id: string;
+  /** Applies the optimistic item (must be idempotent when re-applied over refetches). */
+  apply: (data: T) => T;
+  /** Removes the optimistic item if the request fails. */
+  remove: (data: T) => T;
+  send: () => Promise<unknown>;
+  /** Invalidates/refetches after `send` succeeds so confirmed data swaps in without flickering. */
+  refresh: () => Promise<unknown>;
+}
+
+/**
+ * Shows a new item in `queryKey` synchronously, sends it in order on `queue`, and keeps it overlaid on any
+ * intermediate refetches. On success, drops the overlay right before `refresh` so the optimistic item stays
+ * visible until the confirmed data replaces it in one render; on failure, removes it immediately and rethrows.
+ */
+export async function sendOptimistic<T>(client: QueryClient, options: OptimisticSend<T>): Promise<void> {
+  const { queryKey, queue, id, apply, remove, send, refresh } = options;
+  const scope = JSON.stringify(queryKey);
+  const scoped = overlays.get(scope) ?? new Map<string, (data: never) => unknown>();
+  overlays.set(scope, scoped);
+  scoped.set(id, apply as (data: never) => unknown);
+
+  void client.cancelQueries({ queryKey });
+  client.setQueriesData<T>({ queryKey }, (data) => (data === undefined ? data : apply(data)));
+
+  const dropOverlay = () => {
+    scoped.delete(id);
+    if (scoped.size === 0) overlays.delete(scope);
+  };
+
+  try {
+    await inOrder(queue, send);
+  } catch (error) {
+    dropOverlay();
+    client.setQueriesData<T>({ queryKey }, (data) => (data === undefined ? data : remove(data)));
+    throw error;
+  }
+
+  dropOverlay();
+  await refresh();
 }

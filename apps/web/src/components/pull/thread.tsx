@@ -277,7 +277,7 @@ export function Composer({
   canPostToGitHub = true,
 }: ComposerProps) {
   const [body, setBody] = useState(() => drafts.get(draftKey) ?? "");
-  const [busy, setBusy] = useState<"review" | "publish" | "cursor" | null>(null);
+  const [sendingToCursor, setSendingToCursor] = useState(false);
   const textarea = useRef<HTMLTextAreaElement>(null);
   // Comments can only join a review that is under way; otherwise the preference picks what ⌘↵ does.
   const startsReview = usePrefs().commentsStartReview;
@@ -299,27 +299,25 @@ export function Composer({
     drafts.set(draftKey, value);
   };
 
-  const submit = async (publish: boolean) => {
-    if (body.trim() === "" || busy) return;
-    setBusy(publish ? "publish" : "review");
-    try {
-      await onSubmit(body, publish);
-      drafts.delete(draftKey);
-    } catch {
-      // The failure is reported by the caller; keep the text so nothing is lost.
-      setBusy(null);
-    }
+  const submit = (publish: boolean) => {
+    if (body.trim() === "" || sendingToCursor) return;
+    const submitted = body;
+    drafts.delete(draftKey);
+    void onSubmit(submitted, publish).catch(() => {
+      // Restore the text if the viewer hasn't started typing something else.
+      if (!drafts.has(draftKey)) drafts.set(draftKey, submitted);
+    });
   };
 
   const sendToCursor = async () => {
-    if (!onSendToCursor || body.trim() === "" || busy) return;
-    setBusy("cursor");
+    if (!onSendToCursor || body.trim() === "" || sendingToCursor) return;
+    setSendingToCursor(true);
     try {
       await onSendToCursor(body);
       drafts.delete(draftKey);
     } catch {
       // The failure is reported by the caller; keep the text so nothing is lost.
-      setBusy(null);
+      setSendingToCursor(false);
     }
   };
 
@@ -333,17 +331,17 @@ export function Composer({
         ref={textarea}
         value={body}
         placeholder={placeholder}
-        disabled={busy !== null}
+        disabled={sendingToCursor}
         onChange={(event) => change(event.target.value)}
         onKeyDown={(event) => {
           if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
             event.preventDefault();
             if (onSendToCursor) {
-              if (event.shiftKey && canPostToGitHub) void submit(githubPublish);
+              if (event.shiftKey && canPostToGitHub) submit(githubPublish);
               else void sendToCursor();
             } else {
               // Shift takes the other choice, which only exists outside a pending review.
-              void submit(!hasPendingReview && event.shiftKey === startsReview);
+              submit(!hasPendingReview && event.shiftKey === startsReview);
             }
           } else if (event.key === "Escape") {
             event.preventDefault();
@@ -367,7 +365,7 @@ export function Composer({
                   : "to comment"}
           </span>
         </span>
-        <Button variant="ghost" size="sm" onClick={onCancel} disabled={busy !== null}>
+        <Button variant="ghost" size="sm" onClick={onCancel} disabled={sendingToCursor}>
           Cancel
         </Button>
         {onSendToCursor ? (
@@ -375,9 +373,8 @@ export function Composer({
             {canPostToGitHub && (
               <Button
                 size="sm"
-                disabled={empty || busy !== null}
-                busy={busy === "review" || busy === "publish"}
-                onClick={() => void submit(githubPublish)}
+                disabled={empty || sendingToCursor}
+                onClick={() => submit(githubPublish)}
                 title={`${githubLabel} on GitHub (⇧⌘↵)`}
               >
                 {githubLabel}
@@ -386,21 +383,15 @@ export function Composer({
             <Button
               variant="primary"
               size="sm"
-              disabled={empty || busy !== null}
-              busy={busy === "cursor"}
+              disabled={empty || sendingToCursor}
+              busy={sendingToCursor}
               onClick={() => void sendToCursor()}
             >
               Send to Cursor
             </Button>
           </>
         ) : hasPendingReview ? (
-          <Button
-            variant="primary"
-            size="sm"
-            disabled={empty || busy !== null}
-            busy={busy === "review"}
-            onClick={() => void submit(false)}
-          >
+          <Button variant="primary" size="sm" disabled={empty || sendingToCursor} onClick={() => submit(false)}>
             Add to review
           </Button>
         ) : (
@@ -411,9 +402,8 @@ export function Composer({
                 key={String(review)}
                 variant={primary ? "primary" : undefined}
                 size="sm"
-                disabled={empty || busy !== null}
-                busy={busy === (review ? "review" : "publish")}
-                onClick={() => void submit(!review)}
+                disabled={empty || sendingToCursor}
+                onClick={() => submit(!review)}
                 title={
                   primary
                     ? undefined
@@ -435,7 +425,6 @@ export function Composer({
 /** Posts a comment on the whole pull request; it stays open for the next one. */
 export function CommentBox({ draftKey, onSubmit }: { draftKey: string; onSubmit: (body: string) => Promise<void> }) {
   const [body, setBody] = useState(() => drafts.get(draftKey) ?? "");
-  const [busy, setBusy] = useState(false);
   const textarea = useRef<HTMLTextAreaElement>(null);
 
   useLayoutEffect(() => {
@@ -450,17 +439,19 @@ export function CommentBox({ draftKey, onSubmit }: { draftKey: string; onSubmit:
     drafts.set(draftKey, value);
   };
 
-  const submit = async () => {
-    if (body.trim() === "" || busy) return;
-    setBusy(true);
-    try {
-      await onSubmit(body);
-      setBody("");
-      drafts.delete(draftKey);
-    } catch {
-      // The failure is reported by the caller; keep the text so nothing is lost.
-    }
-    setBusy(false);
+  const submit = () => {
+    if (body.trim() === "") return;
+    const submitted = body;
+    setBody("");
+    drafts.delete(draftKey);
+    void onSubmit(submitted).catch(() => {
+      // Restore the text if the viewer hasn't started typing something else.
+      setBody((current) => {
+        if (current.trim() !== "") return current;
+        drafts.set(draftKey, submitted);
+        return submitted;
+      });
+    });
   };
 
   return (
@@ -470,12 +461,11 @@ export function CommentBox({ draftKey, onSubmit }: { draftKey: string; onSubmit:
         value={body}
         placeholder="Leave a comment"
         aria-label="Comment on this pull request"
-        disabled={busy}
         onChange={(event) => change(event.target.value)}
         onKeyDown={(event) => {
           if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
             event.preventDefault();
-            void submit();
+            submit();
           }
         }}
         className="selectable w-full resize-none rounded-md border border-line bg-bg px-2.5 py-2 text-[13px] leading-snug outline-none placeholder:text-fg-3 focus:border-accent"
@@ -486,13 +476,7 @@ export function CommentBox({ draftKey, onSubmit }: { draftKey: string; onSubmit:
           <Kbd>↵</Kbd>
           <span className="ml-0.5">to comment</span>
         </span>
-        <Button
-          variant="primary"
-          size="sm"
-          disabled={body.trim() === "" || busy}
-          busy={busy}
-          onClick={() => void submit()}
-        >
+        <Button variant="primary" size="sm" disabled={body.trim() === ""} onClick={submit}>
           Comment
         </Button>
       </div>
@@ -515,9 +499,16 @@ function CommentView({
       <div className="min-w-0 flex-1">
         <div className="flex h-5 items-center gap-2">
           <span className="truncate font-semibold">{login}</span>
-          <span className="text-fg-3" title={new Date(comment.createdAt).toLocaleString()}>
-            <Ago at={comment.createdAt} />
-          </span>
+          {comment.isSending ? (
+            <span className="inline-flex items-center gap-1.5 text-fg-2">
+              <Spinner size={11} />
+              <span>Posting…</span>
+            </span>
+          ) : (
+            <span className="text-fg-3" title={new Date(comment.createdAt).toLocaleString()}>
+              <Ago at={comment.createdAt} />
+            </span>
+          )}
           {comment.isPending && <Badge tone="warn">Pending</Badge>}
           {onDelete && (
             <IconButton
@@ -533,7 +524,7 @@ function CommentView({
             </IconButton>
           )}
         </div>
-        <Markdown html={comment.bodyHTML} className="mt-0.5" />
+        <Markdown html={comment.bodyHTML} className={cn("mt-0.5", comment.isSending && "opacity-75")} />
       </div>
     </div>
   );
@@ -632,38 +623,44 @@ export const ThreadCard = memo(function ThreadCard({
           />
         ))}
       </div>
-      <div className="border-t border-line-soft bg-panel px-3 py-2">
-        {replying ? (
-          <Composer
-            draftKey={draftKey}
-            placeholder="Reply…"
-            hasPendingReview={hasPendingReview}
-            onSubmit={async (body, publish) => {
-              await actions.reply(thread.id, body, publish);
-              setReplying(false);
-            }}
-            onCancel={() => setReplying(false)}
-          />
-        ) : (
-          <div className="flex items-center gap-2">
-            {thread.viewerCanReply && (
-              <button
-                type="button"
-                onClick={() => setReplying(true)}
-                className="h-7 flex-1 cursor-text rounded-md border border-line bg-bg px-2.5 text-left text-fg-3 hover:border-fg-3"
-              >
-                Reply…
-              </button>
-            )}
-            {canToggleResolved && (
-              <Button size="md" className="ml-auto" onClick={toggleResolved}>
-                {resolveSlow && <Spinner size={12} />}
-                {thread.isResolved ? "Unresolve" : "Resolve"}
-              </Button>
-            )}
-          </div>
-        )}
-      </div>
+      {(replying || thread.viewerCanReply || canToggleResolved) && (
+        <div className="border-t border-line-soft bg-panel px-3 py-2">
+          {replying ? (
+            <Composer
+              draftKey={draftKey}
+              placeholder="Reply…"
+              hasPendingReview={hasPendingReview}
+              onSubmit={(body, publish) => {
+                setReplying(false);
+                return actions.reply(thread.id, body, publish).catch((error) => {
+                  if (!drafts.has(draftKey)) drafts.set(draftKey, body);
+                  setReplying(true);
+                  throw error;
+                });
+              }}
+              onCancel={() => setReplying(false)}
+            />
+          ) : (
+            <div className="flex items-center gap-2">
+              {thread.viewerCanReply && (
+                <button
+                  type="button"
+                  onClick={() => setReplying(true)}
+                  className="h-7 flex-1 cursor-text rounded-md border border-line bg-bg px-2.5 text-left text-fg-3 hover:border-fg-3"
+                >
+                  Reply…
+                </button>
+              )}
+              {canToggleResolved && (
+                <Button size="md" className="ml-auto" onClick={toggleResolved}>
+                  {resolveSlow && <Spinner size={12} />}
+                  {thread.isResolved ? "Unresolve" : "Resolve"}
+                </Button>
+              )}
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 });

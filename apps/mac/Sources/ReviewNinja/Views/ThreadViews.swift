@@ -197,9 +197,18 @@ private struct CommentView: View {
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
                     Text(comment.author?.login ?? "ghost").fontWeight(.semibold)
-                    Ago(comment.createdAt)
-                        .foregroundStyle(.tertiary)
-                        .help(comment.createdAt.formatted(date: .abbreviated, time: .shortened))
+                    if comment.isSending {
+                        HStack(spacing: 4) {
+                            ProgressView().controlSize(.mini)
+                            Text("Posting…")
+                        }
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                    } else {
+                        Ago(comment.createdAt)
+                            .foregroundStyle(.tertiary)
+                            .help(comment.createdAt.formatted(date: .abbreviated, time: .shortened))
+                    }
                     if comment.isPending { Badge(text: "Pending", color: .warning) }
                     Spacer()
                     if comment.viewerCanDelete {
@@ -217,6 +226,7 @@ private struct CommentView: View {
                 }
                 .frame(height: 20)
                 MarkdownView(source: comment.body)
+                    .opacity(comment.isSending ? 0.72 : 1)
             }
         }
         .padding(.horizontal, 12)
@@ -282,6 +292,11 @@ struct ThreadCard: View {
         .buttonStyle(.plain)
     }
 
+    private var showsFooter: Bool {
+        model.replyingTo.contains(thread.id) || thread.viewerCanReply
+            || (thread.isResolved ? thread.viewerCanUnresolve : thread.viewerCanResolve)
+    }
+
     private var full: some View {
         VStack(spacing: 0) {
             if !alwaysExpanded {
@@ -289,14 +304,17 @@ struct ThreadCard: View {
                 Divider()
             }
 
-            ForEach(thread.comments) { comment in
+            ForEach(Array(thread.comments.enumerated()), id: \.element.id) { index, comment in
+                if index > 0 { Divider() }
                 CommentView(comment: comment, model: model)
-                Divider()
             }
 
-            footer
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
+            if showsFooter {
+                Divider()
+                footer
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+            }
         }
     }
 

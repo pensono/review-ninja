@@ -602,12 +602,22 @@ struct ActivityRow: View {
 
     private var trailingMeta: some View {
         HStack(spacing: 6) {
-            Ago(entry.date, phrase: true)
+            if entry.isSending {
+                HStack(spacing: 5) {
+                    ProgressView().controlSize(.mini)
+                    Text("Posting…")
+                }
                 .font(.system(size: 12))
-                .foregroundStyle(.tertiary)
-                .monospacedDigit()
+                .foregroundStyle(.secondary)
                 .lineLimit(1)
-                .frame(width: 56, alignment: .trailing)
+            } else {
+                Ago(entry.date, phrase: true)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.tertiary)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .frame(width: 56, alignment: .trailing)
+            }
             Image(systemName: "chevron.right")
                 .font(.system(size: 9, weight: .semibold))
                 .foregroundStyle(.tertiary)
@@ -659,7 +669,10 @@ struct ActivityRow: View {
             if hidesBodyAsBoilerplate {
                 boilerplateSection
             } else {
-                MarkdownView(source: entry.body).padding(.horizontal, 10).padding(.vertical, 12)
+                MarkdownView(source: entry.body)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 12)
+                    .opacity(entry.isSending ? 0.72 : 1)
             }
         }
         if !inline.isEmpty {

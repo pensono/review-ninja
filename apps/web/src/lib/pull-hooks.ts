@@ -7,7 +7,7 @@ import {
 } from "@tanstack/react-query";
 import { useCallback, useMemo } from "react";
 
-import { ApiFailure, api, keys } from "@/lib/api";
+import { ApiFailure, api, keys, type Session } from "@/lib/api";
 import { firstChangeToShow } from "@/lib/diff/first-change";
 import { buildFileDiff, type DiffInput, type FileDiff } from "@/lib/diff/model";
 import { computeStickyScopes, type StickyModel } from "@/lib/diff/sticky-scopes";
@@ -23,6 +23,8 @@ import {
   type PullToggle,
 } from "@/lib/github/changes";
 import type {
+  ActivityEntry,
+  Actor,
   ChangedFile,
   DiffSide,
   FileContent,
@@ -32,9 +34,11 @@ import type {
   PullRef,
   PullStateAction,
   PullTags,
+  ReviewComment,
   ReviewEvent,
+  ReviewThread,
 } from "@/lib/github/types";
-import { inOrder, toggle, useSlow, withUnsent } from "@/lib/send";
+import { inOrder, sendOptimistic, toggle, useSlow, withUnsent } from "@/lib/send";
 import { showToast } from "@/lib/toast";
 
 const PULL_STALE_MS = 30_000;
@@ -527,6 +531,92 @@ async function sendOnce(client: QueryClient, ref: PullRef, action: PullAction) {
   await invalidate(client, ref, affects(action));
 }
 
+let nextOptimisticId = 0;
+
+function makeOptimisticId() {
+  return `optimistic:${++nextOptimisticId}`;
+}
+
+function escapeHTML(text: string): string {
+  return text
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+function formatInlineMarkdown(escaped: string): string {
+  return escaped.replace(/`([^`\n]+)`/g, "<code>$1</code>");
+}
+
+/**
+ * Renders plain comment text into safe temporary HTML while GitHub processes the real comment.
+ * Replaced by GitHub's rendered `bodyHTML` as soon as the post completes.
+ */
+export function optimisticBodyHTML(markdown: string): string {
+  const normalized = markdown.replace(/\r\n?/g, "\n").trim();
+  if (!normalized) return "";
+  const parts: string[] = [];
+  const fence = /```([^\n`]*)\n([\s\S]*?)```/g;
+  let lastIndex = 0;
+
+  const pushProse = (segment: string) => {
+    for (const block of segment.split(/\n{2,}/)) {
+      const trimmed = block.trim();
+      if (!trimmed) continue;
+      const html = trimmed
+        .split("\n")
+        .map((line) => formatInlineMarkdown(escapeHTML(line)))
+        .join("<br />");
+      parts.push(`<p>${html}</p>`);
+    }
+  };
+
+  for (const match of normalized.matchAll(fence)) {
+    const start = match.index ?? 0;
+    if (start > lastIndex) pushProse(normalized.slice(lastIndex, start));
+    const code = escapeHTML(match[2].replace(/\n$/, ""));
+    parts.push(`<pre><code>${code}</code></pre>`);
+    lastIndex = start + match[0].length;
+  }
+  if (lastIndex < normalized.length) pushProse(normalized.slice(lastIndex));
+  return parts.join("");
+}
+
+function viewerActor(client: QueryClient): Actor | null {
+  const viewer = client.getQueryData<Session>(keys.session)?.viewer;
+  return viewer ? { login: viewer.login, avatarUrl: viewer.avatarUrl } : null;
+}
+
+/**
+ * Sends a comment optimistically: shows it in the pull request cache right away with `isSending: true`,
+ * sends the request in order, and replaces it with GitHub's confirmed comment on refresh.
+ */
+async function sendCommentOptimistic(
+  client: QueryClient,
+  ref: PullRef,
+  action: PullAction,
+  id: string,
+  apply: (pull: PullDetail) => PullDetail,
+  remove: (pull: PullDetail) => PullDetail,
+) {
+  try {
+    await sendOptimistic<PullDetail>(client, {
+      queryKey: keys.pull(ref),
+      queue: `${ref.owner}/${ref.repo}#${ref.number}`,
+      id,
+      apply,
+      remove,
+      send: () => api.act(ref, action),
+      refresh: () => invalidate(client, ref, affects(action)),
+    });
+  } catch (error) {
+    showToast(describe(error), "error");
+    throw error;
+  }
+}
+
 /**
  * Closes or reopens a pull request, or changes whether it is a draft. Shown at once where the pull request is
  * open; the inbox, and whether it can merge, follow from GitHub.
@@ -544,9 +634,114 @@ export function usePullActions(ref: PullRef): PullActions {
     const once = (action: PullAction) => sendOnce(client, ref, action);
     const turn = (action: PullToggle) => sendToggle(client, ref, action);
     return {
-      addThread: (thread) => once({ type: "add-thread", ...thread }),
-      reply: (threadId, body, publish) => once({ type: "reply", threadId, body, publish }),
-      comment: (body) => once({ type: "comment", body }),
+      addThread: (thread) => {
+        const id = makeOptimisticId();
+        const author = viewerActor(client);
+        const now = new Date().toISOString();
+        const bodyHTML = optimisticBodyHTML(thread.body);
+        const makeThread = (pull: PullDetail): ReviewThread => {
+          const comment: ReviewComment = {
+            id,
+            author,
+            bodyHTML,
+            createdAt: now,
+            isPending: !thread.publish || pull.pendingReviewId !== null,
+            viewerCanDelete: false,
+            url: "",
+            isSending: true,
+          };
+          return {
+            id,
+            path: thread.path,
+            line: thread.line ?? null,
+            startLine: thread.startLine ?? null,
+            side: thread.side ?? "RIGHT",
+            startSide: thread.startSide ?? null,
+            subjectType: thread.line === undefined ? "FILE" : "LINE",
+            isResolved: false,
+            isOutdated: false,
+            viewerCanReply: false,
+            viewerCanResolve: false,
+            viewerCanUnresolve: false,
+            comments: [comment],
+          };
+        };
+        return sendCommentOptimistic(
+          client,
+          ref,
+          { type: "add-thread", ...thread },
+          id,
+          (pull) =>
+            pull.threads.some((existing) => existing.id === id)
+              ? pull
+              : { ...pull, threads: [...pull.threads, makeThread(pull)] },
+          (pull) => ({ ...pull, threads: pull.threads.filter((existing) => existing.id !== id) }),
+        );
+      },
+      reply: (threadId, body, publish) => {
+        const id = makeOptimisticId();
+        const author = viewerActor(client);
+        const now = new Date().toISOString();
+        const bodyHTML = optimisticBodyHTML(body);
+        return sendCommentOptimistic(
+          client,
+          ref,
+          { type: "reply", threadId, body, publish },
+          id,
+          (pull) => {
+            const comment: ReviewComment = {
+              id,
+              author,
+              bodyHTML,
+              createdAt: now,
+              isPending: !publish || pull.pendingReviewId !== null,
+              viewerCanDelete: false,
+              url: "",
+              isSending: true,
+            };
+            let changed = false;
+            const threads = pull.threads.map((thread) => {
+              if (thread.id !== threadId || thread.comments.some((c) => c.id === id)) return thread;
+              changed = true;
+              return { ...thread, comments: [...thread.comments, comment] };
+            });
+            return changed ? { ...pull, threads } : pull;
+          },
+          (pull) => ({
+            ...pull,
+            threads: pull.threads.map((thread) =>
+              thread.id === threadId
+                ? { ...thread, comments: thread.comments.filter((c) => c.id !== id) }
+                : thread,
+            ),
+          }),
+        );
+      },
+      comment: (body) => {
+        const id = makeOptimisticId();
+        const author = viewerActor(client);
+        const entry: ActivityEntry = {
+          id,
+          author,
+          at: new Date().toISOString(),
+          kind: { type: "comment" },
+          bodyHTML: optimisticBodyHTML(body),
+          automated: false,
+          hiddenReason: null,
+          isSending: true,
+        };
+        return sendCommentOptimistic(
+          client,
+          ref,
+          { type: "comment", body },
+          id,
+          (pull) =>
+            pull.activity.some((existing) => existing.id === id)
+              ? pull
+              : { ...pull, activity: [...pull.activity, entry] },
+          (pull) => ({ ...pull, activity: pull.activity.filter((existing) => existing.id !== id) }),
+        );
+      },
       merge: (method, headOid) => once({ type: "merge", method, headOid }),
       enableAutoMerge: (method, headOid) => once({ type: "enable-auto-merge", method, headOid }),
       disableAutoMerge: () => once({ type: "disable-auto-merge" }),

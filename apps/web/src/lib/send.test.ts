@@ -1,7 +1,8 @@
 import { QueryClient } from "@tanstack/react-query";
 import { describe, expect, it, vi } from "vitest";
 
-import { inOrder, sendLatest, toggle, withUnsent } from "./send";
+import { optimisticBodyHTML } from "./pull-hooks";
+import { inOrder, sendLatest, sendOptimistic, toggle, withUnsent } from "./send";
 
 function deferred() {
   let resolve!: () => void;
@@ -123,5 +124,90 @@ describe("inOrder", () => {
     await expect(one).rejects.toThrow("refused");
     await two;
     expect(ran).toEqual(["elsewhere", "two"]);
+  });
+});
+
+describe("sendOptimistic", () => {
+  interface Feed {
+    items: { id: string; sending?: boolean }[];
+  }
+
+  it("shows immediately, stays overlaid during fetches, and clears cleanly once refresh lands", async () => {
+    const client = new QueryClient();
+    const queryKey = ["feed"];
+    client.setQueryData<Feed>(queryKey, { items: [{ id: "1" }] });
+
+    const request = deferred();
+    const refresh = deferred();
+    const done = sendOptimistic<Feed>(client, {
+      queryKey,
+      queue: "feed",
+      id: "opt-1",
+      apply: (feed) =>
+        feed.items.some((item) => item.id === "opt-1")
+          ? feed
+          : { items: [...feed.items, { id: "opt-1", sending: true }] },
+      remove: (feed) => ({ items: feed.items.filter((item) => item.id !== "opt-1") }),
+      send: () => request.promise,
+      refresh: () => refresh.promise,
+    });
+
+    // Visible synchronously before the request settles.
+    expect(client.getQueryData<Feed>(queryKey)).toEqual({
+      items: [{ id: "1" }, { id: "opt-1", sending: true }],
+    });
+    // Preserved across intermediate refetches via withUnsent.
+    expect(withUnsent<Feed>(queryKey, { items: [{ id: "1" }] })).toEqual({
+      items: [{ id: "1" }, { id: "opt-1", sending: true }],
+    });
+
+    // Once the POST finishes, the overlay drops before refresh so fresh server data replaces it without duplicates,
+    // while the cached UI keeps showing the optimistic entry until refresh swaps in the confirmed data.
+    request.resolve();
+    await vi.waitFor(() => expect(withUnsent<Feed>(queryKey, { items: [{ id: "1" }, { id: "2" }] })).toEqual({
+      items: [{ id: "1" }, { id: "2" }],
+    }));
+    expect(client.getQueryData<Feed>(queryKey)).toEqual({
+      items: [{ id: "1" }, { id: "opt-1", sending: true }],
+    });
+
+    client.setQueryData<Feed>(queryKey, withUnsent<Feed>(queryKey, { items: [{ id: "1" }, { id: "2" }] }));
+    refresh.resolve();
+    await done;
+    expect(client.getQueryData<Feed>(queryKey)).toEqual({ items: [{ id: "1" }, { id: "2" }] });
+  });
+
+  it("removes the optimistic entry and drops its overlay when the request fails", async () => {
+    const client = new QueryClient();
+    const queryKey = ["feed-fail"];
+    client.setQueryData<Feed>(queryKey, { items: [{ id: "1" }] });
+
+    const request = deferred();
+    const done = sendOptimistic<Feed>(client, {
+      queryKey,
+      queue: "feed-fail",
+      id: "opt-fail",
+      apply: (feed) => ({ items: [...feed.items, { id: "opt-fail", sending: true }] }),
+      remove: (feed) => ({ items: feed.items.filter((item) => item.id !== "opt-fail") }),
+      send: () => request.promise,
+      refresh: async () => {},
+    });
+
+    expect(client.getQueryData<Feed>(queryKey)?.items.map((item) => item.id)).toEqual(["1", "opt-fail"]);
+
+    request.reject(new Error("boom"));
+    await expect(done).rejects.toThrow("boom");
+    expect(client.getQueryData<Feed>(queryKey)).toEqual({ items: [{ id: "1" }] });
+    expect(withUnsent<Feed>(queryKey, { items: [{ id: "1" }] })).toEqual({ items: [{ id: "1" }] });
+  });
+});
+
+describe("optimisticBodyHTML", () => {
+  it("escapes raw HTML and preserves paragraphs, line breaks, inline code, and fenced blocks", () => {
+    const html = optimisticBodyHTML("Hello <script>alert(1)</script> & `foo`\nline 2\n\n```ts\nconst x = 1 < 2;\n```");
+    expect(html).toBe(
+      "<p>Hello &lt;script&gt;alert(1)&lt;/script&gt; &amp; <code>foo</code><br />line 2</p>" +
+        "<pre><code>const x = 1 &lt; 2;</code></pre>",
+    );
   });
 });
