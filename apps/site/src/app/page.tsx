@@ -1,4 +1,5 @@
 import { ClosingPoster, HeroStage } from "@/components/instrument-sections";
+import { LocalFirstSection } from "@/components/local-first-section";
 import { NinjaMark } from "@/components/ninja-mark";
 import { PillarShowcase } from "@/components/pillar-showcase";
 
@@ -29,6 +30,8 @@ export default function HomePage() {
         <HeroStage />
 
         <PillarShowcase />
+
+        <LocalFirstSection />
 
         <section id="specs" className="border-b border-rule">
           <div className="mx-auto max-w-[1160px] divide-y divide-rule px-6 sm:px-10">

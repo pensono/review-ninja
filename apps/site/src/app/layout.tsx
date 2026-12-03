@@ -19,7 +19,7 @@ const jetbrainsMono = JetBrains_Mono({
 export const metadata: Metadata = {
   title: "Review Ninja — Code review for software with consequences.",
   description:
-    "Built for the people who keep production standing. Review GitHub pull requests and local Cursor branches in whole-repo context, with live previews beside the diff.",
+    "Built for the people who keep production standing. A fully local macOS app for reviewing GitHub pull requests and local Cursor branches in whole-repo context, with live previews beside the diff.",
 };
 
 export const viewport: Viewport = {

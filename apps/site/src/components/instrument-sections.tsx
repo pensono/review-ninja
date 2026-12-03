@@ -73,7 +73,7 @@ export function ClosingPoster() {
               Keep reading the code.
             </h2>
             <p className="mt-3 text-[15px] text-fg-2">
-              Sign in with the GitHub CLI or a personal access token.
+              Runs locally on your Mac. Sign in with the GitHub CLI or a personal access token.
             </p>
             <div className="mt-8 flex flex-wrap items-center gap-3">
               <a
