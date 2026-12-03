@@ -25,7 +25,7 @@ final class PreviewBrowser: NSObject, WKNavigationDelegate, WKUIDelegate {
     @ObservationIgnored var onNavigate: (() -> Void)?
 
     /// Loads nothing until `start`, so that tabs in the background cost nothing until they are shown.
-    init(url: URL) {
+    init(url: URL, appearance: PreviewAppearance = .system) {
         self.url = url
         let configuration = WKWebViewConfiguration()
         // Persistent, so that signing in to Vercel once lasts.
@@ -34,6 +34,7 @@ final class PreviewBrowser: NSObject, WKNavigationDelegate, WKUIDelegate {
         configuration.preferences.setValue(true, forKey: "developerExtrasEnabled")
         webView = WKWebView(frame: .zero, configuration: configuration)
         super.init()
+        webView.appearance = appearance.nsAppearance
         webView.navigationDelegate = self
         webView.uiDelegate = self
         webView.allowsBackForwardNavigationGestures = true
@@ -80,6 +81,10 @@ final class PreviewBrowser: NSObject, WKNavigationDelegate, WKUIDelegate {
 
     func reload() {
         if let failure { load(failure.url) } else { webView.reload() }
+    }
+
+    func setAppearance(_ appearance: PreviewAppearance) {
+        webView.appearance = appearance.nsAppearance
     }
 
     private var inspector: NSObject? {
@@ -183,6 +188,29 @@ enum PreviewViewport: String, CaseIterable {
     case mobile
 }
 
+/// Overrides the preview browser's `prefers-color-scheme` appearance, or follows the macOS system default.
+enum PreviewAppearance: String, CaseIterable, Hashable {
+    case system
+    case light
+    case dark
+
+    var nsAppearance: NSAppearance? {
+        switch self {
+        case .system: nil
+        case .light: NSAppearance(named: .aqua)
+        case .dark: NSAppearance(named: .darkAqua)
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .system: "circle.lefthalf.filled"
+        case .light: "sun.max"
+        case .dark: "moon"
+        }
+    }
+}
+
 struct PreviewDevice: Identifiable, Hashable {
     let id: String
     let name: String
@@ -214,6 +242,13 @@ final class PreviewTabs {
     var device: PreviewDevice = .defaultPreset
     /// Whether the mobile viewport is rotated to landscape orientation.
     var landscape = false
+    /// Browser color scheme override; defaults to the system appearance.
+    var appearance: PreviewAppearance = .system {
+        didSet {
+            guard appearance != oldValue else { return }
+            for browser in browsers { browser.setAppearance(appearance) }
+        }
+    }
 
     var mobileSize: CGSize {
         landscape
@@ -278,7 +313,7 @@ final class PreviewTabs {
     }
 
     private func makeBrowser(_ url: URL) -> PreviewBrowser {
-        let browser = PreviewBrowser(url: url)
+        let browser = PreviewBrowser(url: url, appearance: appearance)
         browser.onNavigate = { [weak self] in self?.changed() }
         return browser
     }
@@ -375,10 +410,21 @@ private struct PreviewTabButton: View {
 struct PreviewView: View {
     let tabs: PreviewTabs
     let pages: [PreviewPage]
+    @Environment(\.colorScheme) private var systemColorScheme
     @State private var address = ""
     @FocusState private var addressFocused: Bool
 
     private var browser: PreviewBrowser { tabs.current }
+
+    private var systemSchemeName: String { systemColorScheme == .dark ? "Dark" : "Light" }
+
+    private var appearanceDescription: String {
+        switch tabs.appearance {
+        case .system: "System (\(systemSchemeName))"
+        case .light: "Light"
+        case .dark: "Dark"
+        }
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -551,16 +597,42 @@ struct PreviewView: View {
                     .accessibilityLabel("Mobile View")
                 }
 
+                Menu {
+                    Picker("Appearance", selection: Bindable(tabs).appearance) {
+                        Label("System (\(systemSchemeName))", systemImage: "circle.lefthalf.filled")
+                            .tag(PreviewAppearance.system)
+                        Label("Light", systemImage: "sun.max")
+                            .tag(PreviewAppearance.light)
+                        Label("Dark", systemImage: "moon")
+                            .tag(PreviewAppearance.dark)
+                    }
+                    .pickerStyle(.inline)
+                    .labelsHidden()
+                } label: {
+                    Image(systemName: tabs.appearance.symbol)
+                        .frame(width: 24, height: 24)
+                        .background(
+                            tabs.appearance != .system ? Color.primary.opacity(0.1) : .clear,
+                            in: RoundedRectangle(cornerRadius: 5))
+                        .foregroundStyle(tabs.appearance != .system ? .primary : .secondary)
+                }
+                .menuStyle(.button)
+                .buttonStyle(.plain)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help("Appearance: \(appearanceDescription)")
+                .accessibilityLabel("Browser Appearance: \(appearanceDescription)")
+
                 if browser.canToggleInspector {
                     Button {
                         browser.toggleInspector()
                     } label: {
-                        Image(systemName: "wrench.and.screwdriver")
+                        Image(systemName: browser.isInspectorOpen ? "wrench.and.screwdriver.fill" : "wrench.and.screwdriver")
                             .frame(width: 24, height: 24)
                             .background(
                                 browser.isInspectorOpen ? Color.primary.opacity(0.1) : .clear,
                                 in: RoundedRectangle(cornerRadius: 5))
-                            .foregroundStyle(browser.isInspectorOpen ? .primary : .secondary)
+                            .foregroundStyle(.primary)
                     }
                     .help(browser.isInspectorOpen ? "Close DevTools" : "Open DevTools")
                     .accessibilityLabel("Toggle DevTools")
