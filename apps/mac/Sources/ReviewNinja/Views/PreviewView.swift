@@ -1,6 +1,208 @@
 import ReviewCore
 import SwiftUI
+import UniformTypeIdentifiers
 import WebKit
+
+/// One file downloaded (or currently downloading) from a preview browser tab.
+@MainActor
+@Observable
+final class PreviewDownload: NSObject, Identifiable, WKDownloadDelegate {
+    enum State: Equatable {
+        case downloading
+        case completed(URL)
+        case failed(String)
+        case cancelled
+    }
+
+    let id = UUID()
+    private(set) var filename: String
+    private(set) var destinationURL: URL?
+    private(set) var state: State = .downloading
+    private(set) var fractionCompleted: Double = 0
+    private(set) var bytesReceived: Int64 = 0
+    private(set) var bytesExpected: Int64 = -1
+    let startedAt = Date()
+    private(set) var finishedAt: Date?
+
+    @ObservationIgnored private var wkDownload: WKDownload?
+    @ObservationIgnored private var progressObservations: [NSKeyValueObservation] = []
+    @ObservationIgnored private var wasCancelled = false
+    @ObservationIgnored private weak var store: PreviewDownloads?
+
+    init(download: WKDownload, store: PreviewDownloads) {
+        let initialName = download.originalRequest?.url?.lastPathComponent ?? ""
+        self.filename = initialName.isEmpty || initialName == "/"
+            ? "Downloading…"
+            : PreviewDownloadFilename.sanitize(initialName)
+        self.wkDownload = download
+        self.store = store
+        super.init()
+        download.delegate = self
+        let progress = download.progress
+        progressObservations = [
+            progress.observe(\.fractionCompleted, options: [.new]) { [weak self] progress, _ in
+                MainActor.assumeIsolated {
+                    self?.fractionCompleted = progress.fractionCompleted
+                }
+            },
+            progress.observe(\.completedUnitCount, options: [.new]) { [weak self] progress, _ in
+                MainActor.assumeIsolated {
+                    self?.bytesReceived = progress.completedUnitCount
+                }
+            },
+            progress.observe(\.totalUnitCount, options: [.new]) { [weak self] progress, _ in
+                MainActor.assumeIsolated {
+                    self?.bytesExpected = progress.totalUnitCount
+                }
+            },
+        ]
+    }
+
+    var fileIcon: NSImage {
+        if case .completed(let url) = state, FileManager.default.fileExists(atPath: url.path) {
+            return NSWorkspace.shared.icon(forFile: url.path)
+        }
+        let ext = PreviewDownloadFilename.splitExtension(filename).ext
+        let type = ext.isEmpty ? UTType.data : (UTType(filenameExtension: ext) ?? .data)
+        return NSWorkspace.shared.icon(for: type)
+    }
+
+    func cancel() {
+        guard state == .downloading else { return }
+        wasCancelled = true
+        let download = wkDownload
+        finishTracking()
+        state = .cancelled
+        finishedAt = .now
+        download?.cancel { _ in }
+    }
+
+    func download(
+        _ download: WKDownload,
+        decideDestinationUsing response: URLResponse,
+        suggestedFilename: String
+    ) async -> URL? {
+        let url = store?.allocateDestinationURL(suggestedFilename: suggestedFilename)
+            ?? PreviewDownloadFilename.uniqueURL(
+                in: FileManager.default.temporaryDirectory,
+                suggestedFilename: suggestedFilename
+            )
+        destinationURL = url
+        filename = url.lastPathComponent
+        if response.expectedContentLength > 0 {
+            bytesExpected = response.expectedContentLength
+        }
+        return url
+    }
+
+    func downloadDidFinish(_ download: WKDownload) {
+        let url = destinationURL
+        finishTracking()
+        guard let url else {
+            state = .failed("Could not locate downloaded file.")
+            finishedAt = .now
+            return
+        }
+        if let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+            let size = attrs[.size] as? NSNumber
+        {
+            bytesReceived = size.int64Value
+            bytesExpected = size.int64Value
+        }
+        fractionCompleted = 1
+        state = .completed(url)
+        finishedAt = .now
+        store?.noteCompleted()
+    }
+
+    func download(_ download: WKDownload, didFailWithError error: any Error, resumeData: Data?) {
+        finishTracking()
+        if wasCancelled || (error as NSError).code == NSURLErrorCancelled {
+            state = .cancelled
+        } else {
+            state = .failed(error.localizedDescription)
+        }
+        finishedAt = .now
+    }
+
+    private func finishTracking() {
+        if let path = destinationURL?.path {
+            store?.releaseDestinationPath(path)
+        }
+        progressObservations.removeAll()
+        wkDownload?.delegate = nil
+        wkDownload = nil
+    }
+}
+
+/// Tracks files downloaded across preview browser tabs.
+@MainActor
+@Observable
+final class PreviewDownloads {
+    private(set) var items: [PreviewDownload] = []
+    var hasUnseenCompletion = false
+    @ObservationIgnored var isPopoverOpen = false
+    @ObservationIgnored private var reservedPaths: Set<String> = []
+
+    var hasActiveDownloads: Bool {
+        items.contains { $0.state == .downloading }
+    }
+
+    var aggregateProgress: Double? {
+        let active = items.filter { $0.state == .downloading && $0.bytesExpected > 0 }
+        guard !active.isEmpty else { return nil }
+        let total = active.reduce(0.0) { $0 + min(max($1.fractionCompleted, 0), 1) }
+        return total / Double(active.count)
+    }
+
+    var canClear: Bool {
+        items.contains { $0.state != .downloading }
+    }
+
+    func track(_ download: WKDownload) {
+        let item = PreviewDownload(download: download, store: self)
+        items.insert(item, at: 0)
+    }
+
+    func clearCompleted() {
+        items.removeAll { $0.state != .downloading }
+        hasUnseenCompletion = false
+    }
+
+    func noteCompleted() {
+        if !isPopoverOpen {
+            hasUnseenCompletion = true
+        }
+    }
+
+    fileprivate func allocateDestinationURL(suggestedFilename: String) -> URL {
+        let directory = destinationDirectory()
+        let url = PreviewDownloadFilename.uniqueURL(
+            in: directory,
+            suggestedFilename: suggestedFilename,
+            exists: { [reservedPaths] candidate in
+                FileManager.default.fileExists(atPath: candidate.path) || reservedPaths.contains(candidate.path)
+            }
+        )
+        reservedPaths.insert(url.path)
+        return url
+    }
+
+    fileprivate func releaseDestinationPath(_ path: String) {
+        reservedPaths.remove(path)
+    }
+
+    private func destinationDirectory() -> URL {
+        let fm = FileManager.default
+        if let downloads = fm.urls(for: .downloadsDirectory, in: .userDomainMask).first {
+            try? fm.createDirectory(at: downloads, withIntermediateDirectories: true)
+            if fm.isWritableFile(atPath: downloads.path) {
+                return downloads
+            }
+        }
+        return fm.temporaryDirectory
+    }
+}
 
 /// The web view of one of a pull request's preview tabs, with what its toolbar shows.
 @MainActor
@@ -23,10 +225,12 @@ final class PreviewBrowser: NSObject, WKNavigationDelegate, WKUIDelegate {
     var isLoaded: Bool { started }
     /// Called when the page showing changes.
     @ObservationIgnored var onNavigate: (() -> Void)?
+    @ObservationIgnored private let downloads: PreviewDownloads
 
     /// Loads nothing until `start`, so that tabs in the background cost nothing until they are shown.
-    init(url: URL, appearance: PreviewAppearance = .system) {
+    init(url: URL, appearance: PreviewAppearance = .system, downloads: PreviewDownloads) {
         self.url = url
+        self.downloads = downloads
         let configuration = WKWebViewConfiguration()
         // Persistent, so that signing in to Vercel once lasts.
         configuration.websiteDataStore = .default()
@@ -173,11 +377,58 @@ final class PreviewBrowser: NSObject, WKNavigationDelegate, WKUIDelegate {
         if let url { failure = (url, error.localizedDescription) }
     }
 
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationAction: WKNavigationAction,
+        preferences: WKWebpagePreferences
+    ) async -> (WKNavigationActionPolicy, WKWebpagePreferences) {
+        if navigationAction.shouldPerformDownload {
+            return (.download, preferences)
+        }
+        return (.allow, preferences)
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationResponse: WKNavigationResponse
+    ) async -> WKNavigationResponsePolicy {
+        let disposition = (navigationResponse.response as? HTTPURLResponse)?
+            .value(forHTTPHeaderField: "Content-Disposition")
+        if !navigationResponse.canShowMIMEType
+            || PreviewDownloadFilename.isAttachmentContentDisposition(disposition)
+        {
+            return .download
+        }
+        return .allow
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        navigationAction: WKNavigationAction,
+        didBecome download: WKDownload
+    ) {
+        downloads.track(download)
+    }
+
+    func webView(
+        _ webView: WKWebView,
+        navigationResponse: WKNavigationResponse,
+        didBecome download: WKDownload
+    ) {
+        downloads.track(download)
+    }
+
     /// Links that would open a window open here instead.
     func webView(
         _ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
         for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures
     ) -> WKWebView? {
+        if navigationAction.shouldPerformDownload {
+            webView.startDownload(using: navigationAction.request) { [weak self] download in
+                MainActor.assumeIsolated { self?.downloads.track(download) }
+            }
+            return nil
+        }
         webView.load(navigationAction.request)
         return nil
     }
@@ -257,11 +508,14 @@ final class PreviewTabs {
     }
     /// Where new tabs open: the pull request's first deployment.
     @ObservationIgnored var home: URL
+    /// Downloads shared across preview tabs.
+    let downloads: PreviewDownloads
     /// Called with what to restore next time, whenever a tab is opened, closed, chosen, or moves to another page.
     @ObservationIgnored var onChange: ((AppModel.PullPlace.Preview) -> Void)?
 
-    init(urls: [URL], active: Int, home: URL) {
+    init(urls: [URL], active: Int, home: URL, downloads: PreviewDownloads) {
         self.home = home
+        self.downloads = downloads
         browsers = (urls.isEmpty ? [home] : urls).map(makeBrowser)
         self.active = min(max(active, 0), browsers.count - 1)
         current.start()
@@ -313,7 +567,7 @@ final class PreviewTabs {
     }
 
     private func makeBrowser(_ url: URL) -> PreviewBrowser {
-        let browser = PreviewBrowser(url: url, appearance: appearance)
+        let browser = PreviewBrowser(url: url, appearance: appearance, downloads: downloads)
         browser.onNavigate = { [weak self] in self?.changed() }
         return browser
     }
@@ -412,6 +666,7 @@ struct PreviewView: View {
     let pages: [PreviewPage]
     @Environment(\.colorScheme) private var systemColorScheme
     @State private var address = ""
+    @State private var showDownloads = false
     @FocusState private var addressFocused: Bool
 
     private var browser: PreviewBrowser { tabs.current }
@@ -514,6 +769,9 @@ struct PreviewView: View {
                 }
                 .help(browser.isLoading ? "Stop" : "Reload")
                 .accessibilityLabel(browser.isLoading ? "Stop" : "Reload")
+                if !tabs.downloads.items.isEmpty {
+                    downloadsButton
+                }
             }
 
             TextField("Address", text: $address)
@@ -676,6 +934,59 @@ struct PreviewView: View {
         }
     }
 
+    private var downloadsButton: some View {
+        let downloads = tabs.downloads
+        return Button {
+            showDownloads.toggle()
+        } label: {
+            ZStack {
+                if downloads.hasActiveDownloads {
+                    ZStack {
+                        Circle()
+                            .stroke(Color.primary.opacity(0.18), lineWidth: 1.5)
+                        Circle()
+                            .trim(from: 0, to: max(downloads.aggregateProgress ?? 0.25, 0.08))
+                            .stroke(Color.accentColor, style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
+                            .rotationEffect(.degrees(-90))
+                        Image(systemName: "arrow.down")
+                            .font(.system(size: 8.5, weight: .bold))
+                            .foregroundStyle(.primary)
+                    }
+                    .frame(width: 15, height: 15)
+                } else {
+                    Image(systemName: showDownloads ? "arrow.down.circle.fill" : "arrow.down.circle")
+                        .foregroundStyle(.primary)
+                }
+            }
+            .frame(width: 24, height: 24)
+            .background(
+                showDownloads ? Color.primary.opacity(0.1) : .clear,
+                in: RoundedRectangle(cornerRadius: 5))
+            .overlay(alignment: .topTrailing) {
+                if downloads.hasUnseenCompletion && !downloads.hasActiveDownloads && !showDownloads {
+                    Circle()
+                        .fill(Color.accentColor)
+                        .frame(width: 6, height: 6)
+                        .offset(x: -2, y: 2)
+                }
+            }
+        }
+        .help("Downloads")
+        .accessibilityLabel("Downloads")
+        .popover(isPresented: $showDownloads, arrowEdge: .bottom) {
+            PreviewDownloadsPopover(downloads: downloads) {
+                showDownloads = false
+            }
+        }
+        .onChange(of: showDownloads) { _, open in
+            downloads.isPopoverOpen = open
+            if open { downloads.hasUnseenCompletion = false }
+        }
+        .onDisappear {
+            downloads.isPopoverOpen = false
+        }
+    }
+
     private func chip(_ page: PreviewPage) -> some View {
         let active = samePage(browser.url, page.url)
         return Button {
@@ -707,5 +1018,215 @@ struct PreviewView: View {
         .padding(40)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color(nsColor: .windowBackgroundColor))
+    }
+}
+
+private struct PreviewDownloadsPopover: View {
+    let downloads: PreviewDownloads
+    let dismiss: () -> Void
+
+    private static let rowHeight: CGFloat = 46
+    private static let maxVisibleRows = 8
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("Downloads").fontWeight(.semibold)
+                Spacer()
+                if downloads.canClear {
+                    Button("Clear") {
+                        downloads.clearCompleted()
+                        if downloads.items.isEmpty { dismiss() }
+                    }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                    .handCursor()
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+
+            Divider()
+
+            ScrollView {
+                VStack(spacing: 2) {
+                    ForEach(downloads.items) { item in
+                        PreviewDownloadRow(item: item, dismiss: dismiss)
+                    }
+                }
+                .padding(6)
+            }
+            .frame(
+                height: min(
+                    CGFloat(downloads.items.count) * Self.rowHeight + 12,
+                    CGFloat(Self.maxVisibleRows) * Self.rowHeight + 12
+                )
+            )
+        }
+        .frame(width: 320)
+        .font(.system(size: 12.5))
+    }
+}
+
+private struct PreviewDownloadRow: View {
+    let item: PreviewDownload
+    let dismiss: () -> Void
+    @State private var hovering = false
+    @State private var hoveringFinder = false
+
+    private var completedURL: URL? {
+        guard case .completed(let url) = item.state, FileManager.default.fileExists(atPath: url.path) else {
+            return nil
+        }
+        return url
+    }
+
+    private var formattedBytes: String {
+        let received = ByteCountFormatter.string(fromByteCount: max(item.bytesReceived, 0), countStyle: .file)
+        if item.state == .downloading, item.bytesExpected > 0 {
+            let expected = ByteCountFormatter.string(fromByteCount: item.bytesExpected, countStyle: .file)
+            return "\(received) of \(expected)"
+        }
+        return received
+    }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            mainArea
+            trailingAction
+        }
+        .padding(.horizontal, 8)
+        .frame(height: 44)
+        .background(
+            hovering && completedURL != nil ? Color.primary.opacity(0.08) : Color.clear,
+            in: RoundedRectangle(cornerRadius: 6)
+        )
+        .contentShape(Rectangle())
+        .onHover { hovering = $0 }
+    }
+
+    @ViewBuilder private var mainArea: some View {
+        let content = HStack(spacing: 9) {
+            Image(nsImage: item.fileIcon)
+                .resizable()
+                .interpolation(.high)
+                .frame(width: 28, height: 28)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(item.filename)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .foregroundStyle(completedURL == nil && item.state != .downloading ? .secondary : .primary)
+
+                subtitle
+            }
+            Spacer(minLength: 4)
+        }
+        .contentShape(Rectangle())
+
+        if let url = completedURL {
+            Button {
+                NSWorkspace.shared.open(url)
+                dismiss()
+            } label: {
+                content
+            }
+            .buttonStyle(.plain)
+            .focusEffectDisabled()
+            .help("Open \(item.filename)")
+            .handCursor()
+        } else {
+            content
+        }
+    }
+
+    @ViewBuilder private var subtitle: some View {
+        switch item.state {
+        case .downloading:
+            VStack(alignment: .leading, spacing: 3) {
+                if item.bytesExpected > 0 {
+                    ProgressView(value: min(max(item.fractionCompleted, 0), 1))
+                        .controlSize(.mini)
+                } else {
+                    ProgressView()
+                        .controlSize(.mini)
+                }
+                Text(formattedBytes)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+            }
+        case .completed(let url):
+            if FileManager.default.fileExists(atPath: url.path) {
+                HStack(spacing: 4) {
+                    Text(formattedBytes)
+                    if let finishedAt = item.finishedAt {
+                        Text("·")
+                        Ago(finishedAt)
+                    }
+                }
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+            } else {
+                Text("File moved or deleted")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.tertiary)
+            }
+        case .failed(let message):
+            Text(message)
+                .font(.system(size: 11))
+                .foregroundStyle(Color.diffDel)
+                .lineLimit(1)
+        case .cancelled:
+            Text("Cancelled")
+                .font(.system(size: 11))
+                .foregroundStyle(.tertiary)
+        }
+    }
+
+    @ViewBuilder private var trailingAction: some View {
+        switch item.state {
+        case .downloading:
+            Button {
+                item.cancel()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 10, weight: .semibold))
+                    .frame(width: 22, height: 22)
+                    .foregroundStyle(.secondary)
+                    .background(Color.primary.opacity(0.08), in: Circle())
+            }
+            .buttonStyle(.plain)
+            .focusEffectDisabled()
+            .help("Cancel Download")
+            .accessibilityLabel("Cancel Download")
+            .handCursor()
+        case .completed:
+            if let url = completedURL {
+                Button {
+                    NSWorkspace.shared.activateFileViewerSelecting([url])
+                    dismiss()
+                } label: {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 11, weight: .medium))
+                        .frame(width: 24, height: 24)
+                        .foregroundStyle(hoveringFinder ? .primary : .secondary)
+                        .background(
+                            hoveringFinder ? Color.primary.opacity(0.12) : Color.clear,
+                            in: Circle()
+                        )
+                }
+                .buttonStyle(.plain)
+                .focusEffectDisabled()
+                .onHover { hoveringFinder = $0 }
+                .help("Show in Finder")
+                .accessibilityLabel("Show \(item.filename) in Finder")
+                .handCursor()
+            }
+        case .failed, .cancelled:
+            EmptyView()
+        }
     }
 }

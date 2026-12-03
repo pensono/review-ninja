@@ -216,13 +216,17 @@ final class AppModel {
         return result == KERN_SUCCESS ? info.phys_footprint : 0
     }
 
+    /// Files downloaded in any preview browser tab during this session.
+    let previewDownloads = PreviewDownloads()
+
     func previewTabs(for ref: PullRef, home: URL) -> PreviewTabs {
         if let cached = previewCache.get(ref, activeKey: pull?.ref ?? ref) {
             cached.home = home
             return cached
         }
         let saved = place(for: ref)?.preview
-        let tabs = PreviewTabs(urls: saved?.urls ?? [], active: saved?.active ?? 0, home: home)
+        let tabs = PreviewTabs(
+            urls: saved?.urls ?? [], active: saved?.active ?? 0, home: home, downloads: previewDownloads)
         tabs.onChange = { [weak self] preview in
             self?.rememberPreview(preview, for: ref)
             self?.previewCache.touch(ref, activeKey: self?.pull?.ref)
