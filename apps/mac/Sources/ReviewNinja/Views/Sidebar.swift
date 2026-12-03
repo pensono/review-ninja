@@ -406,7 +406,7 @@ struct Sidebar: View {
                 hoveredRow = nil
             }
         }
-        .contextMenu { rowMenu(item) }
+        .nativeContextMenu { rowMenuItems(item) }
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
         .accessibilityAction {
             sidebarFocused = true
@@ -414,31 +414,64 @@ struct Sidebar: View {
         }
     }
 
-    @ViewBuilder
-    private func rowMenu(_ item: SidebarItem) -> some View {
+    private func rowMenuItems(_ item: SidebarItem) -> [NativeMenuItem] {
+        var items: [NativeMenuItem] = []
         switch item {
         case .pull(let pull):
             let pinned = app.saved.isPinned(pull.id)
-            Button(pinned ? "Unpin" : "Pin", systemImage: pinned ? "pin.slash" : "pin") { app.togglePin(pull) }
-            if let folder = app.session(for: pull)?.folder {
-                Button("Show in Finder", systemImage: "folder") {
-                    NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: folder)
+            items.append(
+                .action(title: pinned ? "Unpin" : "Pin", systemImage: pinned ? "pin.slash" : "pin") {
+                    app.togglePin(pull)
                 }
+            )
+            if let folder = app.session(for: pull)?.folder {
+                items.append(
+                    .action(title: "Show in Finder", systemImage: "folder") {
+                        NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: folder)
+                    }
+                )
             }
-            if PullStateButtons.available(pull) {
-                Divider()
-                PullStateButtons(app: app, pull: pull)
+            let changes = pull.stateChanges
+            if changes.draft != nil || changes.closed != nil {
+                items.append(.separator)
+                if let draft = changes.draft {
+                    items.append(
+                        .action(
+                            title: draft ? "Convert to Draft" : "Mark Ready for Review",
+                            systemImage: draft ? "doc.text" : "checkmark.circle"
+                        ) {
+                            app.setDraft(pull, draft)
+                        }
+                    )
+                }
+                if let closed = changes.closed {
+                    items.append(
+                        .action(
+                            title: closed ? "Close Pull Request" : "Reopen Pull Request",
+                            systemImage: closed ? "xmark.circle" : "arrow.uturn.backward.circle"
+                        ) {
+                            app.setClosed(pull, closed)
+                        }
+                    )
+                }
             }
         case .session(let session):
             let pinned = app.saved.isSessionPinned(session.id)
-            Button(pinned ? "Unpin" : "Pin", systemImage: pinned ? "pin.slash" : "pin") { app.togglePin(session) }
-            if let folder = session.folder {
-                Divider()
-                Button("Show in Finder", systemImage: "folder") {
-                    NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: folder)
+            items.append(
+                .action(title: pinned ? "Unpin" : "Pin", systemImage: pinned ? "pin.slash" : "pin") {
+                    app.togglePin(session)
                 }
+            )
+            if let folder = session.folder {
+                items.append(.separator)
+                items.append(
+                    .action(title: "Show in Finder", systemImage: "folder") {
+                        NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: folder)
+                    }
+                )
             }
         }
+        return items
     }
 
     private func pinTop(of id: String, in order: [String]) -> CGFloat {

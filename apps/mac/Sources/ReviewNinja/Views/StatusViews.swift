@@ -252,6 +252,91 @@ struct BotDetail: View {
     }
 }
 
+/// An item in a synchronously built AppKit context menu.
+enum NativeMenuItem {
+    case action(title: String, systemImage: String? = nil, action: @MainActor () -> Void)
+    case separator
+}
+
+private struct NativeContextMenuOverlay: NSViewRepresentable {
+    let build: @MainActor () -> [NativeMenuItem]
+
+    func makeNSView(context: Context) -> NativeContextMenuView {
+        NativeContextMenuView(build: build)
+    }
+
+    func updateNSView(_ nsView: NativeContextMenuView, context: Context) {
+        nsView.build = build
+    }
+}
+
+@MainActor
+private final class MenuActionBox: NSObject {
+    let action: @MainActor () -> Void
+
+    init(_ action: @escaping @MainActor () -> Void) {
+        self.action = action
+    }
+
+    @objc func invoke() {
+        action()
+    }
+}
+
+private final class NativeContextMenuView: NSView {
+    var build: @MainActor () -> [NativeMenuItem]
+
+    init(build: @escaping @MainActor () -> [NativeMenuItem]) {
+        self.build = build
+        super.init(frame: .zero)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError()
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard let event = NSApp.currentEvent else { return nil }
+        let isContextClick =
+            event.type == .rightMouseDown
+            || (event.type == .leftMouseDown && event.modifierFlags.contains(.control))
+        guard isContextClick else { return nil }
+        return super.hitTest(point)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        if event.modifierFlags.contains(.control), let menu = menu(for: event) {
+            NSMenu.popUpContextMenu(menu, with: event, for: self)
+            return
+        }
+        super.mouseDown(with: event)
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let items = build()
+        guard !items.isEmpty else { return nil }
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        for entry in items {
+            switch entry {
+            case .separator:
+                menu.addItem(.separator())
+            case .action(let title, let systemImage, let action):
+                let box = MenuActionBox(action)
+                let item = NSMenuItem(title: title, action: #selector(MenuActionBox.invoke), keyEquivalent: "")
+                item.target = box
+                item.representedObject = box
+                if let systemImage {
+                    item.image = NSImage(systemSymbolName: systemImage, accessibilityDescription: nil)
+                }
+                menu.addItem(item)
+            }
+        }
+        return menu
+    }
+}
+
 private struct HandCursor: ViewModifier {
     @State private var hovering = false
 
@@ -274,6 +359,14 @@ extension View {
     /// Shows the pointing hand over the view, as over a link in a web page.
     func handCursor() -> some View {
         modifier(HandCursor())
+    }
+
+    /// Presents a native AppKit context menu built synchronously on right-click / Control-click, avoiding
+    /// SwiftUI's lazy `NSMenuItem.image` population that causes misaligned menu text on macOS 26.
+    func nativeContextMenu(_ build: @escaping @MainActor () -> [NativeMenuItem]) -> some View {
+        overlay {
+            NativeContextMenuOverlay(build: build)
+        }
     }
 
     /// Marks the view's corner with a colored dot, holding a count when there is one. The corner is that of a box

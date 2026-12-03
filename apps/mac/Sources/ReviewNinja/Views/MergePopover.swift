@@ -95,10 +95,20 @@ struct PullStateButtons: View {
         let changes = pull.stateChanges
         Group {
             if let draft = changes.draft {
-                Button(draft ? "Convert to Draft" : "Mark Ready for Review") { app.setDraft(pull, draft) }
+                Button(
+                    draft ? "Convert to Draft" : "Mark Ready for Review",
+                    systemImage: draft ? "doc.text" : "checkmark.circle"
+                ) {
+                    app.setDraft(pull, draft)
+                }
             }
             if let closed = changes.closed {
-                Button(closed ? "Close Pull Request" : "Reopen Pull Request") { app.setClosed(pull, closed) }
+                Button(
+                    closed ? "Close Pull Request" : "Reopen Pull Request",
+                    systemImage: closed ? "xmark.circle" : "arrow.uturn.backward.circle"
+                ) {
+                    app.setClosed(pull, closed)
+                }
             }
         }
     }
