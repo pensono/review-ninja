@@ -244,11 +244,20 @@ private func codexReview(_ label: String, _ review: CodexReview?, open: Int?) ->
             let count = open.flatMap { $0 > 0 ? plural($0, "open finding") : nil } ?? "open findings"
             return Reading(status: .warning, text: "\(label): \(count)")
         }
-        if review.has_any_findings == true { return Reading(status: .success, text: "\(label): findings resolved") }
-        return Reading(status: .success, text: "\(label): no major issues")
+        if review.has_any_findings == true { return Reading(status: .neutral, text: "\(label): findings resolved") }
+        if review.has_any_findings == false { return Reading(status: .success, text: "\(label): no major issues") }
+        return Reading(status: .neutral, text: "\(label): completed")
     }
     if status.contains("fail") || status.contains("error") { return Reading(status: .failure, text: "\(label) failed") }
     return Reading(status: .pending, text: "\(label) running")
+}
+
+/// Codex only counts as green when every active review (code and security) responded affirmatively.
+private func codexStatus(_ statuses: [BotStatus]) -> BotStatus {
+    if statuses.contains(.failure) { return .failure }
+    if statuses.contains(.pending) { return .pending }
+    if statuses.contains(.warning) { return .warning }
+    return !statuses.isEmpty && statuses.allSatisfy { $0 == .success } ? .success : .neutral
 }
 
 /// Codex keeps a summary comment with its state as hidden JSON, and posts a
@@ -277,7 +286,7 @@ private func readCodex(_ body: String, _ openFindings: Int) -> Reading? {
             return sha
         }
         return Reading(
-            status: readings.map(\.status).max() ?? .neutral,
+            status: codexStatus(readings.map(\.status)),
             text: readings.map(\.text).joined(separator: " · "),
             authoritative: true,
             reviewedOids: shas.count == active.count ? shas : []
@@ -291,7 +300,7 @@ private func readCodex(_ body: String, _ openFindings: Int) -> Reading? {
     if openFindings > 0 {
         return Reading(status: .warning, text: "Code review: \(plural(openFindings, "open finding"))", handled: false)
     }
-    return Reading(status: .success, text: "Code review: findings resolved", handled: false)
+    return Reading(status: .neutral, text: "Code review: findings resolved", handled: false)
 }
 
 private let bots: [Bot] = [

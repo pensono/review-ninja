@@ -449,7 +449,7 @@ struct StatusItems: View {
                 let featured = detail.featured(rules: app.reviewReadyRules)
                 ReviewFaces(featured: featured).cornerBadge(featured.tone)
             } details: {
-                ReviewsPopover(model: model, detail: detail)
+                ReviewsPopover(model: model, detail: detail, rules: app.reviewReadyRules)
             }
             ForEach(detail.bots.filter { !reviewingBots.contains($0.name) }, id: \.name) { bot in
                 StatusItem(model: model, id: bot.name, label: "\(bot.name): \(bot.text)", help: bot.name) {

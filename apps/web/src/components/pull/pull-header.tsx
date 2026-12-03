@@ -317,6 +317,7 @@ function StatusItems({
         <ReviewsDetail
           pull={pull}
           bots={reviewing}
+          reviewReadyRules={reviewReadyRules}
           onRequestReviewer={onRequestReviewer}
           onRemoveReviewer={onRemoveReviewer}
         />

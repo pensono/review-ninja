@@ -253,8 +253,17 @@ describe("Codex", () => {
       text: "Code review: 2 open findings",
       links: [],
     });
-    expect(one([post(CODEX_LOGIN, summary(done(true, false)))]).text).toBe("Code review: findings resolved");
-    expect(one([post(CODEX_LOGIN, summary(done(false, false)))]).text).toBe("Code review: no major issues");
+    const resolved = one([post(CODEX_LOGIN, summary(done(true, false)))]);
+    expect(resolved.text).toBe("Code review: findings resolved");
+    expect(resolved.status).toBe("neutral");
+    const clean = one([post(CODEX_LOGIN, summary(done(false, false)))]);
+    expect(clean.text).toBe("Code review: no major issues");
+    expect(clean.status).toBe("success");
+    const unknown = one([
+      post(CODEX_LOGIN, summary({ status: "completed", has_any_findings: null, has_unresolved_findings: null })),
+    ]);
+    expect(unknown.text).toBe("Code review: completed");
+    expect(unknown.status).toBe("neutral");
     expect(one([post(CODEX_LOGIN, summary({ status: "in_progress" }))]).status).toBe("pending");
   });
 
@@ -262,6 +271,10 @@ describe("Codex", () => {
     expect(one([post(CODEX_LOGIN, summary(done(false, false), done(true, true)))]).text).toBe(
       "Code review: no major issues · Security review: open findings",
     );
+    const mixedResolved = one([post(CODEX_LOGIN, summary(done(false, false), done(true, false)))]);
+    expect(mixedResolved.text).toBe("Code review: no major issues · Security review: findings resolved");
+    expect(mixedResolved.status).toBe("neutral");
+    expect(one([post(CODEX_LOGIN, summary(done(false, false), done(false, false)))]).status).toBe("success");
   });
 
   it("prefers the review state to receipts and keeps receipts in the timeline", () => {
@@ -284,8 +297,12 @@ describe("Codex", () => {
       0,
     );
     expect(result.bots.map((b) => b.text)).toEqual(["Code review: no major issues"]);
+    expect(result.bots.map((b) => b.status)).toEqual(["success"]);
     expect(result.handled.size).toBe(0);
     expect(one([post(CODEX_LOGIN, suggestions)], 3).text).toBe("Code review: 3 open findings");
+    const resolvedReceipt = one([post(CODEX_LOGIN, suggestions)], 0);
+    expect(resolvedReceipt.text).toBe("Code review: findings resolved");
+    expect(resolvedReceipt.status).toBe("neutral");
   });
 
   it("records reviewed commit SHAs from review state and review receipts", () => {

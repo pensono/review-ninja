@@ -188,17 +188,25 @@ struct OverviewView: View {
                             SectionBox(title: "Reviewers") {
                                 FlowRow(spacing: 8) {
                                     ForEach(detail.reviewers, id: \.reviewer.login) { entry in
+                                        let approvalIsGreen = reviewerApprovalIsGreen(
+                                            entry,
+                                            headOid: detail.headOid,
+                                            reviewDecision: detail.summary.reviewDecision,
+                                            rules: app.reviewReadyRules
+                                        )
+                                        let staleApproval = entry.state == .approved && !approvalIsGreen
                                         HStack(spacing: 6) {
                                             Avatar(actor: entry.reviewer, size: 18)
                                             Text(entry.reviewer.login).fontWeight(.medium)
                                             Text(reviewerLabel(entry.state))
-                                                .foregroundStyle(reviewerColor(entry.state))
+                                                .foregroundStyle(reviewerColor(entry.state, isGreen: approvalIsGreen))
                                         }
                                         .padding(.leading, 4)
                                         .padding(.trailing, 10)
                                         .frame(height: 26)
                                         .overlay { Capsule().strokeBorder(Color(nsColor: .separatorColor)) }
                                         .contentShape(Capsule())
+                                        .help(staleApproval ? "Approved an earlier commit" : "")
                                         .contextMenu {
                                             if canEditReviewers {
                                                 ReviewerContextMenu(model: model, entry: entry)
@@ -206,10 +214,17 @@ struct OverviewView: View {
                                         }
                                     }
                                     ForEach(reviewBots, id: \.id) { bot in
+                                        let status = botReviewStatus(
+                                            bot,
+                                            headOid: detail.headOid,
+                                            reviewDecision: detail.summary.reviewDecision,
+                                            rule: app.botReviewReadyRule
+                                        )
+                                        let stale = bot.status == .success && status != .success
                                         let pill = HStack(spacing: 6) {
                                             BotFace(bot: bot, size: 18)
                                             Text(bot.name).fontWeight(.medium)
-                                            BotStatusIcon(status: bot.status).font(.system(size: 10, weight: .bold))
+                                            BotStatusIcon(status: status).font(.system(size: 10, weight: .bold))
                                             Text(reviewText(bot.text))
                                                 .foregroundStyle(.secondary)
                                                 .lineLimit(1)
@@ -223,10 +238,14 @@ struct OverviewView: View {
                                         if let url = bot.url {
                                             Button { openURL(url) } label: { pill }
                                                 .buttonStyle(.plain)
-                                                .help("Open the review on GitHub")
+                                                .help(
+                                                    stale
+                                                        ? "Reviewed an earlier commit — open on GitHub"
+                                                        : "Open the review on GitHub"
+                                                )
                                                 .handCursor()
                                         } else {
-                                            pill
+                                            pill.help(stale ? "Reviewed an earlier commit" : "")
                                         }
                                     }
                                     if canEditReviewers {
@@ -335,9 +354,9 @@ struct OverviewView: View {
         }
     }
 
-    private func reviewerColor(_ state: ReviewState?) -> Color {
+    private func reviewerColor(_ state: ReviewState?, isGreen: Bool = true) -> Color {
         switch state {
-        case .approved: .diffAdd
+        case .approved: isGreen ? .diffAdd : .secondary
         case .changesRequested: .diffDel
         default: .secondary
         }

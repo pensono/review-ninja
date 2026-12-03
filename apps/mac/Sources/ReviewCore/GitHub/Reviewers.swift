@@ -56,6 +56,57 @@ func commitOidMatches(_ a: String?, _ b: String?) -> Bool {
     return a == b || a.hasPrefix(b) || b.hasPrefix(a)
 }
 
+/// Whether a reviewing bot's reviewed commit SHAs all match the pull request's latest commit.
+public func botCoversHead(_ bot: BotSummary, headOid: String?) -> Bool {
+    !bot.reviewedOids.isEmpty && bot.reviewedOids.allSatisfy { commitOidMatches($0, headOid) }
+}
+
+/// Effective status of a reviewing bot against `headOid` and the active bot readiness rule.
+/// An affirmative (`.success`) bot review only counts as green when it satisfies `rule` (by default, covering `headOid`).
+public func botReviewStatus(
+    _ bot: BotSummary,
+    headOid: String?,
+    reviewDecision: ReviewDecision? = nil,
+    rule: ReviewReadyRule = ReviewReadyRules.default.bots
+) -> BotStatus {
+    guard bot.status == .success else { return bot.status }
+    let green: Bool =
+        switch rule {
+        case .anyCommit: true
+        case .lastCommit: botCoversHead(bot, headOid: headOid)
+        case .repository:
+            switch reviewDecision {
+            case .approved: true
+            case .reviewRequired, .changesRequested: false
+            case nil: true
+            }
+        }
+    return green ? .success : .neutral
+}
+
+/// Whether a reviewer's `APPROVED` state counts as green under the active readiness rules.
+public func reviewerApprovalIsGreen(
+    _ entry: ReviewerState,
+    headOid: String?,
+    reviewDecision: ReviewDecision? = nil,
+    rules: ReviewReadyRules = .default
+) -> Bool {
+    guard entry.state == .approved else { return false }
+    let rule = entry.isBot ? rules.bots : rules.humans
+    switch rule {
+    case .anyCommit:
+        return true
+    case .lastCommit:
+        return commitOidMatches(entry.reviewedOid, headOid)
+    case .repository:
+        switch reviewDecision {
+        case .approved: return true
+        case .reviewRequired, .changesRequested: return false
+        case nil: return true
+        }
+    }
+}
+
 /// Who the Reviews button shows: only reviewers with a problem, a change request or a finding or comment still
 /// open, so a pull request in good standing shows just its dot.
 public func featuredReviewers(
@@ -76,46 +127,15 @@ public func featuredReviewers(
     let waiting = reviewers.contains { $0.state == nil } || reviewingBots.contains { $0.status == .pending }
     if waiting { return FeaturedReviewers(people: people, bots: bots, tone: .warning) }
 
-    let humanReviewers = reviewers.filter { !$0.isBot }
-    let botReviewers = reviewers.filter { $0.isBot }
-
-    let humanAnyApproved = humanReviewers.contains { $0.state == .approved }
-    let humanReady: Bool =
-        switch rules.humans {
-        case .anyCommit:
-            humanAnyApproved
-        case .lastCommit:
-            humanReviewers.contains { $0.state == .approved && commitOidMatches($0.reviewedOid, headOid) }
-        case .repository:
-            switch reviewDecision {
-            case .approved: humanAnyApproved
-            case .reviewRequired, .changesRequested: false
-            case nil: humanAnyApproved
-            }
+    let ready =
+        reviewingBots.contains {
+            botReviewStatus($0, headOid: headOid, reviewDecision: reviewDecision, rule: rules.bots) == .success
+        }
+        || reviewers.contains {
+            reviewerApprovalIsGreen($0, headOid: headOid, reviewDecision: reviewDecision, rules: rules)
         }
 
-    let botAnyApproved =
-        reviewingBots.contains { $0.status == .success }
-        || botReviewers.contains { $0.state == .approved }
-    let botReady: Bool =
-        switch rules.bots {
-        case .anyCommit:
-            botAnyApproved
-        case .lastCommit:
-            reviewingBots.contains {
-                $0.status == .success && !$0.reviewedOids.isEmpty
-                    && $0.reviewedOids.allSatisfy { commitOidMatches($0, headOid) }
-            }
-                || botReviewers.contains { $0.state == .approved && commitOidMatches($0.reviewedOid, headOid) }
-        case .repository:
-            switch reviewDecision {
-            case .approved: botAnyApproved
-            case .reviewRequired, .changesRequested: false
-            case nil: botAnyApproved
-            }
-        }
-
-    return FeaturedReviewers(people: people, bots: bots, tone: (humanReady || botReady) ? .success : nil)
+    return FeaturedReviewers(people: people, bots: bots, tone: ready ? .success : nil)
 }
 
 /// Scores how well `query` matches a reviewer candidate's login or display name (substring and fuzzy).

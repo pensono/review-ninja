@@ -288,11 +288,15 @@ export function reviewDecisionLabel(decision: ReviewDecision): string | null {
 export function ReviewStateIcon({
   state,
   size = 13,
+  muted = false,
 }: {
   state: ReviewState | ReviewDecision | null;
   size?: number;
+  muted?: boolean;
 }) {
-  if (state === "APPROVED") return <Check size={size} className="shrink-0 text-add" aria-label="Approved" />;
+  if (state === "APPROVED") {
+    return <Check size={size} className={cn("shrink-0", muted ? "text-fg-3" : "text-add")} aria-label="Approved" />;
+  }
   if (state === "CHANGES_REQUESTED") {
     return <X size={size} className="shrink-0 text-del" aria-label="Changes requested" />;
   }

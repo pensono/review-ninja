@@ -8,7 +8,15 @@ import type {
   ReviewerState,
   ReviewThread,
 } from "./github/types";
-import { featuredReviewers, filterReviewerCandidates, pendingComments, threadPlace, threadsByPass } from "./review";
+import {
+  botReviewStatus,
+  featuredReviewers,
+  filterReviewerCandidates,
+  pendingComments,
+  reviewerApprovalIsGreen,
+  threadPlace,
+  threadsByPass,
+} from "./review";
 
 const comment = (id: string, options: Partial<ReviewComment> = {}): ReviewComment => ({
   id,
@@ -184,12 +192,25 @@ describe("featuredReviewers", () => {
     const staleAppBot = person("coderabbitai", "APPROVED", { reviewedOid: OLD, isBot: true });
     const freshAppBot = person("coderabbitai", "APPROVED", { reviewedOid: HEAD, isBot: true });
 
-    // Default (humans: any-commit, bots: last-commit): stale bot approval is not green.
+    // Default (humans: any-commit, bots: last-commit): stale or non-affirmative bot reviews are not green.
+    const resolvedCodex = codex("neutral", ["665d4b0"]);
+    const missingOidCodex = codex("success", []);
     expect(featuredReviewers(pull([]), [staleCodex]).tone).toBeNull();
     expect(featuredReviewers(pull([]), [mixedCodex]).tone).toBeNull();
+    expect(featuredReviewers(pull([]), [resolvedCodex]).tone).toBeNull();
+    expect(featuredReviewers(pull([]), [missingOidCodex]).tone).toBeNull();
     expect(featuredReviewers(pull([staleAppBot]), []).tone).toBeNull();
     expect(featuredReviewers(pull([]), [freshCodex]).tone).toBe("success");
     expect(featuredReviewers(pull([freshAppBot]), []).tone).toBe("success");
+
+    // Individual bot indicators also only show green for an affirmative review on the latest commit.
+    expect(botReviewStatus(staleCodex, HEAD)).toBe("neutral");
+    expect(botReviewStatus(mixedCodex, HEAD)).toBe("neutral");
+    expect(botReviewStatus(resolvedCodex, HEAD)).toBe("neutral");
+    expect(botReviewStatus(missingOidCodex, HEAD)).toBe("neutral");
+    expect(botReviewStatus(freshCodex, HEAD)).toBe("success");
+    expect(reviewerApprovalIsGreen(staleAppBot, HEAD)).toBe(false);
+    expect(reviewerApprovalIsGreen(freshAppBot, HEAD)).toBe(true);
 
     // Bots set to any-commit: stale bot approval counts as green.
     expect(featuredReviewers(pull([]), [staleCodex], { humans: "any-commit", bots: "any-commit" }).tone).toBe("success");

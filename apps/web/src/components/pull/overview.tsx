@@ -48,6 +48,12 @@ import {
 import { collapsedByDefault } from "@/lib/github/activity";
 import { botDisplayName, CODEX_LOGIN } from "@/lib/github/bots";
 import type { ActivityEntry, ActivityKind, PullDetail, ReviewerState, ReviewState, ReviewThread } from "@/lib/github/types";
+import {
+  botReviewStatus,
+  DEFAULT_REVIEW_READY_RULES,
+  reviewerApprovalIsGreen,
+  type ReviewReadyRules,
+} from "@/lib/review";
 import { cn, parsePullLink, pullHref } from "@/lib/util";
 
 import { useDismiss } from "./pull-header";
@@ -628,6 +634,7 @@ function ActivityItem({
 
 interface OverviewProps {
   pull: PullDetail;
+  reviewReadyRules?: ReviewReadyRules;
   onOpenThread: (thread: ReviewThread) => void;
   /** Opens the Comments tab focused on the conversations from a review. */
   onOpenComments: (threadIds: string[]) => void;
@@ -678,6 +685,7 @@ function StateBadge({ pull, menu, slow }: { pull: PullDetail; menu: MenuItem[]; 
 /** The pull request's description, status and discussion: what to read before the code. */
 export function Overview({
   pull,
+  reviewReadyRules = DEFAULT_REVIEW_READY_RULES,
   onOpenThread,
   onOpenComments,
   onOpenCommits,
@@ -760,9 +768,17 @@ export function Overview({
                   <div className="flex flex-wrap gap-2">
                     {pull.reviewers.map((entry) => {
                       const { reviewer, state } = entry;
+                      const approvalIsGreen = reviewerApprovalIsGreen(
+                        entry,
+                        pull.headRefOid,
+                        pull.reviewDecision,
+                        reviewReadyRules,
+                      );
+                      const staleApproval = state === "APPROVED" && !approvalIsGreen;
                       return (
                         <span
                           key={entry.teamSlug ? `team:${entry.teamSlug}` : reviewer.login}
+                          title={staleApproval ? "Approved an earlier commit" : undefined}
                           onContextMenu={(event) => {
                             if (!canEditReviewers) return;
                             event.preventDefault();
@@ -772,17 +788,24 @@ export function Overview({
                         >
                           <Avatar src={reviewer.avatarUrl} name={reviewer.login} size={18} />
                           <span className="font-medium">{reviewer.login}</span>
-                          <ReviewStateIcon state={state} size={12} />
+                          <ReviewStateIcon state={state} size={12} muted={staleApproval} />
                           <span className="text-fg-2">{state ? REVIEWER_LABEL[state] : "Review requested"}</span>
                         </span>
                       );
                     })}
                     {reviewBots.map((bot) => {
+                      const status = botReviewStatus(
+                        bot,
+                        pull.headRefOid,
+                        pull.reviewDecision,
+                        reviewReadyRules.bots,
+                      );
+                      const stale = bot.status === "success" && status !== "success";
                       const content = (
                         <>
                           <BotFace bot={bot} size={18} />
                           <span className="font-medium">{bot.name}</span>
-                          <BotStatusIcon status={bot.status} />
+                          <BotStatusIcon status={status} />
                           <span className="truncate text-fg-2">{reviewText(bot.text)}</span>
                         </>
                       );
@@ -792,7 +815,7 @@ export function Overview({
                           href={bot.url}
                           target="_blank"
                           rel="noopener noreferrer"
-                          title="Open the review on GitHub"
+                          title={stale ? "Reviewed an earlier commit — open on GitHub" : "Open the review on GitHub"}
                           className="flex h-7 max-w-full items-center gap-1.5 rounded-full border border-line pr-2.5 pl-1 hover:bg-hover"
                         >
                           {content}
@@ -800,6 +823,7 @@ export function Overview({
                       ) : (
                         <span
                           key={bot.id}
+                          title={stale ? "Reviewed an earlier commit" : undefined}
                           className="flex h-7 max-w-full items-center gap-1.5 rounded-full border border-line pr-2.5 pl-1"
                         >
                           {content}

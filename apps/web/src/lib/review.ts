@@ -1,5 +1,6 @@
 import type {
   Actor,
+  BotStatus,
   BotSummary,
   PullDetail,
   ReviewComment,
@@ -53,6 +54,66 @@ function commitOidMatches(a: string | null | undefined, b: string | null | undef
   return la === lb || la.startsWith(lb) || lb.startsWith(la);
 }
 
+/** Whether a reviewing bot's reviewed commit SHAs all match the pull request's latest commit. */
+export function botCoversHead(bot: BotSummary, headRefOid: string | null | undefined): boolean {
+  const oids = bot.reviewedOids;
+  return Boolean(oids && oids.length > 0 && oids.every((oid) => commitOidMatches(oid, headRefOid)));
+}
+
+/**
+ * Effective status of a reviewing bot against `headRefOid` and the active bot readiness rule.
+ * An affirmative (`"success"`) bot review only counts as green when it satisfies `rule` (by default, covering `headRefOid`).
+ */
+export function botReviewStatus(
+  bot: BotSummary,
+  headRefOid: string | null | undefined,
+  reviewDecision: PullDetail["reviewDecision"] = null,
+  rule: ReviewReadyRule = DEFAULT_BOT_REVIEW_RULE,
+): BotStatus {
+  if (bot.status !== "success") return bot.status;
+  let green = false;
+  switch (rule) {
+    case "any-commit":
+      green = true;
+      break;
+    case "last-commit":
+      green = botCoversHead(bot, headRefOid);
+      break;
+    case "repository":
+      green =
+        reviewDecision === "APPROVED"
+          ? true
+          : reviewDecision === "REVIEW_REQUIRED" || reviewDecision === "CHANGES_REQUESTED"
+            ? false
+            : true;
+      break;
+  }
+  return green ? "success" : "neutral";
+}
+
+/** Whether a reviewer's `APPROVED` state counts as green under the active readiness rules. */
+export function reviewerApprovalIsGreen(
+  entry: ReviewerState,
+  headRefOid: string | null | undefined,
+  reviewDecision: PullDetail["reviewDecision"] = null,
+  rules: ReviewReadyRules = DEFAULT_REVIEW_READY_RULES,
+): boolean {
+  if (entry.state !== "APPROVED") return false;
+  const rule = entry.isBot ? rules.bots : rules.humans;
+  switch (rule) {
+    case "any-commit":
+      return true;
+    case "last-commit":
+      return commitOidMatches(entry.reviewedOid, headRefOid);
+    case "repository":
+      return reviewDecision === "APPROVED"
+        ? true
+        : reviewDecision === "REVIEW_REQUIRED" || reviewDecision === "CHANGES_REQUESTED"
+          ? false
+          : true;
+  }
+}
+
 export interface FeaturedReviewers {
   people: ReviewerState[];
   bots: BotSummary[];
@@ -83,60 +144,11 @@ export function featuredReviewers(
     pull.reviewers.some(({ state }) => state === null) || reviewingBots.some((bot) => bot.status === "pending");
   if (waiting) return { people, bots, tone: "warning" };
 
-  const humanReviewers = pull.reviewers.filter((r) => !r.isBot);
-  const botReviewers = pull.reviewers.filter((r) => r.isBot);
+  const ready =
+    reviewingBots.some((bot) => botReviewStatus(bot, pull.headRefOid, pull.reviewDecision, rules.bots) === "success") ||
+    pull.reviewers.some((entry) => reviewerApprovalIsGreen(entry, pull.headRefOid, pull.reviewDecision, rules));
 
-  const humanAnyApproved = humanReviewers.some(({ state }) => state === "APPROVED");
-  let humanReady = false;
-  switch (rules.humans) {
-    case "any-commit":
-      humanReady = humanAnyApproved;
-      break;
-    case "last-commit":
-      humanReady = humanReviewers.some(
-        ({ state, reviewedOid }) => state === "APPROVED" && commitOidMatches(reviewedOid, pull.headRefOid),
-      );
-      break;
-    case "repository":
-      humanReady =
-        pull.reviewDecision === "APPROVED"
-          ? humanAnyApproved
-          : pull.reviewDecision === "REVIEW_REQUIRED" || pull.reviewDecision === "CHANGES_REQUESTED"
-            ? false
-            : humanAnyApproved;
-      break;
-  }
-
-  const botAnyApproved =
-    reviewingBots.some((bot) => bot.status === "success") || botReviewers.some(({ state }) => state === "APPROVED");
-  let botReady = false;
-  switch (rules.bots) {
-    case "any-commit":
-      botReady = botAnyApproved;
-      break;
-    case "last-commit":
-      botReady =
-        reviewingBots.some(
-          (bot) =>
-            bot.status === "success" &&
-            (bot.reviewedOids?.length ?? 0) > 0 &&
-            bot.reviewedOids!.every((oid) => commitOidMatches(oid, pull.headRefOid)),
-        ) ||
-        botReviewers.some(
-          ({ state, reviewedOid }) => state === "APPROVED" && commitOidMatches(reviewedOid, pull.headRefOid),
-        );
-      break;
-    case "repository":
-      botReady =
-        pull.reviewDecision === "APPROVED"
-          ? botAnyApproved
-          : pull.reviewDecision === "REVIEW_REQUIRED" || pull.reviewDecision === "CHANGES_REQUESTED"
-            ? false
-            : botAnyApproved;
-      break;
-  }
-
-  return { people, bots, tone: humanReady || botReady ? "success" : null };
+  return { people, bots, tone: ready ? "success" : null };
 }
 
 export interface PendingComment {

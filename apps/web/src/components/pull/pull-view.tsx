@@ -1226,6 +1226,7 @@ function PullWorkspace({
           ) : (
             <Overview
               pull={pull}
+              reviewReadyRules={{ humans: prefs.humanReviewReadyRule, bots: prefs.botReviewReadyRule }}
               onOpenThread={openThread}
               onOpenComments={openReviewComments}
               onOpenCommits={openCommits}

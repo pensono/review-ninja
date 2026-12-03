@@ -32,10 +32,11 @@ private func reviewLabel(_ state: ReviewState?) -> String {
 
 private struct ReviewStateIcon: View {
     let state: ReviewState?
+    var muted: Bool = false
 
     var body: some View {
         switch state {
-        case .approved: Image(systemName: "checkmark").foregroundStyle(Color.diffAdd)
+        case .approved: Image(systemName: "checkmark").foregroundStyle(muted ? Color.secondary : Color.diffAdd)
         case .changesRequested: Image(systemName: "xmark").foregroundStyle(Color.diffDel)
         case .commented: Image(systemName: "text.bubble").foregroundStyle(.secondary)
         default: Image(systemName: "circle.dashed").foregroundStyle(.tertiary)
@@ -103,15 +104,17 @@ struct ReviewFaces: View {
 /// A reviewing bot, highlighted under the pointer and opening its review when clicked.
 private struct BotReviewRow: View {
     let bot: BotSummary
+    let status: BotStatus
     @State private var hovering = false
     @Environment(\.openURL) private var openURL
 
     var body: some View {
+        let stale = bot.status == .success && status != .success
         let label = HStack(spacing: 8) {
             BotFace(bot: bot, size: 20)
             Text(bot.name).fontWeight(.medium)
             Spacer(minLength: 8)
-            BotStatusIcon(status: bot.status).font(.system(size: 10, weight: .bold))
+            BotStatusIcon(status: status).font(.system(size: 10, weight: .bold))
             Text(reviewText(bot.text)).foregroundStyle(.secondary).lineLimit(2).multilineTextAlignment(.trailing)
         }
         .padding(.horizontal, 8)
@@ -126,10 +129,10 @@ private struct BotReviewRow: View {
             Button { openURL(url) } label: { label }
                 .buttonStyle(.plain)
                 .focusEffectDisabled()
-                .help("Open the review on GitHub")
+                .help(stale ? "Reviewed an earlier commit — open on GitHub" : "Open the review on GitHub")
                 .handCursor()
         } else {
-            label
+            label.help(stale ? "Reviewed an earlier commit" : "")
         }
     }
 }
@@ -138,6 +141,7 @@ private struct BotReviewRow: View {
 struct ReviewsPopover: View {
     let model: PullModel
     let detail: PullDetail
+    var rules: ReviewReadyRules = .default
     @State private var adding = false
 
     private var canEditReviewers: Bool {
@@ -183,23 +187,41 @@ struct ReviewsPopover: View {
                     Text("No reviewers yet").foregroundStyle(.tertiary).padding(.horizontal, 8).frame(height: 30)
                 }
                 ForEach(detail.reviewers, id: \.reviewer.login) { entry in
+                    let approvalIsGreen = reviewerApprovalIsGreen(
+                        entry,
+                        headOid: detail.headOid,
+                        reviewDecision: detail.summary.reviewDecision,
+                        rules: rules
+                    )
+                    let staleApproval = entry.state == .approved && !approvalIsGreen
                     HStack(spacing: 8) {
                         Avatar(actor: entry.reviewer, size: 20)
                         Text(entry.reviewer.login).fontWeight(.medium).lineLimit(1)
                         Spacer(minLength: 8)
-                        ReviewStateIcon(state: entry.state).font(.system(size: 10, weight: .bold))
+                        ReviewStateIcon(state: entry.state, muted: staleApproval).font(.system(size: 10, weight: .bold))
                         Text(reviewLabel(entry.state)).foregroundStyle(.secondary)
                     }
                     .padding(.horizontal, 8)
                     .frame(height: 30)
                     .contentShape(Rectangle())
+                    .help(staleApproval ? "Approved an earlier commit" : "")
                     .contextMenu {
                         if canEditReviewers {
                             ReviewerContextMenu(model: model, entry: entry)
                         }
                     }
                 }
-                ForEach(bots, id: \.id) { BotReviewRow(bot: $0) }
+                ForEach(bots, id: \.id) { bot in
+                    BotReviewRow(
+                        bot: bot,
+                        status: botReviewStatus(
+                            bot,
+                            headOid: detail.headOid,
+                            reviewDecision: detail.summary.reviewDecision,
+                            rule: rules.bots
+                        )
+                    )
+                }
             }
             .padding(.horizontal, 6)
             .padding(.bottom, 6)

@@ -23,7 +23,13 @@ import type {
   ReviewerCandidate,
   ReviewerState,
 } from "@/lib/github/types";
-import { filterReviewerCandidates } from "@/lib/review";
+import {
+  botReviewStatus,
+  DEFAULT_REVIEW_READY_RULES,
+  filterReviewerCandidates,
+  reviewerApprovalIsGreen,
+  type ReviewReadyRules,
+} from "@/lib/review";
 import { cn } from "@/lib/util";
 
 export function BotStatusIcon({ status }: { status: BotStatus }) {
@@ -492,11 +498,13 @@ export function BotFace({ bot, size }: { bot: BotSummary; size: number }) {
 export function ReviewsDetail({
   pull,
   bots,
+  reviewReadyRules = DEFAULT_REVIEW_READY_RULES,
   onRequestReviewer,
   onRemoveReviewer,
 }: {
   pull: PullDetail;
   bots: readonly BotSummary[];
+  reviewReadyRules?: ReviewReadyRules;
   onRequestReviewer?: (login: string, isTeam?: boolean) => Promise<void>;
   onRemoveReviewer?: (login: string, isTeam?: boolean) => Promise<void>;
 }) {
@@ -547,9 +555,17 @@ export function ReviewsDetail({
       <div className="-mx-1.5 flex flex-col">
         {pull.reviewers.map((entry) => {
           const { reviewer, state } = entry;
+          const approvalIsGreen = reviewerApprovalIsGreen(
+            entry,
+            pull.headRefOid,
+            pull.reviewDecision,
+            reviewReadyRules,
+          );
+          const staleApproval = state === "APPROVED" && !approvalIsGreen;
           return (
             <div
               key={entry.teamSlug ? `team:${entry.teamSlug}` : reviewer.login}
+              title={staleApproval ? "Approved an earlier commit" : undefined}
               onContextMenu={(event) => {
                 if (!canEdit) return;
                 event.preventDefault();
@@ -560,19 +576,21 @@ export function ReviewsDetail({
               <Avatar src={reviewer.avatarUrl} name={reviewer.login} size={20} />
               <span className="truncate font-medium">{reviewer.login}</span>
               <span className="ml-auto flex shrink-0 items-center gap-1.5 text-fg-2">
-                <ReviewStateIcon state={state} size={12} />
+                <ReviewStateIcon state={state} size={12} muted={staleApproval} />
                 {state ? REVIEW_LABEL[state] : "Requested"}
               </span>
             </div>
           );
         })}
         {bots.map((bot) => {
+          const status = botReviewStatus(bot, pull.headRefOid, pull.reviewDecision, reviewReadyRules.bots);
+          const stale = bot.status === "success" && status !== "success";
           const row = (
             <>
               <BotFace bot={bot} size={20} />
               <span className="shrink-0 font-medium">{bot.name}</span>
               <span className="ml-auto flex min-w-0 items-center gap-1.5 text-right text-fg-2">
-                <BotStatusIcon status={bot.status} />
+                <BotStatusIcon status={status} />
                 <span className="selectable">{reviewText(bot.text)}</span>
               </span>
             </>
@@ -583,13 +601,17 @@ export function ReviewsDetail({
               href={bot.url}
               target="_blank"
               rel="noopener noreferrer"
-              title="Open the review on GitHub"
+              title={stale ? "Reviewed an earlier commit — open on GitHub" : "Open the review on GitHub"}
               className="flex min-h-8 items-center gap-2 rounded-md px-1.5 py-1 hover:bg-hover"
             >
               {row}
             </a>
           ) : (
-            <div key={bot.id} className="flex min-h-8 items-center gap-2 px-1.5 py-1">
+            <div
+              key={bot.id}
+              title={stale ? "Reviewed an earlier commit" : undefined}
+              className="flex min-h-8 items-center gap-2 px-1.5 py-1"
+            >
               {row}
             </div>
           );

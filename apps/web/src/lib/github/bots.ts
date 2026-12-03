@@ -193,11 +193,20 @@ function codexReview(label: string, review: CodexReview | undefined, open: numbe
     if (review.has_unresolved_findings) {
       return { status: "warning", text: `${label}: ${open ? plural(open, "open finding") : "open findings"}` };
     }
-    if (review.has_any_findings) return { status: "success", text: `${label}: findings resolved` };
-    return { status: "success", text: `${label}: no major issues` };
+    if (review.has_any_findings === true) return { status: "neutral", text: `${label}: findings resolved` };
+    if (review.has_any_findings === false) return { status: "success", text: `${label}: no major issues` };
+    return { status: "neutral", text: `${label}: completed` };
   }
   if (/fail|error/.test(review.status)) return { status: "failure", text: `${label} failed` };
   return { status: "pending", text: `${label} running` };
+}
+
+/** Codex only counts as green when every active review (code and security) responded affirmatively. */
+function codexStatus(statuses: BotStatus[]): BotStatus {
+  if (statuses.includes("failure")) return "failure";
+  if (statuses.includes("pending")) return "pending";
+  if (statuses.includes("warning")) return "warning";
+  return statuses.length > 0 && statuses.every((s) => s === "success") ? "success" : "neutral";
 }
 
 /**
@@ -228,7 +237,7 @@ function readCodex(body: string, { openCodexFindings }: { openCodexFindings: num
       .map((r) => r.commit_sha)
       .filter((sha): sha is string => typeof sha === "string" && sha.length > 0);
     return {
-      status: worst(readings.map((r) => r.status)),
+      status: codexStatus(readings.map((r) => r.status)),
       text: readings.map((r) => r.text).join(" · "),
       authoritative: true,
       reviewedOids: shas.length === active.length ? shas : [],
@@ -242,7 +251,7 @@ function readCodex(body: string, { openCodexFindings }: { openCodexFindings: num
   if (openCodexFindings > 0) {
     return { status: "warning", text: `Code review: ${plural(openCodexFindings, "open finding")}`, handled: false };
   }
-  return { status: "success", text: "Code review: findings resolved", handled: false };
+  return { status: "neutral", text: "Code review: findings resolved", handled: false };
 }
 
 const BOTS: Bot[] = [

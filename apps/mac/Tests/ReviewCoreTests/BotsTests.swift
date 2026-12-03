@@ -228,8 +228,15 @@ private func one(_ posts: [BotPost], openFindings: Int = 0) throws -> BotSummary
         let open = try one([post(codexLogin, summary(done(true, true)))], openFindings: 2)
         #expect(open.status == .warning)
         #expect(open.text == "Code review: 2 open findings")
-        #expect(try one([post(codexLogin, summary(done(true, false)))]).text == "Code review: findings resolved")
-        #expect(try one([post(codexLogin, summary(done(false, false)))]).text == "Code review: no major issues")
+        let resolved = try one([post(codexLogin, summary(done(true, false)))])
+        #expect(resolved.text == "Code review: findings resolved")
+        #expect(resolved.status == .neutral)
+        let clean = try one([post(codexLogin, summary(done(false, false)))])
+        #expect(clean.text == "Code review: no major issues")
+        #expect(clean.status == .success)
+        let unknown = try one([post(codexLogin, summary(#"{"commit_sha":"665d4b0","status":"completed"}"#))])
+        #expect(unknown.text == "Code review: completed")
+        #expect(unknown.status == .neutral)
         #expect(try one([post(codexLogin, summary(#"{"status":"in_progress"}"#))]).status == .pending)
     }
 
@@ -237,6 +244,11 @@ private func one(_ posts: [BotPost], openFindings: Int = 0) throws -> BotSummary
         #expect(
             try one([post(codexLogin, summary(done(false, false), security: done(true, true)))]).text
                 == "Code review: no major issues · Security review: open findings")
+        let mixedResolved = try one([post(codexLogin, summary(done(false, false), security: done(true, false)))])
+        #expect(mixedResolved.text == "Code review: no major issues · Security review: findings resolved")
+        #expect(mixedResolved.status == .neutral)
+        let bothClean = try one([post(codexLogin, summary(done(false, false), security: done(false, false)))])
+        #expect(bothClean.status == .success)
     }
 
     @Test func prefersTheReviewStateToNewerReceiptsAndKeepsReceiptsInTheTimeline() {
@@ -251,8 +263,12 @@ private func one(_ posts: [BotPost], openFindings: Int = 0) throws -> BotSummary
         let result = summarizeBots(
             [post(codexLogin, suggestions, at: 0), post(codexLogin, receipt, at: 10)], openCodexFindings: 0)
         #expect(result.bots.map(\.text) == ["Code review: no major issues"])
+        #expect(result.bots.map(\.status) == [.success])
         #expect(result.handled.isEmpty)
         #expect(try one([post(codexLogin, suggestions)], openFindings: 3).text == "Code review: 3 open findings")
+        let resolvedReceipt = try one([post(codexLogin, suggestions)], openFindings: 0)
+        #expect(resolvedReceipt.text == "Code review: findings resolved")
+        #expect(resolvedReceipt.status == .neutral)
     }
 
     @Test func recordsReviewedCommitShasFromStateAndReceipts() throws {

@@ -71,12 +71,25 @@ private func codex(_ status: BotStatus, reviewedOids: [String] = ["665d4b0"]) ->
         let staleAppBot = person("coderabbitai", .approved, reviewedOid: oldOid, isBot: true)
         let freshAppBot = person("coderabbitai", .approved, reviewedOid: headOid, isBot: true)
 
-        // Default rules (humans: anyCommit, bots: lastCommit): stale bot approval is not green.
+        // Default rules (humans: anyCommit, bots: lastCommit): stale or non-affirmative bot reviews are not green.
+        let resolvedCodex = codex(.neutral, reviewedOids: ["2222222"])
+        let missingOidCodex = codex(.success, reviewedOids: [])
         #expect(featuredReviewers([], threads: [], reviewingBots: [staleCodex], headOid: headOid).tone == nil)
         #expect(featuredReviewers([], threads: [], reviewingBots: [mixedCodex], headOid: headOid).tone == nil)
+        #expect(featuredReviewers([], threads: [], reviewingBots: [resolvedCodex], headOid: headOid).tone == nil)
+        #expect(featuredReviewers([], threads: [], reviewingBots: [missingOidCodex], headOid: headOid).tone == nil)
         #expect(featuredReviewers([staleAppBot], threads: [], reviewingBots: [], headOid: headOid).tone == nil)
         #expect(featuredReviewers([], threads: [], reviewingBots: [freshCodex], headOid: headOid).tone == .success)
         #expect(featuredReviewers([freshAppBot], threads: [], reviewingBots: [], headOid: headOid).tone == .success)
+
+        // Individual bot indicators also only show green for an affirmative review on the latest commit.
+        #expect(botReviewStatus(staleCodex, headOid: headOid) == .neutral)
+        #expect(botReviewStatus(mixedCodex, headOid: headOid) == .neutral)
+        #expect(botReviewStatus(resolvedCodex, headOid: headOid) == .neutral)
+        #expect(botReviewStatus(missingOidCodex, headOid: headOid) == .neutral)
+        #expect(botReviewStatus(freshCodex, headOid: headOid) == .success)
+        #expect(!reviewerApprovalIsGreen(staleAppBot, headOid: headOid))
+        #expect(reviewerApprovalIsGreen(freshAppBot, headOid: headOid))
 
         // Bots set to anyCommit: stale bot approval counts as green.
         let anyBot = ReviewReadyRules(humans: .anyCommit, bots: .anyCommit)
