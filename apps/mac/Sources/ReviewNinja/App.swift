@@ -121,6 +121,65 @@ final class KeyCommands {
         }
     }
 
+    /// Returns the active preview tab's `WKWebView` when the preview is focused or targeted by `event`,
+    /// so back/forward inputs navigate the preview browser instead of app-level history.
+    private func previewTarget(in window: NSWindow, event: NSEvent) -> WKWebView? {
+        guard let app, let pull = app.pull, pull.tab == .preview,
+            let tabs = app.cachedPreviewTabs(for: pull.ref)
+        else {
+            return nil
+        }
+        let webView = tabs.current.webView
+        guard webView.window === window else { return nil }
+
+        if let responder = window.firstResponder as? NSView {
+            if sequence(first: responder, next: \.superview).contains(where: { $0 === webView }) {
+                return webView
+            }
+            if let container = tabs.containerView, container.window === window, responder.window === window {
+                let mid = NSPoint(x: responder.bounds.midX, y: responder.bounds.midY)
+                if container.bounds.contains(container.convert(mid, from: responder)) {
+                    return webView
+                }
+            }
+        }
+
+        let pointInWindow: NSPoint
+        if event.type == .keyDown {
+            pointInWindow = window.convertPoint(fromScreen: NSEvent.mouseLocation)
+        } else if event.window === window {
+            pointInWindow = event.locationInWindow
+        } else {
+            return nil
+        }
+
+        if let container = tabs.containerView, container.window === window,
+            container.bounds.contains(container.convert(pointInWindow, from: nil))
+        {
+            return webView
+        }
+        if webView.bounds.contains(webView.convert(pointInWindow, from: nil)) {
+            return webView
+        }
+        return nil
+    }
+
+    private func navigateBack(in window: NSWindow, event: NSEvent) {
+        if let webView = previewTarget(in: window, event: event) {
+            if webView.canGoBack { webView.goBack() }
+        } else if let app, app.canGoBack {
+            app.goBack()
+        }
+    }
+
+    private func navigateForward(in window: NSWindow, event: NSEvent) {
+        if let webView = previewTarget(in: window, event: event) {
+            if webView.canGoForward { webView.goForward() }
+        } else if let app, app.canGoForward {
+            app.goForward()
+        }
+    }
+
     private func handleMouseOrSwipe(_ event: NSEvent) -> Bool {
         let window = event.window ?? NSApp.keyWindow ?? NSApp.mainWindow ?? NSApp.windows.first { $0.canBecomeMain }
         guard let app, let window, window.attachedSheet == nil, window.sheetParent == nil,
@@ -134,11 +193,11 @@ final class KeyCommands {
             switch event.buttonNumber {
             case 3:
                 consumedMouseButtons.insert(3)
-                if app.canGoBack { app.goBack() }
+                navigateBack(in: window, event: event)
                 return true
             case 4:
                 consumedMouseButtons.insert(4)
-                if app.canGoForward { app.goForward() }
+                navigateForward(in: window, event: event)
                 return true
             default:
                 return false
@@ -150,9 +209,9 @@ final class KeyCommands {
             // swipes send Cocoa `.swipe` events with deltaX > 0 for Back and deltaX < 0 for Forward.
             guard event.deltaX != 0, abs(event.deltaX) >= abs(event.deltaY) else { return false }
             if event.deltaX > 0 {
-                if app.canGoBack { app.goBack() }
+                navigateBack(in: window, event: event)
             } else {
-                if app.canGoForward { app.goForward() }
+                navigateForward(in: window, event: event)
             }
             return true
         default:
@@ -245,6 +304,19 @@ final class KeyCommands {
         {
             return true
         }
+        // ⌘[ / ⌘] (also emitted by mouse utilities using browser Back/Forward presets) go to the
+        // preview browser when it is focused or under the pointer.
+        if modifiers == [.command], let webView = previewTarget(in: window, event: event) {
+            let chars = event.charactersIgnoringModifiers
+            if chars == "[" {
+                if webView.canGoBack { webView.goBack() }
+                return true
+            }
+            if chars == "]" {
+                if webView.canGoForward { webView.goForward() }
+                return true
+            }
+        }
         // Selected text in a comment is still not typing.
         let typing = (window.firstResponder as? NSText)?.isEditable == true
         let inWebView =
@@ -254,11 +326,11 @@ final class KeyCommands {
         // Mouse drivers and browser presets often emit ⌘← / ⌘→ for Back and Forward.
         if modifiers == [.command], !typing, !inWebView {
             if code == left {
-                if app.canGoBack { app.goBack() }
+                navigateBack(in: window, event: event)
                 return true
             }
             if code == right {
-                if app.canGoForward { app.goForward() }
+                navigateForward(in: window, event: event)
                 return true
             }
         }

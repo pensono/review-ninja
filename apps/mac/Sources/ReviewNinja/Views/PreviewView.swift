@@ -510,6 +510,8 @@ final class PreviewTabs {
     @ObservationIgnored var home: URL
     /// Downloads shared across preview tabs.
     let downloads: PreviewDownloads
+    /// Passive anchor spanning the `PreviewView` pane so pointer/focus checks know when the preview is targeted.
+    @ObservationIgnored weak var containerView: NSView?
     /// Called with what to restore next time, whenever a tab is opened, closed, chosen, or moves to another page.
     @ObservationIgnored var onChange: ((AppModel.PullPlace.Preview) -> Void)?
 
@@ -609,6 +611,24 @@ private struct WebViewHost: NSViewRepresentable {
         webView.frame = container.bounds
         webView.autoresizingMask = [.width, .height]
         container.addSubview(webView)
+    }
+}
+
+private final class PassiveAnchorNSView: NSView {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
+private struct PreviewContainerAnchor: NSViewRepresentable {
+    let onAttach: (NSView) -> Void
+
+    func makeNSView(context: Context) -> PassiveAnchorNSView {
+        let view = PassiveAnchorNSView()
+        onAttach(view)
+        return view
+    }
+
+    func updateNSView(_ nsView: PassiveAnchorNSView, context: Context) {
+        onAttach(nsView)
     }
 }
 
@@ -728,6 +748,9 @@ struct PreviewView: View {
                     .animation(.easeInOut(duration: 0.22), value: tabs.mobileSize)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .background {
+            PreviewContainerAnchor { tabs.containerView = $0 }
         }
         .onAppear { address = browser.url?.absoluteString ?? "" }
         .onChange(of: browser.url) { _, url in
