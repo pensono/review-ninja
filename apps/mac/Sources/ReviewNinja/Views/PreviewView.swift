@@ -226,16 +226,28 @@ final class PreviewBrowser: NSObject, WKNavigationDelegate, WKUIDelegate {
     /// Called when the page showing changes.
     @ObservationIgnored var onNavigate: (() -> Void)?
     @ObservationIgnored private let downloads: PreviewDownloads
+    @ObservationIgnored private var localization: PreviewLocalization
 
     /// Loads nothing until `start`, so that tabs in the background cost nothing until they are shown.
-    init(url: URL, appearance: PreviewAppearance = .system, downloads: PreviewDownloads) {
+    init(
+        url: URL,
+        appearance: PreviewAppearance = .system,
+        localization: PreviewLocalization = .default,
+        downloads: PreviewDownloads
+    ) {
         self.url = url
+        self.localization = localization
         self.downloads = downloads
         let configuration = WKWebViewConfiguration()
         // Persistent, so that signing in to Vercel once lasts.
         configuration.websiteDataStore = .default()
         // Enables WebKit's built-in Web Inspector (DevTools) and right-click Inspect Element.
         configuration.preferences.setValue(true, forKey: "developerExtrasEnabled")
+        if let source = localization.userScriptSource() {
+            configuration.userContentController.addUserScript(
+                WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: false)
+            )
+        }
         webView = WKWebView(frame: .zero, configuration: configuration)
         super.init()
         webView.appearance = appearance.nsAppearance
@@ -274,21 +286,58 @@ final class PreviewBrowser: NSObject, WKNavigationDelegate, WKUIDelegate {
         load(url)
     }
 
+    private func makeRequest(
+        for url: URL,
+        cachePolicy: URLRequest.CachePolicy = .useProtocolCachePolicy
+    ) -> URLRequest {
+        var request = URLRequest(url: url, cachePolicy: cachePolicy)
+        for (header, value) in localization.requestHeaders(for: url) {
+            request.setValue(value, forHTTPHeaderField: header)
+        }
+        return request
+    }
+
     func load(_ url: URL) {
         started = true
         let moved = url != self.url
         self.url = url
         failure = nil
-        webView.load(URLRequest(url: url))
+        webView.load(makeRequest(for: url))
         if moved { onNavigate?() }
     }
 
     func reload() {
-        if let failure { load(failure.url) } else { webView.reload() }
+        if let failure {
+            load(failure.url)
+        } else if let target = webView.url ?? url, !localization.requestHeaders(for: target).isEmpty {
+            webView.load(makeRequest(for: target, cachePolicy: .reloadRevalidatingCacheData))
+        } else {
+            webView.reload()
+        }
     }
 
     func setAppearance(_ appearance: PreviewAppearance) {
         webView.appearance = appearance.nsAppearance
+    }
+
+    func setLocalization(_ newLocalization: PreviewLocalization) {
+        guard newLocalization != localization else { return }
+        localization = newLocalization
+        let controller = webView.configuration.userContentController
+        controller.removeAllUserScripts()
+        if let source = localization.userScriptSource() {
+            controller.addUserScript(
+                WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: false)
+            )
+        }
+        guard started else { return }
+        if let failure {
+            load(failure.url)
+        } else if let target = webView.url ?? url {
+            webView.load(makeRequest(for: target, cachePolicy: .reloadRevalidatingCacheData))
+        } else {
+            webView.reload()
+        }
     }
 
     private var inspector: NSObject? {
@@ -384,6 +433,23 @@ final class PreviewBrowser: NSObject, WKNavigationDelegate, WKUIDelegate {
     ) async -> (WKNavigationActionPolicy, WKWebpagePreferences) {
         if navigationAction.shouldPerformDownload {
             return (.download, preferences)
+        }
+        if navigationAction.navigationType == .linkActivated,
+            navigationAction.targetFrame?.isMainFrame == true,
+            (navigationAction.request.httpMethod ?? "GET").uppercased() == "GET",
+            let url = navigationAction.request.url
+        {
+            let desired = localization.requestHeaders(for: url)
+            if !desired.isEmpty,
+                desired.contains(where: { navigationAction.request.value(forHTTPHeaderField: $0.key) != $0.value })
+            {
+                var request = navigationAction.request
+                for (header, value) in desired {
+                    request.setValue(value, forHTTPHeaderField: header)
+                }
+                webView.load(request)
+                return (.cancel, preferences)
+            }
         }
         return (.allow, preferences)
     }
@@ -500,6 +566,13 @@ final class PreviewTabs {
             for browser in browsers { browser.setAppearance(appearance) }
         }
     }
+    /// Browser localization overrides; defaults to system language, timezone, direction, and clock format.
+    var localization: PreviewLocalization = .default {
+        didSet {
+            guard localization != oldValue else { return }
+            for browser in browsers { browser.setLocalization(localization) }
+        }
+    }
 
     var mobileSize: CGSize {
         landscape
@@ -569,7 +642,12 @@ final class PreviewTabs {
     }
 
     private func makeBrowser(_ url: URL) -> PreviewBrowser {
-        let browser = PreviewBrowser(url: url, appearance: appearance, downloads: downloads)
+        let browser = PreviewBrowser(
+            url: url,
+            appearance: appearance,
+            localization: localization,
+            downloads: downloads
+        )
         browser.onNavigate = { [weak self] in self?.changed() }
         return browser
     }
@@ -687,6 +765,7 @@ struct PreviewView: View {
     @Environment(\.colorScheme) private var systemColorScheme
     @State private var address = ""
     @State private var showDownloads = false
+    @State private var showLocalization = false
     @FocusState private var addressFocused: Bool
 
     private var browser: PreviewBrowser { tabs.current }
@@ -904,6 +983,8 @@ struct PreviewView: View {
                 .help("Appearance: \(appearanceDescription)")
                 .accessibilityLabel("Browser Appearance: \(appearanceDescription)")
 
+                localizationButton
+
                 if browser.canToggleInspector {
                     Button {
                         browser.toggleInspector()
@@ -1007,6 +1088,27 @@ struct PreviewView: View {
         }
         .onDisappear {
             downloads.isPopoverOpen = false
+        }
+    }
+
+    private var localizationButton: some View {
+        let isCustom = !tabs.localization.isDefault
+        return Button {
+            showLocalization.toggle()
+        } label: {
+            Image(systemName: "globe")
+                .frame(width: 24, height: 24)
+                .background(
+                    isCustom
+                        ? Color.accentColor.opacity(0.14)
+                        : showLocalization ? Color.primary.opacity(0.1) : .clear,
+                    in: RoundedRectangle(cornerRadius: 5))
+                .foregroundStyle(isCustom ? Color.accentColor : .primary)
+        }
+        .help("Localization: \(tabs.localization.summaryDescription)")
+        .accessibilityLabel("Localization: \(tabs.localization.summaryDescription)")
+        .popover(isPresented: $showLocalization, arrowEdge: .bottom) {
+            PreviewLocalizationPopover(localization: Bindable(tabs).localization)
         }
     }
 
@@ -1251,5 +1353,872 @@ private struct PreviewDownloadRow: View {
         case .failed, .cancelled:
             EmptyView()
         }
+    }
+}
+
+/// Persists user-saved preview localization presets in UserDefaults.
+@MainActor
+@Observable
+private final class PreviewLocalizationPresetStore {
+    static let shared = PreviewLocalizationPresetStore()
+    private static let defaultsKey = "previewLocalizationPresets"
+
+    private(set) var presets: [PreviewLocalization.SavedPreset]
+
+    private init() {
+        presets =
+            UserDefaults.standard.data(forKey: Self.defaultsKey)
+            .flatMap { try? JSONDecoder().decode([PreviewLocalization.SavedPreset].self, from: $0) }
+            ?? []
+    }
+
+    func save(name: String, localization: PreviewLocalization) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !localization.isDefault else { return }
+        if let existing = presets.firstIndex(where: { $0.name.caseInsensitiveCompare(trimmed) == .orderedSame }) {
+            presets[existing].name = trimmed
+            presets[existing].localization = localization
+        } else {
+            presets.append(PreviewLocalization.SavedPreset(name: trimmed, localization: localization))
+        }
+        persist()
+    }
+
+    func delete(id: UUID) {
+        presets.removeAll { $0.id == id }
+        persist()
+    }
+
+    private func persist() {
+        UserDefaults.standard.set(try? JSONEncoder().encode(presets), forKey: Self.defaultsKey)
+    }
+}
+
+private struct PreviewLocalizationPopover: View {
+    private enum GeoMode: String, CaseIterable {
+        case system = "System"
+        case coords = "Custom"
+        case deny = "Deny"
+    }
+
+    private enum ClockMode: String, CaseIterable {
+        case live = "Live"
+        case fixed = "Fixed"
+        case shift = "Shift"
+    }
+
+    @Binding var localization: PreviewLocalization
+    private let presetStore = PreviewLocalizationPresetStore.shared
+    @State private var showSavePreset = false
+    @State private var newPresetName = ""
+    @State private var showCustomLanguage = false
+    @State private var customLanguage = ""
+    @State private var customLanguageInvalid = false
+    @State private var showFallbacks = false
+    @State private var fallbacksText = ""
+    @State private var fallbacksInvalid = false
+    @State private var showTimeZoneSearch = false
+    @State private var timeZoneFilter = ""
+    @State private var latText = ""
+    @State private var lngText = ""
+    @State private var coordsInvalid = false
+    @State private var fixedDateDraft = Date()
+
+    private static let customTagSentinel = "__custom__"
+    private static let searchTimeZoneSentinel = "__search__"
+
+    private static let presetColumns = [
+        GridItem(.flexible(), spacing: 6),
+        GridItem(.flexible(), spacing: 6),
+        GridItem(.flexible(), spacing: 6),
+        GridItem(.flexible(), spacing: 6),
+    ]
+
+    private static let shiftPresets: [(label: String, seconds: TimeInterval)] = [
+        ("-6mo", -180 * 86_400),
+        ("-1d", -86_400),
+        ("+1d", 86_400),
+        ("+6mo", 180 * 86_400),
+        ("+1y", 365 * 86_400),
+    ]
+
+    private static let fixedDatePresets: [(label: String, date: Date)] = {
+        var utc = Calendar(identifier: .gregorian)
+        utc.timeZone = TimeZone(secondsFromGMT: 0) ?? .current
+        func make(_ year: Int, _ month: Int, _ day: Int, _ hour: Int) -> Date {
+            utc.date(from: DateComponents(year: year, month: month, day: day, hour: hour, minute: 0)) ?? Date()
+        }
+        return [
+            ("DST Spring", make(2026, 3, 8, 7)),
+            ("DST Fall", make(2026, 11, 1, 6)),
+            ("Leap Day", make(2028, 2, 29, 12)),
+            ("NYE", make(2026, 12, 31, 23)),
+        ]
+    }()
+
+    private var geoMode: GeoMode {
+        switch localization.geolocation {
+        case .system: .system
+        case .coordinates: .coords
+        case .unavailable: .deny
+        }
+    }
+
+    private var clockMode: ClockMode {
+        switch localization.dateTime {
+        case .system: .live
+        case .fixed: .fixed
+        case .offset: .shift
+        }
+    }
+
+    private var fallbackLanguages: [String] {
+        Array(localization.languages.dropFirst())
+    }
+
+    private var matchesAnyPreset: Bool {
+        PreviewLocalization.presets.contains { $0.localization == localization }
+            || presetStore.presets.contains { $0.localization == localization }
+    }
+
+    private var hasCustomLanguageSelected: Bool {
+        guard let language = localization.language else { return false }
+        return !PreviewLocalization.commonLanguages.contains { $0.tag == language }
+    }
+
+    private var hasCustomTimeZoneSelected: Bool {
+        guard let timeZone = localization.timeZone else { return false }
+        return !PreviewLocalization.commonTimeZones.contains { $0.identifier == timeZone }
+    }
+
+    private var languageSelection: Binding<String> {
+        Binding(
+            get: {
+                if showCustomLanguage { return Self.customTagSentinel }
+                return localization.language ?? ""
+            },
+            set: { next in
+                if next == Self.customTagSentinel {
+                    customLanguage = localization.language ?? ""
+                    customLanguageInvalid = false
+                    showCustomLanguage = true
+                } else {
+                    showCustomLanguage = false
+                    customLanguageInvalid = false
+                    if next.isEmpty {
+                        localization.languages = []
+                    } else {
+                        setPrimaryLanguage(next)
+                    }
+                }
+            }
+        )
+    }
+
+    private var timeZoneSelection: Binding<String> {
+        Binding(
+            get: {
+                if showTimeZoneSearch { return Self.searchTimeZoneSentinel }
+                return localization.timeZone ?? ""
+            },
+            set: { next in
+                if next == Self.searchTimeZoneSentinel {
+                    timeZoneFilter = ""
+                    showTimeZoneSearch = true
+                } else {
+                    showTimeZoneSearch = false
+                    localization.timeZone = next.isEmpty ? nil : next
+                }
+            }
+        )
+    }
+
+    private var citySelection: Binding<String> {
+        Binding(
+            get: {
+                guard case .coordinates(let lat, let lng, _) = localization.geolocation else { return "" }
+                return PreviewLocalization.commonGeoLocations.first {
+                    abs($0.latitude - lat) < 0.001 && abs($0.longitude - lng) < 0.001
+                }?.id ?? ""
+            },
+            set: { id in
+                guard let city = PreviewLocalization.commonGeoLocations.first(where: { $0.id == id }) else { return }
+                localization.geolocation = .coordinates(latitude: city.latitude, longitude: city.longitude)
+                coordsInvalid = false
+            }
+        )
+    }
+
+    private var geoCountrySelection: Binding<String> {
+        Binding(
+            get: { localization.geoCountry ?? "" },
+            set: { localization.geoCountry = $0.isEmpty ? nil : $0 }
+        )
+    }
+
+    private var filteredTimeZones: [String] {
+        let query = timeZoneFilter.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let all = TimeZone.knownTimeZoneIdentifiers
+        guard !query.isEmpty else { return Array(all.prefix(50)) }
+        return Array(
+            all.filter { id in
+                id.lowercased().contains(query)
+                    || id.replacingOccurrences(of: "_", with: " ").lowercased().contains(query)
+            }.prefix(60)
+        )
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Text("Localization")
+                    .font(.headline)
+                if localization.activeOverrideCount > 0 {
+                    Text("\(localization.activeOverrideCount) active")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                if !localization.isDefault {
+                    Button("Reset") {
+                        showSavePreset = false
+                        showCustomLanguage = false
+                        showTimeZoneSearch = false
+                        customLanguageInvalid = false
+                        fallbacksInvalid = false
+                        coordsInvalid = false
+                        localization = .default
+                    }
+                    .buttonStyle(.link)
+                    .controlSize(.small)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+
+            Divider()
+
+            Form {
+                presetsSection
+                localeSection
+                formatSection
+                environmentSection
+                testingSection
+            }
+            .formStyle(.grouped)
+            .scrollContentBackground(.hidden)
+            .frame(height: 500)
+
+            Divider()
+
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(localization.isDefault ? Color.secondary.opacity(0.4) : Color.accentColor)
+                    .frame(width: 6, height: 6)
+                Text(localization.isDefault ? "Using macOS system settings" : localization.summaryDescription)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+        }
+        .frame(width: 390)
+        .onAppear(perform: syncDraftsFromLocalization)
+        .onChange(of: localization) { _, _ in syncDraftsFromLocalization() }
+    }
+
+    // MARK: Sections
+
+    @ViewBuilder private var presetsSection: some View {
+        Section("Presets") {
+            LazyVGrid(columns: Self.presetColumns, spacing: 6) {
+                ForEach(PreviewLocalization.presets) { preset in
+                    let active = localization == preset.localization
+                    Button {
+                        showSavePreset = false
+                        showCustomLanguage = false
+                        showTimeZoneSearch = false
+                        customLanguageInvalid = false
+                        localization = preset.localization
+                    } label: {
+                        VStack(spacing: 1) {
+                            Text(preset.code)
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(active ? Color.accentColor : .primary)
+                            Text(preset.city)
+                                .font(.system(size: 9.5))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 36)
+                        .background(
+                            active ? Color.accentColor.opacity(0.14) : Color.clear,
+                            in: RoundedRectangle(cornerRadius: 6)
+                        )
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 6)
+                                .strokeBorder(
+                                    active ? Color.accentColor.opacity(0.6) : Color(nsColor: .separatorColor),
+                                    lineWidth: active ? 1 : 0.5
+                                )
+                        }
+                        .contentShape(RoundedRectangle(cornerRadius: 6))
+                    }
+                    .buttonStyle(.plain)
+                    .help("\(preset.name) — \(preset.localization.summaryDescription)")
+                }
+            }
+            .padding(.vertical, 2)
+
+            ForEach(presetStore.presets) { saved in
+                SavedPresetRow(
+                    preset: saved,
+                    active: localization == saved.localization,
+                    onSelect: {
+                        showSavePreset = false
+                        showCustomLanguage = false
+                        showTimeZoneSearch = false
+                        customLanguageInvalid = false
+                        localization = saved.localization
+                    },
+                    onDelete: {
+                        presetStore.delete(id: saved.id)
+                    }
+                )
+            }
+
+            if showSavePreset {
+                HStack(spacing: 6) {
+                    TextField("Preset name", text: $newPresetName)
+                        .textFieldStyle(.roundedBorder)
+                        .onSubmit(saveCurrentPreset)
+                    Button("Save", action: saveCurrentPreset)
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .disabled(newPresetName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    Button("Cancel") {
+                        showSavePreset = false
+                    }
+                    .controlSize(.small)
+                }
+            } else if !localization.isDefault && !matchesAnyPreset {
+                Button("Save Current as Preset…") {
+                    newPresetName = suggestedPresetName
+                    showSavePreset = true
+                }
+                .buttonStyle(.link)
+            }
+        }
+    }
+
+    @ViewBuilder private var localeSection: some View {
+        Section("Locale") {
+            Picker("Language", selection: languageSelection) {
+                Text("System Default").tag("")
+                Divider()
+                if let current = localization.language, hasCustomLanguageSelected {
+                    Text("Custom (\(current))").tag(current)
+                    Divider()
+                }
+                ForEach(PreviewLocalization.commonLanguages) { option in
+                    Text("\(option.name) (\(option.tag))").tag(option.tag)
+                }
+                Divider()
+                Text("Custom BCP 47 Tag…").tag(Self.customTagSentinel)
+            }
+
+            if showCustomLanguage {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
+                        TextField("e.g. de-CH, es-MX, zh-HK", text: $customLanguage)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(.body, design: .monospaced))
+                            .onSubmit(applyCustomLanguage)
+                        Button("Apply", action: applyCustomLanguage)
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                    }
+                    if customLanguageInvalid {
+                        Text("Enter a valid BCP 47 tag (e.g. en-AU, pt-BR).")
+                            .font(.caption)
+                            .foregroundStyle(Color.diffDel)
+                    }
+                }
+            }
+
+            if localization.language != nil {
+                DisclosureGroup(isExpanded: $showFallbacks) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 6) {
+                            TextField("e.g. fr-CH, en-US", text: $fallbacksText)
+                                .textFieldStyle(.roundedBorder)
+                                .font(.system(.callout, design: .monospaced))
+                                .onSubmit(applyFallbacks)
+                            Button("Apply", action: applyFallbacks)
+                                .controlSize(.small)
+                        }
+                        if fallbacksInvalid {
+                            Text("Use comma-separated BCP 47 tags (e.g. fr-CH, en-US).")
+                                .font(.caption)
+                                .foregroundStyle(Color.diffDel)
+                        } else {
+                            Text("Appended to navigator.languages and Accept-Language.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(.top, 4)
+                } label: {
+                    HStack {
+                        Text("Fallback languages")
+                        Spacer()
+                        if !fallbackLanguages.isEmpty {
+                            Text(fallbackLanguages.joined(separator: ", "))
+                                .font(.system(.caption, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
+                }
+            }
+
+            Picker("Timezone", selection: timeZoneSelection) {
+                Text("System Default").tag("")
+                Divider()
+                if let current = localization.timeZone, hasCustomTimeZoneSelected {
+                    Text("\(current) (\(PreviewLocalization.utcOffsetLabel(for: current)))").tag(current)
+                    Divider()
+                }
+                ForEach(PreviewLocalization.commonTimeZones) { option in
+                    Text("\(option.label) (\(PreviewLocalization.utcOffsetLabel(for: option.identifier)))")
+                        .tag(option.identifier)
+                }
+                Divider()
+                Text("All IANA Timezones…").tag(Self.searchTimeZoneSentinel)
+            }
+
+            if showTimeZoneSearch {
+                VStack(alignment: .leading, spacing: 6) {
+                    TextField("Search 400+ IANA timezones…", text: $timeZoneFilter)
+                        .textFieldStyle(.roundedBorder)
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 1) {
+                            ForEach(filteredTimeZones, id: \.self) { identifier in
+                                TimeZoneOptionRow(
+                                    title: identifier,
+                                    subtitle: nil,
+                                    offset: PreviewLocalization.utcOffsetLabel(for: identifier),
+                                    selected: localization.timeZone == identifier
+                                ) {
+                                    localization.timeZone = identifier
+                                    showTimeZoneSearch = false
+                                    timeZoneFilter = ""
+                                }
+                            }
+                            if filteredTimeZones.isEmpty {
+                                Text("No matching timezones")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .frame(maxWidth: .infinity, alignment: .center)
+                                    .padding(.vertical, 8)
+                            }
+                        }
+                    }
+                    .frame(height: 120)
+                }
+            }
+
+            Picker("Direction", selection: $localization.direction) {
+                ForEach(PreviewLocalization.TextDirection.allCases, id: \.self) { dir in
+                    Text(dir.label).tag(dir)
+                }
+            }
+            .pickerStyle(.segmented)
+        }
+    }
+
+    @ViewBuilder private var formatSection: some View {
+        Section("Formatting") {
+            Picker("Clock", selection: $localization.hourCycle) {
+                ForEach(PreviewLocalization.HourCycle.allCases, id: \.self) { cycle in
+                    Text(cycle.label).tag(cycle)
+                }
+            }
+            .pickerStyle(.segmented)
+
+            Picker("Week starts", selection: $localization.firstDayOfWeek) {
+                ForEach(PreviewLocalization.FirstDayOfWeek.allCases, id: \.self) { day in
+                    Text(day.label).tag(day)
+                }
+            }
+            .pickerStyle(.segmented)
+
+            Picker("Calendar", selection: $localization.calendar) {
+                ForEach(PreviewLocalization.CalendarSystem.allCases, id: \.self) { cal in
+                    Text(cal.label).tag(cal)
+                }
+            }
+
+            Picker("Digits", selection: $localization.numberingSystem) {
+                ForEach(PreviewLocalization.NumberingSystem.allCases, id: \.self) { num in
+                    Text(num.label).tag(num)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var environmentSection: some View {
+        Section {
+            Picker(
+                "Geolocation",
+                selection: Binding(
+                    get: { geoMode },
+                    set: { next in
+                        switch next {
+                        case .system:
+                            localization.geolocation = .system
+                            coordsInvalid = false
+                        case .coords:
+                            if case .coordinates = localization.geolocation { break }
+                            let fallback = PreviewLocalization.commonGeoLocations[0]
+                            localization.geolocation = .coordinates(
+                                latitude: fallback.latitude,
+                                longitude: fallback.longitude
+                            )
+                        case .deny:
+                            localization.geolocation = .unavailable
+                            coordsInvalid = false
+                        }
+                    }
+                )
+            ) {
+                ForEach(GeoMode.allCases, id: \.self) { mode in
+                    Text(mode.rawValue).tag(mode)
+                }
+            }
+            .pickerStyle(.segmented)
+
+            if case .coordinates = localization.geolocation {
+                Picker("City", selection: citySelection) {
+                    Text("Custom").tag("")
+                    Divider()
+                    ForEach(PreviewLocalization.commonGeoLocations) { city in
+                        Text("\(city.name) (\(city.country))").tag(city.id)
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    LabeledContent("Coordinates") {
+                        HStack(spacing: 6) {
+                            TextField("Lat", text: $latText)
+                                .textFieldStyle(.roundedBorder)
+                                .font(.system(.callout, design: .monospaced))
+                                .frame(width: 78)
+                                .onSubmit(applyCoordinates)
+                            TextField("Lng", text: $lngText)
+                                .textFieldStyle(.roundedBorder)
+                                .font(.system(.callout, design: .monospaced))
+                                .frame(width: 84)
+                                .onSubmit(applyCoordinates)
+                            Button("Apply", action: applyCoordinates)
+                                .controlSize(.small)
+                        }
+                    }
+                    if coordsInvalid {
+                        Text("Latitude must be -90…90 and longitude -180…180.")
+                            .font(.caption)
+                            .foregroundStyle(Color.diffDel)
+                    }
+                }
+            }
+
+            Picker(
+                "Date & time",
+                selection: Binding(
+                    get: { clockMode },
+                    set: { next in
+                        switch next {
+                        case .live:
+                            localization.dateTime = .system
+                        case .fixed:
+                            if case .fixed = localization.dateTime { break }
+                            fixedDateDraft = Date()
+                            localization.dateTime = .fixed(fixedDateDraft)
+                        case .shift:
+                            if case .offset = localization.dateTime { break }
+                            localization.dateTime = .offset(180 * 86_400)
+                        }
+                    }
+                )
+            ) {
+                ForEach(ClockMode.allCases, id: \.self) { mode in
+                    Text(mode.rawValue).tag(mode)
+                }
+            }
+            .pickerStyle(.segmented)
+
+            switch localization.dateTime {
+            case .system:
+                EmptyView()
+            case .fixed(let currentFixed):
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 6) {
+                        DatePicker("", selection: $fixedDateDraft, displayedComponents: [.date, .hourAndMinute])
+                            .labelsHidden()
+                            .datePickerStyle(.compact)
+                        Spacer(minLength: 4)
+                        Button("Apply") {
+                            localization.dateTime = .fixed(fixedDateDraft)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .disabled(abs(fixedDateDraft.timeIntervalSince(currentFixed)) < 1)
+                    }
+                    HStack(spacing: 4) {
+                        ForEach(Self.fixedDatePresets, id: \.label) { preset in
+                            Button(preset.label) {
+                                fixedDateDraft = preset.date
+                                localization.dateTime = .fixed(preset.date)
+                            }
+                            .controlSize(.small)
+                        }
+                    }
+                }
+            case .offset(let seconds):
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 4) {
+                        ForEach(Self.shiftPresets, id: \.label) { preset in
+                            let active = abs(seconds - preset.seconds) < 60
+                            if active {
+                                Button(preset.label) {
+                                    localization.dateTime = .offset(preset.seconds)
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.small)
+                            } else {
+                                Button(preset.label) {
+                                    localization.dateTime = .offset(preset.seconds)
+                                }
+                                .controlSize(.small)
+                            }
+                        }
+                    }
+                    Text("Simulated: \(Date().addingTimeInterval(seconds).formatted(date: .abbreviated, time: .shortened))")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            Picker("Edge country", selection: geoCountrySelection) {
+                Text("Off").tag("")
+                Divider()
+                ForEach(PreviewLocalization.commonCountries, id: \.code) { item in
+                    Text("\(item.name) (\(item.code))").tag(item.code)
+                }
+            }
+        } header: {
+            Text("Location & Time")
+        } footer: {
+            Text("Edge headers (x-vercel-ip-country, cf-ipcountry) are sent on localhost only.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder private var testingSection: some View {
+        Section("Testing") {
+            Toggle(isOn: $localization.pseudoLocalization) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Pseudo-localization")
+                    Text("[Åççéñţš & ~35% éxpáñšïöñ ĺöŕéɱ]")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    // MARK: Helpers
+
+    private var suggestedPresetName: String {
+        if let lang = localization.language, let tz = localization.timeZone {
+            let city = tz.split(separator: "/").last.map { $0.replacingOccurrences(of: "_", with: " ") } ?? tz
+            return "\(lang) · \(city)"
+        }
+        if let lang = localization.language { return lang }
+        if let tz = localization.timeZone { return tz }
+        if localization.pseudoLocalization { return "Pseudo-loc" }
+        return "Custom"
+    }
+
+    private func saveCurrentPreset() {
+        let trimmed = newPresetName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        presetStore.save(name: trimmed, localization: localization)
+        newPresetName = ""
+        showSavePreset = false
+    }
+
+    private func setPrimaryLanguage(_ tag: String) {
+        guard let normalized = PreviewLocalization.normalizeLanguageTag(tag) else { return }
+        var rest = localization.languages.dropFirst().filter { $0 != normalized }
+        rest.insert(normalized, at: 0)
+        localization.languages = Array(rest)
+    }
+
+    private func applyCustomLanguage() {
+        let trimmed = customLanguage.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            localization.languages = []
+            customLanguageInvalid = false
+            showCustomLanguage = false
+            return
+        }
+        guard let normalized = PreviewLocalization.normalizeLanguageTag(trimmed) else {
+            customLanguageInvalid = true
+            return
+        }
+        setPrimaryLanguage(normalized)
+        customLanguage = ""
+        customLanguageInvalid = false
+        showCustomLanguage = false
+    }
+
+    private func applyFallbacks() {
+        guard let primary = localization.language else { return }
+        let rawParts = fallbacksText.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        var next = [primary]
+        for raw in rawParts {
+            guard let normalized = PreviewLocalization.normalizeLanguageTag(raw) else {
+                fallbacksInvalid = true
+                return
+            }
+            if !next.contains(normalized) {
+                next.append(normalized)
+            }
+        }
+        fallbacksInvalid = false
+        localization.languages = next
+    }
+
+    private func applyCoordinates() {
+        guard let lat = Double(latText.trimmingCharacters(in: .whitespaces)),
+            let lng = Double(lngText.trimmingCharacters(in: .whitespaces)),
+            (-90...90).contains(lat),
+            (-180...180).contains(lng)
+        else {
+            coordsInvalid = true
+            return
+        }
+        coordsInvalid = false
+        localization.geolocation = .coordinates(latitude: lat, longitude: lng)
+    }
+
+    private func syncDraftsFromLocalization() {
+        fallbacksText = fallbackLanguages.joined(separator: ", ")
+        fallbacksInvalid = false
+        if case .coordinates(let lat, let lng, _) = localization.geolocation {
+            latText = String(format: "%.4f", lat)
+            lngText = String(format: "%.4f", lng)
+            coordsInvalid = false
+        }
+        if case .fixed(let date) = localization.dateTime {
+            fixedDateDraft = date
+        }
+    }
+}
+
+private struct SavedPresetRow: View {
+    let preset: PreviewLocalization.SavedPreset
+    let active: Bool
+    let onSelect: () -> Void
+    let onDelete: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: active ? "checkmark.circle.fill" : "bookmark")
+                .font(.system(size: 12))
+                .foregroundStyle(active ? Color.accentColor : .secondary)
+                .frame(width: 14)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(preset.name)
+                    .fontWeight(active ? .semibold : .regular)
+                    .foregroundStyle(active ? Color.accentColor : .primary)
+                    .lineLimit(1)
+                Text(preset.localization.summaryDescription)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            Spacer(minLength: 4)
+            Button(action: onDelete) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 18, height: 18)
+            }
+            .buttonStyle(.plain)
+            .opacity(hovering ? 1 : 0)
+            .help("Delete Preset")
+        }
+        .contentShape(Rectangle())
+        .onTapGesture(perform: onSelect)
+        .onHover { hovering = $0 }
+        .contextMenu {
+            Button("Delete Preset", role: .destructive, action: onDelete)
+        }
+    }
+}
+
+private struct TimeZoneOptionRow: View {
+    let title: String
+    let subtitle: String?
+    let offset: String
+    let selected: Bool
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Image(systemName: "checkmark")
+                    .font(.system(size: 9.5, weight: .bold))
+                    .foregroundStyle(Color.accentColor)
+                    .opacity(selected ? 1 : 0)
+                    .frame(width: 12)
+                Text(title)
+                    .font(.system(size: 11.5, weight: selected ? .medium : .regular))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                if let subtitle {
+                    Text(subtitle)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 4)
+                Text(offset)
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 6)
+            .frame(height: 23)
+            .background(
+                selected
+                    ? Color.accentColor.opacity(0.14)
+                    : hovering ? Color.primary.opacity(0.06) : Color.clear,
+                in: RoundedRectangle(cornerRadius: 4.5)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
     }
 }
