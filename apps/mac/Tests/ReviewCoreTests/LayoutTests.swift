@@ -211,6 +211,47 @@ private func describe(_ item: DisplayItem) -> String {
         #expect(src.children?[2].children?.map(\.path) == ["src/utils/format.ts"])
         #expect(src.children?[3].file?.status == "unchanged")
     }
+
+    @Test func flattensVisibleRowsWithDepthAndSkipsCollapsedSubtrees() {
+        let tree = buildTree([
+            file(".agents/plugins/marketplace.json"),
+            file("plugins/regbase/.codex-plugin/plugin.json"),
+            file("plugins/regbase/assets/logo.svg"),
+            file("plugins/regbase/cli/.mcp.json"),
+            file("plugins/regbase/cli/scripts/build.ts"),
+        ])
+
+        let expanded = flattenTree(tree, collapsed: [])
+        #expect(
+            expanded.map { "\($0.depth):\($0.node.name)" } == [
+                "0:.agents/plugins",
+                "1:marketplace.json",
+                "0:plugins/regbase",
+                "1:.codex-plugin",
+                "2:plugin.json",
+                "1:assets",
+                "2:logo.svg",
+                "1:cli",
+                "2:scripts",
+                "3:build.ts",
+                "2:.mcp.json",
+            ]
+        )
+
+        let collapsed = flattenTree(tree, collapsed: ["plugins/regbase/cli"])
+        #expect(
+            collapsed.map { "\($0.depth):\($0.node.name):\($0.isExpanded)" } == [
+                "0:.agents/plugins:true",
+                "1:marketplace.json:false",
+                "0:plugins/regbase:true",
+                "1:.codex-plugin:true",
+                "2:plugin.json:false",
+                "1:assets:true",
+                "2:logo.svg:false",
+                "1:cli:false",
+            ]
+        )
+    }
 }
 
 @Suite struct PullRefTests {

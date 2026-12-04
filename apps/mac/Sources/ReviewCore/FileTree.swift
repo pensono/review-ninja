@@ -147,6 +147,40 @@ private func mergeNode(_ node: TreeNode, entriesByDir: [String: [DirectoryEntry]
     return copy
 }
 
+/// A single visible row in a flattened file tree, ready for a non-nested list.
+public struct FlatTreeRow: Identifiable, Hashable, Sendable {
+    public var id: String { node.id }
+    public var node: TreeNode
+    public var depth: Int
+    public var isExpanded: Bool
+
+    public init(node: TreeNode, depth: Int, isExpanded: Bool) {
+        self.node = node
+        self.depth = depth
+        self.isExpanded = isExpanded
+    }
+}
+
+/// Flattens the visible portion of a file tree in display order, skipping children of collapsed directories.
+public func flattenTree(_ nodes: [TreeNode], collapsed: Set<String>) -> [FlatTreeRow] {
+    var out: [FlatTreeRow] = []
+    func walk(_ list: [TreeNode], depth: Int) {
+        for node in list {
+            if node.file != nil {
+                out.append(FlatTreeRow(node: node, depth: depth, isExpanded: false))
+            } else {
+                let expanded = !collapsed.contains(node.path)
+                out.append(FlatTreeRow(node: node, depth: depth, isExpanded: expanded))
+                if expanded, let children = node.children {
+                    walk(children, depth: depth + 1)
+                }
+            }
+        }
+    }
+    walk(nodes, depth: 0)
+    return out
+}
+
 /// Every file in the order the tree displays them, which is the order navigation follows.
 public func filesInTreeOrder(_ nodes: [TreeNode]) -> [ChangedFile] {
     var out: [ChangedFile] = []

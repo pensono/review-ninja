@@ -246,11 +246,6 @@ final class PullModel {
     private(set) var tree: [TreeNode] = []
     /// `tree` with unchanged branch entries merged into folders where "Show Unchanged Files" is enabled.
     private(set) var displayTree: [TreeNode] = []
-    /// Changes when the tree gets different files. SwiftUI's outline list leaves
-    /// rows overlapping when its nested folders change wholesale, so the list is
-    /// rebuilt rather than updated.
-    private(set) var treeID = 0
-    @ObservationIgnored private var treePaths: Set<String> = []
     /// Files in the order the tree shows them, which is the order navigation follows.
     private(set) var orderedFiles: [ChangedFile] = []
     var collapsedDirectories: Set<String> = []
@@ -936,11 +931,6 @@ final class PullModel {
     private func rebuildDisplayTree() {
         let activeEntries = directoryEntries.filter { unchangedDirectories.contains($0.key) }
         displayTree = withUnchanged(tree, entriesByDir: activeEntries)
-        let paths = Set(filesInTreeOrder(displayTree).map(\.path))
-        if paths != treePaths {
-            treePaths = paths
-            treeID += 1
-        }
     }
 
     func isShowingUnchanged(in path: String) -> Bool {
