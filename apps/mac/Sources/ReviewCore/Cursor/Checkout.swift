@@ -8,6 +8,8 @@ public enum SessionShown: Hashable, Sendable {
     case uncommitted
     /// A run of its commits, `from` and `to` included, which may end with what is staged and what is not.
     case commits(from: String, to: String)
+    /// A run of a Cursor session's turns, `from` and `to` included (turn bubble IDs).
+    case turns(from: String, to: String)
 }
 
 extension PullCommit {
@@ -72,6 +74,8 @@ public struct SessionChanges: Equatable, Sendable {
     public var files: [SessionFile]
     /// True when there were more files than are listed.
     public var truncated: Bool
+    /// Recent Cursor turns that changed files in this checkout, oldest first.
+    public var turns: [CursorTurn] = []
 }
 
 /// Where a file's text is read from.
@@ -79,6 +83,7 @@ public enum FileSide: Hashable, Sendable {
     case worktree
     case index
     case commit(String)
+    case checkpoint(sessionID: String, id: String)
 
     /// What git calls it in a `git diff`, or the stand-in for it among a session's commits.
     public var name: String {
@@ -86,6 +91,7 @@ public enum FileSide: Hashable, Sendable {
         case .worktree: PullCommit.unstaged
         case .index: PullCommit.staged
         case .commit(let oid): oid
+        case .checkpoint(let sessionID, let id): "checkpoint:\(sessionID):\(id)"
         }
     }
 }
@@ -268,7 +274,7 @@ public enum Checkout {
         guard let unpushed, let head else { return [] }
         let end: String
         switch comparedHead {
-        case .worktree, .index:
+        case .worktree, .index, .checkpoint:
             end = head
         case .commit(let oid):
             guard commits[unpushed.index...].contains(where: { $0.oid == oid }) else { return [] }
@@ -319,6 +325,8 @@ public enum Checkout {
             case PullCommit.staged: to = .index
             default: to = .commit(end)
             }
+        case .turns:
+            throw GitError(message: "Turn diffs use Cursor checkpoints rather than git.")
         }
         let arguments: [String]
         switch (from, to) {
@@ -331,18 +339,32 @@ public enum Checkout {
     }
 
     /// A session's changes: everything since its branch left the base branch, staged or not; everything not
-    /// committed yet; or a run of its commits, which may end with what is staged and what is not. New files git does
+    /// committed yet; a run of its commits; or a run of its Cursor turns. New files git does
     /// not track yet count wherever the working tree does.
     public static func changes(
-        in folder: String, shown: SessionShown, pushedHead: String? = nil
+        in folder: String,
+        shown: SessionShown,
+        pushedHead: String? = nil,
+        sessionID: String? = nil,
+        cursorDirectory: URL = CursorStore.userDirectory
     ) async throws -> SessionChanges {
         try await Task.detached(priority: .userInitiated) {
-            try changesNow(in: folder, shown: shown, pushedHead: pushedHead)
+            try changesNow(
+                in: folder,
+                shown: shown,
+                pushedHead: pushedHead,
+                sessionID: sessionID,
+                cursorDirectory: cursorDirectory
+            )
         }.value
     }
 
     static func changesNow(
-        in folder: String, shown: SessionShown, pushedHead: String? = nil
+        in folder: String,
+        shown: SessionShown,
+        pushedHead: String? = nil,
+        sessionID: String? = nil,
+        cursorDirectory: URL = CursorStore.userDirectory
     ) throws -> SessionChanges {
         let root = try root(of: folder, refresh: true)
         let branch = maybe(root, ["symbolic-ref", "--quiet", "--short", "HEAD"])
@@ -350,10 +372,48 @@ public enum Checkout {
         let head = maybe(root, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])
         let status = parseStatus(try text(root, ["status", "--porcelain=v1", "-z", "--untracked-files=all"]))
         let byPath = Dictionary(status.map { ($0.path, $0) }, uniquingKeysWith: { $1 })
-        let compared = try sides(root, shown, branchStart: base.oid, head: head)
         let (commits, commitCount) = try branchCommits(root, base: base.oid, head: head)
         let unpushed = unpushedInfo(
             root, branch: branch, base: base.oid, head: head, commits: commits, pushedHead: pushedHead)
+        let stagedCount = status.filter(\.isStaged).count
+        let unstagedCount = status.filter(\.isUnstaged).count
+        let uncommittedCount = status.filter { $0.isStaged || $0.isUnstaged }.count
+        let turns =
+            sessionID.map { CursorCheckpoints.loadTurns(sessionID: $0, root: root, in: cursorDirectory) } ?? []
+
+        if case .turns(let fromID, let toID) = shown {
+            guard let sessionID else {
+                throw GitError(message: "Turn diffs are only available for a local Cursor session.")
+            }
+            guard let fromIndex = turns.firstIndex(where: { $0.id == fromID }),
+                let toIndex = turns.firstIndex(where: { $0.id == toID })
+            else {
+                throw GitError(message: "Those turns are no longer available in this Cursor session.")
+            }
+            let low = min(fromIndex, toIndex)
+            let high = max(fromIndex, toIndex)
+            let startCP = turns[low].startCheckpointID
+            let endCP = turns[high].endCheckpointID
+            let diffResult = CursorCheckpoints.diffFiles(
+                sessionID: sessionID,
+                root: root,
+                startCheckpointID: startCP,
+                endCheckpointID: endCP,
+                statusByPath: byPath,
+                in: cursorDirectory
+            )
+            let baseSide = FileSide.checkpoint(sessionID: sessionID, id: startCP)
+            let headSide: FileSide = endCP.map { .checkpoint(sessionID: sessionID, id: $0) } ?? .worktree
+            return SessionChanges(
+                folder: root, branch: branch, baseName: base.name, baseOid: base.oid,
+                commits: localCommits(commits, head: head), commitCount: commitCount + 2,
+                unpushedFrom: unpushed?.index, uncommittedCount: uncommittedCount,
+                stagedCount: stagedCount, unstagedCount: unstagedCount,
+                base: baseSide, head: headSide, files: diffResult.files,
+                truncated: diffResult.truncated, turns: turns)
+        }
+
+        let compared = try sides(root, shown, branchStart: base.oid, head: head)
         let unpushedSet = unpushedPaths(
             root, head: head, commits: commits, unpushed: unpushed, comparedHead: compared.head)
 
@@ -372,7 +432,7 @@ public enum Checkout {
                 switch compared.head {
                 case .worktree: (entry?.isStaged ?? false) || (entry?.isUnstaged ?? false)
                 case .index: entry?.isStaged ?? false
-                case .commit: false
+                case .commit, .checkpoint: false
                 }
             let local: LocalChangeKind? =
                 hasUncommitted ? .uncommitted : unpushedSet.contains(count.path) ? .unpushed : nil
@@ -389,16 +449,13 @@ public enum Checkout {
         let untracked =
             compared.head == .worktree ? status.filter { $0.worktree == "?" && !listed.contains($0.path) } : []
         let added = untracked.prefix(max(0, maxFiles - tracked.count)).compactMap { Self.untracked(root, $0) }
-        let stagedCount = status.filter(\.isStaged).count
-        let unstagedCount = status.filter(\.isUnstaged).count
-        let uncommittedCount = status.filter { $0.isStaged || $0.isUnstaged }.count
         return SessionChanges(
             folder: root, branch: branch, baseName: base.name, baseOid: base.oid,
             commits: localCommits(commits, head: head), commitCount: commitCount + 2,
             unpushedFrom: unpushed?.index, uncommittedCount: uncommittedCount,
             stagedCount: stagedCount, unstagedCount: unstagedCount,
             base: compared.base, head: compared.head, files: tracked + added,
-            truncated: counts.count + untracked.count > maxFiles)
+            truncated: counts.count + untracked.count > maxFiles, turns: turns)
     }
 
     static func content(_ data: Data) -> FileContent {
@@ -413,13 +470,24 @@ public enum Checkout {
         return String(cString: resolved)
     }
 
-    /// A file's text in the working tree, in the index, or at a commit.
-    public static func fileContent(in folder: String, path: String, side: FileSide) async throws -> FileContent {
-        try await Task.detached(priority: .userInitiated) { try fileContentNow(in: folder, path: path, side: side) }
-            .value
+    /// A file's text in the working tree, in the index, at a commit, or at a Cursor checkpoint.
+    public static func fileContent(
+        in folder: String,
+        path: String,
+        side: FileSide,
+        cursorDirectory: URL = CursorStore.userDirectory
+    ) async throws -> FileContent {
+        try await Task.detached(priority: .userInitiated) {
+            try fileContentNow(in: folder, path: path, side: side, cursorDirectory: cursorDirectory)
+        }.value
     }
 
-    static func fileContentNow(in folder: String, path: String, side: FileSide) throws -> FileContent {
+    static func fileContentNow(
+        in folder: String,
+        path: String,
+        side: FileSide,
+        cursorDirectory: URL = CursorStore.userDirectory
+    ) throws -> FileContent {
         let missing = FileContent(text: nil, reason: .missing)
         guard isSafePath(path) else { return missing }
         let root = try root(of: folder)
@@ -435,6 +503,9 @@ public enum Checkout {
             if (info[.size] as? Int ?? 0) > maxTextBytes { return FileContent(text: nil, reason: .tooLarge) }
             guard let data = FileManager.default.contents(atPath: real) else { return missing }
             return content(data)
+        case .checkpoint(let sessionID, let checkpointID):
+            return CursorCheckpoints.fileContent(
+                sessionID: sessionID, checkpointID: checkpointID, root: root, path: path, in: cursorDirectory)
         case .index: object = ":\(path)"
         case .commit(let oid): object = "\(oid):\(path)"
         }
@@ -489,8 +560,8 @@ public enum Checkout {
             let spec = normalized.isEmpty ? oid : "\(oid):\(normalized)"
             guard let data = try? run(root, ["ls-tree", "-z", spec]) else { return [] }
             return parseLsTree(data, prefix: normalized.isEmpty ? "" : "\(normalized)/")
-        case .index:
-            // Fall back to HEAD tree for index snapshots when browsing directories.
+        case .index, .checkpoint:
+            // Fall back to HEAD tree for index/checkpoint snapshots when browsing unchanged directories.
             guard let oid = maybe(root, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]) else { return [] }
             let spec = normalized.isEmpty ? oid : "\(oid):\(normalized)"
             guard let data = try? run(root, ["ls-tree", "-z", spec]) else { return [] }

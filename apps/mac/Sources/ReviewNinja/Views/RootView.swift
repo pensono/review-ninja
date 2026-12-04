@@ -429,6 +429,8 @@ private struct PullView: View {
         switch model.checkoutShown {
         case .commits(PullCommit.unstaged, _): title = "Nothing is left unstaged"
         case .commits(PullCommit.staged, PullCommit.staged): title = "Nothing is staged"
+        case .turns:
+            title = model.pickedTurnRange?.count == 1 ? "This turn changes no files" : "These turns change no files"
         default:
             title = model.pickedRange?.count == 1 ? "This commit changes no files" : "These commits change no files"
         }

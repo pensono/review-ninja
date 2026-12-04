@@ -6,7 +6,7 @@ import { buildFileDiff } from "@/lib/diff/model";
 import type { StickyModel } from "@/lib/diff/sticky-scopes";
 import type { FileContent, PullDetail } from "@/lib/github/types";
 import { prebuildFileDiff, useDiffOfSides, type FileDiffState } from "@/lib/pull-hooks";
-import type { FileSide, SessionChanges, SessionFile, SessionShown } from "@/lib/sessions";
+import { fileSideParam, type FileSide, type SessionChanges, type SessionFile, type SessionShown } from "@/lib/sessions";
 import { toggle, useSlow, withUnsent } from "@/lib/send";
 import { showToast } from "@/lib/toast";
 
@@ -52,7 +52,7 @@ export function useSessionChanges(id: string, shown: SessionShown, enabled = tru
 }
 
 function sideKey(side: FileSide): string {
-  return typeof side === "object" ? side.oid : side;
+  return fileSideParam(side);
 }
 
 function sessionFileQuery(id: string, path: string, side: FileSide, version: string) {

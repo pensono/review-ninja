@@ -1,12 +1,19 @@
 "use client";
 
-import { ChevronDown, CircleDot } from "lucide-react";
+import { ChevronDown, CircleDot, Sparkles } from "lucide-react";
 import { Fragment, useRef, useState } from "react";
 
 import { Ago, Avatar } from "@/components/ui";
 import { rangeLabel, type CommitRange } from "@/lib/commits";
 import type { PullCommit, PullDetail } from "@/lib/github/types";
-import { STAGED, UNSTAGED, isLocalChange } from "@/lib/sessions";
+import {
+  STAGED,
+  UNSTAGED,
+  isLocalChange,
+  turnRangeLabel,
+  type CursorTurn,
+  type TurnRange,
+} from "@/lib/sessions";
 import { cn } from "@/lib/util";
 
 import { useDismiss } from "./pull-header";
@@ -76,6 +83,12 @@ interface CommitPickerProps<Preset extends string> {
   uncommittedSelected?: boolean;
   /** Called when clicking the parent Uncommitted row (without Shift). */
   onSelectUncommitted?: () => void;
+  /** Cursor turns with file changes, oldest first, when a Cursor session is attached. */
+  turns?: readonly CursorTurn[];
+  /** Selected range of turns (indices into `turns`), if turns are shown instead of commits/presets. */
+  turnRange?: TurnRange | null;
+  /** Called when selecting one turn or Shift-clicking a range of turns. */
+  onTurnRange?: (range: TurnRange) => void;
   /** Said at the end of the list. */
   note?: string | null;
 }
@@ -85,7 +98,7 @@ function fileCountText(count: number, emptyLabel: string): string {
   return `${count} ${count === 1 ? "file" : "files"}`;
 }
 
-/** Chooses which changes are shown: presets, pushed commits, unpushed local commits, or uncommitted (staged/unstaged). */
+/** Chooses which changes are shown: presets, pushed commits, unpushed local commits, uncommitted, or Cursor turns. */
 export function CommitPicker<Preset extends string>({
   presets,
   preset,
@@ -102,19 +115,35 @@ export function CommitPicker<Preset extends string>({
   uncommittedCounts,
   uncommittedSelected,
   onSelectUncommitted,
+  turns = [],
+  turnRange = null,
+  onTurnRange,
   note,
 }: CommitPickerProps<Preset>) {
   const [open, setOpen] = useState(false);
   const [anchor, setAnchor] = useState<number | null>(range?.from ?? null);
+  const [turnAnchor, setTurnAnchor] = useState<number | null>(turnRange?.from ?? null);
   const root = useRef<HTMLDivElement>(null);
   useDismiss(open, root, () => setOpen(false));
 
   const pick = (index: number, extend: boolean) => {
+    setTurnAnchor(null);
     if (extend && anchor !== null) {
       onChange({ from: Math.min(anchor, index), to: Math.max(anchor, index) });
     } else {
       setAnchor(index);
       onChange({ from: index, to: index });
+    }
+  };
+
+  const pickTurn = (index: number, extend: boolean) => {
+    if (!onTurnRange) return;
+    setAnchor(null);
+    if (extend && turnAnchor !== null) {
+      onTurnRange({ from: Math.min(turnAnchor, index), to: Math.max(turnAnchor, index) });
+    } else {
+      setTurnAnchor(index);
+      onTurnRange({ from: index, to: index });
     }
   };
 
@@ -134,11 +163,14 @@ export function CommitPicker<Preset extends string>({
     Boolean(uncommittedSelected) ||
     (hasUncommitted && range !== null && range.from === stagedIndex && range.to === unstagedIndex);
 
+  const hasTurns = turns.length > 0 && onTurnRange !== undefined;
   const shown = presets.find((option) => option.id === preset);
-  const isDefaultAll = preset === presets[0]?.id && !allUncommittedSelected;
+  const isDefaultAll = preset === presets[0]?.id && !allUncommittedSelected && !turnRange;
 
   let buttonText = shown?.label ?? presets[0]?.label ?? "All Changes";
-  if (allUncommittedSelected) {
+  if (turnRange && turns.length > 0) {
+    buttonText = turnRangeLabel(turns, turnRange);
+  } else if (allUncommittedSelected) {
     buttonText = "Uncommitted";
   } else if (!shown && range) {
     if (range.from === range.to && range.from === stagedIndex) buttonText = "Staged";
@@ -151,7 +183,10 @@ export function CommitPicker<Preset extends string>({
   }
 
   let summary = "";
-  if (range) {
+  if (turnRange && turns.length > 0) {
+    const picked = turnRange.to - turnRange.from + 1;
+    if (picked > 0) summary = `${picked} of ${turns.length}`;
+  } else if (range) {
     const picked = commits.slice(range.from, range.to + 1).filter((commit) => !isLocalChange(commit.oid)).length;
     if (picked > 0) summary = `${picked} of ${total - local}`;
   }
@@ -240,7 +275,11 @@ export function CommitPicker<Preset extends string>({
           !isDefaultAll && "border-accent/50 bg-accent-soft",
         )}
       >
-        <CircleDot size={13} className="shrink-0 text-fg-3" />
+        {turnRange ? (
+          <Sparkles size={13} className="shrink-0 text-accent" />
+        ) : (
+          <CircleDot size={13} className="shrink-0 text-fg-3" />
+        )}
         <span className="min-w-0 flex-1 truncate">{buttonText}</span>
         {summary && <span className="shrink-0 text-[11px] text-fg-3 tabular-nums">{summary}</span>}
         <ChevronDown size={12} className="shrink-0 text-fg-3" />
@@ -260,11 +299,12 @@ export function CommitPicker<Preset extends string>({
                   if (option.unavailable !== undefined) return;
                   onPreset(option.id);
                   setAnchor(null);
+                  setTurnAnchor(null);
                   setOpen(false);
                 }}
                 className={cn(
                   "flex h-8 w-full items-center gap-2 rounded-md px-2 text-left",
-                  preset === option.id && !allUncommittedSelected
+                  preset === option.id && !allUncommittedSelected && !turnRange
                     ? "bg-accent-soft"
                     : "hover:not-aria-disabled:bg-hover",
                   "aria-disabled:cursor-default",
@@ -429,9 +469,51 @@ export function CommitPicker<Preset extends string>({
               </>
             )}
 
+            {hasTurns && (
+              <>
+                <div role="separator" className="mx-2 my-1 h-px bg-line-soft" />
+                <div className="flex items-center gap-1.5 px-2 pt-0.5 pb-1 text-[11px] font-semibold text-fg-3">
+                  <Sparkles size={11} className="shrink-0" />
+                  <span>Cursor turns</span>
+                  <span className="rounded-full bg-active px-1.5 py-px text-[10.5px] font-medium tabular-nums">
+                    {turns.length}
+                  </span>
+                </div>
+                {turns.map((turn, index) => {
+                  const selected = turnRange !== null && index >= turnRange.from && index <= turnRange.to;
+                  return (
+                    <button
+                      key={turn.id}
+                      type="button"
+                      role="option"
+                      aria-selected={selected}
+                      onClick={(event) => pickTurn(index, event.shiftKey)}
+                      className={cn(
+                        "flex h-8 w-full items-center gap-2 px-2 text-left",
+                        selected ? "bg-accent-soft" : "rounded-md hover:bg-hover",
+                        selected && index === turnRange?.from && "rounded-t-md",
+                        selected && index === turnRange?.to && "rounded-b-md",
+                      )}
+                    >
+                      <code className="shrink-0 font-mono text-[11px] text-fg-3 tabular-nums">#{turn.number}</code>
+                      <span className="min-w-0 flex-1 truncate">{turn.headline}</span>
+                      <span className="shrink-0 text-[11px] text-fg-3 tabular-nums">
+                        {fileCountText(turn.changedFiles, "0 files")}
+                      </span>
+                      {turn.at && (
+                        <span className="shrink-0 text-[11px] whitespace-nowrap text-fg-3 tabular-nums">
+                          <Ago at={turn.at} phrase />
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </>
+            )}
+
             {note && <div className="px-2 py-1.5 text-[11px] text-fg-3">{note}</div>}
           </div>
-          {commits.length > 0 && (
+          {(commits.length > 0 || hasTurns) && (
             <div className="border-t border-line-soft px-3 py-1.5 text-[11px] text-fg-3">
               Click to view changes. Shift-click another row to select a range.
             </div>

@@ -39,6 +39,7 @@ import {
 import {
   STAGED,
   UNSTAGED,
+  turnRangeLabel,
   type CursorSession,
   type FileSide,
   type LocalChangeKind,
@@ -46,6 +47,7 @@ import {
   type SessionFile,
   type SessionPreset,
   type SessionShown,
+  type TurnRange,
 } from "@/lib/sessions";
 import { showToast } from "@/lib/toast";
 import { buildTree, filesInTreeOrder, withUnchanged, type DirectoryEntry } from "@/lib/tree";
@@ -179,6 +181,9 @@ interface Target {
 
 function shownFromUrl(): SessionShown {
   const params = new URLSearchParams(window.location.search);
+  const turnFrom = params.get("turnFrom");
+  const turnTo = params.get("turnTo");
+  if (turnFrom && turnTo) return { turnFrom, turnTo };
   const from = params.get("from");
   const to = params.get("to");
   if (from && to) return { from, to };
@@ -199,20 +204,32 @@ function SessionWorkspace({ session, folder }: { session: CursorSession; folder:
   }, [session]);
   const data = changes.data;
   const commits = useMemo(() => data?.commits ?? [], [data]);
+  const turns = useMemo(() => data?.turns ?? [], [data]);
   const range = useMemo<CommitRange | null>(() => {
-    if ("preset" in shown) return null;
+    if (!("from" in shown)) return null;
     const at = (oid: string) => commits.findIndex((commit) => commit.oid === oid);
     const from = at(shown.from);
     const to = at(shown.to);
     return from === -1 || to === -1 ? null : { from, to };
   }, [shown, commits]);
+  const turnRange = useMemo<TurnRange | null>(() => {
+    if (!("turnFrom" in shown)) return null;
+    const at = (id: string) => turns.findIndex((turn) => turn.id === id);
+    const from = at(shown.turnFrom);
+    const to = at(shown.turnTo);
+    return from === -1 || to === -1 ? null : { from, to };
+  }, [shown, turns]);
   const diffView = useRef<DiffViewHandle>(null);
   const filter = useRef<HTMLInputElement>(null);
   const [scrollMemory] = useState(() => new Map<string, number>());
 
   const files = useMemo(() => data?.files ?? [], [data]);
   const isUncommittedOnly =
-    "preset" in shown ? shown.preset === "uncommitted" : shown.from === STAGED || shown.from === UNSTAGED;
+    "preset" in shown
+      ? shown.preset === "uncommitted"
+      : "from" in shown
+        ? shown.from === STAGED || shown.from === UNSTAGED
+        : false;
   const localChangeMap = useMemo(() => {
     const map = new Map<string, LocalChangeKind>();
     if (isUncommittedOnly) return map;
@@ -341,8 +358,11 @@ function SessionWorkspace({ session, folder }: { session: CursorSession; folder:
 
   useEffect(() => {
     const url = new URL(window.location.href);
-    for (const name of ["file", "preset", "from", "to"]) url.searchParams.delete(name);
-    if (!("preset" in shown)) {
+    for (const name of ["file", "preset", "from", "to", "turnFrom", "turnTo"]) url.searchParams.delete(name);
+    if ("turnFrom" in shown) {
+      url.searchParams.set("turnFrom", shown.turnFrom);
+      url.searchParams.set("turnTo", shown.turnTo);
+    } else if ("from" in shown) {
       url.searchParams.set("from", shown.from);
       url.searchParams.set("to", shown.to);
     } else if (shown.preset === "all") url.searchParams.set("preset", "all");
@@ -364,6 +384,16 @@ function SessionWorkspace({ session, folder }: { session: CursorSession; folder:
       setTarget((current) => (current.unchanged ? { path: null, position: null } : current));
     },
     [commits, data?.commitCount],
+  );
+  const showTurnRange = useCallback(
+    (next: TurnRange) => {
+      const first = turns[next.from];
+      const last = turns[next.to];
+      if (!first || !last) return;
+      setShown({ turnFrom: first.id, turnTo: last.id });
+      setTarget((current) => (current.unchanged ? { path: null, position: null } : current));
+    },
+    [turns],
   );
   const switchMode = useCallback(() => {
     setShown({ preset: preset === "all" ? "uncommitted" : "all" });
@@ -560,13 +590,22 @@ function SessionWorkspace({ session, folder }: { session: CursorSession; folder:
       </div>
     );
   } else if (selectedFile) {
+    const shownBanner: ShownCommits | null = turnRange
+      ? { label: turnRangeLabel(turns, turnRange), onShowAll: () => choosePreset("all") }
+      : range
+        ? { label: rangeLabel(commits, range), onShowAll: () => choosePreset("all") }
+        : null;
+    const paneKey =
+      "turnFrom" in shown
+        ? `turn:${shown.turnFrom}..${shown.turnTo}`
+        : (preset ?? `${range?.from}..${range?.to}`);
     pane = (
       <LocalFilePane
         // Each file gets a fresh pane: selection and scroll must not leak between files.
-        key={`${preset ?? `${range?.from}..${range?.to}`}:${selectedFile.path}`}
+        key={`${paneKey}:${selectedFile.path}`}
         id={session.id}
         changes={data}
-        commits={range && { label: rangeLabel(commits, range), onShowAll: () => choosePreset("all") }}
+        commits={shownBanner}
         file={selectedFile}
         cursorSession={session.canSend ? session : null}
         viewMode={prefs.viewMode}
@@ -639,6 +678,9 @@ function SessionWorkspace({ session, folder }: { session: CursorSession; folder:
                 }
                 uncommittedSelected={preset === "uncommitted"}
                 onSelectUncommitted={() => choosePreset("uncommitted")}
+                turns={turns}
+                turnRange={turnRange}
+                onTurnRange={showTurnRange}
               />
             }
             tree={displayTree}
@@ -712,6 +754,9 @@ function nothingShown(shown: SessionShown, changes: SessionChanges): string {
   if ("preset" in shown) {
     if (shown.preset === "uncommitted") return "Nothing is uncommitted.";
     return `Nothing has changed${changes.baseName ? ` since this branch left ${changes.baseName}` : ""}.`;
+  }
+  if ("turnFrom" in shown) {
+    return shown.turnFrom === shown.turnTo ? "This turn changes no files." : "These turns change no files.";
   }
   if (shown.from === UNSTAGED) return "Nothing is left unstaged.";
   if (shown.from === STAGED && shown.to === STAGED) return "Nothing is staged.";

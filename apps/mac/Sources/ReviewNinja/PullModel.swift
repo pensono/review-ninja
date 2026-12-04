@@ -416,7 +416,7 @@ final class PullModel {
         guard let folder = session.folder else { return }
         let shown = sessionShown
         do {
-            let changes = try await Checkout.changes(in: folder, shown: shown)
+            let changes = try await Checkout.changes(in: folder, shown: shown, sessionID: session.id)
             guard shown == sessionShown else { return }
             loadError = nil
             showSession(session, changes)
@@ -559,7 +559,7 @@ final class PullModel {
         switch pendingShown {
         case .uncommitted: return true
         case .commits(_, let to): return to == PullCommit.staged || to == PullCommit.unstaged
-        case .all: return false
+        case .all, .turns: return false
         }
     }
 
@@ -571,7 +571,7 @@ final class PullModel {
         switch checkoutShown {
         case .uncommitted: return true
         case .commits(let from, _): return from == PullCommit.staged || from == PullCommit.unstaged
-        case .all, nil: return false
+        case .all, .turns, nil: return false
         }
     }
 
@@ -631,7 +631,8 @@ final class PullModel {
         }
         let shown = pendingShown ?? .uncommitted
         do {
-            let changes = try await Checkout.changes(in: folder, shown: shown, pushedHead: detail.headOid)
+            let changes = try await Checkout.changes(
+                in: folder, shown: shown, pushedHead: detail.headOid, sessionID: found?.id)
             guard shown == pendingShown ?? .uncommitted, branchSession?.id == found?.id else { return }
             showLocal(changes, of: shown)
         } catch {
@@ -1200,7 +1201,7 @@ final class PullModel {
             switch sessionShown {
             case .all: return .all
             case .uncommitted: return .unreviewed
-            case .commits: return nil
+            case .commits, .turns: return nil
             }
         }
         if pendingShown == .all { return .all }
@@ -1276,6 +1277,33 @@ final class PullModel {
             if case .commits(let range) = pushedSinceReview { showCommits(range) }
         }
         listFiles()
+    }
+
+    /// Recent Cursor turns that modified files in the active local session, oldest first.
+    var pickableTurns: [CursorTurn] {
+        (isSession ? sessionChanges?.turns : localChanges?.turns) ?? []
+    }
+
+    /// The run of Cursor turns currently on show, as indices into `pickableTurns`; nil when viewing commits or a preset.
+    var pickedTurnRange: TurnRange? {
+        guard case .turns(let from, let to) = checkoutShown else { return nil }
+        let turns = pickableTurns
+        guard let start = turns.firstIndex(where: { $0.id == from }),
+            let end = turns.firstIndex(where: { $0.id == to })
+        else { return nil }
+        return TurnRange(from: start, to: end)
+    }
+
+    /// Shows the changes of a run of Cursor turns, inclusive.
+    func pickTurnRange(_ range: TurnRange) {
+        let turns = pickableTurns
+        guard turns.indices.contains(range.from), turns.indices.contains(range.to) else { return }
+        let shown: SessionShown = .turns(from: turns[range.from].id, to: turns[range.to].id)
+        if isSession {
+            setSessionShown(shown)
+        } else {
+            showPending(shown)
+        }
     }
 
     /// The run of commits on show, as indices into `pickableCommits`; nil for a preset or all the changes.

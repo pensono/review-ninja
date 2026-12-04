@@ -37,6 +37,11 @@ import {
   type SessionShown,
 } from "@/lib/sessions";
 import {
+  checkpointFileContent,
+  diffCheckpointFiles,
+  loadCursorTurns,
+} from "./cursor-checkpoints";
+import {
   LOG_FORMAT,
   countLines,
   githubRepoOf,
@@ -241,7 +246,7 @@ async function unpushedPaths(
 ): Promise<ReadonlySet<string>> {
   if (!unpushed || !head) return new Set();
   let end: string;
-  if (comparedHead === UNSTAGED || comparedHead === STAGED) {
+  if (comparedHead === UNSTAGED || comparedHead === STAGED || "checkpoint" in comparedHead) {
     end = head;
   } else {
     const included = commits.slice(unpushed.index).some((commit) => commit.oid === comparedHead.oid);
@@ -269,6 +274,9 @@ async function sides(
 ): Promise<{ base: FileSide; head: FileSide; args: string[] }> {
   let from: FileSide;
   let to: FileSide;
+  if ("turnFrom" in shown) {
+    throw new GitError("Turn diffs use Cursor checkpoints rather than git.");
+  }
   if ("preset" in shown) {
     from = { oid: shown.preset === "all" ? branchStart : (head ?? EMPTY_TREE) };
     to = UNSTAGED;
@@ -282,7 +290,7 @@ async function sides(
     else from = { oid: (await maybe(root, ["rev-parse", "--verify", "--quiet", `${shown.from}^`])) ?? EMPTY_TREE };
     to = isLocalChange(shown.to) ? shown.to : { oid: shown.to };
   }
-  const name = (side: FileSide) => (typeof side === "object" ? side.oid : side);
+  const name = (side: FileSide) => (typeof side === "object" ? ("oid" in side ? side.oid : "") : side);
   let args: string[];
   if (from === STAGED) args = [];
   else if (to === STAGED) args = ["--cached", name(from)];
@@ -293,13 +301,15 @@ async function sides(
 
 /**
  * A session's changes: everything since its branch left the base branch, staged or not; everything not committed
- * yet; or a run of its commits, which may end with what is staged and what is not. New files git does not track
+ * yet; a run of its commits; or a run of its Cursor turns. New files git does not track
  * yet count wherever the working tree does.
  */
 export async function sessionChanges(
   folder: string,
   shown: SessionShown,
   pushedHead?: string | null,
+  sessionId?: string | null,
+  cursorDir?: string,
 ): Promise<SessionChanges> {
   const root = await checkoutRoot(folder, true);
   const [branch, base, head, statusOutput] = await Promise.all([
@@ -308,20 +318,53 @@ export async function sessionChanges(
     maybe(root, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]),
     gitText(root, ["status", "--porcelain=v1", "-z", "--untracked-files=all"]),
   ]);
+  const branchListed = await branchCommits(root, base.oid, head);
   const status = parseStatus(statusOutput);
   const byPath = new Map(status.map((entry) => [entry.path, entry]));
-  const [compared, listed] = await Promise.all([
-    sides(root, shown, base.oid, head),
-    branchCommits(root, base.oid, head),
-  ]);
+  const unpushed = await unpushedInfo(root, branch, base.oid, head, branchListed.commits, pushedHead);
+  const stagedCount = status.filter(isStaged).length;
+  const unstagedCount = status.filter(isUnstaged).length;
+  const uncommittedCount = status.filter((entry) => isStaged(entry) || isUnstaged(entry)).length;
+  const turns = sessionId ? loadCursorTurns(sessionId, root, cursorDir) : [];
 
+  if ("turnFrom" in shown) {
+    if (!sessionId) throw new GitError("Turn diffs are only available for a local Cursor session.");
+    const fromIndex = turns.findIndex((turn) => turn.id === shown.turnFrom);
+    const toIndex = turns.findIndex((turn) => turn.id === shown.turnTo);
+    if (fromIndex === -1 || toIndex === -1) {
+      throw new GitError("Those turns are no longer available in this Cursor session.");
+    }
+    const low = Math.min(fromIndex, toIndex);
+    const high = Math.max(fromIndex, toIndex);
+    const startCp = turns[low].startCheckpointId;
+    const endCp = turns[high].endCheckpointId;
+    const diffResult = diffCheckpointFiles(sessionId, root, startCp, endCp, byPath, cursorDir);
+    return {
+      folder: root,
+      branch,
+      baseName: base.name,
+      baseOid: base.oid,
+      commits: localCommits(branchListed.commits, head, EMPTY_TREE),
+      commitCount: branchListed.count + 2,
+      unpushedFrom: unpushed?.index ?? null,
+      uncommittedCount,
+      stagedCount,
+      unstagedCount,
+      base: { checkpoint: startCp },
+      head: endCp ? { checkpoint: endCp } : "worktree",
+      files: diffResult.files,
+      truncated: diffResult.truncated,
+      turns,
+    };
+  }
+
+  const compared = await sides(root, shown, base.oid, head);
   const diff = ["diff", "--no-color", "--no-ext-diff", "--find-renames", ...compared.args];
-  const [numstat, patches, unpushed] = await Promise.all([
+  const [numstat, patches, unpushedSet] = await Promise.all([
     gitText(root, [...diff, "--numstat", "-z"]),
     gitText(root, [...diff, "--src-prefix=a/", "--dst-prefix=b/"]),
-    unpushedInfo(root, branch, base.oid, head, listed.commits, pushedHead),
+    unpushedPaths(root, head, branchListed.commits, unpushed, compared.head),
   ]);
-  const unpushedSet = await unpushedPaths(root, head, listed.commits, unpushed, compared.head);
   const counts = parseNumstat(numstat);
   const sections = splitPatch(patches);
   // Both list the files in the same order; should they ever not, each diff is worked out from the files instead.
@@ -363,17 +406,14 @@ export async function sessionChanges(
     compared.head === UNSTAGED ? status.filter((entry) => entry.worktree === "?" && !inDiff.has(entry.path)) : [];
   const room = Math.max(0, MAX_FILES - tracked.length);
   const added = await Promise.all(untracked.slice(0, room).map((entry) => untrackedFile(root, entry.path, entry)));
-  const stagedCount = status.filter(isStaged).length;
-  const unstagedCount = status.filter(isUnstaged).length;
-  const uncommittedCount = status.filter((entry) => isStaged(entry) || isUnstaged(entry)).length;
 
   return {
     folder: root,
     branch,
     baseName: base.name,
     baseOid: base.oid,
-    commits: localCommits(listed.commits, head, EMPTY_TREE),
-    commitCount: listed.count + 2,
+    commits: localCommits(branchListed.commits, head, EMPTY_TREE),
+    commitCount: branchListed.count + 2,
     unpushedFrom: unpushed?.index ?? null,
     uncommittedCount,
     stagedCount,
@@ -382,6 +422,7 @@ export async function sessionChanges(
     head: compared.head,
     files: [...tracked, ...added.filter((file): file is SessionFile => file !== null)],
     truncated: counts.length + untracked.length > MAX_FILES,
+    turns,
   };
 }
 
@@ -391,8 +432,14 @@ function content(bytes: Buffer): FileContent {
   return { text: bytes.toString("utf8"), reason: null };
 }
 
-/** A file's text in the working tree, in the index, or at a commit. */
-export async function fileText(folder: string, file: string, side: FileSide): Promise<FileContent> {
+/** A file's text in the working tree, in the index, at a commit, or at a Cursor checkpoint. */
+export async function fileText(
+  folder: string,
+  file: string,
+  side: FileSide,
+  sessionId?: string | null,
+  cursorDir?: string,
+): Promise<FileContent> {
   const root = await checkoutRoot(folder);
   if (side === "worktree") {
     let real: string;
@@ -408,6 +455,10 @@ export async function fileText(folder: string, file: string, side: FileSide): Pr
     if (!info.isFile()) return { text: null, reason: "missing" };
     if (info.size > MAX_TEXT_BYTES) return { text: null, reason: "too-large" };
     return content(await readFile(real));
+  }
+  if (typeof side === "object" && "checkpoint" in side) {
+    if (!sessionId) return { text: null, reason: "missing" };
+    return checkpointFileContent(sessionId, side.checkpoint, root, file, cursorDir);
   }
   const object = side === "index" ? `:${file}` : `${side.oid}:${file}`;
   try {
@@ -520,7 +571,7 @@ export async function directoryEntries(
   }
 
   let oid: string | null;
-  if (side === "index") {
+  if (side === "index" || "checkpoint" in side) {
     oid = await maybe(root, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]);
   } else {
     oid = side.oid;

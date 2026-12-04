@@ -18,6 +18,38 @@ export interface CursorSession {
   canSend?: boolean;
 }
 
+/** One user turn in a local Cursor session that changed at least one file in the checkout. */
+export interface CursorTurn {
+  /** Cursor's user bubble ID. */
+  id: string;
+  /** 1-based ordinal among the session's listed turns, oldest first. */
+  number: number;
+  /** First line of the user's prompt. */
+  headline: string;
+  at: string;
+  /** Checkpoint taken right before this turn began. */
+  startCheckpointId: string;
+  /** Checkpoint taken right before the next turn began, or null when this turn ends at the live working tree. */
+  endCheckpointId: string | null;
+  /** Files inside the checkout modified during this turn. */
+  changedFiles: number;
+}
+
+/** A run of a Cursor session's turns, as inclusive indices into its turn list. */
+export interface TurnRange {
+  from: number;
+  to: number;
+}
+
+/** Headline for a single turn, "Last N turns" when a multi-turn range reaches the newest turn, or "N turns". */
+export function turnRangeLabel(turns: readonly CursorTurn[], range: TurnRange): string {
+  const count = range.to - range.from + 1;
+  if (range.from < 0 || range.to >= turns.length) return count === 1 ? "1 turn" : `${count} turns`;
+  if (range.from === range.to) return turns[range.from].headline;
+  if (range.to === turns.length - 1) return `Last ${count} turns`;
+  return `${count} turns`;
+}
+
 /** Everything on the session's branch, or only what is not staged yet. Staging a file marks it reviewed. */
 export type SessionPreset = "all" | "uncommitted";
 
@@ -25,15 +57,23 @@ export type SessionPreset = "all" | "uncommitted";
 export const STAGED = "index";
 export const UNSTAGED = "worktree";
 
-/** Which changes of a session are shown: a preset, or a run of its commits, `from` and `to` included. */
-export type SessionShown = { preset: SessionPreset } | { from: string; to: string };
+/** Which changes of a session are shown: a preset, a run of commits, or a run of Cursor turns (inclusive). */
+export type SessionShown =
+  | { preset: SessionPreset }
+  | { from: string; to: string }
+  | { turnFrom: string; turnTo: string };
 
 /** What kind of local (unpushed) change a file has in the checkout. */
 export type LocalChangeKind = "uncommitted" | "unpushed";
 
 /** The query parameters of `GET /api/sessions/:id/changes`. */
 export function shownParams(shown: SessionShown, pushedHead?: string): Record<string, string> {
-  const base: Record<string, string> = "preset" in shown ? { preset: shown.preset } : { from: shown.from, to: shown.to };
+  const base: Record<string, string> =
+    "preset" in shown
+      ? { preset: shown.preset }
+      : "turnFrom" in shown
+        ? { turnFrom: shown.turnFrom, turnTo: shown.turnTo }
+        : { from: shown.from, to: shown.to };
   if (pushedHead) base.pushed = pushedHead;
   return base;
 }
@@ -97,10 +137,18 @@ export interface SessionChanges {
   files: SessionFile[];
   /** True when there were more files than are listed. */
   truncated: boolean;
+  /** Recent Cursor turns that changed files in this checkout, oldest first. */
+  turns?: CursorTurn[];
 }
 
-/** Where a file's text is read from: the working tree, the index, or a commit. */
-export type FileSide = "worktree" | "index" | { oid: string };
+/** Where a file's text is read from: the working tree, the index, a commit, or a Cursor checkpoint. */
+export type FileSide = "worktree" | "index" | { oid: string } | { checkpoint: string };
+
+/** Query-string encoding for a `FileSide`. */
+export function fileSideParam(side: FileSide): string {
+  if (typeof side === "string") return side;
+  return "checkpoint" in side ? `checkpoint:${side.checkpoint}` : side.oid;
+}
 
 /** Mutations accepted by `POST /api/sessions/:id/stage`. */
 export interface StageRequest {

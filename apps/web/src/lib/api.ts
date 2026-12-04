@@ -16,6 +16,7 @@ import type {
 import type { DefinitionResult, SymbolToken } from "@/lib/definition";
 import type { SearchQuery, SearchResults } from "@/lib/search";
 import {
+  fileSideParam,
   shownParams,
   type CursorSession,
   type FileSide,
@@ -152,11 +153,11 @@ export const api = {
   sessionChanges: (id: string, shown: SessionShown, pushedHead?: string) =>
     request<SessionChanges>(`/api/sessions/${id}/changes?${new URLSearchParams(shownParams(shown, pushedHead))}`),
   sessionFile: (id: string, path: string, side: FileSide) => {
-    const query = new URLSearchParams({ path, side: typeof side === "object" ? side.oid : side });
+    const query = new URLSearchParams({ path, side: fileSideParam(side) });
     return request<FileContent>(`/api/sessions/${id}/file?${query}`);
   },
   sessionDirectoryEntries: (id: string, path: string, side: FileSide) => {
-    const query = new URLSearchParams({ path, side: typeof side === "object" ? side.oid : side });
+    const query = new URLSearchParams({ path, side: fileSideParam(side) });
     return request<DirectoryEntry[]>(`/api/sessions/${id}/tree?${query}`);
   },
   /** Searches tracked and untracked non-ignored files in a pinned local session's checkout. */

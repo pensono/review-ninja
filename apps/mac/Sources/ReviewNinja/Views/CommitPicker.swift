@@ -8,8 +8,10 @@ struct CommitPicker: View {
     let model: PullModel
     @State private var open = false
     @State private var anchor: Int?
+    @State private var turnAnchor: Int?
 
     private var commits: [PullCommit] { model.pickableCommits }
+    private var turns: [CursorTurn] { model.pickableTurns }
     private var localCount: Int { commits.filter(\.isLocalChange).count }
     private var firstLocal: Int { commits.count - localCount }
     private var stagedIndex: Int? { commits.firstIndex { $0.oid == PullCommit.staged } }
@@ -26,17 +28,18 @@ struct CommitPicker: View {
 
     var body: some View {
         let range = model.pickedRange
+        let turnRange = model.pickedTurnRange
         let preset = model.preset
         Button { open.toggle() } label: {
             HStack(spacing: 6) {
-                Image(systemName: "smallcircle.filled.circle")
+                Image(systemName: turnRange != nil ? "sparkles" : "smallcircle.filled.circle")
                     .foregroundStyle(.tertiary)
                     .frame(width: 14)
-                Text(buttonLabel(range: range, preset: preset))
+                Text(buttonLabel(range: range, turnRange: turnRange, preset: preset))
                     .lineLimit(1)
                     .truncationMode(.tail)
                 Spacer(minLength: 4)
-                if let summary = summary(range) {
+                if let summary = summary(range, turnRange: turnRange) {
                     Text(summary)
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
@@ -56,10 +59,11 @@ struct CommitPicker: View {
         }
         .buttonStyle(.plain)
         .help("Choose which changes to show")
-        .popover(isPresented: $open, arrowEdge: .bottom) { list(range, preset: preset) }
+        .popover(isPresented: $open, arrowEdge: .bottom) { list(range, turnRange: turnRange, preset: preset) }
     }
 
-    private func buttonLabel(range: CommitRange?, preset: ChangePreset?) -> String {
+    private func buttonLabel(range: CommitRange?, turnRange: TurnRange?, preset: ChangePreset?) -> String {
+        if let turnRange { return turnRangeLabel(turns, turnRange) }
         if model.isUncommittedSelected { return "Uncommitted" }
         if let preset { return model.label(for: preset) }
         guard let range else { return ChangePreset.all.label }
@@ -73,14 +77,17 @@ struct CommitPicker: View {
         return rangeLabel(commits, range)
     }
 
-    /// How many of the commits are picked, leaving out what is staged and what is not.
-    private func summary(_ range: CommitRange?) -> String? {
+    /// How many of the commits or turns are picked, leaving out what is staged and what is not.
+    private func summary(_ range: CommitRange?, turnRange: TurnRange?) -> String? {
+        if let turnRange, !turns.isEmpty {
+            return "\(turnRange.count) of \(turns.count)"
+        }
         guard let range else { return nil }
         let picked = commits[range.from...range.to].filter { !$0.isLocalChange }.count
         return picked > 0 ? "\(picked) of \(model.pickableTotal - localCount)" : nil
     }
 
-    private func list(_ range: CommitRange?, preset: ChangePreset?) -> some View {
+    private func list(_ range: CommitRange?, turnRange: TurnRange?, preset: ChangePreset?) -> some View {
         let hasPushed = pushedEnd > 0
         let hasUnpushed = unpushedRange != nil
         let hasUncommitted = stagedIndex != nil && unstagedIndex != nil
@@ -92,6 +99,7 @@ struct CommitPicker: View {
                         row(selected: preset == option) {
                             guard reason == nil else { return }
                             anchor = nil
+                            turnAnchor = nil
                             model.choosePreset(option)
                             open = false
                         } content: {
@@ -132,6 +140,7 @@ struct CommitPicker: View {
                             actionTitle: unpushed.count > 1 ? "Select all" : nil,
                             action: {
                                 anchor = unpushed.lowerBound
+                                turnAnchor = nil
                                 model.pickRange(CommitRange(from: unpushed.lowerBound, to: unpushed.upperBound - 1))
                                 open = false
                             }
@@ -147,6 +156,14 @@ struct CommitPicker: View {
                         uncommittedSection(range: range, stagedIndex: stagedIdx, unstagedIndex: unstagedIdx)
                     }
 
+                    if !turns.isEmpty {
+                        Divider().padding(.horizontal, 8).padding(.vertical, 4)
+                        sectionHeader("Cursor turns", count: turns.count)
+                        ForEach(Array(turns.enumerated()), id: \.element.id) { index, turn in
+                            turnRow(index: index, turn: turn, range: turnRange)
+                        }
+                    }
+
                     if let note = model.pendingNote {
                         Divider().padding(.horizontal, 8).padding(.vertical, 4)
                         caption(note).fixedSize(horizontal: false, vertical: true)
@@ -160,7 +177,7 @@ struct CommitPicker: View {
             .padding(.bottom, 4)
             .padding(.trailing, 4)
             .frame(maxHeight: 440)
-            if !commits.isEmpty {
+            if !commits.isEmpty || !turns.isEmpty {
                 Divider()
                 Text("Click to view changes. Shift-click another row to select a range.")
                     .font(.system(size: 11))
@@ -172,6 +189,35 @@ struct CommitPicker: View {
         .font(.system(size: 13))
         .frame(width: 468)
         .fixedSize(horizontal: false, vertical: true)
+    }
+
+    @ViewBuilder
+    private func turnRow(index: Int, turn: CursorTurn, range: TurnRange?) -> some View {
+        let selected = range.map { index >= $0.from && index <= $0.to } ?? false
+        row(
+            selected: selected,
+            top: index == range?.from,
+            bottom: index == range?.to
+        ) {
+            pickTurn(index, extend: NSEvent.modifierFlags.contains(.shift))
+        } content: {
+            Text("#\(turn.number)")
+                .font(.system(size: 11, design: .monospaced))
+                .foregroundStyle(.secondary)
+                .fixedSize()
+            Text(turn.headline)
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            countBadge(turn.changedFiles, emptyLabel: "0 files")
+            if turn.date > .distantPast {
+                Ago(turn.date, phrase: true)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                    .fixedSize()
+            }
+        }
+        .help(turn.headline)
     }
 
     @ViewBuilder
@@ -225,6 +271,7 @@ struct CommitPicker: View {
         if hasNewer {
             Button {
                 anchor = nil
+                turnAnchor = nil
                 model.choosePreset(.sinceReview)
                 open = false
             } label: {
@@ -248,6 +295,7 @@ struct CommitPicker: View {
 
         row(selected: allUncommitted) {
             let shift = NSEvent.modifierFlags.contains(.shift)
+            turnAnchor = nil
             if shift, let anchor {
                 model.pickRange(CommitRange(from: anchor, to: unstagedIndex))
             } else {
@@ -370,11 +418,22 @@ struct CommitPicker: View {
     }
 
     private func pick(_ index: Int, extend: Bool) {
+        turnAnchor = nil
         if extend, let anchor {
             model.pickRange(CommitRange(from: anchor, to: index))
         } else {
             anchor = index
             model.pickRange(CommitRange(from: index, to: index))
+        }
+    }
+
+    private func pickTurn(_ index: Int, extend: Bool) {
+        anchor = nil
+        if extend, let turnAnchor {
+            model.pickTurnRange(TurnRange(from: turnAnchor, to: index))
+        } else {
+            turnAnchor = index
+            model.pickTurnRange(TurnRange(from: index, to: index))
         }
     }
 }

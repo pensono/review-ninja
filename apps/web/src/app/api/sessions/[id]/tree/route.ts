@@ -5,6 +5,7 @@ import { isSafePath } from "@/lib/server/git-parse";
 import { errorResponse, isSessionId, local } from "@/lib/server/http";
 
 const OID = /^[0-9a-f]{40}$/;
+const CHECKPOINT_ID = /^[0-9a-fA-F-]{8,64}$/;
 
 /** Direct files and subdirectories of a folder in a pinned session. */
 export async function GET(request: Request, ctx: RouteContext<"/api/sessions/[id]/tree">) {
@@ -18,7 +19,9 @@ export async function GET(request: Request, ctx: RouteContext<"/api/sessions/[id
   let side: FileSide;
   if (sideParam === "worktree" || sideParam === "index") side = sideParam;
   else if (OID.test(sideParam)) side = { oid: sideParam };
-  else return errorResponse("Expected `side` to be worktree, index, or a full commit id", 400);
+  else if (sideParam.startsWith("checkpoint:") && CHECKPOINT_ID.test(sideParam.slice("checkpoint:".length))) {
+    side = { checkpoint: sideParam.slice("checkpoint:".length) };
+  } else return errorResponse("Expected `side` to be worktree, index, a full commit id, or a checkpoint", 400);
 
   return local(request, async () => {
     const session = pinnedSession(id);

@@ -58,9 +58,11 @@ import {
   UNSTAGED,
   isLocalChange,
   sessionForPull,
+  turnRangeLabel,
   type LocalChangeKind,
   type SessionFile,
   type SessionShown,
+  type TurnRange,
 } from "@/lib/sessions";
 import { showToast } from "@/lib/toast";
 import { buildTree, filesInTreeOrder, withUnchanged, type DirectoryEntry } from "@/lib/tree";
@@ -169,23 +171,29 @@ interface Target {
 }
 
 /** Where the pull request opens: at the place in the URL, or else where the viewer last was. */
-function initialPlace(pullRef: PullRef, pull: PullDetail): { path: string; lastFile: string | null; commits: string | null } {
+function initialPlace(
+  pullRef: PullRef,
+  pull: PullDetail,
+): { path: string; lastFile: string | null; commits: string | null; turns: { turnFrom: string; turnTo: string } | null } {
   const params = new URLSearchParams(window.location.search);
   const hasPreview = pull.previewPages.length > 0;
-  if (params.has("file") || params.has("view") || params.has("commits")) {
+  const turnFrom = params.get("turnFrom");
+  const turnTo = params.get("turnTo");
+  const turns = turnFrom && turnTo ? { turnFrom, turnTo } : null;
+  if (params.has("file") || params.has("view") || params.has("commits") || turns) {
     const file = params.get("file") || null;
     const view = params.get("view");
     const path = view === "preview" && hasPreview ? PREVIEW : view === "comments" ? COMMENTS : (file ?? OVERVIEW);
-    return { path, lastFile: file, commits: params.get("commits") };
+    return { path, lastFile: file, commits: turns ? null : params.get("commits"), turns };
   }
   const place = pullPlace(pullRef);
-  if (!place) return { path: OVERVIEW, lastFile: null, commits: null };
+  if (!place) return { path: OVERVIEW, lastFile: null, commits: null, turns: null };
   const file = place.file && (place.commits || pull.files.some((f) => f.path === place.file)) ? place.file : null;
   let path = OVERVIEW;
   if (place.tab === "preview" && hasPreview) path = PREVIEW;
   else if (place.tab === "comments") path = COMMENTS;
   else if (place.tab === "changes" && file) path = file;
-  return { path, lastFile: file, commits: place.commits };
+  return { path, lastFile: file, commits: place.commits, turns: null };
 }
 
 function PullWorkspace({
@@ -220,6 +228,8 @@ function PullWorkspace({
 
   // The run of commits whose changes are shown, as its URL parameter; null for the whole pull request.
   const [commitsParam, setCommitsParam] = useState(initial.commits);
+  // A range of Cursor turns selected from the attached local Cursor session, if any.
+  const [turnShown, setTurnShown] = useState<{ turnFrom: string; turnTo: string } | null>(initial.turns);
   // While only unreviewed files are listed: those that were when that was chosen, so a file marked viewed on
   // the way stays, checked, and reads as done.
   const [unreviewed, setUnreviewed] = useState<ReadonlySet<string> | null>(null);
@@ -239,8 +249,10 @@ function PullWorkspace({
     return match?.canSend ? match : null;
   }, [pull, sessionId, sessions.data]);
   const [wantsAllLocal, setWantsAllLocal] = useState(false);
+  const activeTurns = sessionId ? turnShown : null;
   const pendingRangeShown = sessionId === null ? null : pendingRun(commitsParam, pull.commits);
   const pendingShown: SessionShown | null =
+    activeTurns ??
     pendingRangeShown ??
     (sessionId && wantsAllLocal && !commitsParam && !unreviewed && !prCommitsOnly ? ALL_LOCAL : null);
   const showsUncommitted = Boolean(
@@ -248,7 +260,9 @@ function PullWorkspace({
       pendingShown &&
       ("preset" in pendingShown
         ? pendingShown.preset === "uncommitted"
-        : pendingShown.to === STAGED || pendingShown.to === UNSTAGED),
+        : "from" in pendingShown
+          ? pendingShown.to === STAGED || pendingShown.to === UNSTAGED
+          : false),
   );
   const local = useSessionChanges(sessionId ?? "", pendingShown ?? UNCOMMITTED, Boolean(sessionId), pull.headRefOid);
   const stage = useStage(sessionId ?? "");
@@ -257,6 +271,13 @@ function PullWorkspace({
     () => (sessionId && local.data ? pendingCommits(pull.headRefOid, local.data.commits) : null),
     [sessionId, local.data, pull.headRefOid],
   );
+  const turns = useMemo(() => (sessionId && local.data?.turns ? local.data.turns : []), [sessionId, local.data]);
+  const turnRange = useMemo<TurnRange | null>(() => {
+    if (!activeTurns) return null;
+    const from = turns.findIndex((turn) => turn.id === activeTurns.turnFrom);
+    const to = turns.findIndex((turn) => turn.id === activeTurns.turnTo);
+    return from === -1 || to === -1 ? null : { from, to };
+  }, [activeTurns, turns]);
   const hasLocalPendingChanges = Boolean(
     pending &&
       local.data &&
@@ -270,12 +291,14 @@ function PullWorkspace({
     pendingShown !== null && !local.error && (sessionId === undefined || !local.data || local.isPlaceholderData);
 
   const range = useMemo(() => {
+    if (activeTurns) return null;
     const parsed = parseRange(commitsParam, commits);
     if (parsed && parsed.to >= pull.commits.length) return parsed;
     const shown = narrowed(parsed, pull.commits, pull.commitCount);
     return shown && rangeRevision(pull.commits, shown) ? shown : null;
-  }, [commitsParam, commits, pull.commits, pull.commitCount]);
-  const isPending = (range !== null && range.to >= pull.commits.length) || pendingShown === ALL_LOCAL;
+  }, [activeTurns, commitsParam, commits, pull.commits, pull.commitCount]);
+  const isPending =
+    (range !== null && range.to >= pull.commits.length) || pendingShown === ALL_LOCAL || activeTurns !== null;
   const pullRange = isPending ? null : range;
   const rangeRev = useMemo(
     () => (pullRange ? rangeRevision(pull.commits, pullRange) : null),
@@ -298,7 +321,9 @@ function PullWorkspace({
     pendingShown &&
       ("preset" in pendingShown
         ? pendingShown.preset === "uncommitted"
-        : pendingShown.from === STAGED || pendingShown.from === UNSTAGED),
+        : "from" in pendingShown
+          ? pendingShown.from === STAGED || pendingShown.from === UNSTAGED
+          : false),
   );
   const localChangeMap = useMemo(() => {
     const map = new Map<string, LocalChangeKind>();
@@ -431,19 +456,25 @@ function PullWorkspace({
     url.searchParams.delete("file");
     url.searchParams.delete("view");
     url.searchParams.delete("commits");
+    url.searchParams.delete("turnFrom");
+    url.searchParams.delete("turnTo");
     const tab = tabOf(target.path);
     if (tab === "preview" || tab === "comments") url.searchParams.set("view", tab);
     else if (tab === "changes") {
       lastFile.current = target.path;
       url.searchParams.set("file", target.path);
     }
-    if (commitsParam) url.searchParams.set("commits", commitsParam);
+    if (activeTurns) {
+      url.searchParams.set("turnFrom", activeTurns.turnFrom);
+      url.searchParams.set("turnTo", activeTurns.turnTo);
+    } else if (commitsParam) url.searchParams.set("commits", commitsParam);
     window.history.replaceState(null, "", url);
     rememberPlace({ owner, repo, number }, { tab, file: lastFile.current, commits: rememberedCommits });
-  }, [target.path, commitsParam, rememberedCommits, owner, repo, number]);
+  }, [target.path, commitsParam, activeTurns, rememberedCommits, owner, repo, number]);
 
   const showCommits = useCallback(
     (next: CommitRange | null) => {
+      setTurnShown(null);
       if (next !== null) setPrCommitsOnly(false);
       if (next && next.to >= pull.commits.length) setCommitsParam(rangeParam(commits, next));
       else {
@@ -456,11 +487,25 @@ function PullWorkspace({
     [commits, pull.commits, pull.commitCount],
   );
 
+  const showTurnRange = useCallback(
+    (next: TurnRange) => {
+      const first = turns[next.from];
+      const last = turns[next.to];
+      if (!first || !last) return;
+      setPrCommitsOnly(false);
+      setCommitsParam(null);
+      setUnreviewed(null);
+      setTurnShown({ turnFrom: first.id, turnTo: last.id });
+      setChoosingFile(true);
+    },
+    [turns],
+  );
+
   const sinceReview = useMemo(
     () => (pull.viewerReviewedOid ? rangeSince(pull.commits, pull.viewerReviewedOid) : null),
     [pull.commits, pull.viewerReviewedOid],
   );
-  let preset: PullPreset | null = unreviewed ? "unreviewed" : prCommitsOnly ? "pr-commits" : "all";
+  let preset: PullPreset | null = activeTurns ? null : unreviewed ? "unreviewed" : prCommitsOnly ? "pr-commits" : "all";
   if (range) {
     const since = typeof sinceReview === "object" ? sinceReview : null;
     preset = since && since.from === range.from && since.to === range.to ? "since-review" : null;
@@ -941,8 +986,13 @@ function PullWorkspace({
   useCommands(commands);
 
   const shownCommits = useMemo<ShownCommits | null>(
-    () => (range ? { label: rangeLabel(commits, range), onShowAll: () => showCommits(null) } : null),
-    [range, commits, showCommits],
+    () =>
+      turnRange
+        ? { label: turnRangeLabel(turns, turnRange), onShowAll: () => showCommits(null) }
+        : range
+          ? { label: rangeLabel(commits, range), onShowAll: () => showCommits(null) }
+          : null,
+    [turnRange, turns, range, commits, showCommits],
   );
   let treeNote: string | null = null;
   if (isPending && local.data?.truncated) {
@@ -1028,6 +1078,9 @@ function PullWorkspace({
                           }
                         : null
                     }
+                    turns={turns}
+                    turnRange={turnRange}
+                    onTurnRange={turns.length > 0 ? showTurnRange : undefined}
                     note={
                       sessionId && local.data && !pending
                         ? "A Cursor session works on this branch, but its checkout doesn't have the latest " +
@@ -1107,6 +1160,12 @@ function PullWorkspace({
             <div className="flex h-full items-center justify-center">
               <Spinner size={18} />
             </div>
+          ) : tab === "changes" && activeTurns && files.length === 0 ? (
+            <div className="flex h-full items-center justify-center p-8 text-center text-fg-2">
+              {activeTurns.turnFrom === activeTurns.turnTo
+                ? "This turn changes no files."
+                : "These turns change no files."}
+            </div>
           ) : tab === "changes" && range && files.length === 0 ? (
             <div className="flex h-full items-center justify-center p-8 text-center text-fg-2">
               {nothingIn(commits, range)}
@@ -1117,7 +1176,7 @@ function PullWorkspace({
             </div>
           ) : pendingSelected && local.data ? (
             <LocalFilePane
-              key={`${commitsParam}:${pendingSelected.path}`}
+              key={`${activeTurns ? `turn:${activeTurns.turnFrom}..${activeTurns.turnTo}` : commitsParam}:${pendingSelected.path}`}
               id={sessionId ?? ""}
               changes={local.data}
               file={pendingSelected}

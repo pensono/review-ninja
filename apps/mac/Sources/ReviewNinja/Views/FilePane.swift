@@ -31,12 +31,33 @@ struct FilePane: View {
         VStack(spacing: 0) {
             header
             Divider()
-            if let range = model.commitRange, let detail = model.detail {
+            if let turnRange = model.pickedTurnRange {
+                turnsNotice(turnRangeLabel(model.pickableTurns, turnRange))
+                Divider()
+            } else if let range = model.commitRange, let detail = model.detail {
                 commitsNotice(rangeLabel(detail.commits, range))
                 Divider()
             }
             content
         }
+    }
+
+    private func turnsNotice(_ label: String) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: "sparkles").foregroundStyle(Color.accentColor)
+            (Text("Showing ") + Text(label).fontWeight(.medium) + Text("."))
+                .lineLimit(1)
+                .truncationMode(.middle)
+            Spacer(minLength: 8)
+            Button("Show All Changes") { model.choosePreset(.all) }
+                .buttonStyle(.plain)
+                .foregroundStyle(Color.accentColor)
+        }
+        .font(.system(size: 11))
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 12)
+        .frame(height: 26)
+        .background(Color.accentColor.opacity(0.08))
     }
 
     private func commitsNotice(_ label: String) -> some View {
