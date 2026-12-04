@@ -421,7 +421,7 @@ function LineRow({
       aria-selected={active}
       aria-label={`Line ${line.number}`}
       className={cn(
-        "flex h-full items-center pr-3 font-mono text-xs text-fg",
+        "flex h-full items-center pr-3 font-mono text-xs leading-5 text-fg [font-variant-ligatures:none]",
         active ? "bg-accent-soft" : "hover:bg-hover",
       )}
       onClick={onClick}

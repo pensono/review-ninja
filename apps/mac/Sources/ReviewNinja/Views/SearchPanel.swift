@@ -23,11 +23,15 @@ struct SearchPanel: View {
     let app: AppModel
     @Bindable var model: PullModel
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.controlActiveState) private var activeState
     @FocusState private var fieldFocused: Bool
     @FocusState private var listFocused: Bool
     @State private var collapsed: Set<String> = []
     @State private var selection: String?
     @State private var tokenRuns: [String: [Int: [TokenRun]]] = [:]
+
+    private static let fileRowHeight: CGFloat = 24
+    private static let gapRowHeight: CGFloat = 8
 
     private struct SearchKey: Equatable {
         var query: SearchQuery
@@ -164,34 +168,127 @@ struct SearchPanel: View {
         } else {
             let firstID = rows.first?.id
             let syntax = app.syntaxColors(dark: colorScheme == .dark)
-            List(rows, selection: $selection) { row in
-                Group {
-                    switch row {
-                    case .file(let file, let isCollapsed):
-                        FileResultRow(model: model, file: file, collapsed: isCollapsed) { toggle(file.path) }
-                            .overlay(alignment: .top) {
-                                if row.id != firstID { Divider().offset(y: -3) }
+            let isActive = listFocused && activeState != .inactive
+            ScrollViewReader { proxy in
+                // ScrollView + LazyVStack(spacing: 0) rather than List: macOS List adds row
+                // insets and intercell spacing that break the main code viewer's line rhythm.
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        ForEach(rows) { row in
+                            let selected = selection == row.id
+                            switch row {
+                            case .file(let file, let isCollapsed):
+                                FileResultRow(
+                                    model: model,
+                                    file: file,
+                                    collapsed: isCollapsed,
+                                    divided: row.id != firstID,
+                                    selected: selected,
+                                    emphasized: selected && isActive
+                                ) {
+                                    selection = row.id
+                                    listFocused = true
+                                    toggle(file.path)
+                                }
+                                .frame(height: Self.fileRowHeight)
+                                .id(row.id)
+                            case .line(let path, let line):
+                                LineResultRow(
+                                    line: line,
+                                    tokens: tokenRuns[path]?[line.number] ?? [],
+                                    syntax: syntax,
+                                    selected: selected,
+                                    emphasized: selected && isActive
+                                ) {
+                                    let changed = selection != row.id
+                                    selection = row.id
+                                    listFocused = true
+                                    if !changed { open(row.id) }
+                                }
+                                .frame(height: Theme.lineHeight)
+                                .id(row.id)
+                            case .gap:
+                                Color.clear
+                                    .frame(height: Self.gapRowHeight)
+                                    .id(row.id)
                             }
-                    case .line(let path, let line):
-                        LineResultRow(line: line, tokens: tokenRuns[path]?[line.number] ?? [], syntax: syntax)
-                    case .gap:
-                        Color.clear.frame(height: 4).selectionDisabled()
+                        }
+                    }
+                    .padding(.bottom, 6)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .focusable()
+                .focusEffectDisabled()
+                .focused($listFocused)
+                .onKeyPress(.downArrow) {
+                    moveSelection(by: 1, in: rows) ? .handled : .ignored
+                }
+                .onKeyPress(.upArrow) {
+                    moveSelection(by: -1, in: rows) ? .handled : .ignored
+                }
+                .onKeyPress(.return) {
+                    guard let id = selection else { return .ignored }
+                    activate(id)
+                    return .handled
+                }
+                .onKeyPress(.leftArrow) {
+                    collapseSelectedFile(in: rows) ? .handled : .ignored
+                }
+                .onKeyPress(.rightArrow) {
+                    expandSelectedFile(in: rows) ? .handled : .ignored
+                }
+                .onChange(of: selection) { _, id in
+                    if let id {
+                        proxy.scrollTo(id)
+                        open(id)
                     }
                 }
-                .listRowSeparator(.hidden)
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel("Search Results")
             }
-            .listStyle(.plain)
-            .focused($listFocused)
-            .environment(\.defaultMinListRowHeight, 4)
-            .scrollContentBackground(.hidden)
-            .contextMenu(forSelectionType: String.self, menu: { _ in }) { ids in
-                if let id = ids.first { activate(id) }
-            }
-            .onChange(of: selection) { _, id in
-                if let id { open(id) }
-            }
-            .accessibilityLabel("Search Results")
         }
+    }
+
+    private func moveSelection(by direction: Int, in rows: [ResultRow]) -> Bool {
+        guard !rows.isEmpty else { return false }
+        let current = selection.flatMap { id in rows.firstIndex { $0.id == id } }
+        var index =
+            if let current {
+                current + direction
+            } else {
+                direction > 0 ? 0 : rows.count - 1
+            }
+        while rows.indices.contains(index) {
+            if case .gap = rows[index] {
+                index += direction
+                continue
+            }
+            selection = rows[index].id
+            return true
+        }
+        return false
+    }
+
+    private func collapseSelectedFile(in rows: [ResultRow]) -> Bool {
+        guard let id = selection, let row = rows.first(where: { $0.id == id }) else { return false }
+        let path: String
+        switch row {
+        case .file(let file, _): path = file.path
+        case .line(let filePath, _): path = filePath
+        case .gap: return false
+        }
+        guard !collapsed.contains(path) else { return false }
+        collapsed.insert(path)
+        selection = "file:\(path)"
+        return true
+    }
+
+    private func expandSelectedFile(in rows: [ResultRow]) -> Bool {
+        guard let id = selection, let row = rows.first(where: { $0.id == id }),
+            case .file(let file, let isCollapsed) = row, isCollapsed
+        else { return false }
+        collapsed.remove(file.path)
+        return true
     }
 
     private func toggle(_ path: String) {
@@ -250,7 +347,11 @@ private struct FileResultRow: View {
     let model: PullModel
     let file: SearchFileResult
     let collapsed: Bool
+    let divided: Bool
+    let selected: Bool
+    let emphasized: Bool
     let toggle: () -> Void
+    @State private var hovering = false
 
     var body: some View {
         let name = (file.path as NSString).lastPathComponent
@@ -260,8 +361,6 @@ private struct FileResultRow: View {
                 .font(.system(size: 9, weight: .semibold))
                 .foregroundStyle(.secondary)
                 .frame(width: 12)
-                .contentShape(Rectangle())
-                .onTapGesture(perform: toggle)
             if let changed = model.file(at: file.path) {
                 StatusBadge(status: changed.status)
             }
@@ -275,10 +374,18 @@ private struct FileResultRow: View {
                 .padding(.vertical, 1)
                 .background(Color.secondary.opacity(0.18), in: Capsule())
         }
-        .padding(.top, 2)
+        .padding(.horizontal, 10)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .background(rowBackground(selected: selected, emphasized: emphasized, hovering: hovering))
+        .overlay(alignment: .top) {
+            if divided { Divider() }
+        }
+        .contentShape(Rectangle())
+        .onTapGesture(perform: toggle)
+        .onHover { hovering = $0 }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(file.path), \(file.matchCount) \(file.matchCount == 1 ? "result" : "results")")
-        .accessibilityAddTraits(.isButton)
+        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
         .accessibilityAction(named: collapsed ? "Expand" : "Collapse", toggle)
     }
 }
@@ -287,23 +394,36 @@ private struct LineResultRow: View {
     let line: SearchLine
     let tokens: [TokenRun]
     let syntax: SyntaxColors
+    let selected: Bool
+    let emphasized: Bool
+    let open: () -> Void
+    @State private var hovering = false
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
             Text(String(line.number))
-                .font(.system(size: 11, design: .monospaced))
-                .foregroundStyle(.tertiary)
-                .frame(width: 44, alignment: .trailing)
+                .font(Font(Theme.numberFont))
+                .foregroundStyle(Color(nsColor: Theme.lineNumber))
+                .frame(width: Theme.numberWidth, alignment: .trailing)
             Text(highlighted)
-                .font(.system(size: 12, design: .monospaced))
+                .font(Font(Theme.codeFont))
                 .foregroundStyle(.primary)
                 .opacity(line.matches.isEmpty ? 0.62 : 1)
                 .lineLimit(1)
+                .truncationMode(.tail)
         }
-        .padding(.leading, 6)
+        .padding(.leading, 10)
+        .padding(.trailing, 12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .background(rowBackground(selected: selected, emphasized: emphasized, hovering: hovering))
+        .contentShape(Rectangle())
+        .onTapGesture(perform: open)
+        .onHover { hovering = $0 }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Line \(line.number)")
         .accessibilityValue(line.text)
+        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+        .accessibilityAction(.default, open)
     }
 
     private var highlighted: AttributedString {
@@ -324,4 +444,11 @@ private struct LineResultRow: View {
         }
         return AttributedString(attributed)
     }
+}
+
+private func rowBackground(selected: Bool, emphasized: Bool, hovering: Bool) -> Color {
+    if emphasized { return Color.accentColor.opacity(0.18) }
+    if selected { return Color.accentColor.opacity(0.10) }
+    if hovering { return Color.primary.opacity(0.05) }
+    return Color.clear
 }
