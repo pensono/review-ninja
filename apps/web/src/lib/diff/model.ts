@@ -1,6 +1,6 @@
 import { diffArrays } from "diff";
 
-import { intralineRanges, type Range } from "./intraline";
+import { intralineHunkRanges, type Range } from "./intraline";
 import { parsePatch, splitLines, type Hunk } from "./patch";
 
 export type RowKind = "context" | "add" | "del";
@@ -269,18 +269,22 @@ function finish(rows: DiffRow[], source: FileDiff["source"], gaps: DiffGap[]): F
 }
 
 /**
- * Within one block of changes, pairs each deleted line with the added line at
- * the same offset and records which characters differ.
+ * Within one block of changes, compares all deleted and added lines together using
+ * hunk-level token diffing so unchanged words that moved lines are not highlighted.
  */
 function markIntraline(rows: DiffRow[], start: number, end: number) {
   const dels: DiffRow[] = [];
   const adds: DiffRow[] = [];
   for (let i = start; i < end; i++) (rows[i].kind === "del" ? dels : adds).push(rows[i]);
-  const pairs = Math.min(dels.length, adds.length);
-  for (let i = 0; i < pairs; i++) {
-    const ranges = intralineRanges(dels[i].text, adds[i].text);
-    if (!ranges) continue;
-    if (ranges.old.length) dels[i].changed = ranges.old;
-    if (ranges.new.length) adds[i].changed = ranges.new;
+  if (dels.length === 0 || adds.length === 0) return;
+  const ranges = intralineHunkRanges(
+    dels.map((row) => row.text),
+    adds.map((row) => row.text),
+  );
+  for (let i = 0; i < dels.length; i++) {
+    if (ranges.old[i].length) dels[i].changed = ranges.old[i];
+  }
+  for (let i = 0; i < adds.length; i++) {
+    if (ranges.new[i].length) adds[i].changed = ranges.new[i];
   }
 }

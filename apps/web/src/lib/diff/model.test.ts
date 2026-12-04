@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { intralineRanges } from "./intraline";
+import { intralineHunkRanges, intralineRanges } from "./intraline";
 import { buildFileDiff, type DiffRow } from "./model";
 import { parsePatch, splitLines } from "./patch";
 
@@ -322,5 +322,32 @@ describe("intralineRanges", () => {
   it("merges adjacent changed words into one range", () => {
     const ranges = intralineRanges("call(alpha, beta)", "call(gamma)");
     expect(ranges?.new).toEqual([[5, 10]]);
+  });
+
+  it("suppresses punctuation-only overlap noise", () => {
+    expect(intralineRanges("foo(bar);", "baz(qux);")).toBeNull();
+  });
+
+  it("does not highlight unchanged words that shifted lines in a hunk", () => {
+    const oldLines = ["  const result = compute(alpha, beta);", "  return format(result);"];
+    const newLines = [
+      "  const normalized = normalize(input);",
+      "  const result = compute(alpha, beta);",
+      "  return format(result, options);",
+    ];
+    const ranges = intralineHunkRanges(oldLines, newLines);
+    expect(ranges.old).toEqual([[], []]);
+    expect(ranges.new[0]).toEqual([]);
+    expect(ranges.new[1]).toEqual([]);
+    expect(ranges.new[2]).toHaveLength(1);
+    expect(newLines[2].slice(ranges.new[2][0][0], ranges.new[2][0][1])).toBe(", options");
+  });
+
+  it("does not highlight unchanged words when a line wraps across multiple lines", () => {
+    const oldLines = ["call(alpha, beta, gamma);"];
+    const newLines = ["call(", "  alpha,", "  beta,", "  gamma,", ");"];
+    const ranges = intralineHunkRanges(oldLines, newLines);
+    expect(ranges.old).toEqual([[]]);
+    expect(ranges.new).toEqual([[], [], [], [[7, 8]], []]);
   });
 });

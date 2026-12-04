@@ -297,4 +297,46 @@ private func patch(_ lines: String...) -> String {
         let ranges = try #require(intralineRanges("let 😀 = one + two", "let 😀 = one + three"))
         #expect(ranges.new == [15..<20])
     }
+
+    @Test func doesNotHighlightUnchangedWordsThatShiftedLines() {
+        let old = [
+            "  const result = compute(alpha, beta);",
+            "  return format(result);",
+        ]
+        let new = [
+            "  const normalized = normalize(input);",
+            "  const result = compute(alpha, beta);",
+            "  return format(result, options);",
+        ]
+        let ranges = intralineHunkRanges(old, new)
+        #expect(ranges.old == [[], []])
+        #expect(ranges.new[0] == [])
+        #expect(ranges.new[1] == [])
+        // Only ", options" on the third line changed.
+        let added = String(new[2].utf16.dropFirst(ranges.new[2][0].lowerBound).prefix(ranges.new[2][0].count))
+        #expect(added == ", options")
+    }
+
+    @Test func doesNotHighlightUnchangedWordsWhenLineWrapsAcrossLines() {
+        let old = ["call(alpha, beta, gamma);"]
+        let new = [
+            "call(",
+            "  alpha,",
+            "  beta,",
+            "  gamma,",
+            ");",
+        ]
+        let ranges = intralineHunkRanges(old, new)
+        #expect(ranges.old == [[]])
+        #expect(ranges.new[0] == [])
+        #expect(ranges.new[1] == [])
+        #expect(ranges.new[2] == [])
+        // Only the added trailing comma on "  gamma," changed.
+        #expect(ranges.new[3] == [7..<8])
+        #expect(ranges.new[4] == [])
+    }
+
+    @Test func suppressesPunctuationOnlyOverlapNoise() {
+        #expect(intralineRanges("foo(bar);", "baz(qux);") == nil)
+    }
 }

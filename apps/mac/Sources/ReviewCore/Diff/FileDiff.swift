@@ -292,14 +292,17 @@ private func finish(_ rows: [DiffRow], _ source: FileDiff.Source, _ gaps: [DiffG
     return FileDiff(rows: rows, source: source, gaps: gaps, changes: changes)
 }
 
-/// Within one block of changes, pairs each deleted line with the added line at
-/// the same offset and records which characters differ.
+/// Within one block of changes, compares all deleted and added lines together using
+/// hunk-level token diffing so unchanged words that moved lines are not highlighted.
 private func markIntraline(_ rows: inout [DiffRow], _ start: Int, _ end: Int) {
     let dels = (start..<end).filter { rows[$0].kind == .del }
     let adds = (start..<end).filter { rows[$0].kind == .add }
-    for (del, add) in zip(dels, adds) {
-        guard let ranges = intralineRanges(rows[del].text, rows[add].text) else { continue }
-        rows[del].changed = ranges.old
-        rows[add].changed = ranges.new
+    guard !dels.isEmpty, !adds.isEmpty else { return }
+    let ranges = intralineHunkRanges(dels.map { rows[$0].text }, adds.map { rows[$0].text })
+    for (idx, rowIndex) in dels.enumerated() {
+        rows[rowIndex].changed = ranges.old[idx]
+    }
+    for (idx, rowIndex) in adds.enumerated() {
+        rows[rowIndex].changed = ranges.new[idx]
     }
 }
