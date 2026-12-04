@@ -2,6 +2,7 @@
 
 import {
   ArrowDown,
+  ArrowLeft,
   ArrowUp,
   Check,
   Copy,
@@ -82,10 +83,9 @@ export function FileTitle({ file }: { file: ChangedFile }) {
     <>
       <StatusBadge status={file.status} />
       <div className="group flex min-w-0 items-center gap-1 font-mono text-xs">
-        {/* The directory gives way first, so the file name always stays readable. */}
-        <span className="selectable flex min-w-0" title={file.path}>
-          {directory && <span className="truncate text-fg-3">{directory}/</span>}
-          <span className="shrink-0 font-semibold">{basename(file.path)}</span>
+        <span className="selectable block min-w-0 truncate" title={file.path}>
+          {directory && <span className="text-fg-3">{directory}/</span>}
+          <span className="font-semibold">{basename(file.path)}</span>
         </span>
         <IconButton
           label="Copy path"
@@ -98,9 +98,10 @@ export function FileTitle({ file }: { file: ChangedFile }) {
           <Copy size={12} />
         </IconButton>
       </div>
-      {file.previousPath && (
-        <span className="min-w-0 shrink truncate font-mono text-[11px] text-fg-3" title={file.previousPath}>
-          from {file.previousPath}
+      {file.previousPath && file.previousPath !== file.path && (
+        <span className="flex min-w-0 shrink items-center gap-1 text-[11px] text-fg-3" title={file.previousPath}>
+          <ArrowLeft size={11} aria-hidden="true" className="shrink-0" />
+          <span className="selectable min-w-0 truncate font-mono">{file.previousPath}</span>
         </span>
       )}
     </>

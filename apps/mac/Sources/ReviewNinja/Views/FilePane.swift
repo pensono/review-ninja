@@ -78,28 +78,45 @@ struct FilePane: View {
         .background(Color.accentColor.opacity(0.08))
     }
 
-    private var header: some View {
+    private var styledPath: AttributedString {
         let directory = (file.path as NSString).deletingLastPathComponent
-        return HStack(spacing: 8) {
+        let filename = (file.path as NSString).lastPathComponent
+        var result = AttributedString()
+        if !directory.isEmpty {
+            var dir = AttributedString(directory + "/")
+            dir.foregroundColor = .secondary
+            result.append(dir)
+        }
+        var name = AttributedString(filename)
+        name.font = .system(size: 12, weight: .semibold, design: .monospaced)
+        result.append(name)
+        return result
+    }
+
+    private var header: some View {
+        HStack(spacing: 8) {
             if isUnchanged {
                 Image(systemName: "doc").font(.system(size: 10.5)).foregroundStyle(.secondary).frame(width: 12)
             } else {
                 StatusBadge(status: file.status)
             }
-            HStack(spacing: 0) {
-                if !directory.isEmpty { Text(directory + "/").foregroundStyle(.secondary) }
-                Text((file.path as NSString).lastPathComponent).fontWeight(.semibold)
-            }
-            .font(.system(size: 12, design: .monospaced))
-            .lineLimit(1)
-            .truncationMode(.head)
-            .textSelection(.enabled)
+            Text(styledPath)
+                .font(.system(size: 12, design: .monospaced))
+                .lineLimit(1)
+                .truncationMode(.head)
+                .textSelection(.enabled)
             if let previous = file.previousPath, previous != file.path {
-                Text("← \(previous)")
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(.tertiary)
-                    .lineLimit(1)
-                    .truncationMode(.head)
+                HStack(spacing: 4) {
+                    Image(systemName: "arrow.left")
+                        .font(.system(size: 9.5, weight: .medium))
+                        .foregroundStyle(.tertiary)
+                    Text(previous)
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(1)
+                        .truncationMode(.head)
+                        .textSelection(.enabled)
+                }
             }
             Spacer(minLength: 8)
             if isUnchanged {
