@@ -1284,6 +1284,13 @@ final class PullModel {
         (isSession ? sessionChanges?.turns : localChanges?.turns) ?? []
     }
 
+    /// Index into `pickableTurns` where turns for work not yet pushed begin.
+    var unpushedTurnsFrom: Int {
+        let turns = pickableTurns
+        let raw = (isSession ? sessionChanges?.unpushedTurnsFrom : localChanges?.unpushedTurnsFrom) ?? 0
+        return min(max(raw, 0), turns.count)
+    }
+
     /// The run of Cursor turns currently on show, as indices into `pickableTurns`; nil when viewing commits or a preset.
     var pickedTurnRange: TurnRange? {
         guard case .turns(let from, let to) = checkoutShown else { return nil }

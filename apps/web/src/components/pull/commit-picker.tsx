@@ -85,6 +85,8 @@ interface CommitPickerProps<Preset extends string> {
   onSelectUncommitted?: () => void;
   /** Cursor turns with file changes, oldest first, when a Cursor session is attached. */
   turns?: readonly CursorTurn[];
+  /** Index into `turns` where turns for not-yet-pushed work begin (defaults to 0). */
+  unpushedTurnsFrom?: number;
   /** Selected range of turns (indices into `turns`), if turns are shown instead of commits/presets. */
   turnRange?: TurnRange | null;
   /** Called when selecting one turn or Shift-clicking a range of turns. */
@@ -116,6 +118,7 @@ export function CommitPicker<Preset extends string>({
   uncommittedSelected,
   onSelectUncommitted,
   turns = [],
+  unpushedTurnsFrom = 0,
   turnRange = null,
   onTurnRange,
   note,
@@ -123,6 +126,7 @@ export function CommitPicker<Preset extends string>({
   const [open, setOpen] = useState(false);
   const [anchor, setAnchor] = useState<number | null>(range?.from ?? null);
   const [turnAnchor, setTurnAnchor] = useState<number | null>(turnRange?.from ?? null);
+  const [showAllTurns, setShowAllTurns] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   useDismiss(open, root, () => setOpen(false));
 
@@ -164,6 +168,9 @@ export function CommitPicker<Preset extends string>({
     (hasUncommitted && range !== null && range.from === stagedIndex && range.to === unstagedIndex);
 
   const hasTurns = turns.length > 0 && onTurnRange !== undefined;
+  const clampedUnpushedTurnsFrom = Math.min(Math.max(unpushedTurnsFrom, 0), turns.length);
+  const earlierTurnsCount = clampedUnpushedTurnsFrom;
+  const unpushedTurnsCount = turns.length - clampedUnpushedTurnsFrom;
   const shown = presets.find((option) => option.id === preset);
   const isDefaultAll = preset === presets[0]?.id && !allUncommittedSelected && !turnRange;
 
@@ -256,6 +263,38 @@ export function CommitPicker<Preset extends string>({
     return <div className="flex items-center gap-1.5 px-2 py-1">{label}</div>;
   };
 
+  const renderTurnRow = (turn: CursorTurn, index: number) => {
+    const selected = turnRange !== null && index >= turnRange.from && index <= turnRange.to;
+    const splitAbove = earlierTurnsCount > 0 && index === clampedUnpushedTurnsFrom;
+    const splitBelow = earlierTurnsCount > 0 && index === earlierTurnsCount - 1;
+    return (
+      <button
+        key={turn.id}
+        type="button"
+        role="option"
+        aria-selected={selected}
+        onClick={(event) => pickTurn(index, event.shiftKey)}
+        className={cn(
+          "flex h-8 w-full items-center gap-2 px-2 text-left",
+          selected ? "bg-accent-soft" : "rounded-md hover:bg-hover",
+          selected && (index === turnRange?.from || splitAbove) && "rounded-t-md",
+          selected && (index === turnRange?.to || splitBelow) && "rounded-b-md",
+        )}
+      >
+        <code className="shrink-0 font-mono text-[11px] text-fg-3 tabular-nums">#{turn.number}</code>
+        <span className="min-w-0 flex-1 truncate">{turn.headline}</span>
+        <span className="shrink-0 text-[11px] text-fg-3 tabular-nums">
+          {fileCountText(turn.changedFiles, "0 files")}
+        </span>
+        {turn.at && (
+          <span className="shrink-0 text-[11px] whitespace-nowrap text-fg-3 tabular-nums">
+            <Ago at={turn.at} phrase />
+          </span>
+        )}
+      </button>
+    );
+  };
+
   const stagedSelected =
     !allUncommittedSelected && range !== null && stagedIndex >= range.from && stagedIndex <= range.to;
   const unstagedSelected =
@@ -269,7 +308,15 @@ export function CommitPicker<Preset extends string>({
         type="button"
         aria-expanded={open}
         aria-haspopup="listbox"
-        onClick={() => setOpen((value) => !value)}
+        onClick={() =>
+          setOpen((value) => {
+            const next = !value;
+            if (next) {
+              setShowAllTurns(Boolean(turnRange && turnRange.from < clampedUnpushedTurnsFrom));
+            }
+            return next;
+          })
+        }
         className={cn(
           "flex h-7 w-full items-center gap-1.5 rounded-md border border-line bg-bg px-2 text-left hover:border-fg-3",
           !isDefaultAll && "border-accent/50 bg-accent-soft",
@@ -320,7 +367,7 @@ export function CommitPicker<Preset extends string>({
             {pushedEnd > 0 && (
               <>
                 <div role="separator" className="mx-2 my-1 h-px bg-line-soft" />
-                {(hasUnpushed || hasUncommitted) && (
+                {(hasUnpushed || hasUncommitted || hasTurns) && (
                   <div className="flex items-center gap-1.5 px-2 pt-0.5 pb-1 text-[11px] font-semibold text-fg-3">
                     <span>{pushedLabel}</span>
                     <span className="rounded-full bg-active px-1.5 py-px text-[10.5px] font-medium tabular-nums">
@@ -372,142 +419,137 @@ export function CommitPicker<Preset extends string>({
               </>
             )}
 
-            {hasUncommitted && (
+            {(hasUncommitted || (hasTurns && unpushedTurnsCount > 0)) && (
               <>
                 <div role="separator" className="mx-2 my-1 h-px bg-line-soft" />
                 <div className="flex items-center gap-1.5 px-2 pt-0.5 pb-1 text-[11px] font-semibold text-fg-3">
                   <span>Local session</span>
                 </div>
-                <button
-                  type="button"
-                  role="option"
-                  aria-selected={allUncommittedSelected}
-                  onClick={(event) => {
-                    if (event.shiftKey && anchor !== null) {
-                      onChange({ from: Math.min(anchor, unstagedIndex), to: Math.max(anchor, unstagedIndex) });
-                    } else {
-                      setAnchor(stagedIndex);
-                      if (onSelectUncommitted) {
-                        onSelectUncommitted();
-                      } else {
-                        onChange({ from: stagedIndex, to: unstagedIndex });
-                      }
-                      setOpen(false);
-                    }
-                  }}
-                  className={cn(
-                    "flex h-8 w-full items-center gap-2 rounded-md px-2 text-left",
-                    allUncommittedSelected ? "bg-accent-soft" : "hover:bg-hover",
-                  )}
-                >
-                  <span className="font-medium">Uncommitted</span>
-                  {uncommittedCounts && (
-                    <span
-                      className={cn(
-                        "ml-auto shrink-0 text-[11px] tabular-nums",
-                        uncommittedCounts.total === 0 ? "text-fg-3/70" : "text-fg-3",
-                      )}
-                    >
-                      {fileCountText(uncommittedCounts.total, "Clean")}
-                    </span>
-                  )}
-                </button>
-
-                {showUncommittedBreakdown && (
-                  <div className="relative ml-2 border-l border-line-soft pl-2">
+                {hasUncommitted && (
+                  <>
                     <button
                       type="button"
                       role="option"
-                      aria-selected={stagedSelected}
-                      onClick={(event) => pick(stagedIndex, event.shiftKey)}
+                      aria-selected={allUncommittedSelected}
+                      onClick={(event) => {
+                        if (event.shiftKey && anchor !== null) {
+                          onChange({ from: Math.min(anchor, unstagedIndex), to: Math.max(anchor, unstagedIndex) });
+                        } else {
+                          setAnchor(stagedIndex);
+                          if (onSelectUncommitted) {
+                            onSelectUncommitted();
+                          } else {
+                            onChange({ from: stagedIndex, to: unstagedIndex });
+                          }
+                          setOpen(false);
+                        }
+                      }}
                       className={cn(
-                        "flex h-8 w-full items-center gap-2 px-2 text-left",
-                        stagedSelected ? "bg-accent-soft" : "rounded-md hover:bg-hover",
-                        stagedSelected && (stagedIndex === range?.from || !unstagedSelected) && "rounded-t-md",
-                        stagedSelected && (stagedIndex === range?.to || !unstagedSelected) && "rounded-b-md",
+                        "flex h-8 w-full items-center gap-2 rounded-md px-2 text-left",
+                        allUncommittedSelected ? "bg-accent-soft" : "hover:bg-hover",
                       )}
                     >
-                      <span className="min-w-0 flex-1 truncate">Staged</span>
+                      <span className="font-medium">Uncommitted</span>
                       {uncommittedCounts && (
                         <span
                           className={cn(
-                            "shrink-0 text-[11px] tabular-nums",
-                            uncommittedCounts.staged === 0 ? "text-fg-3/70" : "text-fg-3",
+                            "ml-auto shrink-0 text-[11px] tabular-nums",
+                            uncommittedCounts.total === 0 ? "text-fg-3/70" : "text-fg-3",
                           )}
                         >
-                          {fileCountText(uncommittedCounts.staged, "None")}
+                          {fileCountText(uncommittedCounts.total, "Clean")}
                         </span>
                       )}
                     </button>
 
-                    <button
-                      type="button"
-                      role="option"
-                      aria-selected={unstagedSelected}
-                      onClick={(event) => pick(unstagedIndex, event.shiftKey)}
-                      className={cn(
-                        "flex h-8 w-full items-center gap-2 px-2 text-left",
-                        unstagedSelected ? "bg-accent-soft" : "rounded-md hover:bg-hover",
-                        unstagedSelected && (unstagedIndex === range?.from || !stagedSelected) && "rounded-t-md",
-                        unstagedSelected && (unstagedIndex === range?.to || !stagedSelected) && "rounded-b-md",
-                      )}
-                    >
-                      <span className="min-w-0 flex-1 truncate">Unstaged</span>
-                      {uncommittedCounts && (
-                        <span
+                    {showUncommittedBreakdown && (
+                      <div className="relative ml-2 border-l border-line-soft pl-2">
+                        <button
+                          type="button"
+                          role="option"
+                          aria-selected={stagedSelected}
+                          onClick={(event) => pick(stagedIndex, event.shiftKey)}
                           className={cn(
-                            "shrink-0 text-[11px] tabular-nums",
-                            uncommittedCounts.unstaged === 0 ? "text-fg-3/70" : "text-fg-3",
+                            "flex h-8 w-full items-center gap-2 px-2 text-left",
+                            stagedSelected ? "bg-accent-soft" : "rounded-md hover:bg-hover",
+                            stagedSelected && (stagedIndex === range?.from || !unstagedSelected) && "rounded-t-md",
+                            stagedSelected && (stagedIndex === range?.to || !unstagedSelected) && "rounded-b-md",
                           )}
                         >
-                          {fileCountText(uncommittedCounts.unstaged, "None")}
-                        </span>
-                      )}
-                    </button>
+                          <span className="min-w-0 flex-1 truncate">Staged</span>
+                          {uncommittedCounts && (
+                            <span
+                              className={cn(
+                                "shrink-0 text-[11px] tabular-nums",
+                                uncommittedCounts.staged === 0 ? "text-fg-3/70" : "text-fg-3",
+                              )}
+                            >
+                              {fileCountText(uncommittedCounts.staged, "None")}
+                            </span>
+                          )}
+                        </button>
+
+                        <button
+                          type="button"
+                          role="option"
+                          aria-selected={unstagedSelected}
+                          onClick={(event) => pick(unstagedIndex, event.shiftKey)}
+                          className={cn(
+                            "flex h-8 w-full items-center gap-2 px-2 text-left",
+                            unstagedSelected ? "bg-accent-soft" : "rounded-md hover:bg-hover",
+                            unstagedSelected && (unstagedIndex === range?.from || !stagedSelected) && "rounded-t-md",
+                            unstagedSelected && (unstagedIndex === range?.to || !stagedSelected) && "rounded-b-md",
+                          )}
+                        >
+                          <span className="min-w-0 flex-1 truncate">Unstaged</span>
+                          {uncommittedCounts && (
+                            <span
+                              className={cn(
+                                "shrink-0 text-[11px] tabular-nums",
+                                uncommittedCounts.unstaged === 0 ? "text-fg-3/70" : "text-fg-3",
+                              )}
+                            >
+                              {fileCountText(uncommittedCounts.unstaged, "None")}
+                            </span>
+                          )}
+                        </button>
+                      </div>
+                    )}
+                  </>
+                )}
+
+                {hasTurns && unpushedTurnsCount > 0 && (
+                  <div className={cn(hasUncommitted && "pt-1.5")}>
+                    <div className="flex items-center gap-1.5 px-2 pt-0.5 pb-1 text-[11px] font-medium text-fg-3">
+                      <Sparkles size={11} className="shrink-0" />
+                      <span>Cursor turns</span>
+                      <span className="rounded-full bg-active px-1.5 py-px text-[10.5px] font-medium tabular-nums">
+                        {unpushedTurnsCount}
+                      </span>
+                    </div>
+                    {turns
+                      .slice(clampedUnpushedTurnsFrom)
+                      .map((turn, offset) => renderTurnRow(turn, clampedUnpushedTurnsFrom + offset))}
                   </div>
                 )}
               </>
             )}
 
-            {hasTurns && (
+            {hasTurns && earlierTurnsCount > 0 && (
               <>
                 <div role="separator" className="mx-2 my-1 h-px bg-line-soft" />
-                <div className="flex items-center gap-1.5 px-2 pt-0.5 pb-1 text-[11px] font-semibold text-fg-3">
-                  <Sparkles size={11} className="shrink-0" />
-                  <span>Cursor turns</span>
-                  <span className="rounded-full bg-active px-1.5 py-px text-[10.5px] font-medium tabular-nums">
-                    {turns.length}
+                <button
+                  type="button"
+                  aria-expanded={showAllTurns}
+                  onClick={() => setShowAllTurns((value) => !value)}
+                  className="flex h-8 w-full items-center gap-2 rounded-md px-2 text-left hover:bg-hover"
+                >
+                  <span className="font-medium">{showAllTurns ? "Hide Cursor Turns" : "Show Cursor Turns"}</span>
+                  <span className="ml-auto shrink-0 text-[11px] text-fg-3 tabular-nums">
+                    {earlierTurnsCount} {earlierTurnsCount === 1 ? "turn" : "turns"}
                   </span>
-                </div>
-                {turns.map((turn, index) => {
-                  const selected = turnRange !== null && index >= turnRange.from && index <= turnRange.to;
-                  return (
-                    <button
-                      key={turn.id}
-                      type="button"
-                      role="option"
-                      aria-selected={selected}
-                      onClick={(event) => pickTurn(index, event.shiftKey)}
-                      className={cn(
-                        "flex h-8 w-full items-center gap-2 px-2 text-left",
-                        selected ? "bg-accent-soft" : "rounded-md hover:bg-hover",
-                        selected && index === turnRange?.from && "rounded-t-md",
-                        selected && index === turnRange?.to && "rounded-b-md",
-                      )}
-                    >
-                      <code className="shrink-0 font-mono text-[11px] text-fg-3 tabular-nums">#{turn.number}</code>
-                      <span className="min-w-0 flex-1 truncate">{turn.headline}</span>
-                      <span className="shrink-0 text-[11px] text-fg-3 tabular-nums">
-                        {fileCountText(turn.changedFiles, "0 files")}
-                      </span>
-                      {turn.at && (
-                        <span className="shrink-0 text-[11px] whitespace-nowrap text-fg-3 tabular-nums">
-                          <Ago at={turn.at} phrase />
-                        </span>
-                      )}
-                    </button>
-                  );
-                })}
+                </button>
+                {showAllTurns && turns.slice(0, earlierTurnsCount).map((turn, index) => renderTurnRow(turn, index))}
               </>
             )}
 

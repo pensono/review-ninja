@@ -30,6 +30,7 @@ import {
   UNSTAGED,
   isLocalChange,
   localCommits,
+  type CursorTurn,
   type FileSide,
   type LocalChangeKind,
   type SessionChanges,
@@ -204,22 +205,29 @@ async function branchCommits(root: string, base: string, head: string | null) {
   return { commits: parseLog(log), count: Number(count.trim()) || 0 };
 }
 
-/** Where local commits not yet pushed begin in `commits`, and the pushed commit they diverge from. */
-async function unpushedInfo(
+async function resolveUpstream(
   root: string,
   branch: string | null,
-  base: string,
-  head: string | null,
-  commits: readonly { oid: string }[],
   pushedHead?: string | null,
-): Promise<{ index: number; pushedBase: string } | null> {
-  if (commits.length === 0 || !head) return null;
-  const upstream =
+): Promise<string | null> {
+  return (
     (pushedHead && OID.test(pushedHead)
       ? await maybe(root, ["rev-parse", "--verify", "--quiet", `${pushedHead}^{commit}`])
       : null) ??
     (await maybe(root, ["rev-parse", "--verify", "--quiet", "@{upstream}^{commit}"])) ??
-    (branch ? await maybe(root, ["rev-parse", "--verify", "--quiet", `refs/remotes/origin/${branch}^{commit}`]) : null);
+    (branch ? await maybe(root, ["rev-parse", "--verify", "--quiet", `refs/remotes/origin/${branch}^{commit}`]) : null)
+  );
+}
+
+/** Where local commits not yet pushed begin in `commits`, and the pushed commit they diverge from. */
+async function unpushedInfo(
+  root: string,
+  base: string,
+  head: string | null,
+  commits: readonly { oid: string }[],
+  upstream: string | null,
+): Promise<{ index: number; pushedBase: string } | null> {
+  if (commits.length === 0 || !head) return null;
   if (!upstream) return { index: 0, pushedBase: base };
   if (upstream === head) return null;
   const shared = await maybe(root, ["merge-base", head, upstream]);
@@ -234,6 +242,29 @@ async function unpushedInfo(
   } catch {
     return { index: 0, pushedBase: base };
   }
+}
+
+/**
+ * Index into `turns` where turns for work not yet pushed begin.
+ * Returns `0` when the branch has never been pushed, or `turns.length` when everything matches `upstream`.
+ */
+export async function unpushedTurnsStart(
+  root: string,
+  turns: readonly CursorTurn[],
+  upstream: string | null,
+  hasUnpushedCommits: boolean,
+  uncommittedCount: number,
+): Promise<number> {
+  if (turns.length === 0 || !upstream) return 0;
+  if (!hasUnpushedCommits && uncommittedCount === 0) return turns.length;
+  const rawEpoch = await maybe(root, ["show", "-s", "--format=%ct", upstream]);
+  const pushedEpoch = rawEpoch !== null ? Number.parseInt(rawEpoch, 10) : Number.NaN;
+  if (Number.isNaN(pushedEpoch)) return 0;
+  const index = turns.findIndex((turn) => {
+    const ms = Date.parse(turn.at);
+    return !Number.isNaN(ms) && Math.floor(ms / 1000) > pushedEpoch;
+  });
+  return index === -1 ? turns.length : index;
 }
 
 /** Paths touched by unpushed commits included in `comparedHead`. */
@@ -321,11 +352,19 @@ export async function sessionChanges(
   const branchListed = await branchCommits(root, base.oid, head);
   const status = parseStatus(statusOutput);
   const byPath = new Map(status.map((entry) => [entry.path, entry]));
-  const unpushed = await unpushedInfo(root, branch, base.oid, head, branchListed.commits, pushedHead);
+  const upstream = await resolveUpstream(root, branch, pushedHead);
+  const unpushed = await unpushedInfo(root, base.oid, head, branchListed.commits, upstream);
   const stagedCount = status.filter(isStaged).length;
   const unstagedCount = status.filter(isUnstaged).length;
   const uncommittedCount = status.filter((entry) => isStaged(entry) || isUnstaged(entry)).length;
   const turns = sessionId ? loadCursorTurns(sessionId, root, cursorDir) : [];
+  const unpushedTurnsFrom = await unpushedTurnsStart(
+    root,
+    turns,
+    upstream,
+    unpushed !== null,
+    uncommittedCount,
+  );
 
   if ("turnFrom" in shown) {
     if (!sessionId) throw new GitError("Turn diffs are only available for a local Cursor session.");
@@ -355,6 +394,7 @@ export async function sessionChanges(
       files: diffResult.files,
       truncated: diffResult.truncated,
       turns,
+      unpushedTurnsFrom,
     };
   }
 
@@ -423,6 +463,7 @@ export async function sessionChanges(
     files: [...tracked, ...added.filter((file): file is SessionFile => file !== null)],
     truncated: counts.length + untracked.length > MAX_FILES,
     turns,
+    unpushedTurnsFrom,
   };
 }
 

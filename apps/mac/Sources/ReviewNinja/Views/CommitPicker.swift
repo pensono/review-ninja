@@ -9,6 +9,7 @@ struct CommitPicker: View {
     @State private var open = false
     @State private var anchor: Int?
     @State private var turnAnchor: Int?
+    @State private var showAllTurns = false
 
     private var commits: [PullCommit] { model.pickableCommits }
     private var turns: [CursorTurn] { model.pickableTurns }
@@ -60,6 +61,11 @@ struct CommitPicker: View {
         .buttonStyle(.plain)
         .help("Choose which changes to show")
         .popover(isPresented: $open, arrowEdge: .bottom) { list(range, turnRange: turnRange, preset: preset) }
+        .onChange(of: open) { _, isOpen in
+            if isOpen {
+                showAllTurns = model.pickedTurnRange.map { $0.from < model.unpushedTurnsFrom } ?? false
+            }
+        }
     }
 
     private func buttonLabel(range: CommitRange?, turnRange: TurnRange?, preset: ChangePreset?) -> String {
@@ -117,7 +123,7 @@ struct CommitPicker: View {
 
                     if hasPushed {
                         Divider().padding(.horizontal, 8).padding(.vertical, 4)
-                        if hasUnpushed || hasUncommitted {
+                        if hasUnpushed || hasUncommitted || !turns.isEmpty {
                             sectionHeader(model.isSession ? "Pushed" : "In pull request", count: pushedEnd)
                         }
                         if firstLocal < model.pickableTotal - localCount {
@@ -150,17 +156,32 @@ struct CommitPicker: View {
                         }
                     }
 
-                    if let stagedIdx = stagedIndex, let unstagedIdx = unstagedIndex {
+                    let unpushedTurnsStart = model.unpushedTurnsFrom
+                    let earlierTurnsCount = unpushedTurnsStart
+                    let unpushedTurnsCount = turns.count - unpushedTurnsStart
+
+                    if hasUncommitted || unpushedTurnsCount > 0 {
                         Divider().padding(.horizontal, 8).padding(.vertical, 4)
                         sectionHeader("Local session")
-                        uncommittedSection(range: range, stagedIndex: stagedIdx, unstagedIndex: unstagedIdx)
+                        if let stagedIdx = stagedIndex, let unstagedIdx = unstagedIndex {
+                            uncommittedSection(range: range, stagedIndex: stagedIdx, unstagedIndex: unstagedIdx)
+                        }
+                        if unpushedTurnsCount > 0 {
+                            unpushedTurnsSection(
+                                start: unpushedTurnsStart,
+                                turnRange: turnRange,
+                                hasUncommitted: hasUncommitted
+                            )
+                        }
                     }
 
-                    if !turns.isEmpty {
+                    if earlierTurnsCount > 0 {
                         Divider().padding(.horizontal, 8).padding(.vertical, 4)
-                        sectionHeader("Cursor turns", count: turns.count)
-                        ForEach(Array(turns.enumerated()), id: \.element.id) { index, turn in
-                            turnRow(index: index, turn: turn, range: turnRange)
+                        earlierTurnsToggleRow(count: earlierTurnsCount)
+                        if showAllTurns {
+                            ForEach(0..<earlierTurnsCount, id: \.self) { index in
+                                turnRow(index: index, turn: turns[index], range: turnRange, splitAt: unpushedTurnsStart)
+                            }
                         }
                     }
 
@@ -192,12 +213,58 @@ struct CommitPicker: View {
     }
 
     @ViewBuilder
-    private func turnRow(index: Int, turn: CursorTurn, range: TurnRange?) -> some View {
+    private func unpushedTurnsSection(start: Int, turnRange: TurnRange?, hasUncommitted: Bool) -> some View {
+        let count = turns.count - start
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 5) {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.tertiary)
+                Text("Cursor turns")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.secondary)
+                Text("\(count)")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1)
+                    .background(Color.primary.opacity(0.07), in: Capsule())
+                Spacer(minLength: 8)
+            }
+            .padding(.horizontal, 8)
+            .padding(.top, hasUncommitted ? 6 : 2)
+            .padding(.bottom, 3)
+
+            ForEach(start..<turns.count, id: \.self) { index in
+                turnRow(index: index, turn: turns[index], range: turnRange, splitAt: start)
+            }
+        }
+    }
+
+    private func earlierTurnsToggleRow(count: Int) -> some View {
+        row(selected: false) {
+            showAllTurns.toggle()
+        } content: {
+            Text(showAllTurns ? "Hide Cursor Turns" : "Show Cursor Turns")
+                .fontWeight(.medium)
+            Spacer(minLength: 8)
+            Text("\(count) \(count == 1 ? "turn" : "turns")")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
+        }
+    }
+
+    @ViewBuilder
+    private func turnRow(index: Int, turn: CursorTurn, range: TurnRange?, splitAt: Int) -> some View {
         let selected = range.map { index >= $0.from && index <= $0.to } ?? false
+        let splitAbove = splitAt > 0 && index == splitAt
+        let splitBelow = splitAt > 0 && index == splitAt - 1
         row(
             selected: selected,
-            top: index == range?.from,
-            bottom: index == range?.to
+            top: index == range?.from || splitAbove,
+            bottom: index == range?.to || splitBelow
         ) {
             pickTurn(index, extend: NSEvent.modifierFlags.contains(.shift))
         } content: {

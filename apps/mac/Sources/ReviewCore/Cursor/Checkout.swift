@@ -76,6 +76,8 @@ public struct SessionChanges: Equatable, Sendable {
     public var truncated: Bool
     /// Recent Cursor turns that changed files in this checkout, oldest first.
     public var turns: [CursorTurn] = []
+    /// Index into `turns` where turns for not-yet-pushed work begin (equals `turns.count` when all turns are pushed).
+    public var unpushedTurnsFrom: Int = 0
 }
 
 /// Where a file's text is read from.
@@ -240,16 +242,17 @@ public enum Checkout {
         return (parseLog(log), Int(count.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0)
     }
 
-    /// Where local commits not yet pushed begin in `commits`, and the pushed commit they diverge from.
-    private static func unpushedInfo(
-        _ root: String, branch: String?, base: String, head: String?, commits: [PullCommit],
-        pushedHead: String?
-    ) -> (index: Int, pushedBase: String)? {
-        guard !commits.isEmpty, let head else { return nil }
-        let upstream =
-            pushedHead.flatMap { maybe(root, ["rev-parse", "--verify", "--quiet", "\($0)^{commit}"]) }
+    private static func resolveUpstream(_ root: String, branch: String?, pushedHead: String?) -> String? {
+        pushedHead.flatMap { maybe(root, ["rev-parse", "--verify", "--quiet", "\($0)^{commit}"]) }
             ?? maybe(root, ["rev-parse", "--verify", "--quiet", "@{upstream}^{commit}"])
             ?? branch.flatMap { maybe(root, ["rev-parse", "--verify", "--quiet", "refs/remotes/origin/\($0)^{commit}"]) }
+    }
+
+    /// Where local commits not yet pushed begin in `commits`, and the pushed commit they diverge from.
+    private static func unpushedInfo(
+        _ root: String, base: String, head: String?, commits: [PullCommit], upstream: String?
+    ) -> (index: Int, pushedBase: String)? {
+        guard !commits.isEmpty, let head else { return nil }
         guard let upstream else { return (0, base) }
         if upstream == head { return nil }
         guard let shared = maybe(root, ["merge-base", head, upstream]) else { return (0, base) }
@@ -261,6 +264,24 @@ public enum Checkout {
         if shared == base { return (0, base) }
         let oldestIsPushed = (try? run(root, ["merge-base", "--is-ancestor", commits[0].oid, upstream])) != nil
         return oldestIsPushed ? nil : (0, base)
+    }
+
+    /// Index into `turns` where turns for work not yet pushed begin.
+    /// Returns `0` when the branch has never been pushed, or `turns.count` when everything matches `upstream`.
+    static func unpushedTurnsStart(
+        _ root: String,
+        turns: [CursorTurn],
+        upstream: String?,
+        hasUnpushedCommits: Bool,
+        uncommittedCount: Int
+    ) -> Int {
+        guard !turns.isEmpty else { return 0 }
+        guard let upstream else { return 0 }
+        if !hasUnpushedCommits && uncommittedCount == 0 { return turns.count }
+        guard let rawEpoch = maybe(root, ["show", "-s", "--format=%ct", upstream]),
+            let pushedEpoch = Int(rawEpoch)
+        else { return 0 }
+        return turns.firstIndex { Int($0.date.timeIntervalSince1970) > pushedEpoch } ?? turns.count
     }
 
     /// Paths touched by unpushed commits included in `compared.head`.
@@ -373,13 +394,17 @@ public enum Checkout {
         let status = parseStatus(try text(root, ["status", "--porcelain=v1", "-z", "--untracked-files=all"]))
         let byPath = Dictionary(status.map { ($0.path, $0) }, uniquingKeysWith: { $1 })
         let (commits, commitCount) = try branchCommits(root, base: base.oid, head: head)
+        let upstream = resolveUpstream(root, branch: branch, pushedHead: pushedHead)
         let unpushed = unpushedInfo(
-            root, branch: branch, base: base.oid, head: head, commits: commits, pushedHead: pushedHead)
+            root, base: base.oid, head: head, commits: commits, upstream: upstream)
         let stagedCount = status.filter(\.isStaged).count
         let unstagedCount = status.filter(\.isUnstaged).count
         let uncommittedCount = status.filter { $0.isStaged || $0.isUnstaged }.count
         let turns =
             sessionID.map { CursorCheckpoints.loadTurns(sessionID: $0, root: root, in: cursorDirectory) } ?? []
+        let unpushedTurnsFrom = unpushedTurnsStart(
+            root, turns: turns, upstream: upstream,
+            hasUnpushedCommits: unpushed != nil, uncommittedCount: uncommittedCount)
 
         if case .turns(let fromID, let toID) = shown {
             guard let sessionID else {
@@ -410,7 +435,7 @@ public enum Checkout {
                 unpushedFrom: unpushed?.index, uncommittedCount: uncommittedCount,
                 stagedCount: stagedCount, unstagedCount: unstagedCount,
                 base: baseSide, head: headSide, files: diffResult.files,
-                truncated: diffResult.truncated, turns: turns)
+                truncated: diffResult.truncated, turns: turns, unpushedTurnsFrom: unpushedTurnsFrom)
         }
 
         let compared = try sides(root, shown, branchStart: base.oid, head: head)
@@ -455,7 +480,7 @@ public enum Checkout {
             unpushedFrom: unpushed?.index, uncommittedCount: uncommittedCount,
             stagedCount: stagedCount, unstagedCount: unstagedCount,
             base: compared.base, head: compared.head, files: tracked + added,
-            truncated: counts.count + untracked.count > maxFiles, turns: turns)
+            truncated: counts.count + untracked.count > maxFiles, turns: turns, unpushedTurnsFrom: unpushedTurnsFrom)
     }
 
     static func content(_ data: Data) -> FileContent {

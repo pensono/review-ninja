@@ -269,6 +269,78 @@ import Testing
         #expect(rangeChanges.files[1].file.status == "removed")
         #expect(rangeChanges.files[2].file.status == "added")
     }
+
+    @Test func classifiesUnpushedTurnsRelativeToPushedUpstream() async throws {
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("cursor-unpushed-turns-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+
+        let repoURL = tempRoot.appendingPathComponent("repo")
+        try FileManager.default.createDirectory(at: repoURL, withIntermediateDirectories: true)
+
+        try runGit(in: repoURL, ["init", "-b", "main"])
+        try runGit(in: repoURL, ["config", "user.email", "test@example.com"])
+        try runGit(in: repoURL, ["config", "user.name", "Test"])
+
+        let aURL = repoURL.appendingPathComponent("a.txt")
+        try "v1\n".write(to: aURL, atomically: true, encoding: .utf8)
+        try runGit(in: repoURL, ["add", "."])
+        try runGit(
+            in: repoURL,
+            ["commit", "-m", "pushed commit"],
+            env: [
+                "GIT_AUTHOR_DATE": "2026-12-03T10:05:00Z",
+                "GIT_COMMITTER_DATE": "2026-12-03T10:05:00Z",
+            ]
+        )
+        let pushedOid = try runGitOutput(in: repoURL, ["rev-parse", "HEAD"])
+
+        let fmt = ISO8601DateFormatter()
+        let turns = [
+            CursorTurn(
+                id: "t1", number: 1, headline: "Before push",
+                date: fmt.date(from: "2026-12-03T10:00:00Z")!,
+                startCheckpointID: "cp1", endCheckpointID: "cp2", changedFiles: 1),
+            CursorTurn(
+                id: "t2", number: 2, headline: "Same second as push",
+                date: fmt.date(from: "2026-12-03T10:05:00Z")!,
+                startCheckpointID: "cp2", endCheckpointID: "cp3", changedFiles: 1),
+            CursorTurn(
+                id: "t3", number: 3, headline: "After push",
+                date: fmt.date(from: "2026-12-03T10:06:00Z")!,
+                startCheckpointID: "cp3", endCheckpointID: nil, changedFiles: 1),
+        ]
+
+        // Never pushed -> all turns are unpushed.
+        #expect(
+            Checkout.unpushedTurnsStart(
+                repoURL.path, turns: turns, upstream: nil,
+                hasUnpushedCommits: false, uncommittedCount: 1) == 0)
+
+        // Clean working tree at pushedHead -> 0 unpushed turns.
+        #expect(
+            Checkout.unpushedTurnsStart(
+                repoURL.path, turns: turns, upstream: pushedOid,
+                hasUnpushedCommits: false, uncommittedCount: 0) == 3)
+
+        // Local uncommitted work present -> split after pushed commit timestamp.
+        #expect(
+            Checkout.unpushedTurnsStart(
+                repoURL.path, turns: turns, upstream: pushedOid,
+                hasUnpushedCommits: false, uncommittedCount: 1) == 2)
+
+        // Local unpushed commits present -> split after pushed commit timestamp.
+        #expect(
+            Checkout.unpushedTurnsStart(
+                repoURL.path, turns: turns, upstream: pushedOid,
+                hasUnpushedCommits: true, uncommittedCount: 0) == 2)
+
+        // All turns before pushed commit -> 0 unpushed turns.
+        #expect(
+            Checkout.unpushedTurnsStart(
+                repoURL.path, turns: Array(turns.prefix(2)), upstream: pushedOid,
+                hasUnpushedCommits: false, uncommittedCount: 1) == 2)
+    }
 }
 
 private func insertKV(_ db: OpaquePointer?, _ key: String, json: Any) throws {
@@ -287,14 +359,32 @@ private func insertKV(_ db: OpaquePointer?, _ key: String, raw: String) throws {
     #expect(sqlite3_step(stmt) == SQLITE_DONE)
 }
 
-private func runGit(in dir: URL, _ args: [String]) throws {
+private func runGit(in dir: URL, _ args: [String], env: [String: String] = [:]) throws {
     let proc = Process()
     proc.executableURL = URL(fileURLWithPath: "/usr/bin/git")
     proc.arguments = args
     proc.currentDirectoryURL = dir
+    if !env.isEmpty {
+        proc.environment = ProcessInfo.processInfo.environment.merging(env) { _, new in new }
+    }
     proc.standardOutput = Pipe()
     proc.standardError = Pipe()
     try proc.run()
     proc.waitUntilExit()
     #expect(proc.terminationStatus == 0)
+}
+
+private func runGitOutput(in dir: URL, _ args: [String]) throws -> String {
+    let proc = Process()
+    proc.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+    proc.arguments = args
+    proc.currentDirectoryURL = dir
+    let out = Pipe()
+    proc.standardOutput = out
+    proc.standardError = Pipe()
+    try proc.run()
+    proc.waitUntilExit()
+    #expect(proc.terminationStatus == 0)
+    return String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        .trimmingCharacters(in: .whitespacesAndNewlines)
 }

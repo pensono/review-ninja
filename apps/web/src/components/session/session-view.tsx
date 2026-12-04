@@ -679,6 +679,7 @@ function SessionWorkspace({ session, folder }: { session: CursorSession; folder:
                 uncommittedSelected={preset === "uncommitted"}
                 onSelectUncommitted={() => choosePreset("uncommitted")}
                 turns={turns}
+                unpushedTurnsFrom={data?.unpushedTurnsFrom}
                 turnRange={turnRange}
                 onTurnRange={showTurnRange}
               />

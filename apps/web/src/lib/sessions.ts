@@ -139,6 +139,8 @@ export interface SessionChanges {
   truncated: boolean;
   /** Recent Cursor turns that changed files in this checkout, oldest first. */
   turns?: CursorTurn[];
+  /** Index into `turns` where turns for not-yet-pushed work begin (equals `turns.length` when all turns are pushed). */
+  unpushedTurnsFrom?: number;
 }
 
 /** Where a file's text is read from: the working tree, the index, a commit, or a Cursor checkpoint. */

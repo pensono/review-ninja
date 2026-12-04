@@ -1079,6 +1079,7 @@ function PullWorkspace({
                         : null
                     }
                     turns={turns}
+                    unpushedTurnsFrom={local.data?.unpushedTurnsFrom}
                     turnRange={turnRange}
                     onTurnRange={turns.length > 0 ? showTurnRange : undefined}
                     note={

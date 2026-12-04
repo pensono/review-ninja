@@ -6,10 +6,11 @@ import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { InvalidPattern } from "@/lib/search";
+import type { CursorTurn } from "@/lib/sessions";
 
 vi.mock("server-only", () => ({}));
 
-const { searchCheckout, sessionChanges } = await import("./git");
+const { searchCheckout, sessionChanges, unpushedTurnsStart } = await import("./git");
 
 describe("sessionChanges", () => {
   let root: string;
@@ -231,6 +232,74 @@ describe("sessionChanges unpushed and uncommitted counts", () => {
       expect(explicitLocal.get("staged.txt")).toBe("uncommitted");
     } finally {
       rmSync(bare, { recursive: true, force: true });
+      rmSync(repo, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("unpushedTurnsStart", () => {
+  it("splits turns by pushed commit timestamp and short-circuits clean trees", async () => {
+    const repo = mkdtempSync(path.join(tmpdir(), "review-ninja-turns-"));
+    const run = (args: string[], env?: Record<string, string>) =>
+      execFileSync("git", args, {
+        cwd: repo,
+        encoding: "utf8",
+        env: env ? { ...process.env, ...env } : process.env,
+      }).trim();
+
+    try {
+      run(["init", "--quiet", "--initial-branch=main"]);
+      run(["config", "user.email", "test@example.com"]);
+      run(["config", "user.name", "Test"]);
+      writeFileSync(path.join(repo, "a.txt"), "v1\n");
+      run(["add", "."]);
+      run(["commit", "--quiet", "-m", "pushed commit"], {
+        GIT_AUTHOR_DATE: "2026-12-03T10:05:00Z",
+        GIT_COMMITTER_DATE: "2026-12-03T10:05:00Z",
+      });
+      const pushedOid = run(["rev-parse", "HEAD"]);
+
+      const turns: CursorTurn[] = [
+        {
+          id: "t1",
+          number: 1,
+          headline: "Before push",
+          at: "2026-12-03T10:00:00.000Z",
+          startCheckpointId: "cp1",
+          endCheckpointId: "cp2",
+          changedFiles: 1,
+        },
+        {
+          id: "t2",
+          number: 2,
+          headline: "Same second as push",
+          at: "2026-12-03T10:05:00.500Z",
+          startCheckpointId: "cp2",
+          endCheckpointId: "cp3",
+          changedFiles: 1,
+        },
+        {
+          id: "t3",
+          number: 3,
+          headline: "After push",
+          at: "2026-12-03T10:06:00.000Z",
+          startCheckpointId: "cp3",
+          endCheckpointId: null,
+          changedFiles: 1,
+        },
+      ];
+
+      // Never pushed -> all turns are unpushed.
+      expect(await unpushedTurnsStart(repo, turns, null, false, 1)).toBe(0);
+      // Clean tree matching upstream -> 0 unpushed turns.
+      expect(await unpushedTurnsStart(repo, turns, pushedOid, false, 0)).toBe(3);
+      // Uncommitted changes -> split strictly after pushed commit second.
+      expect(await unpushedTurnsStart(repo, turns, pushedOid, false, 1)).toBe(2);
+      // Unpushed commits -> split strictly after pushed commit second.
+      expect(await unpushedTurnsStart(repo, turns, pushedOid, true, 0)).toBe(2);
+      // All turns before pushed commit -> 0 unpushed turns.
+      expect(await unpushedTurnsStart(repo, turns.slice(0, 2), pushedOid, false, 1)).toBe(2);
+    } finally {
       rmSync(repo, { recursive: true, force: true });
     }
   });
