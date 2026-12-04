@@ -2,12 +2,13 @@
   "name": "@review-ninja/mac",
   "version": "0.1.0",
   "private": true,
+  "type": "module",
   "scripts": {
     "build": "./scripts/bundle.sh",
     "start": "./scripts/bundle.sh && open \"dist/Review Ninja.app\"",
     "dev": "./scripts/dev.sh",
     "test": "./scripts/test.sh",
-    "signing-secrets": "./scripts/export-signing-secrets.sh",
-    "signing-secrets:upload": "./scripts/export-signing-secrets.sh --upload"
+    "signing-secrets": "node scripts/export-signing-secrets.ts",
+    "signing-secrets:upload": "node scripts/export-signing-secrets.ts --upload"
   }
 }

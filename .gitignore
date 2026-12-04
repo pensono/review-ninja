@@ -18,6 +18,7 @@ apps/mac/dist/
 .DS_Store
 *.pem
 .env*
+.signing-secrets/
 .vercel
 coverage/
 node_modules/

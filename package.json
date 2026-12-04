@@ -14,8 +14,8 @@
     "mac:build": "pnpm --filter @review-ninja/mac build",
     "mac:run": "pnpm --filter @review-ninja/mac start",
     "mac:test": "pnpm --filter @review-ninja/mac test",
-    "mac:signing-secrets": "./apps/mac/scripts/export-signing-secrets.sh",
-    "mac:signing-secrets:upload": "./apps/mac/scripts/export-signing-secrets.sh --upload",
+    "mac:signing-secrets": "node apps/mac/scripts/export-signing-secrets.ts",
+    "mac:signing-secrets:upload": "node apps/mac/scripts/export-signing-secrets.ts --upload",
     "site:dev": "pnpm --filter @review-ninja/site dev",
     "site:build": "pnpm --filter @review-ninja/site build",
     "site:lint": "pnpm --filter @review-ninja/site lint",
@@ -23,11 +23,13 @@
     "test:e2e": "e2e run"
   },
   "devDependencies": {
+    "@clack/prompts": "^1.9.0",
     "@e2e-dev/core": "^0.24.0",
     "@e2e-dev/desktop": "^0.0.0",
     "@e2e-dev/web": "^0.16.1",
     "ai": "^7.0.0",
     "e2e": "^0.24.0",
+    "picocolors": "^1.1.1",
     "zod": "^4.1.8"
   }
 }
