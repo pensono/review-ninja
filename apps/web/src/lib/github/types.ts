@@ -37,6 +37,8 @@ export interface PullSummary extends PullRef {
   viewerCanUpdate: boolean;
   /** The head branch name; omitted in summaries kept from before it was fetched. */
   headRefName?: string;
+  /** Unresolved review threads on the pull request; omitted in summaries kept from before it was fetched. */
+  openThreadCount?: number;
 }
 
 /** The inbox's own searches; custom sections are searched by their rules instead. */

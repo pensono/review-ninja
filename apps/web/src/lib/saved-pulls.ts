@@ -59,6 +59,7 @@ export function summaryOf(pull: PullSummary): PullSummary {
     checkState: pull.checkState,
     viewerCanUpdate: pull.viewerCanUpdate,
     ...(pull.headRefName ? { headRefName: pull.headRefName } : {}),
+    ...(pull.openThreadCount !== undefined ? { openThreadCount: pull.openThreadCount } : {}),
   };
 }
 

@@ -59,9 +59,14 @@ describe("withVisit", () => {
   });
 
   it("keeps only the summary of a detail, refreshing a pinned copy too", () => {
-    const detail = { ...pull("a", "new"), bodyHTML: "<p>long</p>", files: [] } as unknown as PullDetail;
+    const detail = {
+      ...pull("a", "new"),
+      openThreadCount: 3,
+      bodyHTML: "<p>long</p>",
+      files: [],
+    } as unknown as PullDetail;
     const saved = withVisit({ pinned: [pull("a", "old")], recent: [] }, detail);
-    expect(saved.recent[0]).toEqual(summaryOf(pull("a", "new")));
+    expect(saved.recent[0]).toEqual(summaryOf({ ...pull("a", "new"), openThreadCount: 3 }));
     expect(saved.recent[0]).not.toHaveProperty("bodyHTML");
     expect(titleOf(saved.pinned[0])).toBe("new");
   });

@@ -37,6 +37,11 @@ const PULL_SUMMARY = /* GraphQL */ `
         }
       }
     }
+    summaryThreads: reviewThreads(first: 100) {
+      nodes {
+        isResolved
+      }
+    }
   }
 `;
 

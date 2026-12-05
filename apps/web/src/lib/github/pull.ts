@@ -191,6 +191,9 @@ interface GqlPullSummary {
     totalCount: number;
     nodes: { commit: { statusCheckRollup: { state: CheckState } | null } }[];
   };
+  summaryThreads?: {
+    nodes: { isResolved: boolean }[];
+  };
 }
 
 interface GqlThread {
@@ -341,6 +344,9 @@ function summary(p: GqlPullSummary): PullSummary {
     checkState: p.commits.nodes[0]?.commit.statusCheckRollup?.state ?? null,
     viewerCanUpdate: p.viewerCanUpdate,
     ...(p.headRefName ? { headRefName: p.headRefName } : {}),
+    ...(p.summaryThreads
+      ? { openThreadCount: p.summaryThreads.nodes.filter((t) => !t.isResolved).length }
+      : {}),
   };
 }
 
@@ -886,6 +892,7 @@ export async function fetchPull(token: string, ref: PullRef): Promise<PullDetail
 
   return {
     ...summary(pull),
+    openThreadCount: threads.filter((t) => !t.isResolved).length,
     additions: pull.additions,
     deletions: pull.deletions,
     changedFiles: pull.changedFiles,

@@ -7,6 +7,7 @@ import {
   CircleDot,
   Cloud,
   LogOut,
+  MessageSquare,
   Monitor,
   PanelLeftClose,
   Pin,
@@ -99,6 +100,22 @@ function ChecksBadge({ state, active }: { state: CheckState; active: boolean }) 
   );
 }
 
+/** Unresolved review threads that need attention; resolved pull requests stay quiet. */
+function CommentsBadge({ count, active }: { count: number | undefined; active: boolean }) {
+  if (!count) return null;
+  const label = `${count} unresolved ${count === 1 ? "comment" : "comments"}`;
+  return (
+    <span
+      title={label}
+      aria-label={label}
+      className={cn("flex items-center gap-0.5 tabular-nums", active ? "text-accent-fg" : "text-fg-2")}
+    >
+      <MessageSquare size={10} aria-hidden />
+      {count}
+    </span>
+  );
+}
+
 function PullRow({ pull, active, pinned }: { pull: PullSummary; active: boolean; pinned: boolean }) {
   const client = useQueryClient();
   const changeState = usePullStateChange();
@@ -136,6 +153,7 @@ function PullRow({ pull, active, pinned }: { pull: PullSummary; active: boolean;
           <span className="ml-auto flex shrink-0 items-center gap-1.5 text-[11px]">
             <ReviewBadge decision={pull.reviewDecision} active={active} />
             <ChecksBadge state={pull.checkState} active={active} />
+            <CommentsBadge count={pull.openThreadCount} active={active} />
           </span>
         </span>
         <span className={cn("flex items-center gap-1.5 text-[11px]", active ? "text-accent-fg/80" : "text-fg-2")}>

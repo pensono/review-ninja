@@ -352,6 +352,7 @@ export async function startEmulatedGitHub(options: {
         : null;
 
     const rollupState = mapCheckRollupState(checkRuns);
+    const prThreads = [...threads.values()].filter((t) => t.pullNodeId === pr.node_id);
 
     return {
       id: pr.node_id,
@@ -376,6 +377,9 @@ export async function startEmulatedGitHub(options: {
             },
           },
         ],
+      },
+      summaryThreads: {
+        nodes: prThreads.map((t) => ({ isResolved: t.isResolved })),
       },
       _commits: commits,
       _reviews: reviews,

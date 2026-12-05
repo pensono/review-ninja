@@ -85,20 +85,23 @@ export function withToggle(pull: PullDetail, toggle: PullToggle): PullDetail {
           file.path === toggle.path ? { ...file, viewed: toggle.viewed ? "VIEWED" : "UNVIEWED" } : file,
         ),
       };
-    case "resolve":
+    case "resolve": {
+      const threads = pull.threads.map((thread) =>
+        thread.id === toggle.threadId
+          ? {
+              ...thread,
+              isResolved: toggle.resolved,
+              viewerCanResolve: !toggle.resolved,
+              viewerCanUnresolve: toggle.resolved,
+            }
+          : thread,
+      );
       return {
         ...pull,
-        threads: pull.threads.map((thread) =>
-          thread.id === toggle.threadId
-            ? {
-                ...thread,
-                isResolved: toggle.resolved,
-                viewerCanResolve: !toggle.resolved,
-                viewerCanUnresolve: toggle.resolved,
-              }
-            : thread,
-        ),
+        threads,
+        openThreadCount: threads.filter((thread) => !thread.isResolved).length,
       };
+    }
     case "closed":
       return { ...pull, state: toggle.closed ? "CLOSED" : "OPEN" };
     case "draft":
