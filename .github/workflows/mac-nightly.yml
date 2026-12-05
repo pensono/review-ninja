@@ -1,8 +1,8 @@
 name: Mac Nightly
 
-# Publishes a signed & notarized macOS build nightly (when apps/mac has changed
-# on main since the last Mac release) or on demand via workflow_dispatch
-# (including cutting a non-prerelease direct release).
+# Publishes a signed & notarized macOS prerelease nightly (when apps/mac has
+# changed on main since the last Mac release) or on demand via workflow_dispatch.
+# For stable releases and App Store uploads, use `.github/workflows/mac-release.yml`.
 
 on:
   schedule:
@@ -52,10 +52,10 @@ jobs:
           fi
 
           last_tag=$(gh release list --repo "$REPO" --limit 20 --json tagName,isDraft \
-            --jq '[.[] | select(.isDraft == false and (.tagName | startswith("mac-v")))][0].tagName // ""')
+            --jq '[.[] | select(.isDraft == false and ((.tagName | startswith("mac-v")) or (.tagName | test("^v[0-9]+\\.[0-9]+\\.[0-9]+$"))) )][0].tagName // ""')
 
           if [[ -z "$last_tag" ]]; then
-            echo "No prior mac-v* release found: proceeding with build."
+            echo "No prior Mac release found: proceeding with build."
             echo "should_build=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -99,10 +99,18 @@ jobs:
       - name: Choose version and signing mode
         id: meta
         env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
           HAS_CERT: ${{ secrets.APPLE_DEVELOPER_ID_CERT_P12_BASE64 != '' && secrets.APPLE_DEVELOPER_ID_IDENTITY != '' }}
           HAS_NOTARY: ${{ secrets.APPLE_API_KEY_BASE64 != '' && secrets.APPLE_API_KEY_ID != '' && secrets.APPLE_API_ISSUER_ID != '' }}
         run: |
-          marketing=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" Resources/Info.plist)
+          latest_stable=$(gh release list --repo "$REPO" --limit 30 --json tagName,isDraft,isPrerelease \
+            --jq '[.[] | select(.isDraft == false and .isPrerelease == false and (.tagName | test("^v[0-9]+\\.[0-9]+\\.[0-9]+$")))][0].tagName // ""')
+          if [[ -n "$latest_stable" ]]; then
+            marketing="${latest_stable#v}"
+          else
+            marketing=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" Resources/Info.plist)
+          fi
           stamp=$(TZ=UTC date +%Y%m%d%H%M%S)
           day=$(TZ=UTC date +%Y%m%d)
           sha="${{ needs.check.outputs.sha }}"

@@ -1,0 +1,427 @@
+name: Mac Release
+
+# Builds, tests, signs, and ships Review Ninja for macOS on demand.
+#
+# Channels:
+#   - release     : Notarized DMG + ZIP (Draft GitHub Release) AND App Store Connect upload
+#   - testflight  : App Store Connect upload only (no GitHub Release; safe to re-run per version)
+#   - direct-only : Notarized DMG + ZIP (Draft GitHub Release) only
+#
+# Re-running `release` or `direct-only` for a version whose GitHub Release is still a draft
+# updates the attached DMG/ZIP and target commit without overwriting hand-edited release notes.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Marketing version (CFBundleShortVersionString, e.g. 0.2.0)"
+        required: true
+        type: string
+      channel:
+        description: "Release channel"
+        required: true
+        default: release
+        type: choice
+        options:
+          - release
+          - testflight
+          - direct-only
+      publish_release:
+        description: "Publish GitHub release immediately (unchecked = create/update Draft)"
+        required: false
+        default: false
+        type: boolean
+      build_number:
+        description: "Build number (CFBundleVersion, defaults to UTC timestamp YYYYMMDDHHMMSS)"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: mac-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    # The app uses macOS 26 APIs, so it needs the macOS 26 SDK.
+    runs-on: macos-26
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: apps/mac
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Validate inputs and secrets
+        id: meta
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_CHANNEL: ${{ inputs.channel }}
+          INPUT_PUBLISH: ${{ inputs.publish_release }}
+          INPUT_BUILD: ${{ inputs.build_number }}
+          APPLE_DEVELOPER_ID_CERT_P12_BASE64: ${{ secrets.APPLE_DEVELOPER_ID_CERT_P12_BASE64 }}
+          APPLE_DEVELOPER_ID_IDENTITY: ${{ secrets.APPLE_DEVELOPER_ID_IDENTITY }}
+          APPLE_DISTRIBUTION_CERT_P12_BASE64: ${{ secrets.APPLE_DISTRIBUTION_CERT_P12_BASE64 }}
+          APPLE_DISTRIBUTION_IDENTITY: ${{ secrets.APPLE_DISTRIBUTION_IDENTITY }}
+          APPLE_INSTALLER_CERT_P12_BASE64: ${{ secrets.APPLE_INSTALLER_CERT_P12_BASE64 }}
+          APPLE_INSTALLER_IDENTITY: ${{ secrets.APPLE_INSTALLER_IDENTITY }}
+          APPLE_APPSTORE_PROVISIONING_PROFILE_BASE64: ${{ secrets.APPLE_APPSTORE_PROVISIONING_PROFILE_BASE64 }}
+          APPLE_API_KEY_BASE64: ${{ secrets.APPLE_API_KEY_BASE64 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+        run: |
+          version="$INPUT_VERSION"
+          version="${version#release/}"
+          version="${version#mac-v}"
+          version="${version#v}"
+
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Invalid version '$INPUT_VERSION': expected semver X.Y.Z (e.g. 0.2.0)." >&2
+            exit 1
+          fi
+
+          tag="v$version"
+          channel="$INPUT_CHANNEL"
+          build_direct="false"
+          upload_appstore="false"
+
+          case "$channel" in
+            release)
+              build_direct="true"
+              upload_appstore="true"
+              ;;
+            testflight)
+              upload_appstore="true"
+              ;;
+            direct-only)
+              build_direct="true"
+              ;;
+            *)
+              echo "Unsupported channel '$channel'." >&2
+              exit 1
+              ;;
+          esac
+
+          missing=()
+          if [[ "$build_direct" == "true" ]]; then
+            for name in \
+              APPLE_DEVELOPER_ID_CERT_P12_BASE64 \
+              APPLE_DEVELOPER_ID_IDENTITY \
+              APPLE_API_KEY_BASE64 \
+              APPLE_API_KEY_ID \
+              APPLE_API_ISSUER_ID; do
+              if [[ -z "${!name:-}" ]]; then
+                missing+=("$name")
+              fi
+            done
+          fi
+
+          if [[ "$upload_appstore" == "true" ]]; then
+            for name in \
+              APPLE_DISTRIBUTION_CERT_P12_BASE64 \
+              APPLE_DISTRIBUTION_IDENTITY \
+              APPLE_INSTALLER_CERT_P12_BASE64 \
+              APPLE_INSTALLER_IDENTITY \
+              APPLE_APPSTORE_PROVISIONING_PROFILE_BASE64 \
+              APPLE_API_KEY_BASE64 \
+              APPLE_API_KEY_ID \
+              APPLE_API_ISSUER_ID; do
+              if [[ -z "${!name:-}" ]]; then
+                missing+=("$name")
+              fi
+            done
+          fi
+
+          if (( ${#missing[@]} > 0 )); then
+            unique_missing=$(printf '%s\n' "${missing[@]}" | sort -u | tr '\n' ' ')
+            echo "Missing required GitHub Actions secrets: $unique_missing" >&2
+            exit 1
+          fi
+
+          # Fail fast if a published GitHub Release already exists for this tag.
+          existing_state="none"
+          if [[ "$build_direct" == "true" ]]; then
+            if release_json=$(gh release view "$tag" --repo "$REPO" --json isDraft 2>/dev/null); then
+              is_draft=$(jq -r '.isDraft' <<< "$release_json")
+              if [[ "$is_draft" == "true" ]]; then
+                existing_state="draft"
+              else
+                echo "Release $tag is already published. Bump the version number for a new release." >&2
+                exit 1
+              fi
+            fi
+          fi
+
+          build="$INPUT_BUILD"
+          if [[ -z "$build" ]]; then
+            build=$(TZ=UTC date +%Y%m%d%H%M%S)
+          fi
+
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
+          echo "build_direct=$build_direct" >> "$GITHUB_OUTPUT"
+          echo "upload_appstore=$upload_appstore" >> "$GITHUB_OUTPUT"
+          echo "publish_release=${INPUT_PUBLISH:-false}" >> "$GITHUB_OUTPUT"
+          echo "existing_release=$existing_state" >> "$GITHUB_OUTPUT"
+
+      - name: Test
+        run: ./scripts/test.sh
+
+      - name: Import signing certificates and provisioning profile
+        env:
+          BUILD_DIRECT: ${{ steps.meta.outputs.build_direct }}
+          UPLOAD_APPSTORE: ${{ steps.meta.outputs.upload_appstore }}
+          DEVID_P12_BASE64: ${{ secrets.APPLE_DEVELOPER_ID_CERT_P12_BASE64 }}
+          DEVID_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_CERT_PASSWORD }}
+          DIST_P12_BASE64: ${{ secrets.APPLE_DISTRIBUTION_CERT_P12_BASE64 }}
+          DIST_PASSWORD: ${{ secrets.APPLE_DISTRIBUTION_CERT_PASSWORD }}
+          INSTALLER_P12_BASE64: ${{ secrets.APPLE_INSTALLER_CERT_P12_BASE64 }}
+          INSTALLER_PASSWORD: ${{ secrets.APPLE_INSTALLER_CERT_PASSWORD }}
+          PROFILE_BASE64: ${{ secrets.APPLE_APPSTORE_PROVISIONING_PROFILE_BASE64 }}
+        run: |
+          KEYCHAIN_PATH="$RUNNER_TEMP/release-signing.keychain-db"
+          KEYCHAIN_PASSWORD="$(openssl rand -hex 24)"
+
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+
+          if [[ "$BUILD_DIRECT" == "true" ]]; then
+            DEVID_CERT="$RUNNER_TEMP/developer-id.p12"
+            echo "$DEVID_P12_BASE64" | base64 --decode > "$DEVID_CERT"
+            security import "$DEVID_CERT" \
+              -P "$DEVID_PASSWORD" \
+              -A -t cert -f pkcs12 \
+              -k "$KEYCHAIN_PATH" \
+              -T /usr/bin/codesign \
+              -T /usr/bin/security
+            rm -f "$DEVID_CERT"
+          fi
+
+          if [[ "$UPLOAD_APPSTORE" == "true" ]]; then
+            DIST_CERT="$RUNNER_TEMP/apple-distribution.p12"
+            INSTALLER_CERT="$RUNNER_TEMP/mac-installer.p12"
+            PROFILE_PATH="$RUNNER_TEMP/appstore.provisionprofile"
+
+            echo "$DIST_P12_BASE64" | base64 --decode > "$DIST_CERT"
+            echo "$INSTALLER_P12_BASE64" | base64 --decode > "$INSTALLER_CERT"
+            echo "$PROFILE_BASE64" | base64 --decode > "$PROFILE_PATH"
+
+            security import "$DIST_CERT" \
+              -P "$DIST_PASSWORD" \
+              -A -t cert -f pkcs12 \
+              -k "$KEYCHAIN_PATH" \
+              -T /usr/bin/codesign \
+              -T /usr/bin/security
+
+            security import "$INSTALLER_CERT" \
+              -P "$INSTALLER_PASSWORD" \
+              -A -t cert -f pkcs12 \
+              -k "$KEYCHAIN_PATH" \
+              -T /usr/bin/productbuild \
+              -T /usr/bin/security
+
+            rm -f "$DIST_CERT" "$INSTALLER_CERT"
+          fi
+
+          security list-keychains -d user -s "$KEYCHAIN_PATH" login.keychain
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security find-identity -v "$KEYCHAIN_PATH"
+
+      - name: Build, sign, and notarize direct download (DMG & ZIP)
+        if: steps.meta.outputs.build_direct == 'true'
+        env:
+          MARKETING_VERSION: ${{ steps.meta.outputs.version }}
+          BUILD_NUMBER: ${{ steps.meta.outputs.build }}
+          CODESIGN_IDENTITY: ${{ secrets.APPLE_DEVELOPER_ID_IDENTITY }}
+          CODESIGN_ENTITLEMENTS: Resources/ReviewNinja.entitlements
+          API_KEY_BASE64: ${{ secrets.APPLE_API_KEY_BASE64 }}
+          API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+        run: |
+          ./scripts/bundle.sh
+          codesign --verify --deep --strict --verbose=2 "dist/Review Ninja.app"
+
+          KEY_PATH="$RUNNER_TEMP/AuthKey_${API_KEY_ID}.p8"
+          echo "$API_KEY_BASE64" | base64 --decode > "$KEY_PATH"
+
+          # Notarize the app bundle first so the stapled ticket is inside both the DMG and ZIP.
+          ditto -c -k --keepParent "dist/Review Ninja.app" "$RUNNER_TEMP/app-notarize.zip"
+          xcrun notarytool submit "$RUNNER_TEMP/app-notarize.zip" \
+            --key "$KEY_PATH" \
+            --key-id "$API_KEY_ID" \
+            --issuer "$API_ISSUER_ID" \
+            --wait
+          xcrun stapler staple "dist/Review Ninja.app"
+          spctl --assess --type execute --verbose=2 "dist/Review Ninja.app"
+
+          # Package, sign, notarize, and staple the DMG.
+          mkdir -p "$RUNNER_TEMP/release-artifacts"
+          DMG_OUT="$RUNNER_TEMP/release-artifacts/Review-Ninja.dmg"
+          ZIP_OUT="$RUNNER_TEMP/release-artifacts/Review-Ninja-${MARKETING_VERSION}.zip"
+
+          ./scripts/dmg.sh "$DMG_OUT"
+          xcrun notarytool submit "$DMG_OUT" \
+            --key "$KEY_PATH" \
+            --key-id "$API_KEY_ID" \
+            --issuer "$API_ISSUER_ID" \
+            --wait
+          xcrun stapler staple "$DMG_OUT"
+
+          # Zip the already-stapled app bundle.
+          ditto -c -k --keepParent "dist/Review Ninja.app" "$ZIP_OUT"
+          rm -f "$KEY_PATH" "$RUNNER_TEMP/app-notarize.zip"
+
+      - name: Build, sign, package, and upload to App Store Connect
+        if: steps.meta.outputs.upload_appstore == 'true'
+        env:
+          MARKETING_VERSION: ${{ steps.meta.outputs.version }}
+          BUILD_NUMBER: ${{ steps.meta.outputs.build }}
+          CODESIGN_IDENTITY: ${{ secrets.APPLE_DISTRIBUTION_IDENTITY }}
+          CODESIGN_ENTITLEMENTS: Resources/ReviewNinja-AppStore.entitlements
+          PROVISIONING_PROFILE: ${{ runner.temp }}/appstore.provisionprofile
+          INSTALLER_IDENTITY: ${{ secrets.APPLE_INSTALLER_IDENTITY }}
+          API_KEY_BASE64: ${{ secrets.APPLE_API_KEY_BASE64 }}
+          API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+        run: |
+          ./scripts/bundle.sh
+          codesign --verify --deep --strict --verbose=2 "dist/Review Ninja.app"
+          ./scripts/pkg.sh "dist/Review-Ninja.pkg"
+          pkgutil --check-signature "dist/Review-Ninja.pkg"
+
+          mkdir -p "$HOME/.appstoreconnect/private_keys"
+          KEY_PATH="$HOME/.appstoreconnect/private_keys/AuthKey_${API_KEY_ID}.p8"
+          echo "$API_KEY_BASE64" | base64 --decode > "$KEY_PATH"
+          chmod 600 "$KEY_PATH"
+
+          xcrun altool --upload-app \
+            --type macos \
+            --file "dist/Review-Ninja.pkg" \
+            --apiKey "$API_KEY_ID" \
+            --apiIssuer "$API_ISSUER_ID"
+
+      - name: Create or update GitHub Release
+        id: gh_release
+        if: steps.meta.outputs.build_direct == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          BUILD: ${{ steps.meta.outputs.build }}
+          UPLOAD_APPSTORE: ${{ steps.meta.outputs.upload_appstore }}
+          PUBLISH_RELEASE: ${{ steps.meta.outputs.publish_release }}
+          EXISTING_RELEASE: ${{ steps.meta.outputs.existing_release }}
+        run: |
+          DMG_OUT="$RUNNER_TEMP/release-artifacts/Review-Ninja.dmg"
+          ZIP_OUT="$RUNNER_TEMP/release-artifacts/Review-Ninja-${VERSION}.zip"
+
+          if [[ "$EXISTING_RELEASE" == "draft" ]]; then
+            # Update assets and target commit while preserving any hand-edited release notes.
+            gh release upload "$TAG" "$DMG_OUT" "$ZIP_OUT" --repo "$REPO" --clobber
+            edit_args=(release edit "$TAG" --repo "$REPO" --target "$GITHUB_SHA")
+            if [[ "$PUBLISH_RELEASE" == "true" ]]; then
+              edit_args+=(--draft=false)
+            fi
+            gh "${edit_args[@]}"
+          else
+            # Find previous published stable release to generate starter patch notes.
+            prev_tag=$(gh release list --repo "$REPO" --limit 30 --json tagName,isDraft,isPrerelease \
+              --jq '[.[] | select(.isDraft == false and .isPrerelease == false)][0].tagName // ""')
+
+            if [[ -n "$prev_tag" ]] && git rev-parse -q --verify "refs/tags/$prev_tag" >/dev/null 2>&1; then
+              changes=$(git log "${prev_tag}..HEAD" --no-merges --pretty=format:"- %s (\`%h\`)" -- :/apps/mac)
+              compare_line="**Full Changelog**: https://github.com/${REPO}/compare/${prev_tag}...${TAG}"
+            else
+              changes=$(git log -n 30 --no-merges --pretty=format:"- %s (\`%h\`)" -- :/apps/mac)
+              compare_line=""
+            fi
+
+            if [[ -z "$changes" ]]; then
+              changes="- Maintenance release"
+            fi
+
+            notes_file="$RUNNER_TEMP/release-notes.md"
+            {
+              echo "## What's New"
+              echo ""
+              echo "<!-- Edit these notes before publishing (and copy to App Store Connect \"What's New\"). -->"
+              echo ""
+              echo "$changes"
+              echo ""
+              if [[ -n "$compare_line" ]]; then
+                echo "$compare_line"
+                echo ""
+              fi
+              echo "---"
+              if [[ "$UPLOAD_APPSTORE" == "true" ]]; then
+                echo "Built from \`${GITHUB_SHA::7}\` (build \`${BUILD}\`). Signed and notarized with Apple Developer ID; uploaded to App Store Connect."
+              else
+                echo "Built from \`${GITHUB_SHA::7}\` (build \`${BUILD}\`). Signed and notarized with Apple Developer ID."
+              fi
+            } > "$notes_file"
+
+            create_args=(
+              release create "$TAG"
+              "$DMG_OUT"
+              "$ZIP_OUT"
+              --repo "$REPO"
+              --target "$GITHUB_SHA"
+              --title "Review Ninja $VERSION"
+              --notes-file "$notes_file"
+            )
+            if [[ "$PUBLISH_RELEASE" != "true" ]]; then
+              create_args+=(--draft)
+            fi
+            gh "${create_args[@]}"
+          fi
+
+          release_url=$(gh release view "$TAG" --repo "$REPO" --json url --jq '.url')
+          echo "url=$release_url" >> "$GITHUB_OUTPUT"
+
+      - name: Write summary
+        if: success()
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          BUILD: ${{ steps.meta.outputs.build }}
+          CHANNEL: ${{ steps.meta.outputs.channel }}
+          UPLOAD_APPSTORE: ${{ steps.meta.outputs.upload_appstore }}
+          BUILD_DIRECT: ${{ steps.meta.outputs.build_direct }}
+          PUBLISH_RELEASE: ${{ steps.meta.outputs.publish_release }}
+          RELEASE_URL: ${{ steps.gh_release.outputs.url }}
+        run: |
+          {
+            echo "### Mac Release"
+            echo "- **Version:** \`$VERSION\` (build \`$BUILD\`)"
+            echo "- **Commit:** \`${GITHUB_SHA::7}\`"
+            echo "- **Channel:** \`$CHANNEL\`"
+            echo "- **Uploaded to App Store Connect:** \`$UPLOAD_APPSTORE\`"
+            if [[ "$BUILD_DIRECT" == "true" ]]; then
+              state=$([[ "$PUBLISH_RELEASE" == "true" ]] && echo "Published" || echo "Draft")
+              echo "- **GitHub Release ($state):** [$TAG]($RELEASE_URL)"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Clean up signing keychain and keys
+        if: always()
+        run: |
+          security delete-keychain "$RUNNER_TEMP/release-signing.keychain-db" 2>/dev/null || true
+          rm -rf "$RUNNER_TEMP/release-artifacts"
+          rm -f \
+            "$RUNNER_TEMP/developer-id.p12" \
+            "$RUNNER_TEMP/apple-distribution.p12" \
+            "$RUNNER_TEMP/mac-installer.p12" \
+            "$RUNNER_TEMP/appstore.provisionprofile" \
+            "$RUNNER_TEMP/app-notarize.zip" \
+            "$RUNNER_TEMP/AuthKey_"*.p8 \
+            "$HOME/.appstoreconnect/private_keys/AuthKey_"*.p8

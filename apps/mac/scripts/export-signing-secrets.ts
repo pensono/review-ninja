@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Interactive (and flag-driven) manager for Mac signing & notarization secrets
- * used by .github/workflows/mac-nightly.yml and .github/workflows/mac-appstore-release.yml.
+ * used by .github/workflows/mac-nightly.yml and .github/workflows/mac-release.yml.
  *
  * All files and values are persisted inside a gitignored `.signing-secrets/` folder
  * (mode 0700 / files 0600) so re-running reuses existing values by default.
