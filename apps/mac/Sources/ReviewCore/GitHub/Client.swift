@@ -79,11 +79,13 @@ public enum CachePolicy: Sendable {
 
 /// Talks to GitHub's REST and GraphQL APIs on behalf of one user.
 public struct GitHubClient: Sendable {
+    public static let defaultAPI = URL(string: "https://api.github.com")!
+
     private let token: String
     private let session: URLSession
     private let cache: ResponseCache?
     public private(set) var policy: CachePolicy = .network
-    private let api = URL(string: "https://api.github.com")!
+    private let api: URL
 
     /// GitHub lets its REST answers be reused for a minute, which `URLSession.shared` does without asking, so a
     /// refresh could show files as they were. What is worth keeping goes in a `ResponseCache` instead.
@@ -94,15 +96,21 @@ public struct GitHubClient: Sendable {
         return URLSession(configuration: configuration)
     }()
 
-    public init(token: String, session: URLSession = uncachedSession, cache: ResponseCache? = nil) {
+    public init(
+        token: String,
+        session: URLSession = uncachedSession,
+        cache: ResponseCache? = nil,
+        api: URL = defaultAPI
+    ) {
         self.token = token
         self.session = session
         self.cache = cache
+        self.api = api
     }
 
     /// A client that shows what was kept, for before a token is at hand.
-    public static func kept(_ cache: ResponseCache) -> GitHubClient {
-        GitHubClient(token: "", cache: cache).with(.cacheOnly)
+    public static func kept(_ cache: ResponseCache, api: URL = defaultAPI) -> GitHubClient {
+        GitHubClient(token: "", cache: cache, api: api).with(.cacheOnly)
     }
 
     public func with(_ policy: CachePolicy) -> GitHubClient {

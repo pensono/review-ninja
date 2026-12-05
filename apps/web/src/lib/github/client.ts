@@ -1,5 +1,10 @@
-const API = "https://api.github.com";
+const DEFAULT_API = "https://api.github.com";
 const API_VERSION = "2022-11-28";
+
+function apiBase(): string {
+  const configured = process.env.GITHUB_API_URL?.trim();
+  return configured ? configured.replace(/\/+$/, "") : DEFAULT_API;
+}
 
 export class GitHubError extends Error {
   constructor(
@@ -38,7 +43,7 @@ export async function restRaw(
   path: string,
   init: { method?: string; body?: unknown; accept?: string } = {},
 ): Promise<Response> {
-  const res = await fetch(`${API}${path}`, {
+  const res = await fetch(`${apiBase()}${path}`, {
     method: init.method ?? "GET",
     headers: {
       ...headers(token, init.accept ?? "application/vnd.github+json"),
@@ -64,7 +69,7 @@ export interface Changed {
  * answer that nothing changed against the rate limit.
  */
 export async function restChanged(token: string, path: string, etag: string | null): Promise<Changed> {
-  const res = await fetch(`${API}${path}`, {
+  const res = await fetch(`${apiBase()}${path}`, {
     headers: {
       ...headers(token, "application/vnd.github+json"),
       ...(etag ? { "If-None-Match": etag } : {}),
@@ -104,7 +109,7 @@ export async function graphql<T>(
   variables: Record<string, unknown> = {},
   { allowMissing = false }: { allowMissing?: boolean } = {},
 ): Promise<T> {
-  const res = await fetch(`${API}/graphql`, {
+  const res = await fetch(`${apiBase()}/graphql`, {
     method: "POST",
     headers: { ...headers(token, "application/json"), "Content-Type": "application/json" },
     body: JSON.stringify({ query, variables }),

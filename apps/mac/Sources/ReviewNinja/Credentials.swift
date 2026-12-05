@@ -1,4 +1,5 @@
 import Foundation
+import ReviewCore
 import Security
 
 /// Where the GitHub token in use came from.
@@ -26,8 +27,28 @@ enum Credentials {
     private static let cursorAccount = "api-key"
 
     static var environmentToken: String? {
+        if let token = UserDefaults.standard.string(forKey: "githubToken")?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+            !token.isEmpty
+        {
+            return token
+        }
         guard let token = ProcessInfo.processInfo.environment["GITHUB_TOKEN"], !token.isEmpty else { return nil }
         return token
+    }
+
+    /// Overrides the GitHub API base URL when `-githubAPIURL` or `GITHUB_API_URL` is set (for example, to an emulator).
+    static var githubAPIURL: URL {
+        let configured =
+            UserDefaults.standard.string(forKey: "githubAPIURL")
+            ?? ProcessInfo.processInfo.environment["GITHUB_API_URL"]
+        guard let raw = configured?.trimmingCharacters(in: .whitespacesAndNewlines),
+            !raw.isEmpty,
+            let url = URL(string: raw.hasSuffix("/") ? String(raw.dropLast()) : raw)
+        else {
+            return GitHubClient.defaultAPI
+        }
+        return url
     }
 
     static var cursorEnvironmentKey: String? {

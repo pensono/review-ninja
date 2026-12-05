@@ -23,9 +23,10 @@ final class AppModel {
     private(set) var session: Session = .starting
     /// Set once GitHub has accepted the token, or once it could not be reached to check.
     private(set) var client: GitHubClient?
-    @ObservationIgnored private let cache = ResponseCache.standard
+    @ObservationIgnored private let githubAPIURL: URL
+    @ObservationIgnored private let cache: ResponseCache
     /// Answers only from what was kept of GitHub's answers, to show the last known state straight away.
-    var keptClient: GitHubClient { .kept(cache) }
+    var keptClient: GitHubClient { .kept(cache, api: githubAPIURL) }
     var signInError: String?
     var isSigningIn = false
 
@@ -101,6 +102,15 @@ final class AppModel {
         let info = Bundle.main.infoDictionary
         let version = "\(info?["CFBundleShortVersionString"] ?? "?") (\(info?["CFBundleVersion"] ?? "?"))"
         Logger.session.notice("Review Ninja \(version, privacy: .public) launched")
+        let configuredAPI = Credentials.githubAPIURL
+        githubAPIURL = configuredAPI
+        if configuredAPI != GitHubClient.defaultAPI {
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent(
+                "review-ninja-cache-\(UUID().uuidString)", isDirectory: true)
+            cache = ResponseCache(directory: dir)
+        } else {
+            cache = ResponseCache.standard
+        }
         viewMode = ViewMode(rawValue: defaults.string(forKey: "viewMode") ?? "") ?? .unified
         collapseUnchanged = defaults.bool(forKey: "collapseUnchanged")
         wrapLines = defaults.bool(forKey: "wrapLines")
@@ -149,7 +159,7 @@ final class AppModel {
         if lastSource == .cli { cliToken = Task.detached { await Credentials.cliToken() } }
         SyntaxHighlighter.shared.warmUp()
         SyntaxColors.current = (syntaxColors(dark: false), syntaxColors(dark: true))
-        restoreKept()
+        if githubAPIURL == GitHubClient.defaultAPI { restoreKept() }
         NotificationCenter.default.addObserver(
             forName: NSApplication.willTerminateNotification, object: nil, queue: .main
         ) { [weak self] _ in
@@ -676,7 +686,7 @@ final class AppModel {
     private func signIn(token: String, source: TokenSource) async {
         isSigningIn = true
         defer { isSigningIn = false }
-        let client = GitHubClient(token: token, cache: cache)
+        let client = GitHubClient(token: token, cache: cache, api: githubAPIURL)
         if case .signedIn(let shown, _) = session, self.client == nil {
             await resume(as: shown, with: client)
             return
@@ -688,7 +698,9 @@ final class AppModel {
                 Logger.session.error("Could not save the token to the Keychain")
                 showToast("Signed in, but the token could not be saved to the Keychain.")
             }
-            defaults.set(source.rawValue, forKey: "tokenSource")
+            if githubAPIURL == GitHubClient.defaultAPI {
+                defaults.set(source.rawValue, forKey: "tokenSource")
+            }
             if let shown = self.viewer, shown.login != viewer.login {
                 // The token is now someone else's: what was kept was not theirs to see.
                 Logger.session.notice("The token is \(viewer.login)'s, not \(shown.login)'s; dropping what was kept")
