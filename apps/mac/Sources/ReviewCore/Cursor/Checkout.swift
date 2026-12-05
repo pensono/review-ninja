@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// Which of a session's changes are shown.
@@ -116,8 +117,51 @@ public enum Checkout {
         return candidates.first { FileManager.default.isExecutableFile(atPath: $0) } ?? "/usr/bin/git"
     }()
 
-    private final class Output: @unchecked Sendable {
-        var data = Data()
+    /// Drains a child process's stdout and stderr pipes concurrently on the current thread via `poll(2)`,
+    /// avoiding both pipe-buffer deadlocks and GCD/Swift cooperative thread-pool starvation.
+    static func drainPipes(_ stdoutPipe: Pipe, _ stderrPipe: Pipe) -> (output: Data, error: Data) {
+        withExtendedLifetime((stdoutPipe, stderrPipe)) {
+            let outFD = stdoutPipe.fileHandleForReading.fileDescriptor
+            let errFD = stderrPipe.fileHandleForReading.fileDescriptor
+            var outData = Data()
+            var errData = Data()
+            var outOpen = true
+            var errOpen = true
+            var buffer = [UInt8](repeating: 0, count: 65536)
+
+            while outOpen || errOpen {
+                var fds: [pollfd] = []
+                if outOpen { fds.append(pollfd(fd: outFD, events: Int16(POLLIN), revents: 0)) }
+                if errOpen { fds.append(pollfd(fd: errFD, events: Int16(POLLIN), revents: 0)) }
+
+                let ready = fds.withUnsafeMutableBufferPointer { ptr in
+                    Darwin.poll(ptr.baseAddress, nfds_t(ptr.count), -1)
+                }
+                if ready < 0 {
+                    if errno == EINTR { continue }
+                    break
+                }
+
+                for entry in fds {
+                    guard entry.revents != 0 else { continue }
+                    if (entry.revents & Int16(POLLIN | POLLHUP)) != 0 {
+                        let n = Darwin.read(entry.fd, &buffer, buffer.count)
+                        if n > 0 {
+                            if entry.fd == outFD {
+                                outData.append(contentsOf: buffer[0..<n])
+                            } else {
+                                errData.append(contentsOf: buffer[0..<n])
+                            }
+                        } else if n == 0 || (n < 0 && errno != EINTR && errno != EAGAIN) {
+                            if entry.fd == outFD { outOpen = false } else { errOpen = false }
+                        }
+                    } else if (entry.revents & Int16(POLLERR | POLLNVAL)) != 0 {
+                        if entry.fd == outFD { outOpen = false } else { errOpen = false }
+                    }
+                }
+            }
+            return (outData, errData)
+        }
     }
 
     static func run(_ directory: String, _ arguments: [String]) throws -> Data {
@@ -136,19 +180,10 @@ public enum Checkout {
         process.standardError = errors
         process.standardInput = FileHandle.nullDevice
         try process.run()
-        // Both pipes are drained at once: git stops once either is full.
-        let errorOutput = Output()
-        let group = DispatchGroup()
-        group.enter()
-        DispatchQueue.global().async {
-            errorOutput.data = errors.fileHandleForReading.readDataToEndOfFile()
-            group.leave()
-        }
-        let data = output.fileHandleForReading.readDataToEndOfFile()
-        group.wait()
+        let (data, errorData) = drainPipes(output, errors)
         process.waitUntilExit()
         guard process.terminationStatus == 0 else {
-            let message = String(decoding: errorOutput.data, as: UTF8.self)
+            let message = String(decoding: errorData, as: UTF8.self)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             throw GitError(message: message.isEmpty ? "git \(arguments.first ?? "") failed" : message)
         }

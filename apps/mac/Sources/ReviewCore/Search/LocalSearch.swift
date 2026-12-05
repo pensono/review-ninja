@@ -298,14 +298,7 @@ extension Checkout {
             return .unsupported
         }
 
-        let group = DispatchGroup()
-        group.enter()
-        DispatchQueue.global().async {
-            _ = errors.fileHandleForReading.readDataToEndOfFile()
-            group.leave()
-        }
-        let data = output.fileHandleForReading.readDataToEndOfFile()
-        group.wait()
+        let (data, _) = Checkout.drainPipes(output, errors)
         process.waitUntilExit()
 
         if cancellation?.isCancelled == true { return .paths([]) }

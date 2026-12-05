@@ -163,10 +163,10 @@ struct CursorChatTests {
         _ = Darwin.setsockopt(
             serverFD, SOL_SOCKET, SO_RCVTIMEO, &acceptTimeout, socklen_t(MemoryLayout<timeval>.size))
 
-        // Serve one HTTP/1.1 chunked response on a GCD thread (never block Swift's cooperative pool).
+        // Serve one HTTP/1.1 chunked response on a dedicated OS thread (never block Swift's cooperative pool).
         let received = Box<String>()
         let serverDone = AsyncSignal()
-        DispatchQueue.global(qos: .userInitiated).async {
+        Thread.detachNewThread {
             defer { serverDone.signal() }
             let clientFD = Darwin.accept(serverFD, nil, nil)
             guard clientFD >= 0 else { return }
