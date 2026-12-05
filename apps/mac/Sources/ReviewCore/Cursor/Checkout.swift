@@ -128,6 +128,7 @@ public enum Checkout {
         var environment = ProcessInfo.processInfo.environment
         // Reading the status would otherwise refresh the index, taking its lock from under an agent at work.
         environment["GIT_OPTIONAL_LOCKS"] = "0"
+        environment["GIT_TERMINAL_PROMPT"] = "0"
         process.environment = environment
         let output = Pipe()
         let errors = Pipe()

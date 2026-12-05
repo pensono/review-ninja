@@ -159,9 +159,15 @@ struct CursorChatTests {
         let discovered = CursorDesktopBridge.discover(in: dir, isProcessAlive: { $0 == getpid() })
         #expect(discovered == [endpoint])
 
-        // Serve one HTTP/1.1 chunked response on a background thread.
+        var acceptTimeout = timeval(tv_sec: 5, tv_usec: 0)
+        _ = Darwin.setsockopt(
+            serverFD, SOL_SOCKET, SO_RCVTIMEO, &acceptTimeout, socklen_t(MemoryLayout<timeval>.size))
+
+        // Serve one HTTP/1.1 chunked response on a GCD thread (never block Swift's cooperative pool).
         let received = Box<String>()
-        let serverTask = Task.detached {
+        let serverDone = AsyncSignal()
+        DispatchQueue.global(qos: .userInitiated).async {
+            defer { serverDone.signal() }
             let clientFD = Darwin.accept(serverFD, nil, nil)
             guard clientFD >= 0 else { return }
             defer { Darwin.close(clientFD) }
@@ -180,7 +186,7 @@ struct CursorChatTests {
 
         let delivery = try await CursorDesktopBridge.sendMessage(
             threadId: "chat-1", text: "Fix this bug", in: dir, isProcessAlive: { $0 == getpid() })
-        await serverTask.value
+        await serverDone.wait()
 
         #expect(delivery == .queued)
         let rawRequest = received.get() ?? ""
@@ -196,4 +202,31 @@ private final class Box<T: Sendable>: @unchecked Sendable {
     private var value: T?
     func set(_ v: T) { lock.withLock { value = v } }
     func get() -> T? { lock.withLock { value } }
+}
+
+private final class AsyncSignal: @unchecked Sendable {
+    private let lock = NSLock()
+    private var signaled = false
+    private var continuation: CheckedContinuation<Void, Never>?
+
+    func signal() {
+        let toResume: CheckedContinuation<Void, Never>? = lock.withLock {
+            signaled = true
+            let cont = continuation
+            continuation = nil
+            return cont
+        }
+        toResume?.resume()
+    }
+
+    func wait() async {
+        await withCheckedContinuation { cont in
+            let alreadySignaled: Bool = lock.withLock {
+                if signaled { return true }
+                continuation = cont
+                return false
+            }
+            if alreadySignaled { cont.resume() }
+        }
+    }
 }

@@ -1,0 +1,26 @@
+name: Mac Test
+
+on:
+  workflow_dispatch:
+    inputs:
+      extra_args:
+        description: "Extra arguments passed to ./scripts/test.sh (e.g. --no-parallel)"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: macos-26
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: apps/mac
+    steps:
+      - uses: actions/checkout@v5
+      - name: Test
+        env:
+          MAC_TEST_TIMEOUT: "90"
+        run: ./scripts/test.sh ${{ inputs.extra_args }}

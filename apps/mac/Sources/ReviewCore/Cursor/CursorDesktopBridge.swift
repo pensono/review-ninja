@@ -103,41 +103,60 @@ public enum CursorDesktopBridge {
             throw CursorChatError.bridgeUnavailable
         }
 
-        return try await Task.detached(priority: .userInitiated) {
-            var lastError: CursorChatError?
-            for endpoint in endpoints {
-                do {
-                    let response = try sendOnce(endpoint: endpoint, threadId: threadId, text: trimmed)
-                    switch response.status {
-                    case "submitted": return .started
-                    case "queued": return .queued
-                    case "unknown-thread":
-                        continue
-                    case "not-sendable":
-                        throw CursorChatError.api(
-                            status: 400, code: "not-sendable",
-                            message: response.reason ?? "This chat cannot accept messages.")
-                    case "timeout":
-                        throw CursorChatError.api(
-                            status: 504, code: "timeout", message: "Cursor timed out handling the message.")
-                    case "error":
-                        lastError = CursorChatError.api(
-                            status: 500, code: "error",
-                            message: response.message ?? "Cursor Desktop Bridge failed.")
-                    default:
-                        throw CursorChatError.invalidResponse
-                    }
-                } catch let error as CursorChatError {
-                    lastError = error
-                    if case .api(let status, let code, _) = error, status == 400 || code == "not-sendable" {
-                        throw error
+        return try await withCheckedThrowingContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                var lastError: CursorChatError?
+                for endpoint in endpoints {
+                    do {
+                        let response = try sendOnce(endpoint: endpoint, threadId: threadId, text: trimmed)
+                        switch response.status {
+                        case "submitted":
+                            continuation.resume(returning: .started)
+                            return
+                        case "queued":
+                            continuation.resume(returning: .queued)
+                            return
+                        case "unknown-thread":
+                            continue
+                        case "not-sendable":
+                            continuation.resume(
+                                throwing: CursorChatError.api(
+                                    status: 400, code: "not-sendable",
+                                    message: response.reason ?? "This chat cannot accept messages."))
+                            return
+                        case "timeout":
+                            continuation.resume(
+                                throwing: CursorChatError.api(
+                                    status: 504, code: "timeout", message: "Cursor timed out handling the message."))
+                            return
+                        case "error":
+                            lastError = CursorChatError.api(
+                                status: 500, code: "error",
+                                message: response.message ?? "Cursor Desktop Bridge failed.")
+                        default:
+                            continuation.resume(throwing: CursorChatError.invalidResponse)
+                            return
+                        }
+                    } catch let error as CursorChatError {
+                        lastError = error
+                        if case .api(let status, let code, _) = error, status == 400 || code == "not-sendable" {
+                            continuation.resume(throwing: error)
+                            return
+                        }
+                    } catch {
+                        continuation.resume(throwing: error)
+                        return
                     }
                 }
+                if let lastError {
+                    continuation.resume(throwing: lastError)
+                } else {
+                    continuation.resume(
+                        throwing: CursorChatError.api(
+                            status: 404, code: "unknown-thread", message: "This chat isn't open in Cursor."))
+                }
             }
-            if let lastError { throw lastError }
-            throw CursorChatError.api(
-                status: 404, code: "unknown-thread", message: "This chat isn't open in Cursor.")
-        }.value
+        }
     }
 
     // MARK: Unix socket HTTP/1.1 transport
