@@ -16,10 +16,33 @@ const jetbrainsMono = JetBrains_Mono({
   display: "swap",
 });
 
+const TITLE = "Review Ninja — Code review for software with consequences.";
+const DESCRIPTION =
+  "Built for the people who keep production standing. A fully local macOS app for reviewing GitHub pull requests and local Cursor branches in whole-repo context, with live previews beside the diff.";
+
+const siteUrl =
+  process.env.NEXT_PUBLIC_SITE_URL ??
+  (process.env.VERCEL_PROJECT_PRODUCTION_URL
+    ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`
+    : process.env.VERCEL_URL
+      ? `https://${process.env.VERCEL_URL}`
+      : "http://127.0.0.1:3002");
+
 export const metadata: Metadata = {
-  title: "Review Ninja — Code review for software with consequences.",
-  description:
-    "Built for the people who keep production standing. A fully local macOS app for reviewing GitHub pull requests and local Cursor branches in whole-repo context, with live previews beside the diff.",
+  metadataBase: new URL(siteUrl),
+  title: TITLE,
+  description: DESCRIPTION,
+  openGraph: {
+    type: "website",
+    siteName: "Review Ninja",
+    title: TITLE,
+    description: DESCRIPTION,
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: TITLE,
+    description: DESCRIPTION,
+  },
 };
 
 export const viewport: Viewport = {
