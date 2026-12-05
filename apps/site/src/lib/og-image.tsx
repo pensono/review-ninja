@@ -1,7 +1,7 @@
 import { ImageResponse } from "next/og";
 
 export const OG_IMAGE_ALT =
-  "Review Ninja — Code review for software with consequences.";
+  "Review Ninja: Code review for software with consequences.";
 
 export const OG_IMAGE_SIZE = {
   width: 1200,

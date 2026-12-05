@@ -16,7 +16,7 @@ const jetbrainsMono = JetBrains_Mono({
   display: "swap",
 });
 
-const TITLE = "Review Ninja — Code review for software with consequences.";
+const TITLE = "Review Ninja: Code review for software with consequences.";
 const DESCRIPTION =
   "Built for the people who keep production standing. A fully local macOS app for reviewing GitHub pull requests and local Cursor branches in whole-repo context, with live previews beside the diff.";
 
@@ -34,6 +34,7 @@ export const metadata: Metadata = {
   description: DESCRIPTION,
   openGraph: {
     type: "website",
+    url: "/",
     siteName: "Review Ninja",
     title: TITLE,
     description: DESCRIPTION,
