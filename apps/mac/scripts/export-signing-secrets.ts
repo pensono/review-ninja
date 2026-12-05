@@ -504,6 +504,74 @@ function certMatchesKey(cerPath: string, keyPath: string, tmpDir: string): boole
   return cm.ok && km.ok && cm.stdout.trim() === km.stdout.trim();
 }
 
+function extractCertDer(certPath: string, password: string, tmpDir: string): Buffer | null {
+  const ssl = opensslBin();
+  const derPath = path.join(tmpDir, `cert-${randomBytes(4).toString("hex")}.der`);
+  if (isCerFile(certPath)) {
+    let conv = runOpenSsl(["x509", "-inform", "der", "-in", certPath, "-outform", "der", "-out", derPath], {
+      bin: ssl,
+    });
+    if (!conv.ok) {
+      conv = runOpenSsl(["x509", "-inform", "pem", "-in", certPath, "-outform", "der", "-out", derPath], {
+        bin: ssl,
+      });
+    }
+    return conv.ok && isFile(derPath) ? readFileSync(derPath) : null;
+  }
+
+  const pemPath = path.join(tmpDir, `p12-${randomBytes(4).toString("hex")}.pem`);
+  let ext = runOpenSsl(
+    ["pkcs12", "-in", certPath, "-clcerts", "-nokeys", "-passin", "env:P12_PASS", "-out", pemPath],
+    { bin: ssl, env: { P12_PASS: password } },
+  );
+  if (!ext.ok) {
+    ext = runOpenSsl(
+      ["pkcs12", "-legacy", "-in", certPath, "-clcerts", "-nokeys", "-passin", "env:P12_PASS", "-out", pemPath],
+      { bin: ssl, env: { P12_PASS: password } },
+    );
+  }
+  if (!ext.ok || !isFile(pemPath)) return null;
+  const conv = runOpenSsl(["x509", "-inform", "pem", "-in", pemPath, "-outform", "der", "-out", derPath], {
+    bin: ssl,
+  });
+  return conv.ok && isFile(derPath) ? readFileSync(derPath) : null;
+}
+
+function profileMatchesCert(
+  profilePath: string,
+  certPath: string,
+  password: string,
+  tmpDir: string,
+): boolean {
+  const certDer = extractCertDer(certPath, password, tmpDir);
+  if (!certDer) return false;
+  const decoded = spawnSync("security", ["cms", "-D", "-i", profilePath], {
+    encoding: "buffer",
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  if (decoded.status !== 0 || !decoded.stdout?.length) return false;
+  const plistPath = path.join(tmpDir, `profile-${randomBytes(4).toString("hex")}.plist`);
+  writeFileSync(plistPath, decoded.stdout);
+  const check = spawnSync(
+    "python3",
+    [
+      "-c",
+      "import hashlib, plistlib, sys; p=plistlib.load(open(sys.argv[1],'rb')); target=sys.argv[2]; sys.exit(0 if any(hashlib.sha1(c).hexdigest()==target for c in p.get('DeveloperCertificates',[])) else 1)",
+      plistPath,
+      execFileSync("openssl", ["x509", "-inform", "der", "-noout", "-fingerprint", "-sha1"], {
+        input: certDer,
+        encoding: "utf8",
+      })
+        .replace(/^.*=/, "")
+        .replace(/:/g, "")
+        .trim()
+        .toLowerCase(),
+    ],
+    { stdio: "ignore" },
+  );
+  return check.status === 0;
+}
+
 /**
  * Automatically generates a CSR + private key in the vault (if needed), creates the 3 Mac signing
  * certificates and the Mac App Store provisioning profile via the App Store Connect API, and saves
@@ -515,7 +583,7 @@ async function autoProvisionViaAsc(
   tmpDir: string,
   interactive: boolean,
   forceRegenerate: boolean,
-): Promise<{ devIdNeedsManual: boolean }> {
+): Promise<{ devIdNeedsManual: boolean; profileNeedsManual: boolean }> {
   const apiKeyPath = vaultFile(vaultDir, state.apiKeyFile);
   const keyId = state.apiKeyId;
   const issuerId = state.apiIssuer;
@@ -581,6 +649,7 @@ async function autoProvisionViaAsc(
   };
 
   let devIdNeedsManual = false;
+  let profileNeedsManual = false;
   try {
     // 1. Developer ID Application
     const existingDevId = vaultFile(vaultDir, state.devIdFile);
@@ -641,16 +710,21 @@ async function autoProvisionViaAsc(
       }
     }
 
-    // 4. Provisioning Profile (create if missing, regenerating, or we just created a new Distribution cert)
+    // 4. Provisioning Profile (create if missing, regenerating, new Distribution cert, or cert mismatch)
     const existingProfile = vaultFile(vaultDir, state.profileFile);
-    if (forceRegenerate || !existingProfile || distCertId) {
+    const activeDist = vaultFile(vaultDir, state.distFile);
+    const profileMatchesDist =
+      existingProfile !== null &&
+      activeDist !== null &&
+      profileMatchesCert(existingProfile, activeDist, state.distPassword ?? "", tmpDir);
+    if (forceRegenerate || !existingProfile || distCertId || !profileMatchesDist) {
       if (!distCertId) {
         // Look up the matching DISTRIBUTION cert ID from Apple if we reused a saved dist cert.
         const certsRes = await ascRequest<{
           data: Array<{ id: string; attributes: { certificateContent: string } }>;
         }>(token, "GET", "/v1/certificates?filter[certificateType]=DISTRIBUTION&limit=50");
-        if (certsRes.data && existingDist) {
-          const localDer = readFileSync(existingDist);
+        const localDer = activeDist ? extractCertDer(activeDist, state.distPassword ?? "", tmpDir) : null;
+        if (certsRes.data && localDer) {
           const matched = certsRes.data.data.find((c) =>
             Buffer.from(c.attributes.certificateContent, "base64").equals(localDer),
           );
@@ -703,16 +777,20 @@ async function autoProvisionViaAsc(
             },
           },
         });
-        if (!createProfile.data) {
-          throw new Error(`Failed to create provisioning profile: ${createProfile.errorText}`);
+        if (createProfile.status === 403) {
+          profileNeedsManual = true;
+        } else {
+          if (!createProfile.data) {
+            throw new Error(`Failed to create provisioning profile: ${createProfile.errorText}`);
+          }
+          const profilePath = path.join(vaultDir, "appstore.provisionprofile");
+          writeFileSync(profilePath, Buffer.from(createProfile.data.data.attributes.profileContent, "base64"), {
+            mode: 0o600,
+          });
+          chmodSync(profilePath, 0o600);
+          state.profileFile = "appstore.provisionprofile";
+          saveState(vaultDir, state);
         }
-        const profilePath = path.join(vaultDir, "appstore.provisionprofile");
-        writeFileSync(profilePath, Buffer.from(createProfile.data.data.attributes.profileContent, "base64"), {
-          mode: 0o600,
-        });
-        chmodSync(profilePath, 0o600);
-        state.profileFile = "appstore.provisionprofile";
-        saveState(vaultDir, state);
       }
     }
 
@@ -724,7 +802,15 @@ async function autoProvisionViaAsc(
       if (interactive) p.log.warn(msg, IO);
       else console.error(pc.yellow(`! ${msg}`));
     }
-    return { devIdNeedsManual };
+    if (profileNeedsManual) {
+      const msg =
+        "App Store Connect API key lacks Admin permission to create provisioning profiles via API. " +
+        "Create/update the Mac App Store profile at https://developer.apple.com/account/resources/profiles/add " +
+        "using your latest Apple Distribution cert and pass it with --profile PATH.";
+      if (interactive) p.log.warn(msg, IO);
+      else console.error(pc.yellow(`! ${msg}`));
+    }
+    return { devIdNeedsManual, profileNeedsManual };
   } catch (err) {
     spin?.stop("Auto-provisioning failed", 1);
     throw err;
@@ -946,11 +1032,17 @@ async function main(): Promise<void> {
       if (isCerFile(f)) return Boolean(savedKeyPath && certMatchesKey(f, savedKeyPath, tmpDir));
       return true;
     };
+    const savedProfileFile = vaultFile(vaultDir, state.profileFile);
+    const savedDistFile = vaultFile(vaultDir, state.distFile);
+    const savedProfileReady =
+      savedProfileFile !== null &&
+      savedDistFile !== null &&
+      profileMatchesCert(savedProfileFile, savedDistFile, state.distPassword ?? "", tmpDir);
     const allSavedReady =
       savedCertReady("devIdFile") &&
       savedCertReady("distFile") &&
       savedCertReady("installerFile") &&
-      Boolean(vaultFile(vaultDir, state.profileFile));
+      savedProfileReady;
 
     let certMode: "reuse-all" | "auto" | "manual" = opts.auto ? "auto" : "manual";
     if (!opts.auto && hasAscCreds) {
@@ -995,8 +1087,14 @@ async function main(): Promise<void> {
     }
 
     if (certMode === "auto") {
-      const { devIdNeedsManual } = await autoProvisionViaAsc(vaultDir, state, tmpDir, true, allSavedReady);
-      skipManualProfile = Boolean(vaultFile(vaultDir, state.profileFile));
+      const { devIdNeedsManual, profileNeedsManual } = await autoProvisionViaAsc(
+        vaultDir,
+        state,
+        tmpDir,
+        true,
+        allSavedReady,
+      );
+      skipManualProfile = !profileNeedsManual && Boolean(vaultFile(vaultDir, state.profileFile));
       skipManualCerts = devIdNeedsManual ? new Set(["apple-distribution", "mac-installer"]) : new Set(["developer-id", "apple-distribution", "mac-installer"]);
     } else if (certMode === "reuse-all") {
       skipManualProfile = true;
@@ -1336,6 +1434,13 @@ async function main(): Promise<void> {
 
   const profilePath = vaultFile(vaultDir, state.profileFile);
   if (profilePath) {
+    const distCert = resolvedCerts.get("apple-distribution");
+    if (distCert && !profileMatchesCert(profilePath, distCert.p12Path, distCert.password, tmpDir)) {
+      throw new Error(
+        "Mac App Store provisioning profile does not contain the Apple Distribution certificate " +
+          "(App Store Connect would reject with ITMS-90284). Re-run with --auto to regenerate the profile.",
+      );
+    }
     entries.push(["APPLE_APPSTORE_PROVISIONING_PROFILE_BASE64", encodeBase64(profilePath)]);
   }
 
