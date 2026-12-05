@@ -2805,6 +2805,7 @@ final class PullModel {
             detail?.threads[index].isResolved = on
             detail?.threads[index].viewerCanResolve = !on
             detail?.threads[index].viewerCanUnresolve = on
+            detail?.summary.openThreadCount = detail?.threads.filter { !$0.isResolved }.count
         }
     }
 

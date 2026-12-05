@@ -139,6 +139,8 @@ public struct PullSummary: Identifiable, Hashable, Codable, Sendable {
     public var viewerCanUpdate: Bool?
     /// The head branch name; nil in summaries kept from before it was asked for.
     public var headRefName: String? = nil
+    /// Unresolved review threads on the pull request; nil in summaries kept from before it was asked for.
+    public var openThreadCount: Int? = nil
 }
 
 /// The inbox's own searches; custom sections are searched by their rules instead.

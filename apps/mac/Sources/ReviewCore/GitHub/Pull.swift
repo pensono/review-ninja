@@ -47,6 +47,10 @@ private struct WireSummary: Decodable, Sendable {
         var totalCount: Int
         var nodes: [WireRollupState]
     }
+    struct SummaryThreads: Decodable, Sendable {
+        struct Thread: Decodable, Sendable { var isResolved: Bool }
+        var nodes: [Thread]
+    }
 
     var id: String
     var number: Int
@@ -62,6 +66,7 @@ private struct WireSummary: Decodable, Sendable {
     var author: WireActor?
     var repository: Repository
     var commits: Commits
+    var summaryThreads: SummaryThreads?
 
     var summary: PullSummary {
         PullSummary(
@@ -77,7 +82,8 @@ private struct WireSummary: Decodable, Sendable {
             reviewDecision: reviewDecision.flatMap(ReviewDecision.init),
             checkState: commits.nodes.first?.commit.statusCheckRollup.flatMap { CheckState(rawValue: $0.state) },
             viewerCanUpdate: viewerCanUpdate,
-            headRefName: headRefName
+            headRefName: headRefName,
+            openThreadCount: summaryThreads.map { $0.nodes.filter { !$0.isResolved }.count }
         )
     }
 }
@@ -773,7 +779,8 @@ extension GitHubClient {
             }
         let (bots, handled, previews) = summarizeBots(posts, openCodexFindings: openCodexFindings)
 
-        let summary = combined.summary.summary
+        var summary = combined.summary.summary
+        summary.openThreadCount = threads.filter { !$0.isResolved }.count
         let activity = pull.activity(summary: summary, timeline: timeline, handled: handled, threads: threads)
 
         // A pending request wins over an earlier review: the author is waiting on a re-review.

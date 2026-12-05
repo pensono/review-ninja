@@ -25,6 +25,9 @@ enum Queries {
             totalCount
             nodes { commit { statusCheckRollup { state } } }
           }
+          summaryThreads: reviewThreads(first: 100) {
+            nodes { isResolved }
+          }
         }
         """
 

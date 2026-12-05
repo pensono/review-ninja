@@ -111,6 +111,27 @@ private struct ChecksBadge: View {
     }
 }
 
+/// Unresolved review threads that need attention; resolved pull requests stay quiet.
+private struct CommentsBadge: View {
+    let count: Int?
+    var emphasized = false
+
+    var body: some View {
+        if let count, count > 0 {
+            let meaning = "\(count) unresolved \(count == 1 ? "comment" : "comments")"
+            HStack(spacing: 2) {
+                Image(systemName: "text.bubble").font(.system(size: 9))
+                Text(String(count)).monospacedDigit()
+            }
+            .foregroundStyle(emphasized ? AnyShapeStyle(Color.white) : AnyShapeStyle(.secondary))
+            .fixedSize()
+            .help(meaning)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(meaning)
+        }
+    }
+}
+
 private struct PullRow: View {
     let pull: PullSummary
     var emphasized = false
@@ -127,6 +148,8 @@ private struct PullRow: View {
                 Spacer(minLength: 0)
                 ReviewBadge(decision: pull.reviewDecision, emphasized: emphasized)
                 ChecksBadge(state: pull.checkState, emphasized: emphasized)
+                    .font(.system(size: 11))
+                CommentsBadge(count: pull.openThreadCount, emphasized: emphasized)
                     .font(.system(size: 11))
             }
             HStack(spacing: 5) {
