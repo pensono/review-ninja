@@ -75,6 +75,7 @@ jobs:
           APPLE_API_KEY_BASE64: ${{ secrets.APPLE_API_KEY_BASE64 }}
           APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
           APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
         run: |
           version="$INPUT_VERSION"
           version="${version#release/}"
@@ -115,7 +116,8 @@ jobs:
               APPLE_DEVELOPER_ID_IDENTITY \
               APPLE_API_KEY_BASE64 \
               APPLE_API_KEY_ID \
-              APPLE_API_ISSUER_ID; do
+              APPLE_API_ISSUER_ID \
+              SPARKLE_PRIVATE_KEY; do
               if [[ -z "${!name:-}" ]]; then
                 missing+=("$name")
               fi
@@ -246,6 +248,7 @@ jobs:
           API_KEY_BASE64: ${{ secrets.APPLE_API_KEY_BASE64 }}
           API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
           API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
         run: |
           ./scripts/bundle.sh
           codesign --verify --deep --strict --verbose=2 "dist/Review Ninja.app"
@@ -267,6 +270,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/release-artifacts"
           DMG_OUT="$RUNNER_TEMP/release-artifacts/Review-Ninja.dmg"
           ZIP_OUT="$RUNNER_TEMP/release-artifacts/Review-Ninja-${MARKETING_VERSION}.zip"
+          SPARKLE_OUT="$RUNNER_TEMP/release-artifacts/sparkle-update.json"
 
           ./scripts/dmg.sh "$DMG_OUT"
           xcrun notarytool submit "$DMG_OUT" \
@@ -276,8 +280,21 @@ jobs:
             --wait
           xcrun stapler staple "$DMG_OUT"
 
-          # Zip the already-stapled app bundle.
+          # Zip the already-stapled app bundle and sign it for Sparkle 2 updates.
           ditto -c -k --keepParent "dist/Review Ninja.app" "$ZIP_OUT"
+          min_os=$(/usr/libexec/PlistBuddy -c "Print :LSMinimumSystemVersion" "dist/Review Ninja.app/Contents/Info.plist")
+          pub_key=$(/usr/libexec/PlistBuddy -c "Print :SUPublicEDKey" "dist/Review Ninja.app/Contents/Info.plist")
+          swift scripts/sparkle-sign.swift \
+            --sign "$ZIP_OUT" \
+            --version "$BUILD_NUMBER" \
+            --short-version "$MARKETING_VERSION" \
+            --min-os "$min_os" \
+            --out "$SPARKLE_OUT"
+          ed_sig=$(jq -r '.edSignature' "$SPARKLE_OUT")
+          swift scripts/sparkle-sign.swift \
+            --verify "$ZIP_OUT" \
+            --signature "$ed_sig" \
+            --public-key "$pub_key"
           rm -f "$KEY_PATH" "$RUNNER_TEMP/app-notarize.zip"
 
       - name: Build, sign, package, and upload to App Store Connect
@@ -324,10 +341,11 @@ jobs:
         run: |
           DMG_OUT="$RUNNER_TEMP/release-artifacts/Review-Ninja.dmg"
           ZIP_OUT="$RUNNER_TEMP/release-artifacts/Review-Ninja-${VERSION}.zip"
+          SPARKLE_OUT="$RUNNER_TEMP/release-artifacts/sparkle-update.json"
 
           if [[ "$EXISTING_RELEASE" == "draft" ]]; then
             # Update assets and target commit while preserving any hand-edited release notes.
-            gh release upload "$TAG" "$DMG_OUT" "$ZIP_OUT" --repo "$REPO" --clobber
+            gh release upload "$TAG" "$DMG_OUT" "$ZIP_OUT" "$SPARKLE_OUT" --repo "$REPO" --clobber
             edit_args=(release edit "$TAG" --repo "$REPO" --target "$GITHUB_SHA")
             if [[ "$PUBLISH_RELEASE" == "true" ]]; then
               edit_args+=(--draft=false)
@@ -374,6 +392,7 @@ jobs:
               release create "$TAG"
               "$DMG_OUT"
               "$ZIP_OUT"
+              "$SPARKLE_OUT"
               --repo "$REPO"
               --target "$GITHUB_SHA"
               --title "Review Ninja $VERSION"

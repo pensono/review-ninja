@@ -9,6 +9,10 @@
 #   CODESIGN_ENTITLEMENTS  Entitlements plist passed to codesign when signing
 #                          with a real identity (defaults to Resources/ReviewNinja.entitlements).
 #   PROVISIONING_PROFILE   Path to a .provisionprofile embedded in Contents/.
+#   REVIEW_NINJA_APPSTORE  Set to "1" to build without Sparkle (automatic when
+#                          PROVISIONING_PROFILE is set).
+#   SPARKLE_FEED_URL       Overrides SUFeedURL for direct-download builds.
+#   SPARKLE_PUBLIC_ED_KEY  Overrides SUPublicEDKey for direct-download builds.
 #
 # The bundle, its executable, and CFBundleName share one name. While an app
 # starts, macOS reports it under its executable's name; a tool that looks the
@@ -26,6 +30,14 @@ case "$config" in
     ;;
 esac
 
+is_appstore="false"
+if [[ -n "${PROVISIONING_PROFILE:-}" || "${REVIEW_NINJA_APPSTORE:-0}" == "1" ]]; then
+  is_appstore="true"
+  export REVIEW_NINJA_APPSTORE=1
+else
+  export REVIEW_NINJA_APPSTORE=0
+fi
+
 swift build -c "$config" --product ReviewNinja
 build="$(swift build -c "$config" --show-bin-path)"
 
@@ -40,6 +52,34 @@ cp Resources/Info.plist "$staging/Contents/Info.plist"
 cp Resources/AppIcon.icns "$staging/Contents/Resources/AppIcon.icns"
 cp Resources/mermaid.min.js "$staging/Contents/Resources/mermaid.min.js"
 cp -R "$build/Highlightr_Highlightr.bundle" "$staging/Contents/Resources/Highlightr_Highlightr.bundle"
+
+if [[ "$is_appstore" == "true" ]]; then
+  if otool -L "$staging/Contents/MacOS/$name" | grep -qi "Sparkle"; then
+    echo "error: App Store build unexpectedly links Sparkle.framework" >&2
+    exit 1
+  fi
+else
+  # Direct-download builds embed Sparkle 2 for automatic updates.
+  sparkle_src="$build/Sparkle.framework"
+  if [[ ! -d "$sparkle_src" ]]; then
+    echo "error: missing $sparkle_src — Sparkle did not build for direct distribution" >&2
+    exit 1
+  fi
+  mkdir -p "$staging/Contents/Frameworks"
+  ditto "$sparkle_src" "$staging/Contents/Frameworks/Sparkle.framework"
+
+  if ! otool -l "$staging/Contents/MacOS/$name" | grep -q "@executable_path/../Frameworks"; then
+    install_name_tool -add_rpath "@executable_path/../Frameworks" "$staging/Contents/MacOS/$name"
+  fi
+
+  feed_url="${SPARKLE_FEED_URL:-https://reviewninja.dev/appcast.xml}"
+  public_ed_key="${SPARKLE_PUBLIC_ED_KEY:-7GQHzb1q8a0GCR0vffa8afcY5qWJPQbv+N1BOGQGawk=}"
+
+  /usr/libexec/PlistBuddy -c "Add :SUFeedURL string $feed_url" "$staging/Contents/Info.plist"
+  /usr/libexec/PlistBuddy -c "Add :SUPublicEDKey string $public_ed_key" "$staging/Contents/Info.plist"
+  /usr/libexec/PlistBuddy -c "Add :SUEnableAutomaticChecks bool true" "$staging/Contents/Info.plist"
+  /usr/libexec/PlistBuddy -c "Add :SUAutomaticallyUpdate bool false" "$staging/Contents/Info.plist"
+fi
 
 if [[ -n "${PROVISIONING_PROFILE:-}" ]]; then
   cp "$PROVISIONING_PROFILE" "$staging/Contents/embedded.provisionprofile"
@@ -60,10 +100,32 @@ cleanup() {
 }
 trap cleanup EXIT
 
+sign_sparkle() {
+  local fw="$staging/Contents/Frameworks/Sparkle.framework"
+  [[ -d "$fw" ]] || return 0
+  local base_args=("$@")
+
+  # Sign nested XPC services, helper binaries, and Updater.app inside-out so
+  # Apple notarization validates every nested executable with hardened runtime.
+  local nested=(
+    "$fw/Versions/B/XPCServices/Installer.xpc"
+    "$fw/Versions/B/XPCServices/Downloader.xpc"
+    "$fw/Versions/B/Autoupdate"
+    "$fw/Versions/B/Updater.app"
+    "$fw"
+  )
+  for target in "${nested[@]}"; do
+    if [[ -e "$target" ]]; then
+      codesign "${base_args[@]}" "$target"
+    fi
+  done
+}
+
 identity="${CODESIGN_IDENTITY:--}"
 if [[ "$identity" == "-" ]]; then
-  # An ad-hoc signature covering the whole bundle. Without one a downloaded copy
-  # is reported as damaged rather than as from an unidentified developer.
+  # An ad-hoc signature covering Sparkle and the whole bundle. Without one a
+  # downloaded copy is reported as damaged rather than from an unidentified developer.
+  sign_sparkle --force --sign -
   codesign --force --sign - "$staging"
 else
   entitlements="${CODESIGN_ENTITLEMENTS:-Resources/ReviewNinja.entitlements}"
@@ -93,6 +155,8 @@ else
     done
     entitlements="$merged_entitlements"
   fi
+
+  sign_sparkle --force --options runtime --timestamp --sign "$identity"
 
   sign_args=(--force --options runtime --timestamp --sign "$identity")
   if [[ -n "$entitlements" ]]; then

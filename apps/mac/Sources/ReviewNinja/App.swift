@@ -27,6 +27,7 @@ struct ReviewNinjaApp: App {
     @State private var app = AppModel()
     @State private var quickOpen = QuickOpenModel()
     @State private var keys = KeyCommands()
+    @State private var updater = UpdaterModel()
 
     var body: some Scene {
         Window("Review Ninja", id: "main") {
@@ -38,7 +39,7 @@ struct ReviewNinjaApp: App {
                 }
         }
         .defaultSize(width: 1440, height: 900)
-        .commands { AppCommands(app: app, keys: keys) }
+        .commands { AppCommands(app: app, keys: keys, updater: updater) }
 
         Settings {
             SettingsView(app: app)
@@ -375,6 +376,7 @@ final class KeyCommands {
 struct AppCommands: Commands {
     let app: AppModel
     let keys: KeyCommands
+    let updater: UpdaterModel
 
     private func item(_ command: KeyCommand, title: String? = nil) -> some View {
         Button(title ?? command.title) { keys.run(command) }
@@ -449,6 +451,10 @@ struct AppCommands: Commands {
             }
         }
         CommandGroup(after: .appInfo) {
+            if updater.isAvailable {
+                Button("Check for Updates…") { updater.checkForUpdates() }
+                    .disabled(!updater.canCheckForUpdates)
+            }
             Divider()
             Button("Sign Out") { app.signOut() }
         }
