@@ -298,7 +298,7 @@ private func patch(_ lines: String...) -> String {
         #expect(ranges.new == [15..<20])
     }
 
-    @Test func doesNotHighlightUnchangedWordsThatShiftedLines() {
+    @Test func highlightsAddedLineAndEditsWithoutHighlightingShiftedUnchangedLines() {
         let old = [
             "  const result = compute(alpha, beta);",
             "  return format(result);",
@@ -310,11 +310,117 @@ private func patch(_ lines: String...) -> String {
         ]
         let ranges = intralineHunkRanges(old, new)
         #expect(ranges.old == [[], []])
-        #expect(ranges.new[0] == [])
+        // Newly added line is highlighted across its non-whitespace body.
+        #expect(ranges.new[0] == [2..<new[0].utf16.count])
+        // Shifted unchanged line stays unhighlighted.
         #expect(ranges.new[1] == [])
         // Only ", options" on the third line changed.
         let added = String(new[2].utf16.dropFirst(ranges.new[2][0].lowerBound).prefix(ranges.new[2][0].count))
         #expect(added == ", options")
+    }
+
+    @Test func highlightsNewPropertyWhenLineWrapsAcrossMultipleLines() {
+        let old = ["  return { akn: await converter.convert({ ...source, work: input.work }) };"]
+        let new = [
+            "  return {",
+            "    akn: await converter.convert({",
+            "      ...source,",
+            "      work: input.work,",
+            "      url: input.url,",
+            "    }),",
+            "  };",
+        ]
+        let ranges = intralineHunkRanges(old, new)
+        #expect(ranges.old == [[]])
+        #expect(ranges.new[0] == [])
+        #expect(ranges.new[1] == [])
+        #expect(ranges.new[2] == [])
+        #expect(ranges.new[4] == [6..<new[4].utf16.count])
+        let urlPart = String(new[4].utf16.dropFirst(ranges.new[4][0].lowerBound).prefix(ranges.new[4][0].count))
+        #expect(urlPart == "url: input.url,")
+        #expect(ranges.new[6] == [])
+    }
+
+    @Test func coalescesConnectorPunctuationFlankedByChangesWithoutMergingDelimiters() throws {
+        let member = try #require(intralineRanges("const x = a.b + c;", "const x = d.e + c;"))
+        #expect(member.old == [10..<13])
+        #expect(member.new == [10..<13])
+
+        let args = try #require(intralineRanges("call(alpha, beta)", "call(gamma, delta)"))
+        #expect(args.old.count == 2)
+        #expect(args.new.count == 2)
+    }
+
+    @Test func suppressesBroadUnrelatedMultiLineRewrite() {
+        let old = [
+            "function alpha() {",
+            "  return 1;",
+            "}",
+        ]
+        let new = [
+            "const beta = [2, 3, 4];",
+            "console.log(beta.length);",
+            "export default beta;",
+        ]
+        let ranges = intralineHunkRanges(old, new)
+        #expect(ranges.old == [[], [], []])
+        #expect(ranges.new == [[], [], []])
+    }
+
+    @Test func refinesCamelCaseAndSnakeCaseSubWordsWhileExpandingMidWordEdits() throws {
+        // CamelCase sub-word insertion
+        let camel = try #require(intralineRanges("cachedSource(input)", "cachedHtmlSource(input)"))
+        #expect(camel.old == [])
+        #expect(camel.new == [6..<10])  // "Html"
+
+        // Acronym sub-word replacement inside camelCase identifier
+        let acronym = try #require(intralineRanges("const x = getURL(id);", "const x = getURI(id);"))
+        #expect(acronym.old == [13..<16])  // "URL"
+        #expect(acronym.new == [13..<16])  // "URI"
+
+        // snake_case sub-word insertion
+        let snake = try #require(intralineRanges("const x = user_id;", "const x = user_account_id;"))
+        #expect(snake.old == [])
+        let snakeAdded = String(
+            "const x = user_account_id;".utf16.dropFirst(snake.new[0].lowerBound).prefix(snake.new[0].count))
+        #expect(snakeAdded == "account_" || snakeAdded == "_account")
+
+        // Mid-word prefix overlap expands to the whole word
+        let midWord = try #require(intralineRanges("return value;", "refine value;"))
+        #expect(midWord.old == [0..<6])  // "return"
+        #expect(midWord.new == [0..<6])  // "refine"
+
+        // Single-letter insertion mid-word expands to the whole word
+        let typo = try #require(intralineRanges("const pet = cat;", "const pet = cart;"))
+        #expect(typo.old == [12..<15])  // "cat"
+        #expect(typo.new == [12..<16])  // "cart"
+    }
+
+    @Test func alignsSimilarLinesBeforeCharacterRefinementInMultiLineHunks() {
+        let old = [
+            "  const first = fetchUser(accountId);",
+            "  const second = fetchProfile(accountId);",
+            "  return merge(first, second);",
+        ]
+        let new = [
+            "  const first = fetchAdminUser(accountId);",
+            "  const second = fetchProfile(accountId);",
+            "  const third = fetchSettings(accountId);",
+            "  return merge(first, second, third);",
+        ]
+        let ranges = intralineHunkRanges(old, new)
+        // Line 0: only "Admin" inserted inside camelCase "fetchUser" -> "fetchAdminUser"
+        #expect(ranges.old[0] == [])
+        let firstAdded = String(new[0].utf16.dropFirst(ranges.new[0][0].lowerBound).prefix(ranges.new[0][0].count))
+        #expect(firstAdded == "Admin")
+        // Line 1: exact anchored match stays quiet
+        #expect(ranges.old[1] == [])
+        #expect(ranges.new[1] == [])
+        // Line 2 (new): brand-new line highlighted across non-whitespace body
+        #expect(ranges.new[2] == [2..<new[2].utf16.count])
+        // Line 3 (new): only ", third" highlighted
+        let lastAdded = String(new[3].utf16.dropFirst(ranges.new[3][0].lowerBound).prefix(ranges.new[3][0].count))
+        #expect(lastAdded == ", third")
     }
 
     @Test func doesNotHighlightUnchangedWordsWhenLineWrapsAcrossLines() {

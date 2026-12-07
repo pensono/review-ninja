@@ -5,14 +5,16 @@ enum Edit: Equatable {
     case change(deleted: Int, inserted: Int)
 }
 
-/// Longest edit distance explored. The search keeps a row of state per step,
+/// Longest edit distance explored by default. The search keeps a row of state per step,
 /// so memory grows with the square of this.
-private let maxDistance = 3000
+private let defaultMaxDistance = 3000
 
 /// Computes a shortest edit script between two sequences (Myers' algorithm).
 /// Returns nil when the sequences are too different to compare within
 /// `maxDistance` steps or before `deadline`.
-func diff<T: Hashable>(_ old: [T], _ new: [T], deadline: ContinuousClock.Instant? = nil) -> [Edit]? {
+func diff<T: Hashable>(
+    _ old: [T], _ new: [T], maxDistance: Int = defaultMaxDistance, deadline: ContinuousClock.Instant? = nil
+) -> [Edit]? {
     // Comparing small integers is far cheaper than comparing lines of text.
     var ids: [T: Int32] = [:]
     func intern(_ values: [T]) -> [Int32] {
@@ -42,7 +44,8 @@ func diff<T: Hashable>(_ old: [T], _ new: [T], deadline: ContinuousClock.Instant
     if n == 0 || m == 0 {
         if n + m > 0 { edits.append(.change(deleted: n, inserted: m)) }
     } else {
-        guard let middle = shortestEdit(a[start..<endA], b[start..<endB], deadline: deadline) else {
+        guard let middle = shortestEdit(a[start..<endA], b[start..<endB], maxDistance: maxDistance, deadline: deadline)
+        else {
             return nil
         }
         edits.append(contentsOf: middle)
@@ -54,6 +57,7 @@ func diff<T: Hashable>(_ old: [T], _ new: [T], deadline: ContinuousClock.Instant
 private func shortestEdit(
     _ a: ArraySlice<Int32>,
     _ b: ArraySlice<Int32>,
+    maxDistance: Int,
     deadline: ContinuousClock.Instant?
 ) -> [Edit]? {
     let n = a.count

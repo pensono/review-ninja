@@ -328,7 +328,7 @@ describe("intralineRanges", () => {
     expect(intralineRanges("foo(bar);", "baz(qux);")).toBeNull();
   });
 
-  it("does not highlight unchanged words that shifted lines in a hunk", () => {
+  it("highlights newly added lines without highlighting shifted unchanged lines in a hunk", () => {
     const oldLines = ["  const result = compute(alpha, beta);", "  return format(result);"];
     const newLines = [
       "  const normalized = normalize(input);",
@@ -337,10 +337,88 @@ describe("intralineRanges", () => {
     ];
     const ranges = intralineHunkRanges(oldLines, newLines);
     expect(ranges.old).toEqual([[], []]);
-    expect(ranges.new[0]).toEqual([]);
+    expect(ranges.new[0]).toEqual([[2, newLines[0].length]]);
     expect(ranges.new[1]).toEqual([]);
     expect(ranges.new[2]).toHaveLength(1);
     expect(newLines[2].slice(ranges.new[2][0][0], ranges.new[2][0][1])).toBe(", options");
+  });
+
+  it("highlights a newly added property line when a statement wraps across multiple lines", () => {
+    const oldLines = ["  return { akn: await converter.convert({ ...source, work: input.work }) };"];
+    const newLines = [
+      "  return {",
+      "    akn: await converter.convert({",
+      "      ...source,",
+      "      work: input.work,",
+      "      url: input.url,",
+      "    }),",
+      "  };",
+    ];
+    const ranges = intralineHunkRanges(oldLines, newLines);
+    expect(ranges.old).toEqual([[]]);
+    expect(ranges.new[0]).toEqual([]);
+    expect(ranges.new[1]).toEqual([]);
+    expect(ranges.new[2]).toEqual([]);
+    expect(ranges.new[4]).toEqual([[6, newLines[4].length]]);
+    expect(newLines[4].slice(ranges.new[4][0][0], ranges.new[4][0][1])).toBe("url: input.url,");
+    expect(ranges.new[6]).toEqual([]);
+  });
+
+  it("coalesces connector punctuation flanked by changes without merging structural delimiters", () => {
+    const member = intralineRanges("const x = a.b + c;", "const x = d.e + c;");
+    expect(member).toEqual({ old: [[10, 13]], new: [[10, 13]] });
+
+    const args = intralineRanges("call(alpha, beta)", "call(gamma, delta)");
+    expect(args?.old).toHaveLength(2);
+    expect(args?.new).toHaveLength(2);
+  });
+
+  it("suppresses broad unrelated multi-line rewrites", () => {
+    const oldLines = ["function alpha() {", "  return 1;", "}"];
+    const newLines = ["const beta = [2, 3, 4];", "console.log(beta.length);", "export default beta;"];
+    const ranges = intralineHunkRanges(oldLines, newLines);
+    expect(ranges.old).toEqual([[], [], []]);
+    expect(ranges.new).toEqual([[], [], []]);
+  });
+
+  it("refines camelCase and snake_case sub-words while expanding mid-word edits to whole words", () => {
+    const camel = intralineRanges("cachedSource(input)", "cachedHtmlSource(input)");
+    expect(camel).toEqual({ old: [], new: [[6, 10]] });
+
+    const acronym = intralineRanges("const x = getURL(id);", "const x = getURI(id);");
+    expect(acronym).toEqual({ old: [[13, 16]], new: [[13, 16]] });
+
+    const snakeNew = "const x = user_account_id;";
+    const snake = intralineRanges("const x = user_id;", snakeNew);
+    expect(snake?.old).toEqual([]);
+    expect(["account_", "_account"]).toContain(snakeNew.slice(snake!.new[0][0], snake!.new[0][1]));
+
+    const midWord = intralineRanges("return value;", "refine value;");
+    expect(midWord).toEqual({ old: [[0, 6]], new: [[0, 6]] });
+
+    const typo = intralineRanges("const pet = cat;", "const pet = cart;");
+    expect(typo).toEqual({ old: [[12, 15]], new: [[12, 16]] });
+  });
+
+  it("aligns similar lines before character refinement in multi-line hunks", () => {
+    const oldLines = [
+      "  const first = fetchUser(accountId);",
+      "  const second = fetchProfile(accountId);",
+      "  return merge(first, second);",
+    ];
+    const newLines = [
+      "  const first = fetchAdminUser(accountId);",
+      "  const second = fetchProfile(accountId);",
+      "  const third = fetchSettings(accountId);",
+      "  return merge(first, second, third);",
+    ];
+    const ranges = intralineHunkRanges(oldLines, newLines);
+    expect(ranges.old[0]).toEqual([]);
+    expect(newLines[0].slice(ranges.new[0][0][0], ranges.new[0][0][1])).toBe("Admin");
+    expect(ranges.old[1]).toEqual([]);
+    expect(ranges.new[1]).toEqual([]);
+    expect(ranges.new[2]).toEqual([[2, newLines[2].length]]);
+    expect(newLines[3].slice(ranges.new[3][0][0], ranges.new[3][0][1])).toBe(", third");
   });
 
   it("does not highlight unchanged words when a line wraps across multiple lines", () => {

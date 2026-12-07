@@ -5,45 +5,78 @@ export type Range = [start: number, end: number];
 const MAX_LINE_LENGTH = 2000;
 /** Hunks with more lines than this on either side are treated as broad rewrites. */
 const MAX_HUNK_LINES = 80;
-/** Total token cap per side for hunk-level intraline diffing. */
-const MAX_HUNK_TOKENS = 6000;
+/** Maximum non-whitespace characters per side for character-level Myers in a sub-block. */
+const MAX_SUBBLOCK_CHARS = 4000;
+/** Maximum Myers edit distance for character-level sub-block refinement before falling back to words. */
+const MAX_CHAR_MYERS_DISTANCE = 600;
+/** Maximum Myers edit distance for word-level fallback slices. */
+const MAX_WORD_MYERS_DISTANCE = 3000;
 /**
- * When more than this share of a line's non-whitespace characters changed,
- * highlighting almost the entire line adds noise rather than clarity.
+ * When more than this share of a line's non-whitespace characters changed (outside a
+ * mostly-preserved multi-line hunk), highlighting almost the entire line adds noise.
  */
 const MAX_CHANGED_RATIO = 0.7;
-/** Maximum occurrence count for a token to serve as a Histogram diff anchor. */
-const MAX_HISTOGRAM_FREQUENCY = 16;
-/** Recursion depth guard before falling back to Myers on a sub-slice. */
-const MAX_ANCHOR_DEPTH = 64;
-/** Maximum Myers edit distance before giving up on a fallback slice. */
-const MAX_MYERS_DISTANCE = 3000;
+/**
+ * Minimum hunk-level matched character share (across both sides) for a multi-line
+ * hunk to be treated as mostly preserved/reflowed rather than a broad rewrite.
+ */
+const MIN_REFLOW_MATCHED_RATIO = 0.35;
+/** Minimum matched word characters required before treating a multi-line hunk as reflowed. */
+const MIN_REFLOW_MATCHED_WORD_CHARS = 4;
+/** Minimum similarity and length ratio for Stage 1 line-level pairing inside a multi-line hunk. */
+const MIN_LINE_ANCHOR_SIMILARITY = 0.65;
+const MIN_LINE_ANCHOR_LENGTH_RATIO = 0.65;
 
 type Edit = { kind: "equal"; count: number } | { kind: "change"; deleted: number; inserted: number };
 
-interface HunkToken {
+interface CharElem {
   row: number;
   start: number;
   end: number;
+  codePoint: number;
   isWord: boolean;
-  text: string;
+  isDelimiter: boolean;
 }
 
 function isSpace(code: number): boolean {
   return code === 0x20 || code === 0x09 || code === 0x0b || code === 0x0c || code === 0xa0;
 }
 
-function isWord(code: number): boolean {
+function isWordCodePoint(cp: number): boolean {
   if (
-    (code >= 0x30 && code <= 0x39) ||
-    (code >= 0x41 && code <= 0x5a) ||
-    (code >= 0x61 && code <= 0x7a) ||
-    code === 0x5f
+    (cp >= 0x30 && cp <= 0x39) ||
+    (cp >= 0x41 && cp <= 0x5a) ||
+    (cp >= 0x61 && cp <= 0x7a) ||
+    cp === 0x5f
   ) {
     return true;
   }
-  // Everything outside ASCII counts as part of a word, keeping surrogate pairs together.
-  return code > 0x7f && code !== 0xa0;
+  return cp > 0x7f && cp !== 0xa0;
+}
+
+function isUpperASCII(cp: number): boolean {
+  return cp >= 0x41 && cp <= 0x5a;
+}
+
+function isLowerASCII(cp: number): boolean {
+  return cp >= 0x61 && cp <= 0x7a;
+}
+
+function isStructuralDelimiter(cp: number): boolean {
+  // ()[]{},;'"`
+  return (
+    cp === 0x28 ||
+    cp === 0x29 ||
+    cp === 0x5b ||
+    cp === 0x5d ||
+    cp === 0x7b ||
+    cp === 0x7d ||
+    cp === 0x2c ||
+    cp === 0x3b ||
+    cp === 0x27 ||
+    cp === 0x22 ||
+    cp === 0x60
+  );
 }
 
 function leadingSpaceCount(text: string): number {
@@ -52,48 +85,34 @@ function leadingSpaceCount(text: string): number {
   return i;
 }
 
-/**
- * Tokenizes a block of lines into non-whitespace tokens (words and single punctuation
- * characters), tracking each token's originating row and UTF-16 range.
- */
-function tokenizeHunk(lines: readonly string[]): HunkToken[] | null {
-  const out: HunkToken[] = [];
-  for (let row = 0; row < lines.length; row++) {
-    const line = lines[row];
-    if (line.length > MAX_LINE_LENGTH) continue;
-    let i = 0;
-    while (i < line.length) {
-      const code = line.charCodeAt(i);
-      if (isSpace(code)) {
-        i++;
-        continue;
-      }
-      let end = i + 1;
-      const word = isWord(code);
-      if (word) {
-        while (end < line.length && isWord(line.charCodeAt(end))) end++;
-      }
-      out.push({ row, start: i, end, isWord: word, text: line.slice(i, end) });
-      if (out.length > MAX_HUNK_TOKENS) return null;
-      i = end;
+/** Extracts non-whitespace Unicode scalars from a line, keeping surrogate pairs intact. */
+function extractLineChars(line: string, row: number): CharElem[] {
+  if (line.length > MAX_LINE_LENGTH) return [];
+  const out: CharElem[] = [];
+  let i = 0;
+  while (i < line.length) {
+    const u = line.charCodeAt(i);
+    if (isSpace(u)) {
+      i++;
+      continue;
     }
-  }
-  return out;
-}
-
-/** Tokenizes a single line slice including whitespace runs. */
-function tokenizeWithSpace(text: string, from: number): string[] {
-  const out: string[] = [];
-  let i = from;
-  while (i < text.length) {
-    const code = text.charCodeAt(i);
     let end = i + 1;
-    if (isWord(code)) {
-      while (end < text.length && isWord(text.charCodeAt(end))) end++;
-    } else if (isSpace(code)) {
-      while (end < text.length && isSpace(text.charCodeAt(end))) end++;
+    let cp = u;
+    if (u >= 0xd800 && u <= 0xdbff && i + 1 < line.length) {
+      const low = line.charCodeAt(i + 1);
+      if (low >= 0xdc00 && low <= 0xdfff) {
+        cp = 0x10000 + (((u - 0xd800) << 10) | (low - 0xdc00));
+        end = i + 2;
+      }
     }
-    out.push(text.slice(i, end));
+    out.push({
+      row,
+      start: i,
+      end,
+      codePoint: cp,
+      isWord: isWordCodePoint(cp),
+      isDelimiter: isStructuralDelimiter(cp),
+    });
     i = end;
   }
   return out;
@@ -118,11 +137,51 @@ function pushMergingWhitespace(ranges: Range[], start: number, end: number, line
   ranges.push([start, end]);
 }
 
-/** Myers shortest edit script on integer token slices. */
-function myersDiff(a: readonly number[], a0: number, a1: number, b: readonly number[], b0: number, b1: number): Edit[] | null {
-  const n = a1 - a0;
-  const m = b1 - b0;
-  const limit = Math.min(n + m, MAX_MYERS_DISTANCE);
+/** Merges adjacent equal/change edits and drops zero-length entries. */
+function normalizeEdits(raw: readonly Edit[]): Edit[] {
+  const out: Edit[] = [];
+  for (const edit of raw) {
+    if (edit.kind === "equal") {
+      if (edit.count <= 0) continue;
+      const last = out[out.length - 1];
+      if (last && last.kind === "equal") last.count += edit.count;
+      else out.push({ kind: "equal", count: edit.count });
+    } else {
+      if (edit.deleted === 0 && edit.inserted === 0) continue;
+      const last = out[out.length - 1];
+      if (last && last.kind === "change") {
+        last.deleted += edit.deleted;
+        last.inserted += edit.inserted;
+      } else {
+        out.push({ kind: "change", deleted: edit.deleted, inserted: edit.inserted });
+      }
+    }
+  }
+  return out;
+}
+
+/** Myers shortest edit script over numeric IDs with O(n) prefix/suffix trimming. */
+function myersDiff(a: readonly number[], b: readonly number[], maxDistance: number): Edit[] | null {
+  let start = 0;
+  while (start < a.length && start < b.length && a[start] === b[start]) start++;
+  let endA = a.length;
+  let endB = b.length;
+  while (endA > start && endB > start && a[endA - 1] === b[endB - 1]) {
+    endA--;
+    endB--;
+  }
+
+  const edits: Edit[] = [];
+  if (start > 0) edits.push({ kind: "equal", count: start });
+  const n = endA - start;
+  const m = endB - start;
+  if (n === 0 || m === 0) {
+    if (n + m > 0) edits.push({ kind: "change", deleted: n, inserted: m });
+    if (a.length - endA > 0) edits.push({ kind: "equal", count: a.length - endA });
+    return edits;
+  }
+
+  const limit = Math.min(n + m, maxDistance);
   const offset = limit + 1;
   const v = new Int32Array(2 * limit + 3);
   const trace: Int32Array[] = [];
@@ -138,7 +197,7 @@ function myersDiff(a: readonly number[], a0: number, a1: number, b: readonly num
         x = v[offset + k - 1] + 1;
       }
       let y = x - k;
-      while (x < n && y < m && a[a0 + x] === b[b0 + y]) {
+      while (x < n && y < m && a[start + x] === b[start + y]) {
         x++;
         y++;
       }
@@ -177,7 +236,6 @@ function myersDiff(a: readonly number[], a0: number, a1: number, b: readonly num
   }
   for (let i = 0; i < x; i++) steps.push(0);
 
-  const edits: Edit[] = [];
   let equal = 0;
   let deleted = 0;
   let inserted = 0;
@@ -202,332 +260,179 @@ function myersDiff(a: readonly number[], a0: number, a1: number, b: readonly num
   }
   flushChange();
   if (equal > 0) edits.push({ kind: "equal", count: equal });
-  return edits;
+  if (a.length - endA > 0) edits.push({ kind: "equal", count: a.length - endA });
+  return normalizeEdits(edits);
 }
 
-/** Longest increasing subsequence of `(a, b)` pairs ordered by `a` with strictly increasing `b`. */
-function longestIncreasingByB(pairs: readonly [number, number][]): [number, number][] {
-  const n = pairs.length;
-  const tails: number[] = [];
-  const prev = new Int32Array(n).fill(-1);
+// MARK: - Stage 1: Line-similarity alignment (IntelliJ / VS Code)
 
+interface LineProfile {
+  nonSpaceKey: string;
+  nonSpaceLen: number;
+  tokens: Map<string, { count: number; wordLen: number }>;
+  tokenCount: number;
+}
+
+function profileLine(line: string): LineProfile {
+  const chars = extractLineChars(line, 0);
+  let nonSpaceKey = "";
+  const tokens = new Map<string, { count: number; wordLen: number }>();
+  let tokenCount = 0;
+
+  let i = 0;
+  while (i < chars.length) {
+    if (chars[i].isWord) {
+      let end = i + 1;
+      while (end < chars.length && chars[end].isWord && chars[end].start === chars[end - 1].end) end++;
+      const word = line.slice(chars[i].start, chars[end - 1].end);
+      nonSpaceKey += word;
+      const entry = tokens.get(word);
+      if (entry) entry.count++;
+      else tokens.set(word, { count: 1, wordLen: end - i });
+      tokenCount++;
+      i = end;
+    } else {
+      const ch = line.slice(chars[i].start, chars[i].end);
+      nonSpaceKey += ch;
+      const entry = tokens.get(ch);
+      if (entry) entry.count++;
+      else tokens.set(ch, { count: 1, wordLen: 0 });
+      tokenCount++;
+      i++;
+    }
+  }
+  return { nonSpaceKey, nonSpaceLen: chars.length, tokens, tokenCount };
+}
+
+function lineAnchorWeight(a: LineProfile, b: LineProfile): number {
+  if (a.nonSpaceLen === 0 || b.nonSpaceLen === 0) return 0;
+  if (a.nonSpaceKey === b.nonSpaceKey) return 2.0;
+
+  const minLen = Math.min(a.nonSpaceLen, b.nonSpaceLen);
+  const maxLen = Math.max(a.nonSpaceLen, b.nonSpaceLen);
+  if (minLen / maxLen < MIN_LINE_ANCHOR_LENGTH_RATIO) return 0;
+  if (a.tokenCount === 0 || b.tokenCount === 0) return 0;
+
+  let sharedTokens = 0;
+  let sharedWordChars = 0;
+  for (const [tok, entryA] of a.tokens) {
+    const entryB = b.tokens.get(tok);
+    if (!entryB) continue;
+    const shared = Math.min(entryA.count, entryB.count);
+    sharedTokens += shared;
+    if (entryA.wordLen > 0) sharedWordChars += shared * entryA.wordLen;
+  }
+  if (sharedWordChars < 3) return 0;
+  const dice = (sharedTokens * 2) / (a.tokenCount + b.tokenCount);
+  return dice >= MIN_LINE_ANCHOR_SIMILARITY ? dice : 0;
+}
+
+/**
+ * Finds monotonic 1-to-1 line anchors within a multi-line hunk using weighted LCS DP
+ * so character diffing runs locally per matched line pair / gap instead of matching
+ * across distant unrelated lines.
+ */
+function alignHunkLines(oldLines: readonly string[], newLines: readonly string[]): [number, number][] {
+  const n = oldLines.length;
+  const m = newLines.length;
+  if (n < 2 || m < 2) return [];
+
+  const oldProfiles = oldLines.map(profileLine);
+  const newProfiles = newLines.map(profileLine);
+
+  const weights: number[][] = Array.from({ length: n }, () => new Array<number>(m).fill(0));
+  let hasAny = false;
   for (let i = 0; i < n; i++) {
-    const target = pairs[i][1];
-    let lo = 0;
-    let hi = tails.length;
-    while (lo < hi) {
-      const mid = (lo + hi) >> 1;
-      if (pairs[tails[mid]][1] < target) lo = mid + 1;
-      else hi = mid;
+    for (let j = 0; j < m; j++) {
+      const w = lineAnchorWeight(oldProfiles[i], newProfiles[j]);
+      if (w > 0) {
+        weights[i][j] = w;
+        hasAny = true;
+      }
     }
-    if (lo > 0) prev[i] = tails[lo - 1];
-    if (lo === tails.length) tails.push(i);
-    else tails[lo] = i;
+  }
+  if (!hasAny) return [];
+
+  const dp: number[][] = Array.from({ length: n + 1 }, () => new Array<number>(m + 1).fill(0));
+  for (let i = n - 1; i >= 0; i--) {
+    for (let j = m - 1; j >= 0; j--) {
+      let best = Math.max(dp[i + 1][j], dp[i][j + 1]);
+      const w = weights[i][j];
+      if (w > 0) {
+        const matchScore = w + dp[i + 1][j + 1];
+        if (matchScore > best) best = matchScore;
+      }
+      dp[i][j] = best;
+    }
   }
 
-  const out: [number, number][] = [];
-  let idx = tails.length > 0 ? tails[tails.length - 1] : -1;
-  while (idx >= 0) {
-    out.push(pairs[idx]);
-    idx = prev[idx];
+  const anchors: [number, number][] = [];
+  let i = 0;
+  let j = 0;
+  while (i < n && j < m) {
+    const w = weights[i][j];
+    if (w > 0 && Math.abs(dp[i][j] - (w + dp[i + 1][j + 1])) < 1e-9) {
+      anchors.push([i, j]);
+      i++;
+      j++;
+    } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+      i++;
+    } else {
+      j++;
+    }
   }
-  out.reverse();
-  return out;
+  return anchors;
 }
 
-/** Patience + Histogram diff over token strings, falling back to Myers on dense gaps. */
-function patienceHistogramDiff(oldTokens: readonly string[], newTokens: readonly string[]): Edit[] {
-  const ids = new Map<string, number>();
-  const intern = (values: readonly string[]) =>
-    values.map((value) => {
-      let id = ids.get(value);
-      if (id === undefined) {
-        id = ids.size;
-        ids.set(value, id);
-      }
-      return id;
-    });
+// MARK: - Stage 2: VS Code character-level refinement & heuristic optimizations
 
-  const a = intern(oldTokens);
-  const b = intern(newTokens);
-  const edits: Edit[] = [];
+function isSubWordBoundary(prev: CharElem, cur: CharElem, next: CharElem | undefined): boolean {
+  if (prev.row !== cur.row || prev.end !== cur.start || !prev.isWord || !cur.isWord) return false;
+  if (prev.codePoint === 0x5f || cur.codePoint === 0x5f) return true;
+  if (isLowerASCII(prev.codePoint) && isUpperASCII(cur.codePoint)) return true;
+  if (
+    isUpperASCII(prev.codePoint) &&
+    isUpperASCII(cur.codePoint) &&
+    next !== undefined &&
+    next.row === cur.row &&
+    cur.end === next.start &&
+    isLowerASCII(next.codePoint)
+  ) {
+    return true;
+  }
+  return false;
+}
 
-  const appendEdit = (edit: Edit) => {
-    const last = edits[edits.length - 1];
-    if (last && last.kind === "equal" && edit.kind === "equal") {
-      last.count += edit.count;
-    } else if (last && last.kind === "change" && edit.kind === "change") {
-      last.deleted += edit.deleted;
-      last.inserted += edit.inserted;
-    } else {
-      edits.push(edit);
-    }
-  };
-
-  const diffSlice = (aStart: number, aEnd: number, bStart: number, bEnd: number, depth: number) => {
-    let a0 = aStart;
-    let b0 = bStart;
-    let a1 = aEnd;
-    let b1 = bEnd;
-
-    let prefix = 0;
-    while (a0 < a1 && b0 < b1 && a[a0] === b[b0]) {
-      a0++;
-      b0++;
-      prefix++;
-    }
-    let suffix = 0;
-    while (a1 > a0 && b1 > b0 && a[a1 - 1] === b[b1 - 1]) {
-      a1--;
-      b1--;
-      suffix++;
-    }
-
-    if (prefix > 0) appendEdit({ kind: "equal", count: prefix });
-
-    const lenA = a1 - a0;
-    const lenB = b1 - b0;
-    if (lenA === 0 || lenB === 0) {
-      if (lenA + lenB > 0) appendEdit({ kind: "change", deleted: lenA, inserted: lenB });
-      if (suffix > 0) appendEdit({ kind: "equal", count: suffix });
-      return;
-    }
-
-    if (depth < MAX_ANCHOR_DEPTH) {
-      // 1. Patience: anchor on tokens appearing exactly once in both slices.
-      const countA = new Map<number, number>();
-      for (let i = a0; i < a1; i++) countA.set(a[i], (countA.get(a[i]) ?? 0) + 1);
-
-      const countB = new Map<number, number>();
-      const posB = new Map<number, number>();
-      for (let j = b0; j < b1; j++) {
-        const id = b[j];
-        const next = (countB.get(id) ?? 0) + 1;
-        countB.set(id, next);
-        if (next === 1) posB.set(id, j);
-      }
-
-      const uniquePairs: [number, number][] = [];
-      for (let i = a0; i < a1; i++) {
-        const id = a[i];
-        if (countA.get(id) === 1 && countB.get(id) === 1) {
-          uniquePairs.push([i, posB.get(id)!]);
-        }
-      }
-
-      if (uniquePairs.length > 0) {
-        const anchors = longestIncreasingByB(uniquePairs);
-        let curA = a0;
-        let curB = b0;
-        for (const [anchorA, anchorB] of anchors) {
-          diffSlice(curA, anchorA, curB, anchorB, depth + 1);
-          appendEdit({ kind: "equal", count: 1 });
-          curA = anchorA + 1;
-          curB = anchorB + 1;
-        }
-        diffSlice(curA, a1, curB, b1, depth + 1);
-        if (suffix > 0) appendEdit({ kind: "equal", count: suffix });
-        return;
-      }
-
-      // 2. Histogram: anchor on the longest contiguous run containing a low-frequency common token.
-      const positionsInB = new Map<number, number[]>();
-      for (let j = b0; j < b1; j++) {
-        const id = b[j];
-        const cA = countA.get(id);
-        const cB = countB.get(id);
-        if (cA !== undefined && cA <= MAX_HISTOGRAM_FREQUENCY && cB !== undefined && cB <= MAX_HISTOGRAM_FREQUENCY) {
-          let list = positionsInB.get(id);
-          if (!list) {
-            list = [];
-            positionsInB.set(id, list);
-          }
-          list.push(j);
-        }
-      }
-
-      if (positionsInB.size > 0) {
-        let bestRunA = 0;
-        let bestRunB = 0;
-        let bestRunLen = 0;
-        let bestFreq = Infinity;
-
-        let i = a0;
-        while (i < a1) {
-          const id = a[i];
-          const bList = positionsInB.get(id);
-          if (!bList) {
-            i++;
-            continue;
-          }
-          const freq = (countA.get(id) ?? 0) + (countB.get(id) ?? 0);
-          let nextI = i + 1;
-          for (const j of bList) {
-            let leftA = i;
-            let leftB = j;
-            while (leftA > a0 && leftB > b0 && a[leftA - 1] === b[leftB - 1]) {
-              leftA--;
-              leftB--;
-            }
-            let rightA = i + 1;
-            let rightB = j + 1;
-            while (rightA < a1 && rightB < b1 && a[rightA] === b[rightB]) {
-              rightA++;
-              rightB++;
-            }
-            if (rightA > nextI) nextI = rightA;
-            const runLen = rightA - leftA;
-            if (runLen > bestRunLen || (runLen === bestRunLen && freq < bestFreq)) {
-              bestRunLen = runLen;
-              bestRunA = leftA;
-              bestRunB = leftB;
-              bestFreq = freq;
-            }
-          }
-          i = nextI;
-        }
-
-        if (bestRunLen > 0) {
-          diffSlice(a0, bestRunA, b0, bestRunB, depth + 1);
-          appendEdit({ kind: "equal", count: bestRunLen });
-          diffSlice(bestRunA + bestRunLen, a1, bestRunB + bestRunLen, b1, depth + 1);
-          if (suffix > 0) appendEdit({ kind: "equal", count: suffix });
-          return;
-        }
-      }
-    }
-
-    // 3. Fallback: Myers shortest edit script.
-    const myers = myersDiff(a, a0, a1, b, b0, b1);
-    if (myers) {
-      for (const edit of myers) appendEdit(edit);
-    } else {
-      appendEdit({ kind: "change", deleted: lenA, inserted: lenB });
-    }
-    if (suffix > 0) appendEdit({ kind: "equal", count: suffix });
-  };
-
-  diffSlice(0, a.length, 0, b.length, 0);
-  return edits;
+function touchesSameWord(a: CharElem, b: CharElem): boolean {
+  return a.row === b.row && a.end === b.start && a.isWord && b.isWord;
 }
 
 /**
- * Converts per-token matched flags into cleaned per-line highlight ranges,
- * suppressing noisy lines that are completely rewritten or share only stray punctuation.
+ * Pass A (VS Code `optimizeSequenceDiffs`): slides pure insertions and pure deletions
+ * within ambiguous equal runs so change boundaries land on line, word, or camelCase boundaries.
  */
-function buildLineRanges(
-  lines: readonly string[],
-  tokens: readonly HunkToken[],
-  matched: readonly boolean[],
-): Range[][] {
-  const result: Range[][] = lines.map(() => []);
-  let tokenIndex = 0;
-
-  for (let row = 0; row < lines.length; row++) {
-    const rowStart = tokenIndex;
-    while (tokenIndex < tokens.length && tokens[tokenIndex].row === row) tokenIndex++;
-    const rowEnd = tokenIndex;
-    if (rowStart === rowEnd) continue;
-
-    let matchedCount = 0;
-    let unmatchedCount = 0;
-    let bodyChars = 0;
-    let changedChars = 0;
-    let matchedWordChars = 0;
-
-    for (let idx = rowStart; idx < rowEnd; idx++) {
-      const tok = tokens[idx];
-      const len = tok.end - tok.start;
-      bodyChars += len;
-      if (matched[idx]) {
-        matchedCount++;
-        if (tok.isWord) matchedWordChars += len;
-      } else {
-        unmatchedCount++;
-        changedChars += len;
-      }
-    }
-
-    if (unmatchedCount === 0 || matchedCount === 0) continue;
-    if (matchedWordChars === 0 && changedChars > 2) continue;
-    if (bodyChars > 0 && changedChars / bodyChars > MAX_CHANGED_RATIO) continue;
-
-    const ranges: Range[] = [];
-    const line = lines[row];
-    for (let idx = rowStart; idx < rowEnd; idx++) {
-      if (!matched[idx]) {
-        const tok = tokens[idx];
-        pushMergingWhitespace(ranges, tok.start, tok.end, line);
-      }
-    }
-    result[row] = ranges;
-  }
-  return result;
-}
-
-/** Single-line whitespace-inclusive diff used only when all non-whitespace tokens matched. */
-function singleLineWhitespaceRanges(oldText: string, newText: string): { old: Range[]; new: Range[] } | null {
-  const oldIndent = leadingSpaceCount(oldText);
-  const newIndent = leadingSpaceCount(newText);
-  const oldRanges: Range[] = [];
-  const newRanges: Range[] = [];
-
-  if (oldText.slice(0, oldIndent) !== newText.slice(0, newIndent)) {
-    if (oldIndent > 0) oldRanges.push([0, oldIndent]);
-    if (newIndent > 0) newRanges.push([0, newIndent]);
-  }
-  if (oldText.slice(oldIndent) === newText.slice(newIndent)) {
-    return oldRanges.length === 0 && newRanges.length === 0 ? null : { old: oldRanges, new: newRanges };
-  }
-
-  const oldTokens = tokenizeWithSpace(oldText, oldIndent);
-  const newTokens = tokenizeWithSpace(newText, newIndent);
-  const edits = patienceHistogramDiff(oldTokens, newTokens);
-
-  let oldToken = 0;
-  let newToken = 0;
-  let oldPos = oldIndent;
-  let newPos = newIndent;
-  for (const edit of edits) {
-    if (edit.kind === "equal") {
-      for (let i = 0; i < edit.count; i++) {
-        oldPos += oldTokens[oldToken++].length;
-        newPos += newTokens[newToken++].length;
-      }
-    } else {
-      let delLen = 0;
-      for (let i = 0; i < edit.deleted; i++) delLen += oldTokens[oldToken++].length;
-      if (delLen > 0) pushMergingWhitespace(oldRanges, oldPos, oldPos + delLen, oldText);
-      oldPos += delLen;
-
-      let insLen = 0;
-      for (let i = 0; i < edit.inserted; i++) insLen += newTokens[newToken++].length;
-      if (insLen > 0) pushMergingWhitespace(newRanges, newPos, newPos + insLen, newText);
-      newPos += insLen;
-    }
-  }
-  return oldRanges.length === 0 && newRanges.length === 0 ? null : { old: oldRanges, new: newRanges };
-}
-
-/**
- * Slides pure insertions and pure deletions within ambiguous equal runs so change
- * boundaries align with line starts and line ends (similar to Git's diff slider heuristic).
- */
-function alignEditsToLineBoundaries(
+function shiftEditsToBetterBoundaries(
   rawEdits: readonly Edit[],
-  oldTokens: readonly HunkToken[],
-  newTokens: readonly HunkToken[],
+  oldChars: readonly CharElem[],
+  newChars: readonly CharElem[],
 ): Edit[] {
   const edits: Edit[] = rawEdits.map((e) => ({ ...e }));
 
-  const scoreSpan = (start: number, len: number, tokens: readonly HunkToken[]): number => {
+  const boundaryScore = (index: number, chars: readonly CharElem[]): number => {
+    if (index === 0 || index === chars.length) return 6;
+    const prev = chars[index - 1];
+    const cur = chars[index];
+    if (prev.row !== cur.row) return 6;
+    if (prev.end < cur.start) return 5;
+    if (prev.isWord !== cur.isWord) return 4;
+    if (isSubWordBoundary(prev, cur, chars[index + 1])) return 3;
+    return 0;
+  };
+
+  const scoreSpan = (start: number, len: number, chars: readonly CharElem[]): number => {
     const end = start + len;
-    let score = 0;
-    if (start === 0 || tokens[start].row !== tokens[start - 1].row) score += 4;
-    if (end === tokens.length || tokens[end].row !== tokens[end - 1].row) score += 4;
-    const rowSpan = tokens[end - 1].row - tokens[start].row;
-    score -= rowSpan * 2;
-    return score;
+    const rowSpan = chars[end - 1].row - chars[start].row;
+    return boundaryScore(start, chars) + boundaryScore(end, chars) - rowSpan * 3;
   };
 
   let oi = 0;
@@ -547,18 +452,18 @@ function alignEditsToLineBoundaries(
 
     if (edit.deleted === 0 && edit.inserted > 0 && prevEqual + nextEqual > 0) {
       let minS = ni;
-      while (ni - minS < prevEqual && newTokens[minS - 1].text === newTokens[minS + edit.inserted - 1].text) {
+      while (ni - minS < prevEqual && newChars[minS - 1].codePoint === newChars[minS + edit.inserted - 1].codePoint) {
         minS--;
       }
       let maxS = ni;
-      while (maxS - ni < nextEqual && newTokens[maxS].text === newTokens[maxS + edit.inserted].text) {
+      while (maxS - ni < nextEqual && newChars[maxS].codePoint === newChars[maxS + edit.inserted].codePoint) {
         maxS++;
       }
       if (minS < maxS) {
         let bestS = ni;
-        let bestScore = scoreSpan(ni, edit.inserted, newTokens);
+        let bestScore = scoreSpan(ni, edit.inserted, newChars);
         for (let s = minS; s <= maxS; s++) {
-          const sc = scoreSpan(s, edit.inserted, newTokens);
+          const sc = scoreSpan(s, edit.inserted, newChars);
           if (sc > bestScore) {
             bestScore = sc;
             bestS = s;
@@ -582,18 +487,18 @@ function alignEditsToLineBoundaries(
       }
     } else if (edit.inserted === 0 && edit.deleted > 0 && prevEqual + nextEqual > 0) {
       let minS = oi;
-      while (oi - minS < prevEqual && oldTokens[minS - 1].text === oldTokens[minS + edit.deleted - 1].text) {
+      while (oi - minS < prevEqual && oldChars[minS - 1].codePoint === oldChars[minS + edit.deleted - 1].codePoint) {
         minS--;
       }
       let maxS = oi;
-      while (maxS - oi < nextEqual && oldTokens[maxS].text === oldTokens[maxS + edit.deleted].text) {
+      while (maxS - oi < nextEqual && oldChars[maxS].codePoint === oldChars[maxS + edit.deleted].codePoint) {
         maxS++;
       }
       if (minS < maxS) {
         let bestS = oi;
-        let bestScore = scoreSpan(oi, edit.deleted, oldTokens);
+        let bestScore = scoreSpan(oi, edit.deleted, oldChars);
         for (let s = minS; s <= maxS; s++) {
-          const sc = scoreSpan(s, edit.deleted, oldTokens);
+          const sc = scoreSpan(s, edit.deleted, oldChars);
           if (sc > bestScore) {
             bestScore = sc;
             bestS = s;
@@ -621,13 +526,454 @@ function alignEditsToLineBoundaries(
     ni += edit.inserted;
   }
 
+  return normalizeEdits(edits);
+}
+
+/**
+ * Pass B (VS Code `removeShortMatches`): absorbs short coincidental equal runs that
+ * sit on the same row strictly between two changes (e.g. a stray shared letter like
+ * `a` in `alpha` -> `gamma` or connector `.` in `a.b` -> `d.e`), while keeping
+ * structural delimiters `()[]{},;'"` intact.
+ */
+function removeShortMatches(
+  rawEdits: readonly Edit[],
+  oldChars: readonly CharElem[],
+  newChars: readonly CharElem[],
+): Edit[] {
+  const edits = normalizeEdits(rawEdits);
+  let oi = 0;
+  let ni = 0;
+  let idx = 0;
+
+  while (idx < edits.length) {
+    const edit = edits[idx];
+    if (edit.kind !== "equal") {
+      oi += edit.deleted;
+      ni += edit.inserted;
+      idx++;
+      continue;
+    }
+
+    const prev = idx > 0 ? edits[idx - 1] : undefined;
+    const next = idx + 1 < edits.length ? edits[idx + 1] : undefined;
+    if (
+      prev?.kind === "change" &&
+      next?.kind === "change" &&
+      ((prev.deleted > 0 && next.deleted > 0) || (prev.inserted > 0 && next.inserted > 0))
+    ) {
+      const oldEqRow = oldChars[oi].row;
+      const newEqRow = newChars[ni].row;
+      let sameRow = true;
+      let hasDelimiter = false;
+      let allWord = true;
+      for (let offset = 0; offset < edit.count; offset++) {
+        const ot = oldChars[oi + offset];
+        const nt = newChars[ni + offset];
+        if (ot.row !== oldEqRow || nt.row !== newEqRow) {
+          sameRow = false;
+          break;
+        }
+        if (ot.isDelimiter) hasDelimiter = true;
+        if (!ot.isWord) allWord = false;
+      }
+      if (sameRow && prev.deleted > 0 && next.deleted > 0) {
+        if (oldChars[oi - 1].row !== oldEqRow || oldChars[oi + edit.count].row !== oldEqRow) {
+          sameRow = false;
+        }
+      }
+      if (sameRow && prev.inserted > 0 && next.inserted > 0) {
+        if (newChars[ni - 1].row !== newEqRow || newChars[ni + edit.count].row !== newEqRow) {
+          sameRow = false;
+        }
+      }
+
+      const touchesWord =
+        (prev.deleted > 0 && touchesSameWord(oldChars[oi - 1], oldChars[oi])) ||
+        (next.deleted > 0 && touchesSameWord(oldChars[oi + edit.count - 1], oldChars[oi + edit.count])) ||
+        (prev.inserted > 0 && touchesSameWord(newChars[ni - 1], newChars[ni])) ||
+        (next.inserted > 0 && touchesSameWord(newChars[ni + edit.count - 1], newChars[ni + edit.count]));
+
+      const shouldAbsorb =
+        sameRow &&
+        !hasDelimiter &&
+        (edit.count <= 2 ||
+          (edit.count <= 3 && allWord && touchesWord && prev.deleted + prev.inserted + next.deleted + next.inserted >= edit.count * 3));
+
+      if (shouldAbsorb) {
+        edits[idx - 1] = {
+          kind: "change",
+          deleted: prev.deleted + edit.count + next.deleted,
+          inserted: prev.inserted + edit.count + next.inserted,
+        };
+        edits.splice(idx, 2);
+        oi += edit.count + next.deleted;
+        ni += edit.count + next.inserted;
+        continue;
+      }
+    }
+
+    oi += edit.count;
+    ni += edit.count;
+    idx++;
+  }
+
   return edits;
 }
 
 /**
+ * Pass C (VS Code `extendDiffsToEntireWordIfAppropriate`): expands any edit that starts
+ * or ends mid-word outward to the enclosing word boundary, while preserving clean
+ * camelCase and snake_case sub-word boundaries.
+ */
+function extendDiffsToWordBoundaries(
+  rawEdits: readonly Edit[],
+  oldChars: readonly CharElem[],
+  newChars: readonly CharElem[],
+): Edit[] {
+  let edits = normalizeEdits(rawEdits);
+
+  let changed = true;
+  while (changed) {
+    changed = false;
+    let oi = 0;
+    let ni = 0;
+    for (let idx = 0; idx < edits.length; idx++) {
+      const edit = edits[idx];
+      if (edit.kind === "equal") {
+        oi += edit.count;
+        ni += edit.count;
+        continue;
+      }
+
+      const d = edit.deleted;
+      const ins = edit.inserted;
+
+      // 1. Check left boundary against preceding equal run.
+      let expandLeft = 0;
+      const prev = idx > 0 ? edits[idx - 1] : undefined;
+      if (prev?.kind === "equal" && prev.count > 0) {
+        const prevO = oldChars[oi - 1];
+        const prevN = newChars[ni - 1];
+        const oldCutsMidWord =
+          d > 0 && touchesSameWord(prevO, oldChars[oi]) && !isSubWordBoundary(prevO, oldChars[oi], oldChars[oi + 1]);
+        const newCutsMidWord =
+          ins > 0 && touchesSameWord(prevN, newChars[ni]) && !isSubWordBoundary(prevN, newChars[ni], newChars[ni + 1]);
+
+        if (oldCutsMidWord || newCutsMidWord) {
+          let k = 1;
+          while (k < prev.count) {
+            const oOutside = oldChars[oi - k - 1];
+            const oInside = oldChars[oi - k];
+            const nOutside = newChars[ni - k - 1];
+            const nInside = newChars[ni - k];
+            if (!touchesSameWord(oOutside, oInside) || !touchesSameWord(nOutside, nInside)) break;
+            if (
+              isSubWordBoundary(oOutside, oInside, oldChars[oi - k + 1]) &&
+              isSubWordBoundary(nOutside, nInside, newChars[ni - k + 1])
+            ) {
+              break;
+            }
+            k++;
+          }
+          expandLeft = k;
+        }
+      }
+
+      // 2. Check right boundary against following equal run.
+      let expandRight = 0;
+      const next = idx + 1 < edits.length ? edits[idx + 1] : undefined;
+      if (next?.kind === "equal" && next.count > 0) {
+        const nextO = oldChars[oi + d];
+        const nextN = newChars[ni + ins];
+        const oldCutsMidWord =
+          d > 0 &&
+          touchesSameWord(oldChars[oi + d - 1], nextO) &&
+          !isSubWordBoundary(oldChars[oi + d - 1], nextO, oldChars[oi + d + 1]);
+        const newCutsMidWord =
+          ins > 0 &&
+          touchesSameWord(newChars[ni + ins - 1], nextN) &&
+          !isSubWordBoundary(newChars[ni + ins - 1], nextN, newChars[ni + ins + 1]);
+
+        if (oldCutsMidWord || newCutsMidWord) {
+          let k = 1;
+          while (k < next.count) {
+            const oInside = oldChars[oi + d + k - 1];
+            const oOutside = oldChars[oi + d + k];
+            const nInside = newChars[ni + ins + k - 1];
+            const nOutside = newChars[ni + ins + k];
+            if (!touchesSameWord(oInside, oOutside) || !touchesSameWord(nInside, nOutside)) break;
+            if (
+              isSubWordBoundary(oInside, oOutside, oldChars[oi + d + k + 1]) &&
+              isSubWordBoundary(nInside, nOutside, newChars[ni + ins + k + 1])
+            ) {
+              break;
+            }
+            k++;
+          }
+          expandRight = k;
+        }
+      }
+
+      if (expandLeft > 0 || expandRight > 0) {
+        if (expandLeft > 0 && prev?.kind === "equal") prev.count -= expandLeft;
+        if (expandRight > 0 && next?.kind === "equal") next.count -= expandRight;
+        edits[idx] = {
+          kind: "change",
+          deleted: d + expandLeft + expandRight,
+          inserted: ins + expandLeft + expandRight,
+        };
+        edits = normalizeEdits(edits);
+        changed = true;
+        break;
+      }
+
+      oi += d;
+      ni += ins;
+    }
+  }
+  return edits;
+}
+
+/** Word-token fallback used only when a sub-block exceeds the character Myers budget. */
+function wordTokenFallbackEdits(oldChars: readonly CharElem[], newChars: readonly CharElem[]): Edit[] {
+  const ids = new Map<string, number>();
+  const groupWords = (chars: readonly CharElem[]) => {
+    const spans: { len: number; id: number }[] = [];
+    let i = 0;
+    while (i < chars.length) {
+      let end = i + 1;
+      if (chars[i].isWord) {
+        while (end < chars.length && touchesSameWord(chars[end - 1], chars[end])) end++;
+      }
+      let key = "";
+      for (let k = i; k < end; k++) key += String.fromCodePoint(chars[k].codePoint);
+      let id = ids.get(key);
+      if (id === undefined) {
+        id = ids.size;
+        ids.set(key, id);
+      }
+      spans.push({ len: end - i, id });
+      i = end;
+    }
+    return spans;
+  };
+
+  const oldSpans = groupWords(oldChars);
+  const newSpans = groupWords(newChars);
+  const wordEdits = myersDiff(
+    oldSpans.map((s) => s.id),
+    newSpans.map((s) => s.id),
+    MAX_WORD_MYERS_DISTANCE,
+  );
+  if (!wordEdits) return [{ kind: "change", deleted: oldChars.length, inserted: newChars.length }];
+
+  const charEdits: Edit[] = [];
+  let oi = 0;
+  let ni = 0;
+  for (const edit of wordEdits) {
+    if (edit.kind === "equal") {
+      let chars = 0;
+      for (let k = 0; k < edit.count; k++) {
+        chars += oldSpans[oi++].len;
+        ni++;
+      }
+      charEdits.push({ kind: "equal", count: chars });
+    } else {
+      let delChars = 0;
+      for (let k = 0; k < edit.deleted; k++) delChars += oldSpans[oi++].len;
+      let insChars = 0;
+      for (let k = 0; k < edit.inserted; k++) insChars += newSpans[ni++].len;
+      charEdits.push({ kind: "change", deleted: delChars, inserted: insChars });
+    }
+  }
+  return normalizeEdits(charEdits);
+}
+
+/**
+ * Refines a single sub-block with VS Code's character-level Myers + boundary shifting +
+ * short-match cleanup + word-boundary extension.
+ */
+function refineSubBlock(
+  oldChars: readonly CharElem[],
+  newChars: readonly CharElem[],
+  oldMatched: boolean[],
+  oldBase: number,
+  newMatched: boolean[],
+  newBase: number,
+) {
+  if (oldChars.length === 0 || newChars.length === 0) return;
+
+  let rawEdits: Edit[] | null = null;
+  if (oldChars.length <= MAX_SUBBLOCK_CHARS && newChars.length <= MAX_SUBBLOCK_CHARS) {
+    rawEdits = myersDiff(
+      oldChars.map((c) => c.codePoint),
+      newChars.map((c) => c.codePoint),
+      MAX_CHAR_MYERS_DISTANCE,
+    );
+  }
+  const initialEdits = rawEdits ?? wordTokenFallbackEdits(oldChars, newChars);
+  const shifted = shiftEditsToBetterBoundaries(initialEdits, oldChars, newChars);
+  const cleaned = removeShortMatches(shifted, oldChars, newChars);
+  const extended = extendDiffsToWordBoundaries(cleaned, oldChars, newChars);
+
+  let oi = 0;
+  let ni = 0;
+  for (const edit of extended) {
+    if (edit.kind === "equal") {
+      for (let k = 0; k < edit.count; k++) {
+        oldMatched[oldBase + oi++] = true;
+        newMatched[newBase + ni++] = true;
+      }
+    } else {
+      oi += edit.deleted;
+      ni += edit.inserted;
+    }
+  }
+}
+
+// MARK: - Stage 3: Per-line highlight range construction
+
+function buildLineRanges(
+  lines: readonly string[],
+  chars: readonly CharElem[],
+  matched: readonly boolean[],
+  highlightFullUnmatchedLines: boolean,
+): Range[][] {
+  const result: Range[][] = lines.map(() => []);
+  let charIndex = 0;
+
+  for (let row = 0; row < lines.length; row++) {
+    const rowStart = charIndex;
+    while (charIndex < chars.length && chars[charIndex].row === row) charIndex++;
+    const rowEnd = charIndex;
+    if (rowStart === rowEnd) continue;
+
+    let matchedCount = 0;
+    let unmatchedCount = 0;
+    let bodyUnits = 0;
+    let changedUnits = 0;
+    let matchedWordUnits = 0;
+
+    for (let idx = rowStart; idx < rowEnd; idx++) {
+      const elem = chars[idx];
+      const len = elem.end - elem.start;
+      bodyUnits += len;
+      if (matched[idx]) {
+        matchedCount++;
+        if (elem.isWord) matchedWordUnits += len;
+      } else {
+        unmatchedCount++;
+        changedUnits += len;
+      }
+    }
+
+    if (unmatchedCount === 0) continue;
+
+    if (highlightFullUnmatchedLines) {
+      if (matchedCount === 0 || (matchedWordUnits === 0 && changedUnits > 2)) {
+        result[row] = [[chars[rowStart].start, chars[rowEnd - 1].end]];
+        continue;
+      }
+    } else {
+      if (matchedCount === 0) continue;
+      if (matchedWordUnits === 0 && changedUnits > 2) continue;
+      if (bodyUnits > 0 && changedUnits / bodyUnits > MAX_CHANGED_RATIO) continue;
+    }
+
+    const ranges: Range[] = [];
+    const line = lines[row];
+    for (let idx = rowStart; idx < rowEnd; idx++) {
+      if (!matched[idx]) {
+        const elem = chars[idx];
+        pushMergingWhitespace(ranges, elem.start, elem.end, line);
+      }
+    }
+    result[row] = ranges;
+  }
+  return result;
+}
+
+/** Tokenizes a single line slice including whitespace runs. */
+function tokenizeWithSpace(text: string, from: number): string[] {
+  const out: string[] = [];
+  let i = from;
+  while (i < text.length) {
+    const code = text.charCodeAt(i);
+    let end = i + 1;
+    if (isWordCodePoint(code)) {
+      while (end < text.length && isWordCodePoint(text.charCodeAt(end))) end++;
+    } else if (isSpace(code)) {
+      while (end < text.length && isSpace(text.charCodeAt(end))) end++;
+    }
+    out.push(text.slice(i, end));
+    i = end;
+  }
+  return out;
+}
+
+/** Single-line whitespace-inclusive diff used only when all non-whitespace characters matched. */
+function singleLineWhitespaceRanges(oldText: string, newText: string): { old: Range[]; new: Range[] } | null {
+  const oldIndent = leadingSpaceCount(oldText);
+  const newIndent = leadingSpaceCount(newText);
+  const oldRanges: Range[] = [];
+  const newRanges: Range[] = [];
+
+  if (oldText.slice(0, oldIndent) !== newText.slice(0, newIndent)) {
+    if (oldIndent > 0) oldRanges.push([0, oldIndent]);
+    if (newIndent > 0) newRanges.push([0, newIndent]);
+  }
+  if (oldText.slice(oldIndent) === newText.slice(newIndent)) {
+    return oldRanges.length === 0 && newRanges.length === 0 ? null : { old: oldRanges, new: newRanges };
+  }
+
+  const oldTokens = tokenizeWithSpace(oldText, oldIndent);
+  const newTokens = tokenizeWithSpace(newText, newIndent);
+  const ids = new Map<string, number>();
+  const intern = (list: readonly string[]) =>
+    list.map((v) => {
+      let id = ids.get(v);
+      if (id === undefined) {
+        id = ids.size;
+        ids.set(v, id);
+      }
+      return id;
+    });
+  const edits = myersDiff(intern(oldTokens), intern(newTokens), MAX_WORD_MYERS_DISTANCE);
+  if (!edits) return null;
+
+  let oldToken = 0;
+  let newToken = 0;
+  let oldPos = oldIndent;
+  let newPos = newIndent;
+  for (const edit of edits) {
+    if (edit.kind === "equal") {
+      for (let i = 0; i < edit.count; i++) {
+        oldPos += oldTokens[oldToken++].length;
+        newPos += newTokens[newToken++].length;
+      }
+    } else {
+      let delLen = 0;
+      for (let i = 0; i < edit.deleted; i++) delLen += oldTokens[oldToken++].length;
+      if (delLen > 0) pushMergingWhitespace(oldRanges, oldPos, oldPos + delLen, oldText);
+      oldPos += delLen;
+
+      let insLen = 0;
+      for (let i = 0; i < edit.inserted; i++) insLen += newTokens[newToken++].length;
+      if (insLen > 0) pushMergingWhitespace(newRanges, newPos, newPos + insLen, newText);
+      newPos += insLen;
+    }
+  }
+  return oldRanges.length === 0 && newRanges.length === 0 ? null : { old: oldRanges, new: newRanges };
+}
+
+// MARK: - Public entry points
+
+/**
  * Finds the parts of deleted and added lines within one contiguous hunk that actually
- * changed, using hunk-level Patience/Histogram token diffing so unchanged words that
- * shifted lines or wrapped across lines are not falsely highlighted.
+ * changed, using a VS Code / IntelliJ-style two-stage diff:
+ * 1. Line-similarity alignment inside multi-line hunks to pair matching/edited lines.
+ * 2. Character-level Myers refinement with boundary shifting, short-match cleanup,
+ *    and word / camelCase / snake_case boundary extension.
  */
 export function intralineHunkRanges(
   oldLines: readonly string[],
@@ -658,34 +1004,79 @@ export function intralineHunkRanges(
     }
   }
 
-  const oldTokens = tokenizeHunk(oldLines);
-  const newTokens = tokenizeHunk(newLines);
-  if (!oldTokens || !newTokens) return { old: emptyOld, new: emptyNew };
+  const oldChars: CharElem[] = [];
+  const oldRowOffsets = new Int32Array(oldLines.length + 1);
+  for (let row = 0; row < oldLines.length; row++) {
+    oldRowOffsets[row] = oldChars.length;
+    for (const elem of extractLineChars(oldLines[row], row)) oldChars.push(elem);
+  }
+  oldRowOffsets[oldLines.length] = oldChars.length;
 
-  const rawEdits = patienceHistogramDiff(
-    oldTokens.map((t) => t.text),
-    newTokens.map((t) => t.text),
-  );
-  const edits = alignEditsToLineBoundaries(rawEdits, oldTokens, newTokens);
+  const newChars: CharElem[] = [];
+  const newRowOffsets = new Int32Array(newLines.length + 1);
+  for (let row = 0; row < newLines.length; row++) {
+    newRowOffsets[row] = newChars.length;
+    for (const elem of extractLineChars(newLines[row], row)) newChars.push(elem);
+  }
+  newRowOffsets[newLines.length] = newChars.length;
 
-  const oldMatched = new Array<boolean>(oldTokens.length).fill(false);
-  const newMatched = new Array<boolean>(newTokens.length).fill(false);
-  let oi = 0;
-  let ni = 0;
-  for (const edit of edits) {
-    if (edit.kind === "equal") {
-      for (let i = 0; i < edit.count; i++) {
-        oldMatched[oi++] = true;
-        newMatched[ni++] = true;
-      }
-    } else {
-      oi += edit.deleted;
-      ni += edit.inserted;
+  const oldMatched = new Array<boolean>(oldChars.length).fill(false);
+  const newMatched = new Array<boolean>(newChars.length).fill(false);
+
+  const refineRowRange = (oStart: number, oEnd: number, nStart: number, nEnd: number) => {
+    if (oStart >= oEnd || nStart >= nEnd) return;
+    const oBase = oldRowOffsets[oStart];
+    const oLimit = oldRowOffsets[oEnd];
+    const nBase = newRowOffsets[nStart];
+    const nLimit = newRowOffsets[nEnd];
+    refineSubBlock(
+      oldChars.slice(oBase, oLimit),
+      newChars.slice(nBase, nLimit),
+      oldMatched,
+      oBase,
+      newMatched,
+      nBase,
+    );
+  };
+
+  const anchors = alignHunkLines(oldLines, newLines);
+  if (anchors.length === 0) {
+    refineRowRange(0, oldLines.length, 0, newLines.length);
+  } else {
+    let curOld = 0;
+    let curNew = 0;
+    for (const [anchorOld, anchorNew] of anchors) {
+      refineRowRange(curOld, anchorOld, curNew, anchorNew);
+      refineRowRange(anchorOld, anchorOld + 1, anchorNew, anchorNew + 1);
+      curOld = anchorOld + 1;
+      curNew = anchorNew + 1;
     }
+    refineRowRange(curOld, oldLines.length, curNew, newLines.length);
   }
 
-  const oldRanges = buildLineRanges(oldLines, oldTokens, oldMatched);
-  const newRanges = buildLineRanges(newLines, newTokens, newMatched);
+  let matchedUnits = 0;
+  let matchedWordUnits = 0;
+  let totalOldUnits = 0;
+  for (let i = 0; i < oldChars.length; i++) {
+    const len = oldChars[i].end - oldChars[i].start;
+    totalOldUnits += len;
+    if (oldMatched[i]) {
+      matchedUnits += len;
+      if (oldChars[i].isWord) matchedWordUnits += len;
+    }
+  }
+  let totalNewUnits = 0;
+  for (const elem of newChars) totalNewUnits += elem.end - elem.start;
+
+  const totalUnits = totalOldUnits + totalNewUnits;
+  const hunkMatchedRatio = totalUnits > 0 ? (matchedUnits * 2) / totalUnits : 0;
+  const isReflowedHunk =
+    (oldLines.length > 1 || newLines.length > 1) &&
+    matchedWordUnits >= MIN_REFLOW_MATCHED_WORD_CHARS &&
+    hunkMatchedRatio >= MIN_REFLOW_MATCHED_RATIO;
+
+  const oldRanges = buildLineRanges(oldLines, oldChars, oldMatched, isReflowedHunk);
+  const newRanges = buildLineRanges(newLines, newChars, newMatched, isReflowedHunk);
 
   if (
     oldLines.length === 1 &&
@@ -703,7 +1094,7 @@ export function intralineHunkRanges(
 }
 
 /**
- * Finds the parts of a single replaced line that actually changed, by word.
+ * Finds the parts of a single replaced line that actually changed.
  * Returns null when the lines are too long or too different to compare usefully.
  */
 export function intralineRanges(oldText: string, newText: string): { old: Range[]; new: Range[] } | null {
