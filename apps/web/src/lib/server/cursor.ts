@@ -71,6 +71,11 @@ function userDir(): string {
   return path.join(process.env.XDG_CONFIG_HOME ?? path.join(home, ".config"), "Cursor", "User");
 }
 
+/** Whether Cursor's local `state.vscdb` database exists on this machine. */
+export function hasCursorLocalDatabase(): boolean {
+  return existsSync(path.join(userDir(), "globalStorage", "state.vscdb"));
+}
+
 /** Opens one of Cursor's databases without ever writing to it; null if Cursor has not made it. */
 function open(file: string): DatabaseSync | null {
   return existsSync(file) ? new DatabaseSync(file, { readOnly: true }) : null;

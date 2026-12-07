@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import ReviewCore
 import Security
@@ -15,12 +16,102 @@ enum TokenSource: String {
         switch self {
         case .environment: "GITHUB_TOKEN"
         case .cli: "GitHub CLI"
-        case .keychain: "Keychain"
+        case .keychain: "Personal Access Token"
+        }
+    }
+}
+
+/// How Review Ninja chooses a GitHub login credential.
+enum GitHubLoginMethod: String, CaseIterable, Sendable {
+    case auto
+    case cli
+    case token
+    case environment
+
+    var label: String {
+        switch self {
+        case .auto: "Auto"
+        case .cli: "GitHub CLI"
+        case .token: "Personal Access Token"
+        case .environment: "GITHUB_TOKEN"
+        }
+    }
+}
+
+/// Snapshot of which GitHub login methods are currently available on this Mac.
+struct DetectedGitHubLogins: Equatable, Sendable {
+    var hasEnvironmentToken: Bool
+    var cliInstalled: Bool
+    var cliAuthenticated: Bool
+    var hasKeychainToken: Bool
+
+    static let empty = DetectedGitHubLogins(
+        hasEnvironmentToken: false,
+        cliInstalled: false,
+        cliAuthenticated: false,
+        hasKeychainToken: false
+    )
+
+    var autoMethod: GitHubLoginMethod? {
+        if hasEnvironmentToken { return .environment }
+        if cliAuthenticated { return .cli }
+        if hasKeychainToken { return .token }
+        return nil
+    }
+
+    var autoLabel: String {
+        "Auto (\(autoMethod?.label ?? "None"))"
+    }
+}
+
+/// How Review Ninja chooses a Cursor Cloud Agents API key.
+enum CursorLoginMethod: String, CaseIterable, Sendable {
+    case auto
+    case keychain
+    case environment
+
+    var label: String {
+        switch self {
+        case .auto: "Auto"
+        case .keychain: "API Key"
+        case .environment: "CURSOR_API_KEY"
+        }
+    }
+}
+
+/// Snapshot of which Cursor credentials and local connections are currently available.
+struct DetectedCursorLogins: Equatable, Sendable {
+    var hasKeychainKey: Bool
+    var hasEnvironmentKey: Bool
+    var hasLocalDatabase: Bool = false
+    var hasDesktopBridge: Bool = false
+
+    var autoMethod: CursorLoginMethod? {
+        if hasKeychainKey { return .keychain }
+        if hasEnvironmentKey { return .environment }
+        return nil
+    }
+
+    var autoLabel: String {
+        "Auto (\(autoMethod?.label ?? "None"))"
+    }
+
+    var localLabel: String {
+        switch (hasLocalDatabase, hasDesktopBridge) {
+        case (true, true): "Read from filesystem & Desktop Bridge"
+        case (true, false): "Read from filesystem"
+        case (false, true): "Desktop Bridge"
+        case (false, false): "Not Detected"
         }
     }
 }
 
 enum Credentials {
+    static let githubTokenCreateURL = URL(
+        string: "https://github.com/settings/tokens/new?scopes=repo,read:org&description=Review%20Ninja"
+    )!
+    static let githubCLIInstallURL = URL(string: "https://cli.github.com")!
+
     private static let service = "dev.review-ninja.github"
     private static let account = "token"
     private static let cursorService = "dev.review-ninja.cursor"
@@ -146,6 +237,49 @@ enum Credentials {
             } catch {
                 process.terminationHandler = nil
                 continuation.resume(returning: nil)
+            }
+        }
+    }
+
+    /// Detects which GitHub login methods currently have credentials available.
+    static func detectGitHubLogins(cliTokenResult: String? = nil, probeCLI: Bool = true) async -> DetectedGitHubLogins {
+        let installed = cliPath != nil
+        let cliAuth: Bool
+        if let cliTokenResult {
+            cliAuth = !cliTokenResult.isEmpty
+        } else if probeCLI && installed {
+            cliAuth = await cliToken() != nil
+        } else {
+            cliAuth = false
+        }
+        return DetectedGitHubLogins(
+            hasEnvironmentToken: environmentToken != nil,
+            cliInstalled: installed,
+            cliAuthenticated: cliAuth,
+            hasKeychainToken: keychainToken() != nil
+        )
+    }
+
+    /// Opens Terminal to run `gh auth login` (or opens the GitHub CLI install page if `gh` is missing).
+    @MainActor
+    static func startCLILoginFlow() {
+        guard let path = cliPath else {
+            NSWorkspace.shared.open(githubCLIInstallURL)
+            return
+        }
+        let escaped = path.replacingOccurrences(of: "'", with: "'\\''")
+        let script = """
+            tell application "Terminal"
+                activate
+                do script "'\(escaped)' auth login"
+            end tell
+            """
+        var error: NSDictionary?
+        NSAppleScript(source: script)?.executeAndReturnError(&error)
+        if error != nil {
+            // Fallback: open Terminal without AppleEvents if Automation permission is denied.
+            if let terminalURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Terminal") {
+                NSWorkspace.shared.openApplication(at: terminalURL, configuration: .init())
             }
         }
     }

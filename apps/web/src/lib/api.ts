@@ -65,15 +65,30 @@ function pullPath(ref: PullRef): string {
   return `/api/pulls/${ref.owner}/${ref.repo}/${ref.number}`;
 }
 
+export type GitHubLoginMethod = "auto" | "cli" | "token" | "env";
+
+export interface DetectedGitHubLogins {
+  hasEnvToken: boolean;
+  cliInstalled: boolean;
+  cliAuthenticated: boolean;
+  hasCookieToken: boolean;
+  autoMethod: Exclude<GitHubLoginMethod, "auto"> | null;
+  autoLabel: string;
+}
+
 export interface Session {
   viewer: Viewer;
-  /** `env` means the server supplied the token and signing out is not possible. */
-  source: "cookie" | "env";
+  /** `env` or `cli` means the server resolved the token automatically; `cookie` is a pasted PAT. */
+  source: "cookie" | "env" | "cli";
+  method?: GitHubLoginMethod;
+  detected?: DetectedGitHubLogins;
 }
 
 export const api = {
-  session: () => request<Session>("/api/session"),
-  signIn: (token: string) => request<Session>("/api/session", json("POST", { token })),
+  session: (refresh = false) => request<Session>(refresh ? "/api/session?refresh=1" : "/api/session"),
+  signIn: (token: string, method?: GitHubLoginMethod) =>
+    request<Session>("/api/session", json("POST", method ? { token, method } : { token })),
+  setGitHubLoginMethod: (method: GitHubLoginMethod) => request<Session>("/api/session", json("PATCH", { method })),
   signOut: () => request<{ signedOut: boolean }>("/api/session", { method: "DELETE" }),
   /** `params` carries a custom section's rules. */
   inboxSection: (search: InboxSectionId | "custom", params: string) =>

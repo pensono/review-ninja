@@ -225,6 +225,13 @@ public enum CursorStore {
             .appendingPathComponent("Library/Application Support/Cursor/User")
     }
 
+    /// Whether Cursor's local `state.vscdb` database exists on this Mac.
+    public static func hasLocalDatabase(in directory: URL = userDirectory) -> Bool {
+        FileManager.default.fileExists(
+            atPath: directory.appendingPathComponent("globalStorage/state.vscdb").path
+        )
+    }
+
     /// The sessions pinned in Cursor's agents window, leaving out archived ones. The window keeps its pins in the
     /// storage of a window with no folder open, rather than with the rest of Cursor's settings.
     public static func pinnedSessions(in directory: URL = userDirectory) -> [CursorSession] {

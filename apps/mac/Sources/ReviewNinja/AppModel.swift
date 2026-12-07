@@ -70,6 +70,12 @@ final class AppModel {
     private(set) var botReviewReadyRule: ReviewReadyRule
     /// Cursor Cloud Agents API key kept in the Keychain, when set.
     private(set) var cursorKeychainKey: String?
+    /// Preferred GitHub login method (default `.auto`, overridable in Settings → Logins).
+    private(set) var githubLoginMethod: GitHubLoginMethod
+    /// Snapshot of currently detected GitHub login sources for Settings → Logins.
+    private(set) var detectedGitHubLogins: DetectedGitHubLogins = .empty
+    /// Preferred Cursor Cloud Agents login method (default `.auto`, overridable in Settings → Logins).
+    private(set) var cursorLoginMethod: CursorLoginMethod
     /// Lines shown around each repository search result.
     private(set) var searchContext: Int
     /// The share of split view's width taken by the old file, on the left.
@@ -128,6 +134,16 @@ final class AppModel {
         botReviewReadyRule =
             defaults.string(forKey: "botReviewReadyRule").flatMap(ReviewReadyRule.init(rawValue:)) ?? .lastCommit
         cursorKeychainKey = Credentials.cursorKeychainKey()
+        githubLoginMethod =
+            defaults.string(forKey: "githubLoginMethod").flatMap(GitHubLoginMethod.init(rawValue:)) ?? .auto
+        cursorLoginMethod =
+            defaults.string(forKey: "cursorLoginMethod").flatMap(CursorLoginMethod.init(rawValue:)) ?? .auto
+        detectedGitHubLogins = DetectedGitHubLogins(
+            hasEnvironmentToken: Credentials.environmentToken != nil,
+            cliInstalled: Credentials.cliPath != nil,
+            cliAuthenticated: defaults.string(forKey: "tokenSource") == TokenSource.cli.rawValue,
+            hasKeychainToken: Credentials.keychainToken() != nil
+        )
         searchContext = defaults.object(forKey: "searchContext") == nil ? 1 : defaults.integer(forKey: "searchContext")
         splitRatio = defaults.object(forKey: "splitRatio") == nil ? 0.5 : Self.clampSplit(defaults.double(forKey: "splitRatio"))
         // Before custom sections there was only High Priority, with its rules under "priorityRules".
@@ -156,7 +172,9 @@ final class AppModel {
         lastSource =
             Credentials.environmentToken != nil
             ? .environment : defaults.string(forKey: "tokenSource").flatMap(TokenSource.init(rawValue:))
-        if lastSource == .cli { cliToken = Task.detached { await Credentials.cliToken() } }
+        if lastSource == .cli || (githubLoginMethod == .auto && Credentials.cliPath != nil) {
+            cliToken = Task.detached { await Credentials.cliToken() }
+        }
         SyntaxHighlighter.shared.warmUp()
         SyntaxColors.current = (syntaxColors(dark: false), syntaxColors(dark: true))
         if githubAPIURL == GitHubClient.defaultAPI { restoreKept() }
@@ -366,16 +384,45 @@ final class AppModel {
         defaults.set(rule.rawValue, forKey: "botReviewReadyRule")
     }
 
-    /// API key for sending replies directly to Cursor Cloud Agents (`bc-*`).
+    /// Snapshot of currently detected Cursor credentials and local connections.
+    private(set) var cursorLocalDatabaseAvailable: Bool = CursorStore.hasLocalDatabase()
+    private(set) var cursorDesktopBridgeAvailable: Bool = !CursorDesktopBridge.discover().isEmpty
+
+    var detectedCursorLogins: DetectedCursorLogins {
+        DetectedCursorLogins(
+            hasKeychainKey: cursorKeychainKey != nil,
+            hasEnvironmentKey: Credentials.cursorEnvironmentKey != nil,
+            hasLocalDatabase: cursorLocalDatabaseAvailable,
+            hasDesktopBridge: cursorDesktopBridgeAvailable
+        )
+    }
+
+    /// API key for sending replies directly to Cursor Cloud Agents (`bc-*`), respecting `cursorLoginMethod`.
     var cursorAPIKey: String? {
-        cursorKeychainKey ?? Credentials.cursorEnvironmentKey
+        switch cursorLoginMethod {
+        case .auto: cursorKeychainKey ?? Credentials.cursorEnvironmentKey
+        case .keychain: cursorKeychainKey
+        case .environment: Credentials.cursorEnvironmentKey
+        }
     }
 
     /// Where `cursorAPIKey` comes from, if configured.
     var cursorAPIKeySource: TokenSource? {
-        if cursorKeychainKey != nil { return .keychain }
-        if Credentials.cursorEnvironmentKey != nil { return .environment }
-        return nil
+        switch cursorLoginMethod {
+        case .auto:
+            if cursorKeychainKey != nil { return .keychain }
+            if Credentials.cursorEnvironmentKey != nil { return .environment }
+            return nil
+        case .keychain:
+            return cursorKeychainKey != nil ? .keychain : nil
+        case .environment:
+            return Credentials.cursorEnvironmentKey != nil ? .environment : nil
+        }
+    }
+
+    func setCursorLoginMethod(_ method: CursorLoginMethod) {
+        cursorLoginMethod = method
+        defaults.set(method.rawValue, forKey: "cursorLoginMethod")
     }
 
     func saveCursorAPIKey(_ raw: String) {
@@ -646,19 +693,100 @@ final class AppModel {
 
     // MARK: Session
 
-    /// Signs in with whatever was used last time, without asking. What was kept from last time shows
-    /// while the token is checked.
+    /// Signs in according to `githubLoginMethod` (defaulting to auto-detection). What was kept from last time
+    /// shows while the token is checked.
     func start() async {
-        if let token = Credentials.environmentToken {
-            await signIn(token: token, source: .environment)
-        } else if defaults.string(forKey: "tokenSource") == TokenSource.cli.rawValue {
-            await signInWithCLI()
-        } else if let token = Credentials.keychainToken() {
-            await signIn(token: token, source: .keychain)
-        } else {
-            Logger.session.info("No sign-in to resume")
+        let askedCLI = cliToken
+        cliToken = nil
+        let probedCLIToken: String? =
+            if let askedCLI {
+                await askedCLI.value
+            } else if Credentials.cliPath != nil {
+                await Credentials.cliToken()
+            } else {
+                nil
+            }
+        detectedGitHubLogins = await Credentials.detectGitHubLogins(cliTokenResult: probedCLIToken, probeCLI: false)
+
+        let explicitlySignedOut = defaults.bool(forKey: "signedOut")
+
+        switch githubLoginMethod {
+        case .auto:
+            if let token = Credentials.environmentToken {
+                await signIn(token: token, source: .environment)
+            } else if !explicitlySignedOut, let token = probedCLIToken {
+                await signIn(token: token, source: .cli)
+            } else if !explicitlySignedOut, let token = Credentials.keychainToken() {
+                await signIn(token: token, source: .keychain)
+            } else {
+                Logger.session.info("No sign-in to resume")
+            }
+        case .environment:
+            if let token = Credentials.environmentToken {
+                await signIn(token: token, source: .environment)
+            }
+        case .cli:
+            if !explicitlySignedOut, let token = probedCLIToken {
+                await signIn(token: token, source: .cli)
+            }
+        case .token:
+            if !explicitlySignedOut, let token = Credentials.keychainToken() {
+                await signIn(token: token, source: .keychain)
+            }
         }
         if case .starting = session { session = .signedOut }
+    }
+
+    /// Re-probes available GitHub and Cursor login sources (for example when opening Settings → Logins).
+    func refreshDetectedLogins() async {
+        detectedGitHubLogins = await Credentials.detectGitHubLogins()
+        cursorLocalDatabaseAvailable = CursorStore.hasLocalDatabase()
+        cursorDesktopBridgeAvailable = !CursorDesktopBridge.discover().isEmpty
+    }
+
+    /// Changes the GitHub login method override and attempts to sign in with the newly selected source.
+    func setGitHubLoginMethod(_ method: GitHubLoginMethod) async {
+        githubLoginMethod = method
+        defaults.set(method.rawValue, forKey: "githubLoginMethod")
+        defaults.set(false, forKey: "signedOut")
+        signInError = nil
+
+        switch method {
+        case .auto:
+            await refreshDetectedLogins()
+            if let token = Credentials.environmentToken {
+                await signIn(token: token, source: .environment)
+            } else if let token = await Credentials.cliToken() {
+                await signIn(token: token, source: .cli)
+            } else if let token = Credentials.keychainToken() {
+                await signIn(token: token, source: .keychain)
+            }
+        case .cli:
+            await signInWithCLI()
+        case .token:
+            if let token = Credentials.keychainToken() {
+                await signIn(token: token, source: .keychain)
+            }
+        case .environment:
+            if let token = Credentials.environmentToken {
+                await signIn(token: token, source: .environment)
+            } else {
+                signInError = "GITHUB_TOKEN is not set in this process’s environment."
+            }
+        }
+    }
+
+    func removeGitHubKeychainToken() async {
+        Credentials.deleteFromKeychain()
+        await refreshDetectedLogins()
+        if case .signedIn(_, .keychain) = session {
+            if githubLoginMethod == .auto {
+                await setGitHubLoginMethod(.auto)
+            } else {
+                forgetSession()
+                session = .signedOut
+            }
+        }
     }
 
     func signInWithCLI() async {
@@ -668,10 +796,13 @@ final class AppModel {
         cliToken = nil
         var token = await asked?.value
         if token == nil { token = await Credentials.cliToken() }
+        detectedGitHubLogins = await Credentials.detectGitHubLogins(cliTokenResult: token, probeCLI: false)
         guard let token else {
             Logger.session.notice("The GitHub CLI gave no token")
-            signInError = "The GitHub CLI is not signed in. Run “gh auth login” in a terminal, then try again."
-            session = .signedOut
+            signInError = detectedGitHubLogins.cliInstalled
+                ? "The GitHub CLI is not signed in. Click Sign In… to run “gh auth login”, then check again."
+                : "GitHub CLI (gh) was not found on this Mac."
+            if case .starting = session { session = .signedOut }
             return
         }
         await signIn(token: token, source: .cli)
@@ -680,6 +811,14 @@ final class AppModel {
     func signIn(pastedToken: String) async {
         let token = pastedToken.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !token.isEmpty else { return }
+        // If another higher-priority method is detected under Auto, switch to Personal Access Token
+        // so the user's explicit pasted token is respected on future launches.
+        if githubLoginMethod == .auto,
+           detectedGitHubLogins.hasEnvironmentToken || detectedGitHubLogins.cliAuthenticated
+        {
+            githubLoginMethod = .token
+            defaults.set(GitHubLoginMethod.token.rawValue, forKey: "githubLoginMethod")
+        }
         await signIn(token: token, source: .keychain)
     }
 
@@ -700,6 +839,7 @@ final class AppModel {
             }
             if githubAPIURL == GitHubClient.defaultAPI {
                 defaults.set(source.rawValue, forKey: "tokenSource")
+                defaults.set(false, forKey: "signedOut")
             }
             if let shown = self.viewer, shown.login != viewer.login {
                 // The token is now someone else's: what was kept was not theirs to see.
@@ -713,6 +853,12 @@ final class AppModel {
             self.client = client
             signInError = nil
             session = .signedIn(viewer, source)
+            detectedGitHubLogins = DetectedGitHubLogins(
+                hasEnvironmentToken: Credentials.environmentToken != nil,
+                cliInstalled: Credentials.cliPath != nil,
+                cliAuthenticated: source == .cli ? true : detectedGitHubLogins.cliAuthenticated,
+                hasKeychainToken: source == .keychain ? true : Credentials.keychainToken() != nil
+            )
             refreshInbox()
             refreshSaved()
             if let pull { pull.reload() } else { restoreLastPull() }
@@ -771,11 +917,13 @@ final class AppModel {
         Logger.session.notice("Signed out")
         Credentials.deleteFromKeychain()
         defaults.removeObject(forKey: "tokenSource")
+        defaults.set(true, forKey: "signedOut")
         defaults.removeObject(forKey: "lastPull")
         defaults.removeObject(forKey: Self.placesKey)
         setSaved(SavedPulls())
         forgetSession()
         session = .signedOut
+        detectedGitHubLogins.hasKeychainToken = false
     }
 
     /// Drops everything shown and kept for the account that was signed in.

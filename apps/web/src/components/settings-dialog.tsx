@@ -1,5 +1,6 @@
 "use client";
 
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ChevronDown,
   ChevronRight,
@@ -7,6 +8,7 @@ import {
   Eye,
   EyeOff,
   GripVertical,
+  KeyRound,
   MessageSquare,
   PanelLeft,
   Plus,
@@ -16,6 +18,7 @@ import {
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 
 import { Button, Dialog } from "@/components/ui";
+import { ApiFailure, api, keys, type GitHubLoginMethod } from "@/lib/api";
 import { forgetSection } from "@/lib/inbox";
 import { getPrefs, setPrefs, usePrefs } from "@/lib/prefs";
 import { hasPriorityRules, parseLabels, parsePeople, parseRepos, type PriorityRules } from "@/lib/priority";
@@ -220,6 +223,7 @@ const TABS = [
   { id: "comments", label: "Comments", icon: MessageSquare },
   { id: "search", label: "Search", icon: Search },
   { id: "sidebar", label: "Sidebar", icon: PanelLeft },
+  { id: "logins", label: "Logins", icon: KeyRound },
 ] as const;
 
 type TabID = (typeof TABS)[number]["id"];
@@ -289,6 +293,7 @@ export function SettingsDialog({ target, onClose }: { target: SettingsTarget; on
         {tab === "comments" && <CommentSettings />}
         {tab === "search" && <SearchSettings />}
         {tab === "sidebar" && <SidebarSettings initialSection={target.section} />}
+        {tab === "logins" && <LoginSettings />}
       </div>
     </Dialog>
   );
@@ -597,13 +602,293 @@ function CommentSettings() {
           </select>
         </Setting>
       </section>
+    </>
+  );
+}
+
+const GITHUB_TOKEN_CREATE_URL =
+  "https://github.com/settings/tokens/new?scopes=repo,read:org&description=Review%20Ninja";
+
+type CursorLoginMethod = "auto" | "key" | "env";
+
+interface CursorKeyStatus {
+  configured: boolean;
+  source: "cookie" | "env" | null;
+  method: CursorLoginMethod;
+  detected: {
+    hasCookieKey: boolean;
+    hasEnvKey: boolean;
+    hasLocalDatabase: boolean;
+    hasDesktopBridge: boolean;
+    localLabel: string;
+    autoMethod: "key" | "env" | null;
+    autoLabel: string;
+  };
+}
+
+function sourceLabel(source: "cookie" | "env" | "cli"): string {
+  switch (source) {
+    case "cookie":
+      return "Personal Access Token";
+    case "cli":
+      return "GitHub CLI";
+    case "env":
+      return "GITHUB_TOKEN";
+  }
+}
+
+function LoginSettings() {
+  return (
+    <>
+      <GitHubLoginSetting />
       <CursorKeySetting />
     </>
   );
 }
 
+function GitHubLoginSetting() {
+  const client = useQueryClient();
+  const session = useQuery({
+    queryKey: keys.session,
+    queryFn: () => api.session(true),
+  });
+  const serverMethod: GitHubLoginMethod = session.data?.method ?? "auto";
+  const detected = session.data?.detected;
+
+  const [selected, setSelected] = useState<GitHubLoginMethod | null>(null);
+  const [editingToken, setEditingToken] = useState(false);
+  const [tokenInput, setTokenInput] = useState("");
+  const [cliPromptOpen, setCliPromptOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const method = selected ?? serverMethod;
+  const effective = method === "auto" ? (detected?.autoMethod ?? null) : method;
+
+  const applyMethod = async (next: GitHubLoginMethod) => {
+    setSelected(next);
+    setError(null);
+    setCliPromptOpen(false);
+
+    if (next === "token" && !detected?.hasCookieToken) {
+      setEditingToken(true);
+      return;
+    }
+    setEditingToken(false);
+
+    if (next === "cli" && detected && (!detected.cliInstalled || !detected.cliAuthenticated)) {
+      return;
+    }
+
+    setBusy(true);
+    try {
+      const updated = await api.setGitHubLoginMethod(next);
+      client.setQueryData(keys.session, updated);
+      setSelected(null);
+      await client.invalidateQueries({ queryKey: ["inbox"] });
+    } catch (failure) {
+      setError(failure instanceof ApiFailure ? failure.message : "Could not switch GitHub login");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const saveToken = async () => {
+    const trimmed = tokenInput.trim();
+    if (!trimmed || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const targetMethod: GitHubLoginMethod = method === "token" ? "token" : serverMethod;
+      const updated = await api.signIn(trimmed, targetMethod);
+      client.setQueryData(keys.session, updated);
+      setTokenInput("");
+      setEditingToken(false);
+      setSelected(null);
+      await client.invalidateQueries({ queryKey: ["inbox"] });
+    } catch (failure) {
+      setError(failure instanceof ApiFailure ? failure.message : "Could not sign in with token");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const removeToken = async () => {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api.signOut();
+      setEditingToken(false);
+      setTokenInput("");
+      setSelected(null);
+      await client.invalidateQueries({ queryKey: keys.session });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const checkCliAgain = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const updated = await api.setGitHubLoginMethod(method === "auto" ? "auto" : "cli");
+      client.setQueryData(keys.session, updated);
+      setCliPromptOpen(false);
+      setSelected(null);
+      await client.invalidateQueries({ queryKey: ["inbox"] });
+    } catch (failure) {
+      setError(failure instanceof ApiFailure ? failure.message : "GitHub CLI is not signed in yet");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const renderActionButton = () => {
+    if (effective === "token") {
+      return (
+        <Button size="sm" onClick={() => setEditingToken((open) => !open)} disabled={busy}>
+          {detected?.hasCookieToken ? "Change Token…" : "Set Token…"}
+        </Button>
+      );
+    }
+    if (effective === "cli") {
+      if (detected && !detected.cliInstalled) {
+        return (
+          <a
+            href="https://cli.github.com"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex h-7 items-center rounded-md border border-line bg-bg px-2.5 text-xs font-medium text-fg hover:bg-hover"
+          >
+            Install gh…
+          </a>
+        );
+      }
+      if (detected && !detected.cliAuthenticated) {
+        return (
+          <Button size="sm" onClick={() => setCliPromptOpen((open) => !open)} disabled={busy}>
+            Sign In…
+          </Button>
+        );
+      }
+      if (session.data && session.data.source !== "cli") {
+        return (
+          <Button size="sm" onClick={() => void checkCliAgain()} disabled={busy}>
+            Sign In
+          </Button>
+        );
+      }
+      return null;
+    }
+    if (method === "auto" && effective === null) {
+      return (
+        <Button size="sm" onClick={() => setEditingToken((open) => !open)} disabled={busy}>
+          Sign In…
+        </Button>
+      );
+    }
+    return null;
+  };
+
+  const detail = session.data
+    ? `Signed in as @${session.data.viewer.login} via ${sourceLabel(session.data.source)}.`
+    : "Choose how Review Ninja authenticates with GitHub.";
+
+  return (
+    <section aria-label="GitHub">
+      <div className="pt-1.5 font-medium">GitHub</div>
+      <Setting label="Account" detail={detail}>
+        <div className="flex shrink-0 items-center gap-2">
+          {renderActionButton()}
+          <select
+            aria-label="GitHub login method"
+            value={method}
+            disabled={busy}
+            onChange={(event) => void applyMethod(event.target.value as GitHubLoginMethod)}
+            className="h-7 rounded-md border border-line bg-bg px-2 text-[13px]"
+          >
+            <option value="auto">{detected?.autoLabel ?? "Auto"}</option>
+            <option value="cli">GitHub CLI</option>
+            <option value="token">Personal Access Token</option>
+            <option value="env">GITHUB_TOKEN</option>
+          </select>
+        </div>
+      </Setting>
+
+      {editingToken && (
+        <div className="mb-2 rounded-md border border-line-soft bg-bg/50 p-2.5">
+          <div className="flex items-center gap-2">
+            <input
+              type="password"
+              aria-label="GitHub personal access token"
+              placeholder="ghp_…"
+              value={tokenInput}
+              disabled={busy}
+              onChange={(event) => setTokenInput(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") void saveToken();
+              }}
+              className="selectable h-7 min-w-0 flex-1 rounded-md border border-line bg-bg px-2 font-mono text-[12px] outline-none placeholder:text-fg-3 focus:border-accent"
+            />
+            <Button size="sm" variant="primary" onClick={() => void saveToken()} disabled={busy || !tokenInput.trim()}>
+              Save
+            </Button>
+          </div>
+          <div className="mt-2 flex items-center gap-2 text-xs text-fg-3">
+            <a
+              href={GITHUB_TOKEN_CREATE_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-accent hover:underline"
+            >
+              Create a token…
+            </a>
+            <span className="flex-1" />
+            {detected?.hasCookieToken && (
+              <Button size="sm" variant="ghost" onClick={() => void removeToken()} disabled={busy}>
+                Remove
+              </Button>
+            )}
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => {
+                setEditingToken(false);
+                setTokenInput("");
+                setSelected(null);
+              }}
+              disabled={busy}
+            >
+              Cancel
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {cliPromptOpen && (
+        <div className="mb-2 flex items-center gap-2 rounded-md border border-line-soft bg-bg/50 px-2.5 py-2 text-xs text-fg-2">
+          <span className="min-w-0 flex-1">
+            Run <code className="font-mono">gh auth login</code> in a terminal, then check again.
+          </span>
+          <Button size="sm" onClick={() => void checkCliAgain()} disabled={busy}>
+            Check Again
+          </Button>
+        </div>
+      )}
+
+      {error && (
+        <p role="alert" className="pb-2 text-xs text-del">
+          {error}
+        </p>
+      )}
+    </section>
+  );
+}
+
 function CursorKeySetting() {
-  const [status, setStatus] = useState<{ configured: boolean; source: "cookie" | "env" | null } | null>(null);
+  const [status, setStatus] = useState<CursorKeyStatus | null>(null);
+  const [editing, setEditing] = useState(false);
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -611,7 +896,7 @@ function CursorKeySetting() {
   useEffect(() => {
     let cancelled = false;
     fetch("/api/cursor-key")
-      .then((res) => (res.ok ? (res.json() as Promise<{ configured: boolean; source: "cookie" | "env" | null }>) : null))
+      .then((res) => (res.ok ? (res.json() as Promise<CursorKeyStatus>) : null))
       .then((data) => {
         if (!cancelled && data) setStatus(data);
       })
@@ -620,6 +905,30 @@ function CursorKeySetting() {
       cancelled = true;
     };
   }, []);
+
+  const method: CursorLoginMethod = status?.method ?? "auto";
+  const detected = status?.detected;
+  const effective = method === "auto" ? (detected?.autoMethod ?? null) : method;
+
+  const changeMethod = async (next: CursorLoginMethod) => {
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await fetch("/api/cursor-key", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ method: next }),
+      });
+      const data = (await res.json().catch(() => null)) as (CursorKeyStatus & { error?: string }) | null;
+      if (!res.ok || !data) throw new Error(data?.error ?? "Could not update Cursor login method");
+      setStatus(data);
+      setEditing(next === "key" && !data.detected.hasCookieKey);
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : String(failure));
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const save = async () => {
     const key = input.trim();
@@ -632,14 +941,11 @@ function CursorKeySetting() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ key }),
       });
-      const data = (await res.json().catch(() => null)) as {
-        configured?: boolean;
-        source?: "cookie" | "env" | null;
-        error?: string;
-      } | null;
-      if (!res.ok) throw new Error(data?.error ?? "Could not save Cursor API key");
-      setStatus({ configured: true, source: data?.source ?? "cookie" });
+      const data = (await res.json().catch(() => null)) as (CursorKeyStatus & { error?: string }) | null;
+      if (!res.ok || !data) throw new Error(data?.error ?? "Could not save Cursor API key");
+      setStatus(data);
       setInput("");
+      setEditing(false);
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : String(failure));
     } finally {
@@ -653,37 +959,49 @@ function CursorKeySetting() {
     setError(null);
     try {
       const res = await fetch("/api/cursor-key", { method: "DELETE" });
-      const data = (await res.json().catch(() => null)) as {
-        configured?: boolean;
-        source?: "cookie" | "env" | null;
-      } | null;
-      if (res.ok && data) setStatus({ configured: Boolean(data.configured), source: data.source ?? null });
+      const data = (await res.json().catch(() => null)) as CursorKeyStatus | null;
+      if (res.ok && data) setStatus(data);
+      setEditing(false);
+      setInput("");
     } finally {
       setBusy(false);
     }
   };
 
+  const needsKeyButton = effective === "key" || (method === "auto" && effective === null);
+
   return (
     <section aria-label="Cursor" className="mt-2 border-t border-line-soft pt-2">
       <div className="pt-1.5 font-medium">Cursor</div>
-      <div className="py-2">
-        <div className="mb-1">Cloud Agents API key</div>
-        <div className="mb-2 text-xs text-fg-3">
-          Sends diff replies directly to existing Cloud Agent (bc-*) chats via the Cursor API. Local chats use Cursor
-          Desktop Bridge when enabled in Cursor Beta settings.
+      <Setting
+        label="Local"
+        detail="Reads Cursor's local database (state.vscdb) directly and sends replies via Desktop Bridge when enabled in Cursor Beta settings."
+      >
+        <span className="shrink-0 text-xs text-fg-2">{detected?.localLabel ?? "Checking…"}</span>
+      </Setting>
+      <Setting label="Cloud Agents" detail="Sends diff replies directly to Cloud Agent (bc-*) chats via the Cursor API.">
+        <div className="flex shrink-0 items-center gap-2">
+          {needsKeyButton && (
+            <Button size="sm" onClick={() => setEditing((open) => !open)} disabled={busy}>
+              {detected?.hasCookieKey ? "Change Key…" : "Set Key…"}
+            </Button>
+          )}
+          <select
+            aria-label="Cursor Cloud Agents login method"
+            value={method}
+            disabled={busy}
+            onChange={(event) => void changeMethod(event.target.value as CursorLoginMethod)}
+            className="h-7 rounded-md border border-line bg-bg px-2 text-[13px]"
+          >
+            <option value="auto">{detected?.autoLabel ?? "Auto"}</option>
+            <option value="key">API Key</option>
+            <option value="env">CURSOR_API_KEY</option>
+          </select>
         </div>
-        {status?.configured ? (
-          <div className="flex items-center gap-2">
-            <span className="text-xs text-fg-2">
-              {status.source === "env" ? "Configured via CURSOR_API_KEY" : "Saved in browser"}
-            </span>
-            {status.source === "cookie" && (
-              <Button size="sm" variant="ghost" onClick={() => void remove()} disabled={busy}>
-                Remove
-              </Button>
-            )}
-          </div>
-        ) : (
+      </Setting>
+
+      {editing && (
+        <div className="mb-2 rounded-md border border-line-soft bg-bg/50 p-2.5">
           <div className="flex items-center gap-2">
             <input
               type="password"
@@ -697,17 +1015,39 @@ function CursorKeySetting() {
               }}
               className="selectable h-7 min-w-0 flex-1 rounded-md border border-line bg-bg px-2 font-mono text-[12px] outline-none placeholder:text-fg-3 focus:border-accent"
             />
-            <Button size="sm" onClick={() => void save()} disabled={busy || !input.trim()}>
+            <Button size="sm" variant="primary" onClick={() => void save()} disabled={busy || !input.trim()}>
               Save
             </Button>
           </div>
-        )}
-        {error && (
-          <p role="alert" className="mt-1.5 text-xs text-del">
-            {error}
-          </p>
-        )}
-      </div>
+          <div className="mt-2 flex items-center justify-end gap-2">
+            {detected?.hasCookieKey && (
+              <Button size="sm" variant="ghost" onClick={() => void remove()} disabled={busy}>
+                Remove
+              </Button>
+            )}
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => {
+                setEditing(false);
+                setInput("");
+              }}
+              disabled={busy}
+            >
+              Cancel
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {method === "env" && !detected?.hasEnvKey && (
+        <p className="pb-2 text-xs text-fg-3">CURSOR_API_KEY is not set in the server environment.</p>
+      )}
+      {error && (
+        <p role="alert" className="pb-2 text-xs text-del">
+          {error}
+        </p>
+      )}
     </section>
   );
 }

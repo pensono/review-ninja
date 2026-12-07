@@ -2705,7 +2705,7 @@ final class PullModel {
             } else if app.desktopBridgeAvailable {
                 delivery = try await CursorDesktopBridge.sendMessage(threadId: session.id, text: message)
             } else {
-                app.showToast("Add a Cursor API key in Settings → Comments to send to Cloud Agents.")
+                app.showToast("Add a Cursor API key in Settings → Logins to send to Cloud Agents.")
                 return
             }
             drafts[key] = nil

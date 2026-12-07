@@ -36,9 +36,12 @@ struct SignInView: View {
                     .textFieldStyle(.roundedBorder)
                     .controlSize(.large)
                     .onSubmit { signIn() }
-                Text("Needs the “repo” scope. The token is stored in your Keychain.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                HStack(spacing: 4) {
+                    Text("Needs the “repo” scope. Stored in Keychain.")
+                    Link("Create a token…", destination: Credentials.githubTokenCreateURL)
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
                 Button(action: signIn) {
                     Text("Sign In with Token").frame(maxWidth: .infinity)
                 }

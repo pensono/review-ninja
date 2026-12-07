@@ -2,7 +2,7 @@ import ReviewCore
 import SwiftUI
 
 enum SettingsTab: Hashable {
-    case diff, comments, search, sidebar
+    case diff, comments, search, sidebar, logins
 }
 
 struct SettingsView: View {
@@ -10,7 +10,11 @@ struct SettingsView: View {
     @State private var expanded: Set<String> = []
     @State private var drag: SectionDrag?
     @State private var rowHeights: [String: CGFloat] = [:]
+    @State private var githubTokenInput = ""
+    @State private var editingGitHubToken = false
+    @State private var waitingForCLILogin = false
     @State private var cursorKeyInput = ""
+    @State private var editingCursorKey = false
 
     var body: some View {
         TabView(selection: $app.settingsTab) {
@@ -18,6 +22,7 @@ struct SettingsView: View {
             pane(comments).tabItem { tab("Comments", "text.bubble") }.tag(SettingsTab.comments)
             pane(search).tabItem { tab("Search", "magnifyingglass") }.tag(SettingsTab.search)
             pane(sidebar).tabItem { tab("Sidebar", "sidebar.left") }.tag(SettingsTab.sidebar)
+            pane(logins).tabItem { tab("Logins", "person.badge.key") }.tag(SettingsTab.logins)
         }
         .onAppear(perform: openEditingSection)
         .onChange(of: app.editingSectionID) { openEditingSection() }
@@ -130,35 +135,259 @@ struct SettingsView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
+    }
 
+    @ViewBuilder private var logins: some View {
         Section {
-            if let source = app.cursorAPIKeySource {
-                LabeledContent("Cloud Agents API key") {
-                    HStack(spacing: 8) {
-                        Text(source == .keychain ? "Saved in Keychain" : "From CURSOR_API_KEY")
-                            .foregroundStyle(.secondary)
-                        if source == .keychain {
-                            Button("Remove") { app.clearCursorAPIKey() }
+            HStack(spacing: 8) {
+                Text("GitHub")
+                Spacer()
+                githubActionButton
+                Picker(
+                    "GitHub login",
+                    selection: Binding(
+                        get: { app.githubLoginMethod },
+                        set: { next in
+                            editingGitHubToken = (next == .token && !app.detectedGitHubLogins.hasKeychainToken)
+                            waitingForCLILogin = false
+                            Task { await app.setGitHubLoginMethod(next) }
                         }
+                    )
+                ) {
+                    Text(app.detectedGitHubLogins.autoLabel).tag(GitHubLoginMethod.auto)
+                    Divider()
+                    Text(GitHubLoginMethod.cli.label).tag(GitHubLoginMethod.cli)
+                    Text(GitHubLoginMethod.token.label).tag(GitHubLoginMethod.token)
+                    Text(GitHubLoginMethod.environment.label).tag(GitHubLoginMethod.environment)
+                }
+                .labelsHidden()
+                .fixedSize()
+            }
+            .task { await app.refreshDetectedLogins() }
+
+            if editingGitHubToken {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 8) {
+                        SecureField("Personal access token", text: $githubTokenInput, prompt: Text("ghp_…"))
+                            .onSubmit { saveGitHubToken() }
+                        Button("Save") { saveGitHubToken() }
+                            .disabled(
+                                app.isSigningIn
+                                    || githubTokenInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            )
+                    }
+                    HStack(spacing: 10) {
+                        Link("Create a token…", destination: Credentials.githubTokenCreateURL)
+                            .font(.caption)
+                        Spacer()
+                        if app.detectedGitHubLogins.hasKeychainToken {
+                            Button("Remove") {
+                                editingGitHubToken = false
+                                githubTokenInput = ""
+                                Task { await app.removeGitHubKeychainToken() }
+                            }
+                            .font(.caption)
+                        }
+                        Button("Cancel") {
+                            editingGitHubToken = false
+                            githubTokenInput = ""
+                        }
+                        .font(.caption)
                     }
                 }
-            } else {
+            }
+
+            if waitingForCLILogin {
                 HStack(spacing: 8) {
-                    SecureField("Cloud Agents API key", text: $cursorKeyInput, prompt: Text("key_…"))
-                        .onSubmit { saveCursorKey() }
-                    Button("Save") { saveCursorKey() }
-                        .disabled(cursorKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    Text("Finish signing in with “gh auth login” in Terminal, then check again.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Check Again") {
+                        Task {
+                            await app.signInWithCLI()
+                            if app.detectedGitHubLogins.cliAuthenticated {
+                                waitingForCLILogin = false
+                            }
+                        }
+                    }
+                    .controlSize(.small)
+                    .disabled(app.isSigningIn)
+                }
+            }
+        } header: {
+            Text("GitHub")
+        } footer: {
+            VStack(alignment: .leading, spacing: 4) {
+                if app.isSigningIn {
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.mini)
+                        Text("Checking GitHub credentials…")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                } else if case .signedIn(let viewer, let source) = app.session {
+                    Text("Signed in as @\(viewer.login) via \(source.label).")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text(githubStatusFallback)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                if let error = app.signInError {
+                    Text(error)
+                        .font(.caption)
+                        .foregroundStyle(Color.diffDel)
+                }
+            }
+        }
+
+        Section {
+            LabeledContent("Local") {
+                Text(app.detectedCursorLogins.localLabel)
+                    .foregroundStyle(.secondary)
+            }
+
+            HStack(spacing: 8) {
+                Text("Cloud Agents")
+                Spacer()
+                cursorActionButton
+                Picker(
+                    "Cursor login",
+                    selection: Binding(
+                        get: { app.cursorLoginMethod },
+                        set: { next in
+                            app.setCursorLoginMethod(next)
+                            editingCursorKey = (next == .keychain && !app.detectedCursorLogins.hasKeychainKey)
+                        }
+                    )
+                ) {
+                    Text(app.detectedCursorLogins.autoLabel).tag(CursorLoginMethod.auto)
+                    Divider()
+                    Text(CursorLoginMethod.keychain.label).tag(CursorLoginMethod.keychain)
+                    Text(CursorLoginMethod.environment.label).tag(CursorLoginMethod.environment)
+                }
+                .labelsHidden()
+                .fixedSize()
+            }
+
+            if editingCursorKey {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 8) {
+                        SecureField("Cloud Agents API key", text: $cursorKeyInput, prompt: Text("key_…"))
+                            .onSubmit { saveCursorKey() }
+                        Button("Save") { saveCursorKey() }
+                            .disabled(cursorKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                    HStack(spacing: 10) {
+                        Spacer()
+                        if app.detectedCursorLogins.hasKeychainKey {
+                            Button("Remove") {
+                                app.clearCursorAPIKey()
+                                editingCursorKey = false
+                                cursorKeyInput = ""
+                            }
+                            .font(.caption)
+                        }
+                        Button("Cancel") {
+                            editingCursorKey = false
+                            cursorKeyInput = ""
+                        }
+                        .font(.caption)
+                    }
                 }
             }
         } header: {
             Text("Cursor")
         } footer: {
             Text(
-                "Sends diff replies directly to existing Cloud Agent (bc-*) chats via the Cursor API. "
-                    + "Local chats use Cursor Desktop Bridge when enabled in Cursor Beta settings."
+                "Local reads Cursor’s local database (state.vscdb) directly and sends replies via Desktop Bridge when "
+                    + "enabled in Cursor Beta settings. Cloud Agents (bc-*) use the Cursor API."
             )
             .font(.caption)
             .foregroundStyle(.secondary)
+        }
+    }
+
+    /// Button placed to the left of the GitHub dropdown whenever the active choice needs user interaction.
+    @ViewBuilder private var githubActionButton: some View {
+        let detected = app.detectedGitHubLogins
+        let effective = app.githubLoginMethod == .auto ? detected.autoMethod : app.githubLoginMethod
+        switch effective {
+        case .token:
+            Button(detected.hasKeychainToken ? "Change Token…" : "Set Token…") {
+                editingGitHubToken.toggle()
+            }
+            .disabled(app.isSigningIn)
+        case .cli:
+            if !detected.cliInstalled {
+                Button("Install gh…") { Credentials.startCLILoginFlow() }
+            } else if !detected.cliAuthenticated {
+                Button("Sign In…") {
+                    waitingForCLILogin = true
+                    Credentials.startCLILoginFlow()
+                }
+            } else if case .signedIn(_, .cli) = app.session {
+                EmptyView()
+            } else {
+                Button("Sign In") {
+                    Task { await app.signInWithCLI() }
+                }
+                .disabled(app.isSigningIn)
+            }
+        case nil:
+            if app.githubLoginMethod == .auto {
+                Button("Sign In…") {
+                    if detected.cliInstalled {
+                        waitingForCLILogin = true
+                        Credentials.startCLILoginFlow()
+                    } else {
+                        editingGitHubToken = true
+                    }
+                }
+                .disabled(app.isSigningIn)
+            }
+        case .environment, .auto:
+            EmptyView()
+        }
+    }
+
+    private var githubStatusFallback: String {
+        switch app.githubLoginMethod {
+        case .auto:
+            "Not signed in. Auto checks GITHUB_TOKEN, GitHub CLI, then a saved Personal Access Token."
+        case .cli:
+            app.detectedGitHubLogins.cliInstalled
+                ? "GitHub CLI is not signed in. Click Sign In… to run gh auth login."
+                : "GitHub CLI (gh) was not found on this Mac."
+        case .token:
+            "Enter a Personal Access Token with the “repo” scope. It is stored in your Keychain."
+        case .environment:
+            "GITHUB_TOKEN is not set in this process’s environment."
+        }
+    }
+
+    /// Button placed to the left of the Cursor dropdown whenever the active choice needs user interaction.
+    @ViewBuilder private var cursorActionButton: some View {
+        let detected = app.detectedCursorLogins
+        let effective = app.cursorLoginMethod == .auto ? detected.autoMethod : app.cursorLoginMethod
+        if effective == .keychain || (app.cursorLoginMethod == .auto && effective == nil) {
+            Button(detected.hasKeychainKey ? "Change Key…" : "Set Key…") {
+                editingCursorKey.toggle()
+            }
+        }
+    }
+
+    private func saveGitHubToken() {
+        let token = githubTokenInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !token.isEmpty else { return }
+        githubTokenInput = ""
+        Task {
+            await app.signIn(pastedToken: token)
+            if app.signInError == nil {
+                editingGitHubToken = false
+            }
         }
     }
 
@@ -167,6 +396,7 @@ struct SettingsView: View {
         guard !key.isEmpty else { return }
         app.saveCursorAPIKey(key)
         cursorKeyInput = ""
+        editingCursorKey = false
     }
 
     @ViewBuilder private var search: some View {
