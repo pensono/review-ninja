@@ -33,7 +33,7 @@ struct CommitPicker: View {
         let preset = model.preset
         Button { open.toggle() } label: {
             HStack(spacing: 6) {
-                Image(systemName: turnRange != nil ? "sparkles" : "smallcircle.filled.circle")
+                Image(systemName: "smallcircle.filled.circle")
                     .foregroundStyle(.tertiary)
                     .frame(width: 14)
                 Text(buttonLabel(range: range, turnRange: turnRange, preset: preset))
@@ -217,9 +217,6 @@ struct CommitPicker: View {
         let count = turns.count - start
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 5) {
-                Image(systemName: "sparkles")
-                    .font(.system(size: 10))
-                    .foregroundStyle(.tertiary)
                 Text("Cursor turns")
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(.secondary)

@@ -1,6 +1,6 @@
 "use client";
 
-import { ChevronDown, CircleDot, Sparkles } from "lucide-react";
+import { ChevronDown, CircleDot } from "lucide-react";
 import { Fragment, useRef, useState } from "react";
 
 import { Ago, Avatar } from "@/components/ui";
@@ -322,11 +322,7 @@ export function CommitPicker<Preset extends string>({
           !isDefaultAll && "border-accent/50 bg-accent-soft",
         )}
       >
-        {turnRange ? (
-          <Sparkles size={13} className="shrink-0 text-accent" />
-        ) : (
-          <CircleDot size={13} className="shrink-0 text-fg-3" />
-        )}
+        <CircleDot size={13} className="shrink-0 text-fg-3" />
         <span className="min-w-0 flex-1 truncate">{buttonText}</span>
         {summary && <span className="shrink-0 text-[11px] text-fg-3 tabular-nums">{summary}</span>}
         <ChevronDown size={12} className="shrink-0 text-fg-3" />
@@ -521,7 +517,6 @@ export function CommitPicker<Preset extends string>({
                 {hasTurns && unpushedTurnsCount > 0 && (
                   <div className={cn(hasUncommitted && "pt-1.5")}>
                     <div className="flex items-center gap-1.5 px-2 pt-0.5 pb-1 text-[11px] font-medium text-fg-3">
-                      <Sparkles size={11} className="shrink-0" />
                       <span>Cursor turns</span>
                       <span className="rounded-full bg-active px-1.5 py-px text-[10.5px] font-medium tabular-nums">
                         {unpushedTurnsCount}
