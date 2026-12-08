@@ -98,6 +98,11 @@ final class MarkdownTextView: NSTextView {
         effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
     }
 
+    private var currentRenderWidth: CGFloat? {
+        if bounds.width > 0 { return normalizeWidth(bounds.width) }
+        return renderedWidth
+    }
+
     private func normalizeWidth(_ width: CGFloat?) -> CGFloat? {
         guard let width, width.isFinite else { return nil }
         return (width * 2).rounded() / 2
@@ -161,7 +166,7 @@ final class MarkdownTextView: NSTextView {
                 MainActor.assumeIsolated {
                     guard let self, !self.needsRender else { return }
                     self.cachedSizes.removeAll(keepingCapacity: true)
-                    self.render(width: self.renderedWidth)
+                    self.render(width: self.currentRenderWidth)
                 }
             }
         }
@@ -176,7 +181,7 @@ final class MarkdownTextView: NSTextView {
         Task { @MainActor [weak self] in
             await SyntaxHighlighter.shared.highlight(blocks: blocks)
             guard let self, self.shown?.source == source, !self.needsRender else { return }
-            self.render(width: self.renderedWidth)
+            self.render(width: self.currentRenderWidth)
         }
     }
 
@@ -186,7 +191,7 @@ final class MarkdownTextView: NSTextView {
             await MermaidRenderer.shared.render(sources: sources, dark: dark)
             guard let self, self.shown?.source == source, !self.needsRender else { return }
             self.cachedSizes.removeAll(keepingCapacity: true)
-            self.render(width: self.renderedWidth)
+            self.render(width: self.currentRenderWidth)
             self.invalidateIntrinsicContentSize()
             self.needsLayout = true
         }
@@ -198,7 +203,7 @@ final class MarkdownTextView: NSTextView {
             await MarkdownImageLoader.shared.load(urls: urls)
             guard let self, self.shown?.source == source, !self.needsRender else { return }
             self.cachedSizes.removeAll(keepingCapacity: true)
-            self.render(width: self.renderedWidth)
+            self.render(width: self.currentRenderWidth)
             self.invalidateIntrinsicContentSize()
             self.needsLayout = true
         }
@@ -208,7 +213,7 @@ final class MarkdownTextView: NSTextView {
         super.viewDidChangeEffectiveAppearance()
         guard !needsRender, renderedDark != isDark else { return }
         cachedSizes.removeAll(keepingCapacity: true)
-        render(width: renderedWidth)
+        render(width: currentRenderWidth)
         invalidateIntrinsicContentSize()
     }
 
@@ -251,8 +256,15 @@ final class MarkdownTextView: NSTextView {
         let extra = layoutManager.extraLineFragmentRect
         let result = CGSize(width: given ?? ceil(used.width), height: ceil(extra.isEmpty ? used.maxY : extra.minY))
 
-        // Restore live width-fitted layout if SwiftUI only probed unconstrained ideal size.
-        if given == nil, fitsWidth, let previousRenderedWidth {
+        // Restore live container size and width-fitted layout after SwiftUI probes another width
+        // (such as `.unspecified` or `0` inside an `HStack`).
+        if let liveWidth = normalizeWidth(bounds.width > 0 ? bounds.width : nil) {
+            let liveContainer = CGSize(width: liveWidth, height: .greatestFiniteMagnitude)
+            if textContainer.size != liveContainer { textContainer.size = liveContainer }
+            if fitsWidth, renderedWidth != liveWidth {
+                render(width: liveWidth)
+            }
+        } else if given == nil, fitsWidth, let previousRenderedWidth {
             if textContainer.size != previous { textContainer.size = previous }
             render(width: previousRenderedWidth)
         } else if previous.width > 0, previous != target {
@@ -627,7 +639,7 @@ final class MarkdownTextView: NSTextView {
             sourceOnlyMermaid.insert(source)
         }
         cachedSizes.removeAll(keepingCapacity: true)
-        render(width: renderedWidth)
+        render(width: currentRenderWidth)
         invalidateIntrinsicContentSize()
         needsLayout = true
     }

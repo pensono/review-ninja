@@ -257,8 +257,8 @@ private struct MarkdownRenderer {
         let natural = diagram.image.size
         var imageSize = natural
         let cardWidth: CGFloat
+        fitsWidth = true
         if let width {
-            fitsWidth = true
             let availableCard = max(width - context.inset - context.indent - 2, 120)
             let availableImage = max(availableCard - padding * 2, 80)
             if natural.width > availableImage, natural.width > 0 {
@@ -502,13 +502,13 @@ private struct MarkdownRenderer {
                 let alt = rawAlt == "\u{FFFC}" ? "" : rawAlt
                 switch MarkdownImageLoader.shared.entry(for: imageURL) {
                 case .loaded(let loaded):
+                    fitsWidth = true
                     var display = loaded.image.size
                     if let hint = run[MarkdownImageWidthKey.self], hint > 0, display.width > 0 {
                         let scale = CGFloat(hint) / display.width
                         display = CGSize(width: CGFloat(hint), height: display.height * scale)
                     }
                     if let maxWidth {
-                        fitsWidth = true
                         if display.width > maxWidth, display.width > 0 {
                             let scale = maxWidth / display.width
                             display = CGSize(width: floor(display.width * scale), height: floor(display.height * scale))

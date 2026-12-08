@@ -83,13 +83,43 @@ private final class MarkdownImageAttachmentCell: NSTextAttachmentCell {
         NSPoint(x: 0, y: baseline)
     }
 
+    override func cellFrame(
+        for textContainer: NSTextContainer,
+        proposedLineFragment lineFrag: NSRect,
+        glyphPosition position: NSPoint,
+        characterIndex charIndex: Int
+    ) -> NSRect {
+        var size = displaySize
+        if !isInline, lineFrag.width > 0, size.width > lineFrag.width, size.width > 0 {
+            let scale = lineFrag.width / size.width
+            size = NSSize(width: floor(size.width * scale), height: max(floor(size.height * scale), 1))
+        }
+        return NSRect(origin: NSPoint(x: 0, y: baseline), size: size)
+    }
+
+    private func fittedRect(in cellFrame: NSRect) -> NSRect {
+        guard displaySize.width > 0, displaySize.height > 0,
+              cellFrame.width > 0, cellFrame.height > 0
+        else { return cellFrame }
+        let targetAspect = displaySize.width / displaySize.height
+        let frameAspect = cellFrame.width / cellFrame.height
+        if abs(targetAspect - frameAspect) < 0.01 { return cellFrame }
+        if frameAspect < targetAspect {
+            let height = max(floor(cellFrame.width / targetAspect), 1)
+            return NSRect(x: cellFrame.minX, y: cellFrame.minY, width: cellFrame.width, height: height)
+        }
+        let width = max(floor(cellFrame.height * targetAspect), 1)
+        return NSRect(x: cellFrame.minX, y: cellFrame.minY, width: width, height: cellFrame.height)
+    }
+
     override func draw(withFrame cellFrame: NSRect, in controlView: NSView?) {
+        let drawFrame = fittedRect(in: cellFrame)
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current?.imageInterpolation = .high
 
         if isInline {
             renderedImage.draw(
-                in: cellFrame,
+                in: drawFrame,
                 from: .zero,
                 operation: .sourceOver,
                 fraction: 1.0,
@@ -97,17 +127,17 @@ private final class MarkdownImageAttachmentCell: NSTextAttachmentCell {
                 hints: nil
             )
         } else {
-            let clip = NSBezierPath(roundedRect: cellFrame, xRadius: 6, yRadius: 6)
+            let clip = NSBezierPath(roundedRect: drawFrame, xRadius: 6, yRadius: 6)
             clip.addClip()
             renderedImage.draw(
-                in: cellFrame,
+                in: drawFrame,
                 from: .zero,
                 operation: .sourceOver,
                 fraction: 1.0,
                 respectFlipped: true,
                 hints: nil
             )
-            let border = NSBezierPath(roundedRect: cellFrame.insetBy(dx: 0.25, dy: 0.25), xRadius: 6, yRadius: 6)
+            let border = NSBezierPath(roundedRect: drawFrame.insetBy(dx: 0.25, dy: 0.25), xRadius: 6, yRadius: 6)
             NSColor.labelColor.withAlphaComponent(0.1).setStroke()
             border.lineWidth = 0.5
             border.stroke()
@@ -119,10 +149,11 @@ private final class MarkdownImageAttachmentCell: NSTextAttachmentCell {
     override func highlight(_ flag: Bool, withFrame cellFrame: NSRect, in controlView: NSView?) {
         draw(withFrame: cellFrame, in: controlView)
         guard flag else { return }
+        let drawFrame = fittedRect(in: cellFrame)
         NSGraphicsContext.saveGraphicsState()
         NSColor.selectedTextBackgroundColor.withAlphaComponent(0.35).setFill()
         let radius: CGFloat = isInline ? 3 : 6
-        NSBezierPath(roundedRect: cellFrame, xRadius: radius, yRadius: radius).fill()
+        NSBezierPath(roundedRect: drawFrame, xRadius: radius, yRadius: radius).fill()
         NSGraphicsContext.restoreGraphicsState()
     }
 }
