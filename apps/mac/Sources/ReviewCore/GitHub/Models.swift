@@ -122,6 +122,85 @@ public enum DiffSide: String, Sendable {
     case right = "RIGHT"
 }
 
+public enum ReactionContent: String, CaseIterable, Hashable, Codable, Sendable, Identifiable {
+    case thumbsUp = "THUMBS_UP"
+    case thumbsDown = "THUMBS_DOWN"
+    case laugh = "LAUGH"
+    case hooray = "HOORAY"
+    case confused = "CONFUSED"
+    case heart = "HEART"
+    case rocket = "ROCKET"
+    case eyes = "EYES"
+
+    public var id: String { rawValue }
+
+    public var emoji: String {
+        switch self {
+        case .thumbsUp: "👍"
+        case .thumbsDown: "👎"
+        case .laugh: "😄"
+        case .hooray: "🎉"
+        case .confused: "😕"
+        case .heart: "❤️"
+        case .rocket: "🚀"
+        case .eyes: "👀"
+        }
+    }
+
+    public var label: String {
+        switch self {
+        case .thumbsUp: "Thumbs up"
+        case .thumbsDown: "Thumbs down"
+        case .laugh: "Laugh"
+        case .hooray: "Hooray"
+        case .confused: "Confused"
+        case .heart: "Heart"
+        case .rocket: "Rocket"
+        case .eyes: "Eyes"
+        }
+    }
+}
+
+public struct ReactionGroup: Identifiable, Hashable, Codable, Sendable {
+    public var content: ReactionContent
+    public var count: Int
+    public var viewerHasReacted: Bool
+
+    public var id: ReactionContent { content }
+
+    public init(content: ReactionContent, count: Int, viewerHasReacted: Bool = false) {
+        self.content = content
+        self.count = count
+        self.viewerHasReacted = viewerHasReacted
+    }
+}
+
+/// Applies an idempotent toggle of `content` to `groups`, keeping GitHub's canonical emoji order.
+public func togglingReaction(
+    _ content: ReactionContent,
+    on: Bool,
+    in groups: [ReactionGroup]
+) -> [ReactionGroup] {
+    var updated = groups
+    if let index = updated.firstIndex(where: { $0.content == content }) {
+        guard updated[index].viewerHasReacted != on else { return updated }
+        let nextCount = updated[index].count + (on ? 1 : -1)
+        if nextCount <= 0 {
+            updated.remove(at: index)
+        } else {
+            updated[index].count = nextCount
+            updated[index].viewerHasReacted = on
+        }
+        return updated
+    }
+    guard on else { return updated }
+    let order = Dictionary(uniqueKeysWithValues: ReactionContent.allCases.enumerated().map { ($1, $0) })
+    let newRank = order[content] ?? ReactionContent.allCases.count
+    let insertAt = updated.firstIndex { (order[$0.content] ?? ReactionContent.allCases.count) > newRank } ?? updated.endIndex
+    updated.insert(ReactionGroup(content: content, count: 1, viewerHasReacted: true), at: insertAt)
+    return updated
+}
+
 public struct PullSummary: Identifiable, Hashable, Codable, Sendable {
     public var id: String
     public var ref: PullRef
@@ -213,10 +292,13 @@ public struct ReviewComment: Identifiable, Hashable, Sendable {
     public var url: URL?
     /// True while the comment is shown optimistically before GitHub confirms it.
     public var isSending: Bool
+    public var reactions: [ReactionGroup]
+    public var viewerCanReact: Bool
 
     public init(
         id: String, author: Actor? = nil, body: String, createdAt: Date = .now, isPending: Bool = false,
-        viewerCanDelete: Bool = false, url: URL? = nil, isSending: Bool = false
+        viewerCanDelete: Bool = false, url: URL? = nil, isSending: Bool = false,
+        reactions: [ReactionGroup] = [], viewerCanReact: Bool = false
     ) {
         self.id = id
         self.author = author
@@ -226,6 +308,8 @@ public struct ReviewComment: Identifiable, Hashable, Sendable {
         self.viewerCanDelete = viewerCanDelete
         self.url = url
         self.isSending = isSending
+        self.reactions = reactions
+        self.viewerCanReact = viewerCanReact
     }
 }
 
@@ -346,10 +430,13 @@ public struct ActivityEntry: Identifiable, Hashable, Sendable {
     public var hiddenReason: String?
     /// True while the entry is shown optimistically before GitHub confirms it.
     public var isSending: Bool
+    public var reactions: [ReactionGroup]
+    public var viewerCanReact: Bool
 
     public init(
         id: String, author: Actor? = nil, date: Date, kind: Kind, body: String = "", isAutomated: Bool = false,
-        hiddenReason: String? = nil, isSending: Bool = false
+        hiddenReason: String? = nil, isSending: Bool = false,
+        reactions: [ReactionGroup] = [], viewerCanReact: Bool = false
     ) {
         self.id = id
         self.author = author
@@ -359,6 +446,8 @@ public struct ActivityEntry: Identifiable, Hashable, Sendable {
         self.isAutomated = isAutomated
         self.hiddenReason = hiddenReason
         self.isSending = isSending
+        self.reactions = reactions
+        self.viewerCanReact = viewerCanReact
     }
 
     /// Pushes, lifecycle events, automated posts and hidden posts start collapsed; people's posts start open.
@@ -454,6 +543,7 @@ public func buildActivity(_ entries: [ActivityEntry], commits: [TimelineCommit])
 private func canGroupInlineReviews(_ a: ActivityEntry, _ b: ActivityEntry) -> Bool {
     guard let login = a.author?.login, login == b.author?.login,
         a.isAutomated == b.isAutomated, a.hiddenReason == nil, b.hiddenReason == nil,
+        a.reactions.isEmpty, b.reactions.isEmpty,
         a.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
         b.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
         case .review(.commented, let aCount, _) = a.kind, aCount > 0,
@@ -615,6 +705,8 @@ public struct PullDetail: Sendable, Equatable {
     public var deletions: Int
     public var changedFiles: Int
     public var body: String
+    public var reactions: [ReactionGroup] = []
+    public var viewerCanReact: Bool = false
     public var baseRefName: String
     public var baseOid: String
     public var headLabel: String

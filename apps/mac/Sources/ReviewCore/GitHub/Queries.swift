@@ -6,6 +6,14 @@ enum Queries {
         }
         """
 
+    private static let reactionGroup = """
+        fragment ReactionGroupFields on ReactionGroup {
+          content
+          viewerHasReacted
+          reactors { totalCount }
+        }
+        """
+
     private static let pullSummary = """
         fragment PullSummaryFields on PullRequest {
           id
@@ -63,6 +71,8 @@ enum Queries {
               state
               url
               viewerCanDelete
+              viewerCanReact
+              reactionGroups { ...ReactionGroupFields }
               author { ...ActorFields }
             }
           }
@@ -302,6 +312,7 @@ enum Queries {
 
     static let pull = """
         \(actor)
+        \(reactionGroup)
         \(pullSummary)
         \(thread)
         \(timelineItemFields)
@@ -314,6 +325,8 @@ enum Queries {
               changedFiles
               body
               bodyHTML
+              viewerCanReact
+              reactionGroups { ...ReactionGroupFields }
               baseRefName
               baseRefOid
               headRefName
@@ -345,6 +358,8 @@ enum Queries {
                   url
                   isMinimized
                   minimizedReason
+                  viewerCanReact
+                  reactionGroups { ...ReactionGroupFields }
                   comments(first: 100) { totalCount nodes { id } }
                   author { __typename ...ActorFields }
                 }
@@ -375,6 +390,8 @@ enum Queries {
                   url
                   isMinimized
                   minimizedReason
+                  viewerCanReact
+                  reactionGroups { ...ReactionGroupFields }
                   author { __typename ...ActorFields }
                 }
               }
@@ -417,6 +434,7 @@ enum Queries {
 
     static let pullThreadsPage = """
         \(actor)
+        \(reactionGroup)
         \(thread)
         query PullThreadsPage($owner: String!, $repo: String!, $number: Int!, $cursor: String!) {
           repository(owner: $owner, name: $repo) {
@@ -595,6 +613,18 @@ enum Queries {
     static let unmarkViewed = """
         mutation UnmarkViewed($input: UnmarkFileAsViewedInput!) {
           unmarkFileAsViewed(input: $input) { clientMutationId }
+        }
+        """
+
+    static let addReaction = """
+        mutation AddReaction($input: AddReactionInput!) {
+          addReaction(input: $input) { clientMutationId }
+        }
+        """
+
+    static let removeReaction = """
+        mutation RemoveReaction($input: RemoveReactionInput!) {
+          removeReaction(input: $input) { clientMutationId }
         }
         """
 

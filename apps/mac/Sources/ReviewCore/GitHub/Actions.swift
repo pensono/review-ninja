@@ -196,6 +196,12 @@ extension GitHubClient {
             ["pullRequestId": .string(context.pullID), "path": .string(path)])
     }
 
+    public func setReaction(subjectID: String, content: ReactionContent, _ reacted: Bool) async throws {
+        try await mutate(
+            reacted ? Queries.addReaction : Queries.removeReaction,
+            ["subjectId": .string(subjectID), "content": .string(content.rawValue)])
+    }
+
     /// Submits the viewer's pending review, or a new review if none is pending.
     public func submitReview(_ ref: PullRef, event: ReviewEvent, body: String) async throws {
         let context = try await reviewContext(ref)

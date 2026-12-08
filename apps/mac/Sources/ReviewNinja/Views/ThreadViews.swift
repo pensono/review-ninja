@@ -211,6 +211,12 @@ private struct CommentView: View {
                     }
                     if comment.isPending { Badge(text: "Pending", color: .warning) }
                     Spacer()
+                    if comment.reactions.isEmpty && comment.viewerCanReact && !comment.isSending && !model.isSession {
+                        AddReactionButton(reactions: comment.reactions, borderless: true, visible: hovering) {
+                            content, reacted in
+                            model.setReaction(subjectID: comment.id, content: content, reacted)
+                        }
+                    }
                     if comment.viewerCanDelete {
                         Button {
                             Task { await model.delete(comment) }
@@ -227,6 +233,15 @@ private struct CommentView: View {
                 .frame(height: 20)
                 MarkdownView(source: comment.body)
                     .opacity(comment.isSending ? 0.72 : 1)
+                if !comment.reactions.isEmpty {
+                    ReactionsBar(
+                        reactions: comment.reactions,
+                        canReact: comment.viewerCanReact && !comment.isSending && !model.isSession,
+                        onToggle: { content, reacted in
+                            model.setReaction(subjectID: comment.id, content: content, reacted)
+                        })
+                        .padding(.top, 4)
+                }
             }
         }
         .padding(.horizontal, 12)

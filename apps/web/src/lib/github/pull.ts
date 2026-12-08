@@ -31,7 +31,10 @@ import {
   type PullCommit,
   type PullDetail,
   type PullRef,
+  REACTION_CONTENTS,
   type PullSummary,
+  type ReactionContent,
+  type ReactionGroup,
   type ReviewerState,
   type ReviewState,
   type ReviewThread,
@@ -48,6 +51,29 @@ const MAX_TEXT_BYTES = 2 * 1024 * 1024;
 interface GqlActor {
   login: string;
   avatarUrl: string;
+}
+
+interface GqlReactionGroup {
+  content: string;
+  viewerHasReacted: boolean;
+  reactors: { totalCount: number };
+}
+
+const VALID_REACTION_CONTENTS = new Set<string>(REACTION_CONTENTS);
+
+function reactionsOf(groups?: GqlReactionGroup[] | null): ReactionGroup[] {
+  if (!groups) return [];
+  const out: ReactionGroup[] = [];
+  for (const group of groups) {
+    if (group.reactors.totalCount > 0 && VALID_REACTION_CONTENTS.has(group.content)) {
+      out.push({
+        content: group.content as ReactionContent,
+        count: group.reactors.totalCount,
+        viewerHasReacted: group.viewerHasReacted,
+      });
+    }
+  }
+  return out;
 }
 
 interface GqlAuthor extends GqlActor {
@@ -226,6 +252,8 @@ interface GqlThread {
       state: "PENDING" | "SUBMITTED";
       url: string;
       viewerCanDelete: boolean;
+      viewerCanReact?: boolean;
+      reactionGroups?: GqlReactionGroup[];
       author: GqlActor | null;
     }[];
   };
@@ -257,6 +285,8 @@ interface GqlPull extends GqlPullSummary {
   changedFiles: number;
   body: string;
   bodyHTML: string;
+  viewerCanReact?: boolean;
+  reactionGroups?: GqlReactionGroup[];
   baseRefName: string;
   baseRefOid: string;
   headRefName: string;
@@ -280,6 +310,8 @@ interface GqlPull extends GqlPullSummary {
       url: string;
       isMinimized: boolean;
       minimizedReason: string | null;
+      viewerCanReact?: boolean;
+      reactionGroups?: GqlReactionGroup[];
       comments: { totalCount: number; nodes: { id: string }[] };
       author: GqlAuthor | null;
     }[];
@@ -303,6 +335,8 @@ interface GqlPull extends GqlPullSummary {
       url: string;
       isMinimized: boolean;
       minimizedReason: string | null;
+      viewerCanReact?: boolean;
+      reactionGroups?: GqlReactionGroup[];
       author: GqlAuthor | null;
     }[];
   };
@@ -374,6 +408,8 @@ function thread(t: GqlThread): ReviewThread {
       isPending: c.state === "PENDING",
       viewerCanDelete: c.viewerCanDelete,
       url: c.url,
+      reactions: reactionsOf(c.reactionGroups),
+      viewerCanReact: c.viewerCanReact ?? false,
     })),
     excerpt: hunk
       ? threadExcerpt(hunk, t.diffSide, t.startDiffSide, t.originalLine, t.originalStartLine)
@@ -474,6 +510,8 @@ function activity(
       bodyHTML: c.bodyHTML,
       automated: isAutomated(c.id, c.author),
       hiddenReason: hiddenReason(c.isMinimized, c.minimizedReason),
+      reactions: reactionsOf(c.reactionGroups),
+      viewerCanReact: c.viewerCanReact ?? false,
     })),
   ];
   for (const r of p.reviews.nodes) {
@@ -492,6 +530,8 @@ function activity(
       bodyHTML: r.bodyHTML,
       automated: isAutomated(r.id, r.author),
       hiddenReason: hiddenReason(r.isMinimized, r.minimizedReason),
+      reactions: reactionsOf(r.reactionGroups),
+      viewerCanReact: r.viewerCanReact ?? false,
     });
   }
   const mergedTimestamps = timeline
@@ -897,6 +937,8 @@ export async function fetchPull(token: string, ref: PullRef): Promise<PullDetail
     deletions: pull.deletions,
     changedFiles: pull.changedFiles,
     bodyHTML: pull.bodyHTML,
+    reactions: reactionsOf(pull.reactionGroups),
+    viewerCanReact: pull.viewerCanReact ?? false,
     baseRefName: pull.baseRefName,
     baseRefOid: pull.baseRefOid,
     headRefName: pull.headRefName,

@@ -87,6 +87,36 @@ export interface ChangedFile {
 
 export type DiffSide = "LEFT" | "RIGHT";
 
+export const REACTION_CONTENTS = [
+  "THUMBS_UP",
+  "THUMBS_DOWN",
+  "LAUGH",
+  "HOORAY",
+  "CONFUSED",
+  "HEART",
+  "ROCKET",
+  "EYES",
+] as const;
+
+export type ReactionContent = (typeof REACTION_CONTENTS)[number];
+
+export const REACTION_META: Record<ReactionContent, { emoji: string; label: string }> = {
+  THUMBS_UP: { emoji: "👍", label: "Thumbs up" },
+  THUMBS_DOWN: { emoji: "👎", label: "Thumbs down" },
+  LAUGH: { emoji: "😄", label: "Laugh" },
+  HOORAY: { emoji: "🎉", label: "Hooray" },
+  CONFUSED: { emoji: "😕", label: "Confused" },
+  HEART: { emoji: "❤️", label: "Heart" },
+  ROCKET: { emoji: "🚀", label: "Rocket" },
+  EYES: { emoji: "👀", label: "Eyes" },
+};
+
+export interface ReactionGroup {
+  content: ReactionContent;
+  count: number;
+  viewerHasReacted: boolean;
+}
+
 export interface ReviewComment {
   id: string;
   author: Actor | null;
@@ -98,6 +128,8 @@ export interface ReviewComment {
   url: string;
   /** True while the comment is shown optimistically before GitHub confirms it. */
   isSending?: boolean;
+  reactions?: ReactionGroup[];
+  viewerCanReact?: boolean;
 }
 
 export interface ReviewThread {
@@ -212,6 +244,8 @@ export interface ActivityEntry {
   hiddenReason: string | null;
   /** True while the entry is shown optimistically before GitHub confirms it. */
   isSending?: boolean;
+  reactions?: ReactionGroup[];
+  viewerCanReact?: boolean;
 }
 
 export interface CheckItem {
@@ -290,6 +324,8 @@ export interface PullDetail extends PullSummary {
   deletions: number;
   changedFiles: number;
   bodyHTML: string;
+  reactions?: ReactionGroup[];
+  viewerCanReact?: boolean;
   baseRefName: string;
   /** Tip of the base branch. The diff is against its merge base with the head. */
   baseRefOid: string;
@@ -394,6 +430,7 @@ export type PullAction =
   | { type: "delete-comment"; commentId: string }
   | { type: "resolve"; threadId: string; resolved: boolean }
   | { type: "viewed"; path: string; viewed: boolean }
+  | { type: "react"; subjectId: string; content: ReactionContent; reacted: boolean }
   | { type: "submit-review"; event: ReviewEvent; body: string }
   | { type: "discard-review" }
   | { type: "request-reviewer"; login: string; isTeam?: boolean }

@@ -34,6 +34,7 @@ import type {
   PullRef,
   PullStateAction,
   PullTags,
+  ReactionContent,
   ReviewComment,
   ReviewEvent,
   ReviewThread,
@@ -474,6 +475,7 @@ export interface PullActions {
   deleteComment(commentId: string): Promise<void>;
   setResolved(threadId: string, resolved: boolean): Promise<void>;
   setViewed(path: string, viewed: boolean): Promise<void>;
+  setReaction(subjectId: string, content: ReactionContent, reacted: boolean): Promise<void>;
   submitReview(event: ReviewEvent, body: string): Promise<void>;
   discardReview(): Promise<void>;
   requestReviewer(login: string, isTeam?: boolean): Promise<void>;
@@ -750,6 +752,7 @@ export function usePullActions(ref: PullRef): PullActions {
       deleteComment: (commentId) => once({ type: "delete-comment", commentId }),
       setResolved: (threadId, resolved) => turn({ type: "resolve", threadId, resolved }),
       setViewed: (path, viewed) => turn({ type: "viewed", path, viewed }),
+      setReaction: (subjectId, content, reacted) => turn({ type: "react", subjectId, content, reacted }),
       submitReview: (event, body) => once({ type: "submit-review", event, body }),
       discardReview: () => once({ type: "discard-review" }),
       requestReviewer: (login, isTeam) => once({ type: "request-reviewer", login, ...(isTeam ? { isTeam: true } : {}) }),

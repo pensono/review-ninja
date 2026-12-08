@@ -1,13 +1,19 @@
-import type { PullAction, PullDetail } from "./types";
+import { REACTION_CONTENTS, type PullAction, type PullDetail, type ReactionContent, type ReactionGroup } from "./types";
 
 /** A change that turns something on or off, which only the last of quick changes needs to reach GitHub. */
-export type PullToggle = Extract<PullAction, { type: "viewed" | "resolve" | "closed" | "draft" }>;
+export type PullToggle = Extract<PullAction, { type: "viewed" | "resolve" | "closed" | "draft" | "react" }>;
 
 /** What is loaded from GitHub about a pull request, each loaded again when a change makes it out of date. */
 export type PullRecord = "pull" | "merge-options" | "inbox";
 
 export function isToggle(action: PullAction): action is PullToggle {
-  return action.type === "viewed" || action.type === "resolve" || action.type === "closed" || action.type === "draft";
+  return (
+    action.type === "viewed" ||
+    action.type === "resolve" ||
+    action.type === "closed" ||
+    action.type === "draft" ||
+    action.type === "react"
+  );
 }
 
 /** Names what a toggle turns, shared by both ways of turning it. */
@@ -17,6 +23,8 @@ export function toggleKey(toggle: PullToggle): string {
       return `viewed:${toggle.path}`;
     case "resolve":
       return `resolved:${toggle.threadId}`;
+    case "react":
+      return `react:${toggle.subjectId}:${toggle.content}`;
     case "closed":
     case "draft":
       return toggle.type;
@@ -29,6 +37,8 @@ export function isOn(toggle: PullToggle): boolean {
       return toggle.viewed;
     case "resolve":
       return toggle.resolved;
+    case "react":
+      return toggle.reacted;
     case "closed":
       return toggle.closed;
     case "draft":
@@ -42,6 +52,8 @@ export function turned(toggle: PullToggle, on: boolean): PullToggle {
       return { ...toggle, viewed: on };
     case "resolve":
       return { ...toggle, resolved: on };
+    case "react":
+      return { ...toggle, reacted: on };
     case "closed":
       return { ...toggle, closed: on };
     case "draft":
@@ -53,6 +65,7 @@ export function turned(toggle: PullToggle, on: boolean): PullToggle {
 export function affects(action: PullAction): PullRecord[] {
   switch (action.type) {
     case "viewed":
+    case "react":
       return [];
     case "resolve":
     case "enable-auto-merge":
@@ -73,6 +86,36 @@ export function affects(action: PullAction): PullRecord[] {
     case "merge":
       return ["pull", "merge-options", "inbox"];
   }
+}
+
+const REACTION_RANK = new Map<ReactionContent, number>(REACTION_CONTENTS.map((c, i) => [c, i]));
+
+/** Applies an idempotent toggle of `content` to `groups`, keeping GitHub's canonical emoji order. */
+export function togglingReaction(
+  groups: readonly ReactionGroup[] | undefined,
+  content: ReactionContent,
+  on: boolean,
+): ReactionGroup[] {
+  const list = groups ? [...groups] : [];
+  const index = list.findIndex((g) => g.content === content);
+  if (index !== -1) {
+    const existing = list[index];
+    if (existing.viewerHasReacted === on) return list;
+    const count = existing.count + (on ? 1 : -1);
+    if (count <= 0) {
+      list.splice(index, 1);
+    } else {
+      list[index] = { ...existing, count, viewerHasReacted: on };
+    }
+    return list;
+  }
+  if (!on) return list;
+  const rank = REACTION_RANK.get(content) ?? REACTION_CONTENTS.length;
+  const insertAt = list.findIndex((g) => (REACTION_RANK.get(g.content) ?? REACTION_CONTENTS.length) > rank);
+  const created: ReactionGroup = { content, count: 1, viewerHasReacted: true };
+  if (insertAt === -1) list.push(created);
+  else list.splice(insertAt, 0, created);
+  return list;
 }
 
 /** The pull request as it is with `toggle` made. */
@@ -102,6 +145,49 @@ export function withToggle(pull: PullDetail, toggle: PullToggle): PullDetail {
         openThreadCount: threads.filter((thread) => !thread.isResolved).length,
       };
     }
+    case "react": {
+      const { subjectId, content, reacted } = toggle;
+      return {
+        ...pull,
+        ...(pull.id === subjectId ? { reactions: togglingReaction(pull.reactions, content, reacted) } : {}),
+        activity: pull.activity.map((entry) => {
+          let next = entry;
+          if (entry.id === subjectId) {
+            next = { ...next, reactions: togglingReaction(next.reactions, content, reacted) };
+          }
+          if (next.kind.type === "review" && next.kind.inline.some((item) => item.comment.id === subjectId)) {
+            next = {
+              ...next,
+              kind: {
+                ...next.kind,
+                inline: next.kind.inline.map((item) =>
+                  item.comment.id === subjectId
+                    ? {
+                        ...item,
+                        comment: {
+                          ...item.comment,
+                          reactions: togglingReaction(item.comment.reactions, content, reacted),
+                        },
+                      }
+                    : item,
+                ),
+              },
+            };
+          }
+          return next;
+        }),
+        threads: pull.threads.map((thread) =>
+          thread.comments.some((c) => c.id === subjectId)
+            ? {
+                ...thread,
+                comments: thread.comments.map((c) =>
+                  c.id === subjectId ? { ...c, reactions: togglingReaction(c.reactions, content, reacted) } : c,
+                ),
+              }
+            : thread,
+        ),
+      };
+    }
     case "closed":
       return { ...pull, state: toggle.closed ? "CLOSED" : "OPEN" };
     case "draft":
@@ -116,6 +202,18 @@ export function isOnIn(pull: PullDetail, toggle: PullToggle): boolean {
       return pull.files.some((file) => file.path === toggle.path && file.viewed === "VIEWED");
     case "resolve":
       return pull.threads.some((thread) => thread.id === toggle.threadId && thread.isResolved);
+    case "react": {
+      const has = (groups: readonly ReactionGroup[] | undefined) =>
+        groups?.some((g) => g.content === toggle.content && g.viewerHasReacted) ?? false;
+      if (pull.id === toggle.subjectId) return has(pull.reactions);
+      const entry = pull.activity.find((e) => e.id === toggle.subjectId);
+      if (entry) return has(entry.reactions);
+      for (const thread of pull.threads) {
+        const comment = thread.comments.find((c) => c.id === toggle.subjectId);
+        if (comment) return has(comment.reactions);
+      }
+      return false;
+    }
     case "closed":
       return pull.state === "CLOSED";
     case "draft":

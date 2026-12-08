@@ -1,21 +1,80 @@
 import { describe, expect, it } from "vitest";
 
 import { parseAction } from "./actions";
-import { affects, isOnIn, toggleKey, turned, withToggle, type PullToggle } from "./changes";
+import { affects, isOnIn, toggleKey, togglingReaction, turned, withToggle, type PullToggle } from "./changes";
 import type { PullDetail } from "./types";
 
 const pull = {
+  id: "PR_1",
   state: "OPEN",
   isDraft: false,
+  reactions: [{ content: "HEART", count: 2, viewerHasReacted: false }],
   files: [{ path: "a.ts", viewed: "UNVIEWED" }],
-  threads: [{ id: "t", isResolved: false, viewerCanResolve: true, viewerCanUnresolve: false }],
-} as PullDetail;
+  activity: [
+    {
+      id: "IC_1",
+      author: null,
+      at: "2026-01-01T00:00:00Z",
+      kind: { type: "comment" },
+      bodyHTML: "<p>hi</p>",
+      automated: false,
+      hiddenReason: null,
+      reactions: [],
+    },
+    {
+      id: "PRR_1",
+      author: null,
+      at: "2026-01-01T00:01:00Z",
+      kind: {
+        type: "review",
+        state: "COMMENTED",
+        inlineComments: 1,
+        inline: [
+          {
+            threadId: "t",
+            path: "a.ts",
+            line: 1,
+            replyTo: null,
+            isResolved: false,
+            isOutdated: false,
+            comment: {
+              id: "PRRC_1",
+              author: null,
+              bodyHTML: "<p>nit</p>",
+              createdAt: "2026-01-01T00:01:00Z",
+              isPending: false,
+              viewerCanDelete: false,
+              url: "",
+              reactions: [],
+            },
+          },
+        ],
+      },
+      bodyHTML: "",
+      automated: false,
+      hiddenReason: null,
+      reactions: [],
+    },
+  ],
+  threads: [
+    {
+      id: "t",
+      isResolved: false,
+      viewerCanResolve: true,
+      viewerCanUnresolve: false,
+      comments: [{ id: "PRRC_1", reactions: [] }],
+    },
+  ],
+} as unknown as PullDetail;
 
 const toggles: PullToggle[] = [
   { type: "viewed", path: "a.ts", viewed: true },
   { type: "resolve", threadId: "t", resolved: true },
   { type: "closed", closed: true },
   { type: "draft", draft: true },
+  { type: "react", subjectId: "PR_1", content: "THUMBS_UP", reacted: true },
+  { type: "react", subjectId: "IC_1", content: "ROCKET", reacted: true },
+  { type: "react", subjectId: "PRRC_1", content: "EYES", reacted: true },
 ];
 
 describe("toggles", () => {
@@ -61,5 +120,53 @@ describe("parseAction reviewer mutations", () => {
     });
     expect(parseAction({ type: "request-reviewer", login: "   " })).toBeNull();
     expect(parseAction({ type: "remove-reviewer", login: "ann", isTeam: "yes" })).toBeNull();
+  });
+});
+
+describe("reactions", () => {
+  it("keeps canonical GitHub order, updates counts idempotently, and removes zero-count groups", () => {
+    const start = [{ content: "HEART" as const, count: 1, viewerHasReacted: false }];
+    const withThumbsUp = togglingReaction(start, "THUMBS_UP", true);
+    expect(withThumbsUp).toEqual([
+      { content: "THUMBS_UP", count: 1, viewerHasReacted: true },
+      { content: "HEART", count: 1, viewerHasReacted: false },
+    ]);
+    // Idempotent repeat
+    expect(togglingReaction(withThumbsUp, "THUMBS_UP", true)).toEqual(withThumbsUp);
+
+    // Incrementing an existing group someone else reacted to
+    const hearted = togglingReaction(withThumbsUp, "HEART", true);
+    expect(hearted[1]).toEqual({ content: "HEART", count: 2, viewerHasReacted: true });
+
+    // Removing drops to 1 when another user still reacted, or deletes when 0
+    expect(togglingReaction(hearted, "HEART", false)[1]).toEqual({
+      content: "HEART",
+      count: 1,
+      viewerHasReacted: false,
+    });
+    expect(togglingReaction(withThumbsUp, "THUMBS_UP", false)).toEqual(start);
+  });
+
+  it("updates inline comments inside review activity alongside review threads", () => {
+    const updated = withToggle(pull, { type: "react", subjectId: "PRRC_1", content: "ROCKET", reacted: true });
+    expect(updated.threads[0].comments[0].reactions).toEqual([
+      { content: "ROCKET", count: 1, viewerHasReacted: true },
+    ]);
+    const review = updated.activity[1];
+    expect(review.kind.type === "review" && review.kind.inline[0].comment.reactions).toEqual([
+      { content: "ROCKET", count: 1, viewerHasReacted: true },
+    ]);
+  });
+
+  it("parses valid reaction actions and rejects invalid content", () => {
+    expect(parseAction({ type: "react", subjectId: "PR_1", content: "ROCKET", reacted: true })).toEqual({
+      type: "react",
+      subjectId: "PR_1",
+      content: "ROCKET",
+      reacted: true,
+    });
+    expect(parseAction({ type: "react", subjectId: "PR_1", content: "FIRE", reacted: true })).toBeNull();
+    expect(parseAction({ type: "react", subjectId: "  ", content: "ROCKET", reacted: true })).toBeNull();
+    expect(affects({ type: "react", subjectId: "PR_1", content: "ROCKET", reacted: true })).toEqual([]);
   });
 });

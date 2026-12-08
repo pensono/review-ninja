@@ -15,6 +15,18 @@ private struct WireActor: Decodable, Sendable {
     var actor: Actor { Actor(login: login, avatarURL: avatarUrl) }
 }
 
+private struct WireReactionGroup: Decodable, Sendable {
+    struct Reactors: Decodable, Sendable { var totalCount: Int }
+    var content: String
+    var viewerHasReacted: Bool
+    var reactors: Reactors
+
+    var group: ReactionGroup? {
+        guard reactors.totalCount > 0, let kind = ReactionContent(rawValue: content) else { return nil }
+        return ReactionGroup(content: kind, count: reactors.totalCount, viewerHasReacted: viewerHasReacted)
+    }
+}
+
 private struct Nodes<T: Decodable & Sendable>: Decodable, Sendable {
     var nodes: [T]
 }
@@ -106,6 +118,8 @@ private struct WireThread: Decodable, Sendable {
         var state: String
         var url: URL?
         var viewerCanDelete: Bool
+        var viewerCanReact: Bool?
+        var reactionGroups: [WireReactionGroup]?
         var author: WireActor?
     }
 
@@ -161,7 +175,9 @@ private struct WireThread: Decodable, Sendable {
                 MarkdownReferenceMap.shared.register(bodyHTML: $0.bodyHTML)
                 return ReviewComment(
                     id: $0.id, author: $0.author?.actor, body: $0.body, createdAt: $0.createdAt,
-                    isPending: $0.state == "PENDING", viewerCanDelete: $0.viewerCanDelete, url: $0.url)
+                    isPending: $0.state == "PENDING", viewerCanDelete: $0.viewerCanDelete, url: $0.url,
+                    reactions: ($0.reactionGroups ?? []).compactMap(\.group),
+                    viewerCanReact: $0.viewerCanReact ?? false)
             },
             excerpt: hunk.map {
                 threadExcerpt(
@@ -244,6 +260,8 @@ private struct WirePull: Decodable, Sendable {
         var url: URL?
         var isMinimized: Bool
         var minimizedReason: String?
+        var viewerCanReact: Bool?
+        var reactionGroups: [WireReactionGroup]?
         var comments: Comments
         var author: Author?
     }
@@ -279,6 +297,8 @@ private struct WirePull: Decodable, Sendable {
         var url: URL?
         var isMinimized: Bool
         var minimizedReason: String?
+        var viewerCanReact: Bool?
+        var reactionGroups: [WireReactionGroup]?
         var author: Author?
     }
     /// One item from `timelineItems`; fields not belonging to its `__typename` are nil.
@@ -366,6 +386,8 @@ private struct WirePull: Decodable, Sendable {
     var changedFiles: Int
     var body: String
     var bodyHTML: String?
+    var viewerCanReact: Bool?
+    var reactionGroups: [WireReactionGroup]?
     var baseRefName: String
     var baseRefOid: String
     var headRefName: String
@@ -425,7 +447,9 @@ private struct WirePull: Decodable, Sendable {
             return ActivityEntry(
                 id: $0.id, author: $0.author?.actor, date: $0.createdAt, kind: .comment, body: $0.body,
                 isAutomated: isAutomated($0.id, $0.author),
-                hiddenReason: hiddenReason(isMinimized: $0.isMinimized, reason: $0.minimizedReason))
+                hiddenReason: hiddenReason(isMinimized: $0.isMinimized, reason: $0.minimizedReason),
+                reactions: ($0.reactionGroups ?? []).compactMap(\.group),
+                viewerCanReact: $0.viewerCanReact ?? false)
         }
         for review in reviews.nodes {
             MarkdownImageMap.shared.register(body: review.body, bodyHTML: review.bodyHTML)
@@ -439,7 +463,9 @@ private struct WirePull: Decodable, Sendable {
                     id: review.id, author: review.author?.actor, date: date,
                     kind: .review(state, inlineComments: count, inline: inline),
                     body: review.body, isAutomated: isAutomated(review.id, review.author),
-                    hiddenReason: hiddenReason(isMinimized: review.isMinimized, reason: review.minimizedReason)))
+                    hiddenReason: hiddenReason(isMinimized: review.isMinimized, reason: review.minimizedReason),
+                    reactions: (review.reactionGroups ?? []).compactMap(\.group),
+                    viewerCanReact: review.viewerCanReact ?? false))
         }
         let mergedDates = timeline.compactMap { $0.__typename == "MergedEvent" ? $0.createdAt : nil }
         var commits: [TimelineCommit] = []
@@ -838,6 +864,8 @@ extension GitHubClient {
             deletions: pull.deletions,
             changedFiles: pull.changedFiles,
             body: pull.body,
+            reactions: (pull.reactionGroups ?? []).compactMap(\.group),
+            viewerCanReact: pull.viewerCanReact ?? false,
             baseRefName: pull.baseRefName,
             baseOid: pull.baseRefOid,
             headLabel: headLabel,

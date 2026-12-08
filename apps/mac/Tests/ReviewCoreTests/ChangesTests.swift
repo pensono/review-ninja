@@ -18,6 +18,7 @@ import Testing
 
     @Test func changesLoadAgainWhatTheyMakeOutOfDate() {
         #expect(PullChange.viewed(path: "a.swift", true).affects.isEmpty)
+        #expect(PullChange.react(subjectID: "PR_1", content: .thumbsUp, true).affects.isEmpty)
         #expect(PullChange.resolved(threadID: "T1", true).affects == [.mergeOptions])
         #expect(PullChange.reply(threadID: "T1", body: "Hi", publish: false).affects == [.pull])
         #expect(PullChange.submitReview(.approve, body: "").affects == Set(Record.allCases))
@@ -26,5 +27,25 @@ import Testing
         #expect(PullChange.merge(.squash, headOid: "abc").affects == Set(Record.allCases))
         #expect(PullChange.enableAutoMerge(.squash, headOid: "abc").affects == [.mergeOptions])
         #expect(PullChange.disableAutoMerge.affects == [.mergeOptions])
+    }
+
+    @Test func togglingReactionsKeepsCanonicalOrderAndIdempotence() {
+        let reactToggle = PullChange.react(subjectID: "PR_1", content: .rocket, false)
+        #expect(reactToggle.toggle?.key == PullChange.react(subjectID: "PR_1", content: .rocket, true).toggle?.key)
+        #expect(reactToggle.turned(true) == .react(subjectID: "PR_1", content: .rocket, true))
+
+        let start = [ReactionGroup(content: .heart, count: 1, viewerHasReacted: false)]
+        let added = togglingReaction(.thumbsUp, on: true, in: start)
+        #expect(
+            added == [
+                ReactionGroup(content: .thumbsUp, count: 1, viewerHasReacted: true),
+                ReactionGroup(content: .heart, count: 1, viewerHasReacted: false),
+            ])
+        #expect(togglingReaction(.thumbsUp, on: true, in: added) == added)
+
+        let hearted = togglingReaction(.heart, on: true, in: added)
+        #expect(hearted[1] == ReactionGroup(content: .heart, count: 2, viewerHasReacted: true))
+        #expect(togglingReaction(.heart, on: false, in: hearted)[1] == ReactionGroup(content: .heart, count: 1, viewerHasReacted: false))
+        #expect(togglingReaction(.thumbsUp, on: false, in: added) == start)
     }
 }

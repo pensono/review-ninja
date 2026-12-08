@@ -2809,6 +2809,57 @@ final class PullModel {
         }
     }
 
+    func setReaction(subjectID: String, content: ReactionContent, _ reacted: Bool) {
+        guard !isSession, let detail else { return }
+        let current = hasReacted(subjectID: subjectID, content: content, in: detail)
+        send(.react(subjectID: subjectID, content: content, reacted), current: current) { [weak self] on in
+            guard let self, var currentDetail = self.detail else { return }
+            if currentDetail.summary.id == subjectID {
+                currentDetail.reactions = togglingReaction(content, on: on, in: currentDetail.reactions)
+            }
+            for i in currentDetail.activity.indices {
+                if currentDetail.activity[i].id == subjectID {
+                    currentDetail.activity[i].reactions = togglingReaction(
+                        content, on: on, in: currentDetail.activity[i].reactions)
+                }
+                if case .review(let state, let count, var inline) = currentDetail.activity[i].kind {
+                    var inlineChanged = false
+                    for j in inline.indices where inline[j].comment.id == subjectID {
+                        inline[j].comment.reactions = togglingReaction(
+                            content, on: on, in: inline[j].comment.reactions)
+                        inlineChanged = true
+                    }
+                    if inlineChanged {
+                        currentDetail.activity[i].kind = .review(state, inlineComments: count, inline: inline)
+                    }
+                }
+            }
+            for i in currentDetail.threads.indices {
+                for j in currentDetail.threads[i].comments.indices
+                where currentDetail.threads[i].comments[j].id == subjectID {
+                    currentDetail.threads[i].comments[j].reactions = togglingReaction(
+                        content, on: on, in: currentDetail.threads[i].comments[j].reactions)
+                }
+            }
+            self.detail = currentDetail
+        }
+    }
+
+    private func hasReacted(subjectID: String, content: ReactionContent, in detail: PullDetail) -> Bool {
+        if detail.summary.id == subjectID {
+            return detail.reactions.contains { $0.content == content && $0.viewerHasReacted }
+        }
+        if let entry = detail.activity.first(where: { $0.id == subjectID }) {
+            return entry.reactions.contains { $0.content == content && $0.viewerHasReacted }
+        }
+        for thread in detail.threads {
+            if let comment = thread.comments.first(where: { $0.id == subjectID }) {
+                return comment.reactions.contains { $0.content == content && $0.viewerHasReacted }
+            }
+        }
+        return false
+    }
+
     func isViewed(_ path: String) -> Bool {
         showsUncommitted ? localStagedPaths.contains(path) : viewedPaths.contains(path)
     }

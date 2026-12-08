@@ -1295,6 +1295,7 @@ function PullWorkspace({
               stateSlow={stateSlow}
               onRequestReviewer={actions.requestReviewer}
               onRemoveReviewer={actions.removeReviewer}
+              onReact={actions.setReaction}
             />
           )}
         </div>

@@ -8,9 +8,10 @@ import { createPortal } from "react-dom";
 
 import { ImageLightbox, type LightboxImage } from "@/components/pull/image-lightbox";
 import { MermaidDiagram } from "@/components/pull/mermaid";
+import { AddReactionButton, ReactionsBar } from "@/components/pull/reactions";
 import { Ago, Avatar, Badge, Button, IconButton, Kbd, SlowSwap, Spinner } from "@/components/ui";
 import { CODEX_LOGIN } from "@/lib/github/bots";
-import type { ReviewComment, ReviewThread } from "@/lib/github/types";
+import type { ReactionContent, ReviewComment, ReviewThread } from "@/lib/github/types";
 import { findMermaidBlocks, hasMermaidMarkup } from "@/lib/mermaid";
 import { usePrefs } from "@/lib/prefs";
 import type { PullActions } from "@/lib/pull-hooks";
@@ -487,12 +488,16 @@ export function CommentBox({ draftKey, onSubmit }: { draftKey: string; onSubmit:
 function CommentView({
   comment,
   onDelete,
+  onReact,
 }: {
   comment: ReviewComment;
   onDelete: (() => Promise<void>) | null;
+  onReact: ((content: ReactionContent, reacted: boolean) => void) | null;
 }) {
   const [deleting, setDeleting] = useState(false);
   const login = comment.author?.login ?? "ghost";
+  const reactions = comment.reactions ?? [];
+  const canReact = Boolean(comment.viewerCanReact && !comment.isSending && onReact);
   return (
     <div className="group/comment flex gap-2.5 px-3 py-2.5">
       <Avatar src={comment.author?.avatarUrl} name={login} size={20} invertInDark={login === CODEX_LOGIN} />
@@ -510,21 +515,39 @@ function CommentView({
             </span>
           )}
           {comment.isPending && <Badge tone="warn">Pending</Badge>}
-          {onDelete && (
-            <IconButton
-              label="Delete comment"
-              className="ml-auto size-5 opacity-0 group-hover/comment:opacity-100 focus-visible:opacity-100"
-              disabled={deleting}
-              onClick={() => {
-                setDeleting(true);
-                onDelete().catch(() => setDeleting(false));
-              }}
-            >
-              <Trash2 size={12} />
-            </IconButton>
-          )}
+          <div className="ml-auto flex items-center gap-0.5">
+            {reactions.length === 0 && canReact && onReact && (
+              <AddReactionButton
+                reactions={reactions}
+                borderless
+                onToggle={onReact}
+                className="opacity-0 group-hover/comment:opacity-100 focus-visible:opacity-100 data-[open]:opacity-100"
+              />
+            )}
+            {onDelete && (
+              <IconButton
+                label="Delete comment"
+                className="size-5 opacity-0 group-hover/comment:opacity-100 focus-visible:opacity-100"
+                disabled={deleting}
+                onClick={() => {
+                  setDeleting(true);
+                  onDelete().catch(() => setDeleting(false));
+                }}
+              >
+                <Trash2 size={12} />
+              </IconButton>
+            )}
+          </div>
         </div>
         <Markdown html={comment.bodyHTML} className={cn("mt-0.5", comment.isSending && "opacity-75")} />
+        {reactions.length > 0 && (
+          <ReactionsBar
+            reactions={reactions}
+            canReact={canReact}
+            onToggle={onReact ?? undefined}
+            className="mt-2"
+          />
+        )}
       </div>
     </div>
   );
@@ -620,6 +643,13 @@ export const ThreadCard = memo(function ThreadCard({
             key={comment.id}
             comment={comment}
             onDelete={comment.viewerCanDelete ? () => actions.deleteComment(comment.id) : null}
+            onReact={
+              comment.viewerCanReact
+                ? (content, reacted) => {
+                    void actions.setReaction(comment.id, content, reacted);
+                  }
+                : null
+            }
           />
         ))}
       </div>

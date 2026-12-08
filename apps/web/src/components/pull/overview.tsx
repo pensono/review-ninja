@@ -47,7 +47,15 @@ import {
 } from "@/components/ui";
 import { collapsedByDefault } from "@/lib/github/activity";
 import { botDisplayName, CODEX_LOGIN } from "@/lib/github/bots";
-import type { ActivityEntry, ActivityKind, PullDetail, ReviewerState, ReviewState, ReviewThread } from "@/lib/github/types";
+import type {
+  ActivityEntry,
+  ActivityKind,
+  PullDetail,
+  ReactionContent,
+  ReviewerState,
+  ReviewState,
+  ReviewThread,
+} from "@/lib/github/types";
 import {
   botReviewStatus,
   DEFAULT_REVIEW_READY_RULES,
@@ -57,6 +65,7 @@ import {
 import { cn, parsePullLink, pullHref } from "@/lib/util";
 
 import { useDismiss } from "./pull-header";
+import { AddReactionButton, ReactionsBar } from "./reactions";
 import {
   AddReviewerPicker,
   BotFace,
@@ -212,6 +221,7 @@ function ActivityItem({
   onOpenThread,
   onOpenComments,
   onOpenCommits,
+  onReact,
 }: {
   entry: ActivityEntry;
   isFirst: boolean;
@@ -219,10 +229,13 @@ function ActivityItem({
   onOpenThread: (threadId: string) => void;
   onOpenComments: (threadIds: string[]) => void;
   onOpenCommits: (oids: string[]) => void;
+  onReact?: (subjectId: string, content: ReactionContent, reacted: boolean) => void;
 }) {
   const [open, setOpen] = useState(() => !collapsedByDefault(entry));
   const [showBoilerplate, setShowBoilerplate] = useState(false);
   const { kind } = entry;
+  const reactions = entry.reactions ?? [];
+  const canReact = Boolean(entry.viewerCanReact && !entry.isSending && onReact);
   const inline = kind.type === "review" ? kind.inline : [];
   const reviewInlineCount = kind.type === "review" ? kind.inlineComments : 0;
   const reviewState = kind.type === "review" ? kind.state : null;
@@ -409,6 +422,16 @@ function ActivityItem({
           <span className="min-w-0 flex-1 truncate text-fg-3">{collapsedText}</span>
         </>
       )}
+      {!isCard && reactions.length > 0 && (
+        <ReactionsBar
+          reactions={reactions}
+          canReact={canReact}
+          showAddButton={false}
+          compact
+          onToggle={onReact ? (content, reacted) => onReact(entry.id, content, reacted) : undefined}
+          className="shrink-0"
+        />
+      )}
       {!collapsedText && !hasTruncatingDetail && <span className="min-w-0 flex-1" />}
       {entry.hiddenReason !== null && (
         <Badge>{entry.hiddenReason ? `Hidden as ${entry.hiddenReason}` : "Hidden"}</Badge>
@@ -466,7 +489,7 @@ function ActivityItem({
         >
           <div
             className={cn(
-              "flex h-8 w-full items-center text-fg-2 transition-colors duration-200 ease-out motion-reduce:transition-none",
+              "group/entry flex h-8 w-full items-center text-fg-2 transition-colors duration-200 ease-out motion-reduce:transition-none",
               isCard
                 ? reviewState === "APPROVED"
                   ? "bg-add-bg/45"
@@ -511,6 +534,14 @@ function ActivityItem({
                 </button>
               )
             )}
+            {reactions.length === 0 && canReact && onReact && (isCard || !expandable) && (
+              <AddReactionButton
+                reactions={reactions}
+                borderless
+                onToggle={(content, reacted) => onReact(entry.id, content, reacted)}
+                className="mr-1 opacity-0 group-hover/entry:opacity-100 focus-visible:opacity-100 data-[open]:opacity-100"
+              />
+            )}
             {expandable ? (
               <button
                 type="button"
@@ -551,12 +582,31 @@ function ActivityItem({
                 ) : (
                   <div className={cn("border-t border-line-soft px-2.5 py-3", entry.isSending && "opacity-75")}>
                     <Markdown html={entry.bodyHTML} />
+                    {reactions.length > 0 && (
+                      <ReactionsBar
+                        reactions={reactions}
+                        canReact={canReact}
+                        onToggle={onReact ? (content, reacted) => onReact(entry.id, content, reacted) : undefined}
+                        className="mt-2.5"
+                      />
+                    )}
                   </div>
                 ))}
+              {!entry.bodyHTML && reactions.length > 0 && (
+                <div className="border-t border-line-soft px-2.5 py-2">
+                  <ReactionsBar
+                    reactions={reactions}
+                    canReact={canReact}
+                    onToggle={onReact ? (content, reacted) => onReact(entry.id, content, reacted) : undefined}
+                  />
+                </div>
+              )}
               {inline.length > 0 && (
                 <div className="divide-y divide-line-soft border-t border-line-soft">
                   {inline.map(({ threadId, path, line, replyTo, comment, isResolved, isOutdated }) => {
                     const { dir, file } = splitPath(path);
+                    const commentReactions = comment.reactions ?? [];
+                    const commentCanReact = Boolean(comment.viewerCanReact && !comment.isSending && onReact);
                     return (
                       <div key={comment.id} className="px-2.5 py-2.5">
                         <button
@@ -587,6 +637,16 @@ function ActivityItem({
                           {isOutdated && <Badge>Outdated</Badge>}
                         </button>
                         <Markdown html={comment.bodyHTML} />
+                        {commentReactions.length > 0 && (
+                          <ReactionsBar
+                            reactions={commentReactions}
+                            canReact={commentCanReact}
+                            onToggle={
+                              onReact ? (content, reacted) => onReact(comment.id, content, reacted) : undefined
+                            }
+                            className="mt-2"
+                          />
+                        )}
                       </div>
                     );
                   })}
@@ -647,6 +707,7 @@ interface OverviewProps {
   stateSlow: boolean;
   onRequestReviewer?: (login: string, isTeam?: boolean) => Promise<void>;
   onRemoveReviewer?: (login: string, isTeam?: boolean) => Promise<void>;
+  onReact?: (subjectId: string, content: ReactionContent, reacted: boolean) => Promise<void>;
 }
 
 /** The pull request's state, which opens what can change it. */
@@ -694,6 +755,7 @@ export function Overview({
   stateSlow,
   onRequestReviewer,
   onRemoveReviewer,
+  onReact,
 }: OverviewProps) {
   const [addingReviewer, setAddingReviewer] = useState(false);
   const [reviewerMenu, setReviewerMenu] = useState<{ at: { x: number; y: number }; entry: ReviewerState } | null>(null);
@@ -758,6 +820,14 @@ export function Overview({
               <Markdown html={pull.bodyHTML} />
             ) : (
               <span className="text-fg-3">No description provided.</span>
+            )}
+            {((pull.reactions?.length ?? 0) > 0 || (pull.viewerCanReact && onReact)) && (
+              <ReactionsBar
+                reactions={pull.reactions ?? []}
+                canReact={Boolean(pull.viewerCanReact && onReact)}
+                onToggle={onReact ? (content, reacted) => void onReact(pull.id, content, reacted) : undefined}
+                className="mt-3"
+              />
             )}
           </div>
 
@@ -900,6 +970,7 @@ export function Overview({
                     isLast={index === pull.activity.length - 1}
                     onOpenComments={onOpenComments}
                     onOpenCommits={onOpenCommits}
+                    onReact={onReact ? (id, content, reacted) => void onReact(id, content, reacted) : undefined}
                     onOpenThread={(threadId) => {
                       const thread = pull.threads.find((t) => t.id === threadId);
                       if (thread) onOpenThread(thread);

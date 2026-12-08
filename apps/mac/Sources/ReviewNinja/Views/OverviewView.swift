@@ -172,11 +172,19 @@ struct OverviewView: View {
                 .padding(.top, 6)
 
                 OverviewColumns {
-                    Group {
+                    VStack(alignment: .leading, spacing: 12) {
                         if detail.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                             Text("No description provided.").foregroundStyle(.tertiary)
                         } else {
                             MarkdownView(source: detail.body, size: 14)
+                        }
+                        if !detail.reactions.isEmpty || (detail.viewerCanReact && !model.isSession) {
+                            ReactionsBar(
+                                reactions: detail.reactions,
+                                canReact: detail.viewerCanReact && !model.isSession,
+                                onToggle: { content, reacted in
+                                    model.setReaction(subjectID: detail.summary.id, content: content, reacted)
+                                })
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -305,7 +313,12 @@ struct OverviewView: View {
                                     isLast: index == items.count - 1,
                                     onOpenThread: { model.openThread(path: $0.path, id: $0.threadID) },
                                     onOpenComments: { model.openComments(for: $0) },
-                                    onOpenCommits: { model.openCommits($0) })
+                                    onOpenCommits: { model.openCommits($0) },
+                                    onReact: model.isSession
+                                        ? nil
+                                        : { subjectID, content, reacted in
+                                            model.setReaction(subjectID: subjectID, content: content, reacted)
+                                        })
                             }
                             PullCommentBox(model: model)
                                 .padding(.leading, detail.activity.isEmpty ? 0 : 24)
@@ -373,6 +386,7 @@ struct ActivityRow: View {
     let onOpenThread: (InlineComment) -> Void
     let onOpenComments: ([InlineComment]) -> Void
     let onOpenCommits: ([String]) -> Void
+    var onReact: ((String, ReactionContent, Bool) -> Void)? = nil
     @State private var open: Bool
     @State private var showBoilerplate = false
     @State private var hovered = false
@@ -397,7 +411,8 @@ struct ActivityRow: View {
         entry: ActivityEntry, isFirst: Bool, isLast: Bool,
         onOpenThread: @escaping (InlineComment) -> Void,
         onOpenComments: @escaping ([InlineComment]) -> Void,
-        onOpenCommits: @escaping ([String]) -> Void
+        onOpenCommits: @escaping ([String]) -> Void,
+        onReact: ((String, ReactionContent, Bool) -> Void)? = nil
     ) {
         self.entry = entry
         self.isFirst = isFirst
@@ -405,6 +420,7 @@ struct ActivityRow: View {
         self.onOpenThread = onOpenThread
         self.onOpenComments = onOpenComments
         self.onOpenCommits = onOpenCommits
+        self.onReact = onReact
         _open = State(initialValue: !entry.collapsedByDefault)
     }
 
@@ -672,6 +688,12 @@ struct ActivityRow: View {
                 }
                 .padding(.trailing, 8)
             }
+            if entry.reactions.isEmpty, entry.viewerCanReact, !entry.isSending, let onReact, isCard || !expandable {
+                AddReactionButton(reactions: entry.reactions, borderless: true, visible: hovered) { content, reacted in
+                    onReact(entry.id, content, reacted)
+                }
+                .padding(.trailing, 4)
+            }
             if expandable {
                 Button(action: toggleOpen) { trailingMeta }
                     .buttonStyle(.plain)
@@ -688,11 +710,27 @@ struct ActivityRow: View {
             if hidesBodyAsBoilerplate {
                 boilerplateSection
             } else {
-                MarkdownView(source: entry.body)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 12)
-                    .opacity(entry.isSending ? 0.72 : 1)
+                VStack(alignment: .leading, spacing: 10) {
+                    MarkdownView(source: entry.body)
+                        .opacity(entry.isSending ? 0.72 : 1)
+                    if !entry.reactions.isEmpty {
+                        ReactionsBar(
+                            reactions: entry.reactions,
+                            canReact: entry.viewerCanReact && !entry.isSending,
+                            onToggle: onReact.map { react in { content, reacted in react(entry.id, content, reacted) } })
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 12)
             }
+        } else if !entry.reactions.isEmpty {
+            Divider()
+            ReactionsBar(
+                reactions: entry.reactions,
+                canReact: entry.viewerCanReact && !entry.isSending,
+                onToggle: onReact.map { react in { content, reacted in react(entry.id, content, reacted) } })
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
         }
         if !inline.isEmpty {
             ForEach(inline, id: \.comment.id) { item in
@@ -832,6 +870,14 @@ struct ActivityRow: View {
                 Text("·").foregroundStyle(.quaternary)
                 Text(summary).foregroundStyle(.tertiary).lineLimit(1)
             }
+            if !isCard && !entry.reactions.isEmpty {
+                ReactionsBar(
+                    reactions: entry.reactions,
+                    canReact: entry.viewerCanReact && !entry.isSending,
+                    showAddButton: false,
+                    compact: true,
+                    onToggle: onReact.map { react in { content, reacted in react(entry.id, content, reacted) } })
+            }
             Spacer(minLength: 8)
             if let reason = entry.hiddenReason {
                 Badge(text: reason.isEmpty ? "Hidden" : "Hidden as \(reason)")
@@ -894,6 +940,13 @@ struct ActivityRow: View {
             .buttonStyle(.plain)
             .help("Open \(item.path)")
             MarkdownView(source: item.comment.body)
+            if !item.comment.reactions.isEmpty {
+                ReactionsBar(
+                    reactions: item.comment.reactions,
+                    canReact: item.comment.viewerCanReact && !item.comment.isSending,
+                    onToggle: onReact.map { react in { content, reacted in react(item.comment.id, content, reacted) } })
+                    .padding(.top, 2)
+            }
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 10)

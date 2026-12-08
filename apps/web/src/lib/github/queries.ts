@@ -5,6 +5,16 @@ const ACTOR = /* GraphQL */ `
   }
 `;
 
+const REACTION_GROUP = /* GraphQL */ `
+  fragment ReactionGroupFields on ReactionGroup {
+    content
+    viewerHasReacted
+    reactors {
+      totalCount
+    }
+  }
+`;
+
 const PULL_SUMMARY = /* GraphQL */ `
   fragment PullSummaryFields on PullRequest {
     id
@@ -121,6 +131,10 @@ const THREAD = /* GraphQL */ `
         state
         url
         viewerCanDelete
+        viewerCanReact
+        reactionGroups {
+          ...ReactionGroupFields
+        }
         author {
           ...ActorFields
         }
@@ -419,6 +433,7 @@ const TIMELINE_ITEM_FIELDS = /* GraphQL */ `
 
 export const PULL_QUERY = /* GraphQL */ `
   ${ACTOR}
+  ${REACTION_GROUP}
   ${PULL_SUMMARY}
   ${THREAD}
   ${TIMELINE_ITEM_FIELDS}
@@ -431,6 +446,10 @@ export const PULL_QUERY = /* GraphQL */ `
         changedFiles
         body
         bodyHTML
+        viewerCanReact
+        reactionGroups {
+          ...ReactionGroupFields
+        }
         baseRefName
         baseRefOid
         headRefName
@@ -482,6 +501,10 @@ export const PULL_QUERY = /* GraphQL */ `
             url
             isMinimized
             minimizedReason
+            viewerCanReact
+            reactionGroups {
+              ...ReactionGroupFields
+            }
             comments(first: 100) {
               totalCount
               nodes {
@@ -531,6 +554,10 @@ export const PULL_QUERY = /* GraphQL */ `
             url
             isMinimized
             minimizedReason
+            viewerCanReact
+            reactionGroups {
+              ...ReactionGroupFields
+            }
             author {
               __typename
               ...ActorFields
@@ -596,6 +623,7 @@ export const PULL_FILES_PAGE_QUERY = /* GraphQL */ `
 
 export const PULL_THREADS_PAGE_QUERY = /* GraphQL */ `
   ${ACTOR}
+  ${REACTION_GROUP}
   ${THREAD}
   query PullThreadsPage($owner: String!, $repo: String!, $number: Int!, $cursor: String!) {
     repository(owner: $owner, name: $repo) {
@@ -845,6 +873,22 @@ export const MARK_VIEWED = /* GraphQL */ `
 export const UNMARK_VIEWED = /* GraphQL */ `
   mutation UnmarkViewed($input: UnmarkFileAsViewedInput!) {
     unmarkFileAsViewed(input: $input) {
+      clientMutationId
+    }
+  }
+`;
+
+export const ADD_REACTION = /* GraphQL */ `
+  mutation AddReaction($input: AddReactionInput!) {
+    addReaction(input: $input) {
+      clientMutationId
+    }
+  }
+`;
+
+export const REMOVE_REACTION = /* GraphQL */ `
+  mutation RemoveReaction($input: RemoveReactionInput!) {
+    removeReaction(input: $input) {
       clientMutationId
     }
   }

@@ -470,3 +470,158 @@ struct StatusItems: View {
         }
     }
 }
+
+/// Emoji reaction pills with an optional picker popover to add or toggle reactions.
+struct ReactionsBar: View {
+    let reactions: [ReactionGroup]
+    var canReact: Bool = false
+    var showAddButton: Bool = true
+    var compact: Bool = false
+    var onToggle: ((ReactionContent, Bool) -> Void)? = nil
+
+    var body: some View {
+        FlowRow(spacing: compact ? 4 : 6) {
+            ForEach(reactions) { group in
+                ReactionPill(group: group, canReact: canReact && onToggle != nil, compact: compact) {
+                    onToggle?(group.content, !group.viewerHasReacted)
+                }
+            }
+            if canReact, showAddButton, let onToggle {
+                AddReactionButton(reactions: reactions, compact: compact, onToggle: onToggle)
+            }
+        }
+    }
+}
+
+private struct ReactionPill: View {
+    let group: ReactionGroup
+    let canReact: Bool
+    let compact: Bool
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        let content = HStack(spacing: compact ? 3 : 4) {
+            Text(group.content.emoji)
+                .font(.system(size: compact ? 11 : 12))
+            Text(String(group.count))
+                .font(.system(size: compact ? 10.5 : 11.5, weight: group.viewerHasReacted ? .semibold : .medium))
+                .monospacedDigit()
+                .foregroundStyle(group.viewerHasReacted ? Color.accentColor : Color.secondary)
+        }
+        .padding(.horizontal, compact ? 6 : 8)
+        .frame(height: compact ? 20 : 24)
+        .background {
+            Capsule().fill(
+                group.viewerHasReacted
+                    ? Color.accentColor.opacity(hovering && canReact ? 0.18 : 0.12)
+                    : (hovering && canReact ? Color.primary.opacity(0.06) : Color.clear))
+        }
+        .overlay {
+            Capsule().strokeBorder(
+                group.viewerHasReacted
+                    ? Color.accentColor.opacity(0.45)
+                    : Color(nsColor: .separatorColor))
+        }
+        .contentShape(Capsule())
+
+        if canReact {
+            Button(action: action) { content }
+                .buttonStyle(.plain)
+                .onHover { hovering = $0 }
+                .handCursor()
+                .help("\(group.content.label) (\(group.count))")
+        } else {
+            content.help("\(group.content.label) (\(group.count))")
+        }
+    }
+}
+
+/// Small smiley button that opens the 8-emoji GitHub reaction picker popover.
+struct AddReactionButton: View {
+    let reactions: [ReactionGroup]
+    var compact: Bool = false
+    var borderless: Bool = false
+    var visible: Bool = true
+    let onToggle: (ReactionContent, Bool) -> Void
+    @State private var picking = false
+    @State private var hovering = false
+
+    var body: some View {
+        Button {
+            picking.toggle()
+        } label: {
+            if borderless {
+                Image(systemName: "face.smiling")
+                    .font(.system(size: 12))
+                    .foregroundStyle(hovering || picking ? .primary : .secondary)
+                    .frame(width: 20, height: 20)
+                    .contentShape(Rectangle())
+            } else {
+                Image(systemName: "face.smiling")
+                    .font(.system(size: compact ? 10.5 : 11.5))
+                    .foregroundStyle(hovering || picking ? .primary : .secondary)
+                    .frame(width: compact ? 22 : 26, height: compact ? 20 : 24)
+                    .background {
+                        Capsule().fill(hovering || picking ? Color.primary.opacity(0.06) : Color.clear)
+                    }
+                    .overlay {
+                        Capsule().strokeBorder(Color(nsColor: .separatorColor))
+                    }
+                    .contentShape(Capsule())
+            }
+        }
+        .buttonStyle(.plain)
+        .opacity(visible || picking ? 1 : 0)
+        .onHover { hovering = $0 }
+        .handCursor()
+        .help("Add reaction")
+        .popover(isPresented: $picking, arrowEdge: .bottom) {
+            ReactionPickerPopover(reactions: reactions) { content, reacted in
+                picking = false
+                onToggle(content, reacted)
+            }
+        }
+    }
+}
+
+private struct ReactionPickerPopover: View {
+    let reactions: [ReactionGroup]
+    let onSelect: (ReactionContent, Bool) -> Void
+    @State private var hovered: ReactionContent?
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(ReactionContent.allCases) { kind in
+                let reacted = reactions.contains { $0.content == kind && $0.viewerHasReacted }
+                Button {
+                    onSelect(kind, !reacted)
+                } label: {
+                    Text(kind.emoji)
+                        .font(.system(size: 15))
+                        .frame(width: 28, height: 28)
+                        .background {
+                            RoundedRectangle(cornerRadius: 6, style: .continuous).fill(
+                                reacted
+                                    ? Color.accentColor.opacity(0.16)
+                                    : (hovered == kind ? Color.primary.opacity(0.08) : Color.clear))
+                        }
+                        .overlay {
+                            if reacted {
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .strokeBorder(Color.accentColor.opacity(0.45))
+                            }
+                        }
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .onHover { inside in
+                    if inside { hovered = kind } else if hovered == kind { hovered = nil }
+                }
+                .handCursor()
+                .help(kind.label)
+            }
+        }
+        .padding(6)
+    }
+}

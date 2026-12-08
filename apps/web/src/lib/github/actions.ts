@@ -1,6 +1,7 @@
 import { GitHubError, graphql, rest } from "./client";
 import {
   ADD_COMMENT,
+  ADD_REACTION,
   ADD_REPLY,
   ADD_THREAD,
   ASSIGNABLE_USERS_PAGE_QUERY,
@@ -16,6 +17,7 @@ import {
   MENTIONABLE_USERS_PAGE_QUERY,
   MERGE_PULL,
   ORG_MEMBERS_PAGE_QUERY,
+  REMOVE_REACTION,
   REOPEN_PULL,
   REPO_ORG_TEAMS_QUERY,
   RESOLVE_THREAD,
@@ -27,7 +29,14 @@ import {
   UNRESOLVE_THREAD,
 } from "./queries";
 import { MERGE_METHODS } from "./merge";
-import type { MergeMethod, PullAction, PullRef, ReviewerCandidate } from "./types";
+import {
+  REACTION_CONTENTS,
+  type MergeMethod,
+  type PullAction,
+  type PullRef,
+  type ReactionContent,
+  type ReviewerCandidate,
+} from "./types";
 
 const SHA = /^[0-9a-f]{40}$/;
 
@@ -207,6 +216,12 @@ export async function performAction(
       });
       return;
     }
+
+    case "react":
+      await graphql(token, action.reacted ? ADD_REACTION : REMOVE_REACTION, {
+        input: { subjectId: action.subjectId, content: action.content },
+      });
+      return;
 
     case "submit-review": {
       const ctx = await reviewContext(token, ref);
@@ -463,6 +478,13 @@ export function parseAction(input: unknown): PullAction | null {
     case "viewed":
       return isString(a.path) && typeof a.viewed === "boolean"
         ? { type: "viewed", path: a.path, viewed: a.viewed }
+        : null;
+    case "react":
+      return isString(a.subjectId) &&
+        a.subjectId.trim() !== "" &&
+        (REACTION_CONTENTS as readonly unknown[]).includes(a.content) &&
+        typeof a.reacted === "boolean"
+        ? { type: "react", subjectId: a.subjectId, content: a.content as ReactionContent, reacted: a.reacted }
         : null;
     case "submit-review":
       return (a.event === "APPROVE" || a.event === "REQUEST_CHANGES" || a.event === "COMMENT") &&

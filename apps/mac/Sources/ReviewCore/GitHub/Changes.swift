@@ -14,6 +14,7 @@ public enum Record: Hashable, Sendable, CaseIterable {
 public enum PullChange: Sendable, Equatable {
     case viewed(path: String, Bool)
     case resolved(threadID: String, Bool)
+    case react(subjectID: String, content: ReactionContent, Bool)
     case closed(Bool)
     case draft(Bool)
     case addThread(path: String, target: CommentTarget, body: String, publish: Bool)
@@ -34,6 +35,7 @@ public enum PullChange: Sendable, Equatable {
         switch self {
         case .viewed(let path, let on): ("viewed:\(path)", on)
         case .resolved(let id, let on): ("resolved:\(id)", on)
+        case .react(let id, let content, let on): ("react:\(id):\(content.rawValue)", on)
         case .closed(let on): ("closed", on)
         case .draft(let on): ("draft", on)
         default: nil
@@ -45,6 +47,7 @@ public enum PullChange: Sendable, Equatable {
         switch self {
         case .viewed(let path, _): .viewed(path: path, on)
         case .resolved(let id, _): .resolved(threadID: id, on)
+        case .react(let id, let content, _): .react(subjectID: id, content: content, on)
         case .closed: .closed(on)
         case .draft: .draft(on)
         default: self
@@ -55,7 +58,7 @@ public enum PullChange: Sendable, Equatable {
     /// already right and isn't listed.
     public var affects: Set<Record> {
         switch self {
-        case .viewed: []
+        case .viewed, .react: []
         // A pull request may need every conversation resolved before it merges.
         case .resolved, .enableAutoMerge, .disableAutoMerge: [.mergeOptions]
         case .addThread, .reply, .comment, .deleteComment, .discardReview: [.pull]
@@ -70,6 +73,7 @@ extension GitHubClient {
         switch change {
         case .viewed(let path, let on): try await setViewed(ref, path: path, on)
         case .resolved(let id, let on): try await setResolved(threadID: id, on)
+        case .react(let id, let content, let on): try await setReaction(subjectID: id, content: content, on)
         case .closed(let on): try await setClosed(ref, on)
         case .draft(let on): try await setDraft(ref, on)
         case .addThread(let path, let target, let body, let publish):

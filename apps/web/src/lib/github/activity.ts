@@ -26,6 +26,8 @@ function canGroupInlineReviews(a: ActivityEntry, b: ActivityEntry): boolean {
     a.automated === b.automated &&
     a.hiddenReason === null &&
     b.hiddenReason === null &&
+    (a.reactions?.length ?? 0) === 0 &&
+    (b.reactions?.length ?? 0) === 0 &&
     !a.bodyHTML &&
     !b.bodyHTML &&
     a.kind.type === "review" &&
