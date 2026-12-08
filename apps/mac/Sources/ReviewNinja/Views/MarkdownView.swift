@@ -395,6 +395,19 @@ final class MarkdownTextView: NSTextView {
     }
 
     override func clicked(onLink link: Any, at charIndex: Int) {
+        let modifiers = NSApp.currentEvent?.modifierFlags.intersection([.command, .option, .control, .shift]) ?? []
+        if modifiers.isEmpty,
+           let onOpenImage,
+           let textStorage,
+           charIndex >= 0, charIndex < textStorage.length,
+           let imageAttachment = textStorage.attribute(.attachment, at: charIndex, effectiveRange: nil)
+               as? MarkdownImageAttachment,
+           isSelfImageLink(imageAttachment),
+           let item = lightboxItem(for: imageAttachment)
+        {
+            onOpenImage(item)
+            return
+        }
         let url = (link as? URL) ?? (link as? String).flatMap(URL.init(string:))
         if let url, let ref = PullRef(pullURL: url), let onOpenPull {
             onOpenPull(ref)
@@ -403,7 +416,23 @@ final class MarkdownTextView: NSTextView {
         super.clicked(onLink: link, at: charIndex)
     }
 
-    // MARK: - Double-click to enlarge images and Mermaid diagrams
+    // MARK: - Single-click to enlarge images and Mermaid diagrams
+
+    private func isSelfImageLink(_ imageAttachment: MarkdownImageAttachment) -> Bool {
+        guard let link = imageAttachment.linkURL else { return false }
+        let resolved = MarkdownImageMap.shared.resolvedURL(for: imageAttachment.url)
+        return link.absoluteString == imageAttachment.url.absoluteString
+            || link.absoluteString == resolved.absoluteString
+            || LightboxImage.looksLikeImageURL(link)
+    }
+
+    private func isClickableLightboxAttachment(_ attachment: NSTextAttachment) -> Bool {
+        if attachment is MermaidAttachment { return true }
+        if let imageAttachment = attachment as? MarkdownImageAttachment {
+            return imageAttachment.linkURL == nil || isSelfImageLink(imageAttachment)
+        }
+        return false
+    }
 
     private func attachment(at windowPoint: NSPoint) -> NSTextAttachment? {
         guard let textStorage, let layoutManager, let textContainer else { return nil }
@@ -457,15 +486,34 @@ final class MarkdownTextView: NSTextView {
     }
 
     override func mouseDown(with event: NSEvent) {
-        if event.clickCount == 2,
-           let onOpenImage,
-           let hit = attachment(at: event.locationInWindow),
-           let item = lightboxItem(for: hit)
-        {
-            onOpenImage(item)
-            return
-        }
+        let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        let downPoint = event.locationInWindow
+        let unlinkedHit: (attachment: NSTextAttachment, item: LightboxImage)? = {
+            guard event.clickCount == 1,
+                  modifiers.isEmpty,
+                  onOpenImage != nil,
+                  let hit = attachment(at: downPoint),
+                  (hit as? MarkdownImageAttachment)?.linkURL == nil,
+                  let item = lightboxItem(for: hit)
+            else { return nil }
+            return (hit, item)
+        }()
+
         super.mouseDown(with: event)
+
+        if let unlinkedHit,
+           let onOpenImage,
+           selectedRange().length == 0,
+           let endEvent = NSApp.currentEvent,
+           endEvent.type == .leftMouseUp
+        {
+            let upPoint = endEvent.locationInWindow
+            if hypot(upPoint.x - downPoint.x, upPoint.y - downPoint.y) <= 4,
+               attachment(at: upPoint) === unlinkedHit.attachment
+            {
+                onOpenImage(unlinkedHit.item)
+            }
+        }
     }
 
     // MARK: - Context menu on Mermaid diagrams and images
@@ -658,6 +706,12 @@ final class MarkdownTextView: NSTextView {
 
     override func mouseMoved(with event: NSEvent) {
         super.mouseMoved(with: event)
+        if onOpenImage != nil,
+           let hit = attachment(at: event.locationInWindow),
+           isClickableLightboxAttachment(hit)
+        {
+            NSCursor.pointingHand.set()
+        }
         let point = convert(event.locationInWindow, from: nil)
         hover(rows.indices.first { rect(of: rows[$0]).contains(point) })
     }

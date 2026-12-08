@@ -57,13 +57,11 @@ const MarkdownHtml = memo(function MarkdownHtml({
   className,
   containerRef,
   onClick,
-  onDoubleClick,
 }: {
   html: string;
   className?: string;
   containerRef: RefObject<HTMLDivElement | null>;
   onClick?: (event: MouseEvent<HTMLDivElement>) => void;
-  onDoubleClick?: (event: MouseEvent<HTMLDivElement>) => void;
 }) {
   const markup = useMemo(() => ({ __html: html }), [html]);
   return (
@@ -71,7 +69,6 @@ const MarkdownHtml = memo(function MarkdownHtml({
       ref={containerRef}
       className={cn("markdown", className)}
       onClick={onClick}
-      onDoubleClick={onDoubleClick}
       dangerouslySetInnerHTML={markup}
     />
   );
@@ -131,11 +128,25 @@ export const Markdown = memo(function Markdown({
       const target = event.target;
       if (!(target instanceof Element)) return;
       if (target instanceof HTMLImageElement) {
+        const selection = window.getSelection();
+        if (selection && !selection.isCollapsed) return;
         const anchor = target.closest<HTMLAnchorElement>("a");
-        // GitHub wraps uploaded screenshots in `<a href="..."><img src="..."></a>`; suppress plain
-        // navigation so double-clicking to enlarge doesn't open a new tab on the first click.
-        if (anchor && isSelfImageLink(anchor, target)) {
+        // Open standalone images and GitHub self-image links (`<a href="..."><img src="..."></a>`)
+        // in the lightbox on a single click; keep normal navigation for linked badges.
+        if (!anchor || isSelfImageLink(anchor, target)) {
+          const src = target.currentSrc || target.src;
+          if (!src) return;
           event.preventDefault();
+          event.stopPropagation();
+          const linkedFullSrc =
+            anchor &&
+            (anchor.textContent ?? "").trim().length === 0 &&
+            anchor.href !== src &&
+            looksLikeImageUrl(anchor.href)
+              ? anchor.href
+              : null;
+          const href = linkedFullSrc ?? (src.startsWith("http://") || src.startsWith("https://") ? src : null);
+          setLightbox({ src, fullSrc: linkedFullSrc, alt: target.alt || "", href });
           return;
         }
       }
@@ -147,26 +158,6 @@ export const Markdown = memo(function Markdown({
     },
     [router],
   );
-
-  const handleDoubleClick = useCallback((event: MouseEvent<HTMLDivElement>) => {
-    const target = event.target;
-    if (!(target instanceof HTMLImageElement)) return;
-    const src = target.currentSrc || target.src;
-    if (!src) return;
-    event.preventDefault();
-    event.stopPropagation();
-    window.getSelection()?.removeAllRanges();
-    const anchor = target.closest<HTMLAnchorElement>("a");
-    const linkedFullSrc =
-      anchor &&
-      (anchor.textContent ?? "").trim().length === 0 &&
-      anchor.href !== src &&
-      looksLikeImageUrl(anchor.href)
-        ? anchor.href
-        : null;
-    const href = linkedFullSrc ?? (src.startsWith("http://") || src.startsWith("https://") ? src : null);
-    setLightbox({ src, fullSrc: linkedFullSrc, alt: target.alt || "", href });
-  }, []);
 
   useLayoutEffect(() => {
     const root = containerRef.current;
@@ -210,11 +201,14 @@ export const Markdown = memo(function Markdown({
         className={className}
         containerRef={containerRef}
         onClick={handleClick}
-        onDoubleClick={handleDoubleClick}
       />
       {slots.map((slot) =>
         createPortal(
-          <MermaidDiagram source={slot.source} originalHtml={slot.originalHtml} />,
+          <MermaidDiagram
+            source={slot.source}
+            originalHtml={slot.originalHtml}
+            onOpenImage={setLightbox}
+          />,
           slot.host,
           slot.key,
         ),

@@ -1,8 +1,9 @@
 "use client";
 
 import { Check, Code2, Copy, Eye } from "lucide-react";
-import { memo, useEffect, useState, useSyncExternalStore } from "react";
+import { memo, useEffect, useState, useSyncExternalStore, type MouseEvent } from "react";
 
+import type { LightboxImage } from "@/components/pull/image-lightbox";
 import { getCachedMermaidDataUrl, renderMermaidDataUrl } from "@/lib/mermaid";
 import { cn } from "@/lib/util";
 
@@ -31,9 +32,11 @@ interface RenderState {
 export const MermaidDiagram = memo(function MermaidDiagram({
   source,
   originalHtml,
+  onOpenImage,
 }: {
   source: string;
   originalHtml: string;
+  onOpenImage?: (image: LightboxImage) => void;
 }) {
   const dark = useDarkMode();
   const renderKey = `${dark ? "d" : "l"}\0${source}`;
@@ -120,7 +123,15 @@ export const MermaidDiagram = memo(function MermaidDiagram({
           <img
             src={dataUrl}
             alt="Mermaid diagram"
-            className="mermaid-image mx-auto block h-auto max-w-full"
+            className="mermaid-image mx-auto block h-auto max-w-full cursor-zoom-in"
+            onClick={(event: MouseEvent<HTMLImageElement>) => {
+              if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+              const selection = window.getSelection();
+              if (selection && !selection.isCollapsed) return;
+              event.preventDefault();
+              event.stopPropagation();
+              onOpenImage?.({ src: dataUrl, fullSrc: null, alt: "Mermaid diagram", href: null });
+            }}
           />
         </div>
       ) : (
