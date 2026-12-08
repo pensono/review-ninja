@@ -1,97 +1,103 @@
 import Foundation
-import SQLite3
 import Testing
 
 @testable import ReviewCore
 
-private func row(_ header: String, archived: Bool = false) -> HeaderRow {
-    HeaderRow(id: "s1", archived: archived, updatedAt: 1_795_564_800_000, value: header)
-}
-
 @Suite struct CursorSessionsTests {
-    let worktree = "/Users/me/.cursor/worktrees/regbase-research/jiu2"
+    let cursorWorktree = "/Users/me/.cursor/worktrees/regbase-research/jiu2"
+    let grokWorktree = "/Users/me/.grok/build-desktop/worktrees/regbase-research-2/36a58e"
 
-    @Test func takesTheFolderAndLatestBranchFromWhereTheAgentWorks() throws {
-        let header = """
-            {"name": "Global law tracking", "workspaceIdentifier": {"uri": {"fsPath": "\(worktree)"}},
-             "trackedGitRepos": [
-               {"repoPath": "\(worktree)/.pr-1", "branches": [{"branchName": "elsewhere", "lastInteractionAt": 9}]},
-               {"repoPath": "\(worktree)", "branches": [
-                 {"branchName": "cursor/new", "lastInteractionAt": 5},
-                 {"branchName": "cursor/old", "lastInteractionAt": 2}]}]}
-            """
-        let session = try #require(readSession(id: "s1", row: row(header)) { nil })
+    @Test func readsPinnedNonArchivedSessionMeta() throws {
+        let meta = SessionMeta(
+            sessionId: "s1",
+            title: "Global law tracking",
+            isArchived: false,
+            pinnedAtMs: 1_796_675_073_413,
+            updatedAtMs: 1_795_564_800_000,
+            createdAtMs: 1_795_560_000_000,
+            workspacePaths: [grokWorktree]
+        )
+        let session = try #require(readSession(fallbackID: "fallback", meta: meta))
+        #expect(session.id == "s1")
         #expect(session.name == "Global law tracking")
-        #expect(session.folder == worktree)
-        #expect(session.project == "regbase-research")
-        #expect(session.branch == "cursor/new")
+        #expect(session.folder == grokWorktree)
+        #expect(session.project == "regbase-research-2")
+        #expect(session.branch == nil)
         #expect(session.updatedAt == Date(timeIntervalSince1970: 1_795_564_800))
     }
 
-    @Test func leavesOutArchivedSessions() {
-        #expect(readSession(id: "s1", row: row(#"{"name": "Old"}"#, archived: true)) { nil } == nil)
+    @Test func leavesOutArchivedAndUnpinnedSessions() {
+        let archived = SessionMeta(
+            sessionId: "s1", title: "Old", isArchived: true, pinnedAtMs: 1000, updatedAtMs: 2000)
+        #expect(readSession(fallbackID: "s1", meta: archived) == nil)
+
+        let unpinned = SessionMeta(
+            sessionId: "s2", title: "Unpinned", isArchived: false, pinnedAtMs: nil, updatedAtMs: 2000)
+        #expect(readSession(fallbackID: "s2", meta: unpinned) == nil)
     }
 
-    @Test func namesADraftByItsPromptAndACloudAgentItKnowsNothingAbout() {
-        let draft = readSession(id: "s1", row: row("{}")) { "Let's combine the clients" }
-        #expect(draft?.name == "Let's combine the clients")
-        let cloud = readSession(id: "bc-1", row: nil) { nil }
-        #expect(cloud?.name == "Cloud agent")
-        #expect(cloud?.folder == nil && cloud?.updatedAt == nil)
+    @Test func fallsBackToNewAgentAndCreatedAtWhenOptionalFieldsMissing() throws {
+        let meta = SessionMeta(
+            sessionId: nil, title: "   ", isArchived: false, pinnedAtMs: 1000,
+            updatedAtMs: nil, createdAtMs: 1_795_564_800_000, workspacePaths: [])
+        let session = try #require(readSession(fallbackID: "dir-id", meta: meta))
+        #expect(session.id == "dir-id")
+        #expect(session.name == "New Agent")
+        #expect(session.folder == nil)
+        #expect(session.updatedAt == Date(timeIntervalSince1970: 1_795_564_800))
     }
 
-    @Test func titlesADraftByTheFirstLineOfItsPrompt() {
-        #expect(draftTitle(#"{"text": "\n  First line  \nSecond"}"#) == "First line")
-        #expect(draftTitle(#"{"text": "\#(String(repeating: "x", count: 100))"}"#)?.count == 80)
-        #expect(draftTitle(#"{"text": ""}"#) == nil)
-        #expect(draftTitle("not json") == nil)
-    }
-
-    @Test func keepsThePinnedIdsInOrder() {
-        #expect(parsePins(#"["a", 3, "bc-b"]"#) == ["a", "bc-b"])
-        #expect(parsePins(nil) == [])
-        #expect(parsePins("{") == [])
-    }
-
-    @Test func namesACursorWorktreeForTheRepositoryItCameFrom() {
-        #expect(projectOf(worktree) == "regbase-research")
+    @Test func namesGrokBuildAndCursorWorktreesForTheRepositoryTheyCameFrom() {
+        #expect(projectOf(cursorWorktree) == "regbase-research")
+        #expect(projectOf(grokWorktree) == "regbase-research-2")
         #expect(projectOf("/Users/me/code/regbase-research") == "regbase-research")
         #expect(projectOf("/Users/me/.cursor/review-ninja-2") == "review-ninja-2")
     }
 
-    @Test func readsPinsFromCursorsDatabases() throws {
+    @Test func readsPinnedSessionsFromGrokBuildDirectory() throws {
         let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("cursor-user-\(UUID().uuidString)")
+            .appendingPathComponent("grok-build-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: directory) }
-        try FileManager.default.createDirectory(
-            at: directory.appendingPathComponent("workspaceStorage/empty-window"), withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(
-            at: directory.appendingPathComponent("globalStorage"), withIntermediateDirectories: true)
-        try execute(
-            directory.appendingPathComponent("workspaceStorage/empty-window/state.vscdb").path,
-            """
-            CREATE TABLE ItemTable (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB);
-            INSERT INTO ItemTable VALUES ('cursor/pinnedComposers', '["old", "draft", "gone", "bc-1", "new"]');
-            """)
-        try execute(
-            directory.appendingPathComponent("globalStorage/state.vscdb").path,
-            """
-            CREATE TABLE composerHeaders (composerId TEXT, isArchived INTEGER, lastUpdatedAt INTEGER, value TEXT);
-            INSERT INTO composerHeaders VALUES ('old', 0, 1000, '{"name": "Old"}');
-            INSERT INTO composerHeaders VALUES ('new', 0, 3000, '{"name": "New", "workspaceIdentifier": {"uri": {"fsPath": "/w/app"}}}');
-            INSERT INTO composerHeaders VALUES ('draft', 0, 2000, '{}');
-            INSERT INTO composerHeaders VALUES ('gone', 1, 4000, '{"name": "Archived"}');
-            CREATE TABLE cursorDiskKV (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB);
-            INSERT INTO cursorDiskKV VALUES ('composerData:draft', '{"text": "Fix the build"}');
-            """)
+        let sessionsDir = directory.appendingPathComponent("sessions", isDirectory: true)
+
+        func writeMeta(_ id: String, _ json: String) throws {
+            let dir = sessionsDir.appendingPathComponent(id, isDirectory: true)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try json.write(to: dir.appendingPathComponent("meta.json"), atomically: true, encoding: .utf8)
+        }
+
+        try writeMeta(
+            "old",
+            #"{"schemaVersion":1,"sessionId":"old","title":"Old","isArchived":false,"pinnedAtMs":100,"updatedAtMs":1000}"#
+        )
+        try writeMeta(
+            "new",
+            #"{"schemaVersion":1,"sessionId":"new","title":"New","isArchived":false,"pinnedAtMs":200,"updatedAtMs":3000,"workspacePaths":["/w/app"]}"#
+        )
+        try writeMeta(
+            "untitled",
+            #"{"schemaVersion":1,"sessionId":"untitled","isArchived":false,"pinnedAtMs":150,"updatedAtMs":2000}"#
+        )
+        try writeMeta(
+            "archived",
+            #"{"schemaVersion":1,"sessionId":"archived","title":"Archived","isArchived":true,"pinnedAtMs":300,"updatedAtMs":4000}"#
+        )
+        try writeMeta(
+            "unpinned",
+            #"{"schemaVersion":1,"sessionId":"unpinned","title":"Unpinned","isArchived":false,"updatedAtMs":5000}"#
+        )
+
+        #expect(CursorStore.hasLocalDatabase(in: directory))
         let sessions = CursorStore.pinnedSessions(in: directory)
-        #expect(sessions.map(\.name) == ["New", "Fix the build", "Old", "Cloud agent"])
+        #expect(sessions.map(\.name) == ["New", "New Agent", "Old"])
         #expect(sessions.first?.folder == "/w/app")
         #expect(sessions.first?.project == "app")
     }
 
-    @Test func hasNoPinsWithoutCursor() {
-        #expect(CursorStore.pinnedSessions(in: URL(fileURLWithPath: "/nonexistent/cursor")).isEmpty)
+    @Test func hasNoPinsWithoutGrokBuild() {
+        let missing = URL(fileURLWithPath: "/nonexistent/grok-build")
+        #expect(!CursorStore.hasLocalDatabase(in: missing))
+        #expect(CursorStore.pinnedSessions(in: missing).isEmpty)
     }
 
     @Test func matchesSessionsAgainstOpenPullRequestsAndFiltersInDevelopment() {
@@ -144,14 +150,5 @@ private func row(_ header: String, archived: Bool = false) -> HeaderRow {
         let meta = gitMetadata(in: worktree.path)
         #expect(meta.branch == "cursor/feat")
         #expect(meta.repos == ["regbase/regbase-research"])
-    }
-}
-
-private func execute(_ path: String, _ sql: String) throws {
-    var db: OpaquePointer?
-    guard sqlite3_open(path, &db) == SQLITE_OK else { throw GitError(message: "could not create \(path)") }
-    defer { sqlite3_close(db) }
-    guard sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK else {
-        throw GitError(message: String(cString: sqlite3_errmsg(db)))
     }
 }

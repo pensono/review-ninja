@@ -13,87 +13,38 @@ import type { CursorTurn, LocalChangeKind, SessionFile } from "@/lib/sessions";
 import { isBinary, isSafePath, isStaged, isUnstaged, stagedState, type StatusEntry } from "./git-parse";
 
 const MAX_TURNS = 40;
-const MAX_BUBBLES_TO_SCAN = 80;
 const MAX_TEXT_BYTES = 2 * 1024 * 1024;
 const MAX_FILES = 3000;
-const SQL_BATCH_SIZE = 150;
+const CHECKPOINT_PREFIX = "agentHost:checkpoints:";
+const CHECKPOINT_RANGE_END = "agentHost:checkpoints;";
+const BASE_TURN_DIGITS = 12;
 
-export interface CursorDiffHunk {
-  original: {
-    startLineNumber: number;
-    endLineNumberExclusive: number;
-  };
-  modified: string[];
+interface CheckpointRow {
+  path?: string;
+  before?: string;
 }
 
-interface ComposerData {
-  headerLog?: { chunkCount?: number };
-  fullConversationHeadersOnly?: Array<{
-    bubbleId?: string;
-    type?: number;
-    grouping?: { isSimulatedMsg?: boolean };
-  }>;
-  originalFileStates?: Record<
-    string,
-    {
-      isNewlyCreated?: boolean;
-      content?: string;
-      contentKey?: string;
-    }
-  >;
+interface SessionManifest {
+  latestRootBlobIdHex?: string;
 }
 
-interface UserBubble {
-  type?: number;
-  text?: string;
-  createdAt?: string;
-  checkpointId?: string;
+interface RootHeader {
+  turns?: [number, number];
+  lastTurn?: string;
 }
 
-interface CheckpointRecord {
-  files?: Array<{
-    uri?: { path?: string; external?: string };
-    originalModelDiffWrtV0?: CursorDiffHunk[];
-  }>;
-  nonExistentFiles?: Array<{
-    uri?: { path?: string; external?: string };
-  }>;
+interface FileCheckpoint {
+  baseTurnCount: number;
+  before: string | null;
 }
 
-interface ParsedCheckpoint {
-  files: Map<string, CursorDiffHunk[]>;
-  nonExistent: Set<string>;
+interface TurnInfo {
+  id: string;
+  headline: string;
+  at: string;
 }
 
-interface TrackedFile {
-  isNewlyCreated: boolean;
-  inlineContent?: string;
-  contentKey?: string;
-}
-
-/** Reconstructs a file's text at a checkpoint by applying Cursor's `originalModelDiffWrtV0` hunks onto `v0`. */
-export function applyCheckpointDiff(v0: string, hunks: readonly CursorDiffHunk[]): string {
-  if (hunks.length === 0) return v0;
-  const lines = v0.split("\n");
-  const sorted = [...hunks].sort((a, b) => a.original.startLineNumber - b.original.startLineNumber);
-  const out: string[] = [];
-  let pos = 1;
-  for (const hunk of sorted) {
-    const start = Math.max(pos, Math.min(hunk.original.startLineNumber, lines.length + 1));
-    const endExclusive = Math.max(start, Math.min(hunk.original.endLineNumberExclusive, lines.length + 1));
-    if (pos < start) {
-      out.push(...lines.slice(pos - 1, start - 1));
-    }
-    out.push(...hunk.modified);
-    pos = endExclusive;
-  }
-  if (pos <= lines.length) {
-    out.push(...lines.slice(pos - 1));
-  }
-  return out.join("\n");
-}
-
-/** Cleans a user bubble's text into a single-line prompt headline. */
+/** Cleans a user message's text into a single-line prompt headline. */
 export function cleanTurnHeadline(text: string | null | undefined): string {
   if (!text) return "Turn";
   const stripped = text
@@ -109,19 +60,38 @@ export function cleanTurnHeadline(text: string | null | undefined): string {
   return line.length > 80 ? `${line.slice(0, 79)}…` : line;
 }
 
-function userDir(override?: string): string {
-  if (override) return override;
-  if (process.env.CURSOR_USER_DIR) return process.env.CURSOR_USER_DIR;
-  const home = os.homedir();
-  if (process.platform === "darwin") return path.join(home, "Library", "Application Support", "Cursor", "User");
-  if (process.platform === "win32") {
-    return path.join(process.env.APPDATA ?? path.join(home, "AppData", "Roaming"), "Cursor", "User");
-  }
-  return path.join(process.env.XDG_CONFIG_HOME ?? path.join(home, ".config"), "Cursor", "User");
+/** Parses the 12-digit `baseTurnCount` from an `agentHost:checkpoints:<12-digit>:<hash>` key. */
+export function parseCheckpointTurnIndex(key: string): number | null {
+  if (!key.startsWith(CHECKPOINT_PREFIX)) return null;
+  const start = CHECKPOINT_PREFIX.length;
+  const digits = key.slice(start, start + BASE_TURN_DIGITS);
+  if (!/^[0-9]{12}$/.test(digits)) return null;
+  const after = key[start + BASE_TURN_DIGITS];
+  if (after !== undefined && after !== ":") return null;
+  return Number(digits);
 }
 
-function withGlobalDb<T>(fallback: T, read: (db: DatabaseSync) => T, cursorDir?: string): T {
-  const file = path.join(userDir(cursorDir), "globalStorage", "state.vscdb");
+function grokDir(override?: string): string {
+  if (override) return override;
+  const envDir = process.env.GROK_BUILD_DIR?.trim();
+  if (envDir) return envDir;
+  return path.join(os.homedir(), ".grok", "agent-host-daemon");
+}
+
+function isSafeSessionId(sessionId: string): boolean {
+  return (
+    Boolean(sessionId) &&
+    !sessionId.startsWith("bc-") &&
+    !sessionId.includes("/") &&
+    !sessionId.includes("\\") &&
+    sessionId !== "." &&
+    sessionId !== ".."
+  );
+}
+
+function withSessionDb<T>(sessionId: string, fallback: T, read: (db: DatabaseSync) => T, baseDir?: string): T {
+  if (!isSafeSessionId(sessionId)) return fallback;
+  const file = path.join(grokDir(baseDir), "sessions", sessionId, "session.sqlite");
   if (!existsSync(file)) return fallback;
   const db = new DatabaseSync(file, { readOnly: true });
   try {
@@ -131,31 +101,25 @@ function withGlobalDb<T>(fallback: T, read: (db: DatabaseSync) => T, cursorDir?:
   }
 }
 
-function decodeValue(value: unknown): string | null {
+function decodeText(value: unknown): string | null {
   if (value == null) return null;
   return typeof value === "string" ? value : Buffer.from(value as Uint8Array).toString("utf8");
 }
 
-function readItem(db: DatabaseSync, key: string): string | null {
-  const row = db.prepare("SELECT value FROM cursorDiskKV WHERE key = ?").get(key) as { value: unknown } | undefined;
-  return decodeValue(row?.value);
+function decodeBytes(value: unknown): Buffer | null {
+  if (value == null) return null;
+  if (typeof value === "string") return Buffer.from(value, "utf8");
+  return Buffer.from(value as Uint8Array);
 }
 
-function batchItems(db: DatabaseSync, keys: readonly string[]): Map<string, string> {
-  const unique = [...new Set(keys)];
-  const out = new Map<string, string>();
-  for (let start = 0; start < unique.length; start += SQL_BATCH_SIZE) {
-    const chunk = unique.slice(start, start + SQL_BATCH_SIZE);
-    const placeholders = chunk.map(() => "?").join(", ");
-    const rows = db
-      .prepare(`SELECT key, value FROM cursorDiskKV WHERE key IN (${placeholders})`)
-      .all(...chunk) as { key: string; value: unknown }[];
-    for (const row of rows) {
-      const value = decodeValue(row.value);
-      if (value !== null) out.set(row.key, value);
-    }
-  }
-  return out;
+function readItemText(db: DatabaseSync, table: "ItemTable" | "cursorDiskKV", key: string): string | null {
+  const row = db.prepare(`SELECT value FROM ${table} WHERE key = ?`).get(key) as { value: unknown } | undefined;
+  return decodeText(row?.value);
+}
+
+function readBlobBytes(db: DatabaseSync, key: string): Buffer | null {
+  const row = db.prepare("SELECT value FROM cursorDiskKV WHERE key = ?").get(key) as { value: unknown } | undefined;
+  return decodeBytes(row?.value);
 }
 
 function safeRealpath(p: string): string | null {
@@ -215,147 +179,59 @@ export function relativeCheckpointPath(uriOrPath: string, root: string, realRoot
   return null;
 }
 
-function loadComposer(db: DatabaseSync, sessionId: string): ComposerData | null {
-  const raw = readItem(db, `composerData:${sessionId}`);
-  if (!raw) return null;
-  try {
-    return JSON.parse(raw) as ComposerData;
-  } catch {
-    return null;
-  }
+function formatTurnIndex(index: number): string {
+  return String(index).padStart(BASE_TURN_DIGITS, "0");
 }
 
-function trackedFilesOf(composer: ComposerData, root: string, realRoot: string | null): Map<string, TrackedFile> {
-  const out = new Map<string, TrackedFile>();
-  for (const [uri, state] of Object.entries(composer.originalFileStates ?? {})) {
-    const rel = relativeCheckpointPath(uri, root, realRoot);
-    if (!rel) continue;
-    out.set(rel, {
-      isNewlyCreated: state.isNewlyCreated === true,
-      inlineContent: state.content,
-      contentKey: state.contentKey,
-    });
-  }
-  return out;
+function parseTurnCheckpointId(id: string): number | null {
+  if (!/^[0-9]+$/.test(id)) return null;
+  const parsed = Number(id);
+  return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : null;
 }
 
-function recentUserBubbleIds(db: DatabaseSync, sessionId: string, composer: ComposerData): string[] {
-  const chunkCount = composer.headerLog?.chunkCount ?? 0;
-  if (chunkCount > 0) {
-    const collected: string[] = [];
-    for (let idx = chunkCount - 1; idx >= 0; idx -= 1) {
-      const key = `composerConvHeaders:${sessionId}:${String(idx).padStart(6, "0")}`;
-      const raw = readItem(db, key);
-      if (!raw) continue;
-      let entries: NonNullable<ComposerData["fullConversationHeadersOnly"]>;
-      try {
-        entries = JSON.parse(raw) as NonNullable<ComposerData["fullConversationHeadersOnly"]>;
-      } catch {
-        continue;
-      }
-      if (!Array.isArray(entries)) continue;
-      for (let j = entries.length - 1; j >= 0; j -= 1) {
-        const entry = entries[j];
-        if (entry?.type === 1 && entry.bubbleId && !entry.grouping?.isSimulatedMsg) {
-          collected.push(entry.bubbleId);
-          if (collected.length >= MAX_BUBBLES_TO_SCAN) break;
-        }
-      }
-      if (collected.length >= MAX_BUBBLES_TO_SCAN) break;
-    }
-    return collected.reverse();
-  }
-
-  const ids = (composer.fullConversationHeadersOnly ?? [])
-    .filter((entry) => entry?.type === 1 && entry.bubbleId && !entry.grouping?.isSimulatedMsg)
-    .map((entry) => entry.bubbleId!);
-  return ids.length > MAX_BUBBLES_TO_SCAN ? ids.slice(-MAX_BUBBLES_TO_SCAN) : ids;
-}
-
-function parseCheckpoint(raw: string, root: string, realRoot: string | null): ParsedCheckpoint | null {
-  let record: CheckpointRecord;
-  try {
-    record = JSON.parse(raw) as CheckpointRecord;
-  } catch {
-    return null;
-  }
-  const files = new Map<string, CursorDiffHunk[]>();
-  for (const ref of record.files ?? []) {
-    const candidate = ref.uri?.path ?? ref.uri?.external;
-    if (!candidate) continue;
-    const rel = relativeCheckpointPath(candidate, root, realRoot);
-    if (!rel) continue;
-    files.set(rel, ref.originalModelDiffWrtV0 ?? []);
-  }
-  const nonExistent = new Set<string>();
-  for (const ref of record.nonExistentFiles ?? []) {
-    const candidate = ref.uri?.path ?? ref.uri?.external;
-    if (!candidate) continue;
-    const rel = relativeCheckpointPath(candidate, root, realRoot);
-    if (rel) nonExistent.add(rel);
-  }
-  return { files, nonExistent };
-}
-
-function hunksEqual(a: readonly CursorDiffHunk[], b: readonly CursorDiffHunk[]): boolean {
-  if (a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i += 1) {
-    const ha = a[i];
-    const hb = b[i];
-    if (
-      ha.original.startLineNumber !== hb.original.startLineNumber ||
-      ha.original.endLineNumberExclusive !== hb.original.endLineNumberExclusive ||
-      ha.modified.length !== hb.modified.length
-    ) {
-      return false;
-    }
-    for (let j = 0; j < ha.modified.length; j += 1) {
-      if (ha.modified[j] !== hb.modified[j]) return false;
-    }
-  }
-  return true;
-}
-
-function fileDiffersBetweenCheckpoints(
-  relPath: string,
-  start: ParsedCheckpoint,
-  end: ParsedCheckpoint,
-  tracked: Map<string, TrackedFile>,
-): boolean {
-  const startGone = start.nonExistent.has(relPath);
-  const endGone = end.nonExistent.has(relPath);
-  const info = tracked.get(relPath);
-  const isNew = info?.isNewlyCreated === true;
-  const startExists = !startGone && (start.files.has(relPath) || (!isNew && info !== undefined));
-  const endExists = !endGone && (end.files.has(relPath) || (!isNew && info !== undefined));
-  if (startExists !== endExists) return true;
-  if (!startExists) return false;
-  return !hunksEqual(start.files.get(relPath) ?? [], end.files.get(relPath) ?? []);
-}
-
-function loadV0(db: DatabaseSync, info: TrackedFile, ofsCache: Map<string, string> | null): string | null {
-  if (info.inlineContent !== undefined) return info.inlineContent;
-  if (!info.contentKey) return null;
-  if (ofsCache) return ofsCache.get(info.contentKey) ?? null;
-  return readItem(db, info.contentKey);
-}
-
-function reconstructFile(
+function loadCheckpoints(
   db: DatabaseSync,
-  relPath: string,
-  checkpoint: ParsedCheckpoint,
-  tracked: Map<string, TrackedFile>,
-  ofsCache: Map<string, string> | null,
-): string | null {
-  if (checkpoint.nonExistent.has(relPath)) return null;
-  const info = tracked.get(relPath);
-  const hunks = checkpoint.files.get(relPath);
-  if (hunks !== undefined) {
-    const v0 = info && !info.isNewlyCreated ? (loadV0(db, info, ofsCache) ?? "") : "";
-    return applyCheckpointDiff(v0, hunks);
+  root: string,
+  realRoot: string | null,
+  fromTurn: number | null,
+): { byPath: Map<string, FileCheckpoint[]>; turnIndices: number[] } {
+  const lowerBound = fromTurn !== null && fromTurn > 0 ? `${CHECKPOINT_PREFIX}${formatTurnIndex(fromTurn)}:` : CHECKPOINT_PREFIX;
+  const rows = db
+    .prepare("SELECT key, value FROM ItemTable WHERE key >= ? AND key < ?")
+    .all(lowerBound, CHECKPOINT_RANGE_END) as { key: string; value: unknown }[];
+
+  const byPath = new Map<string, FileCheckpoint[]>();
+  const turnSet = new Set<number>();
+
+  for (const row of rows) {
+    const baseTurnCount = parseCheckpointTurnIndex(row.key);
+    if (baseTurnCount === null) continue;
+    const raw = decodeText(row.value);
+    if (!raw) continue;
+    let parsed: CheckpointRow;
+    try {
+      parsed = JSON.parse(raw) as CheckpointRow;
+    } catch {
+      continue;
+    }
+    if (typeof parsed.path !== "string" || !parsed.path) continue;
+    const rel = relativeCheckpointPath(parsed.path, root, realRoot);
+    if (!rel) continue;
+    const before = typeof parsed.before === "string" ? parsed.before : null;
+    const list = byPath.get(rel);
+    if (list) {
+      list.push({ baseTurnCount, before });
+    } else {
+      byPath.set(rel, [{ baseTurnCount, before }]);
+    }
+    turnSet.add(baseTurnCount);
   }
-  if (!info || info.isNewlyCreated) return null;
-  return loadV0(db, info, ofsCache) ?? "";
+
+  for (const entries of byPath.values()) {
+    entries.sort((a, b) => a.baseTurnCount - b.baseTurnCount);
+  }
+  const turnIndices = [...turnSet].sort((a, b) => a - b);
+  return { byPath, turnIndices };
 }
 
 function readWorktreeText(root: string, realRoot: string | null, relPath: string): string | null {
@@ -374,42 +250,175 @@ function readWorktreeText(root: string, realRoot: string | null, relPath: string
   }
 }
 
-function countChangesBetweenCheckpoints(
-  start: ParsedCheckpoint,
-  end: ParsedCheckpoint,
-  tracked: Map<string, TrackedFile>,
-): number {
-  const paths = new Set<string>([...start.files.keys(), ...end.files.keys(), ...start.nonExistent, ...end.nonExistent]);
-  let count = 0;
-  for (const rel of paths) {
-    if (fileDiffersBetweenCheckpoints(rel, start, end, tracked)) count += 1;
-  }
-  return count;
-}
-
-function countChangesToWorktree(
-  db: DatabaseSync,
+function cachedWorktreeText(
+  relPath: string,
   root: string,
   realRoot: string | null,
-  start: ParsedCheckpoint,
-  tracked: Map<string, TrackedFile>,
-): number {
-  const paths = new Set<string>([...tracked.keys(), ...start.files.keys(), ...start.nonExistent]);
-  const neededKeys: string[] = [];
-  for (const rel of paths) {
-    const info = tracked.get(rel);
-    if (info && !info.isNewlyCreated && info.inlineContent === undefined && info.contentKey) {
-      neededKeys.push(info.contentKey);
+  cache: Map<string, string | null>,
+): string | null {
+  if (cache.has(relPath)) return cache.get(relPath) ?? null;
+  const value = readWorktreeText(root, realRoot, relPath);
+  cache.set(relPath, value);
+  return value;
+}
+
+function reconstructFile(
+  relPath: string,
+  turnIndex: number,
+  byPath: ReadonlyMap<string, FileCheckpoint[]>,
+  root: string,
+  realRoot: string | null,
+  worktreeCache: Map<string, string | null>,
+): string | null {
+  const entries = byPath.get(relPath);
+  if (entries) {
+    const match = entries.find((entry) => entry.baseTurnCount >= turnIndex);
+    if (match) return match.before;
+  }
+  return cachedWorktreeText(relPath, root, realRoot, worktreeCache);
+}
+
+// MARK: Minimal protobuf wire decoder for Grok Build turn blobs
+
+interface ProtoField {
+  field: number;
+  varint?: number;
+  bytes?: Buffer;
+}
+
+function decodeProtoFields(buf: Buffer): ProtoField[] {
+  const out: ProtoField[] = [];
+  let i = 0;
+  const n = buf.length;
+  while (i < n) {
+    let tag = 0;
+    let shift = 0;
+    while (i < n) {
+      const byte = buf[i++];
+      tag |= (byte & 0x7f) << shift;
+      if (!(byte & 0x80)) break;
+      shift += 7;
+      if (shift >= 35) return out;
+    }
+    const field = tag >>> 3;
+    const wire = tag & 7;
+    if (wire === 0) {
+      let val = 0;
+      let factor = 1;
+      let bytes = 0;
+      while (i < n) {
+        const byte = buf[i++];
+        val += (byte & 0x7f) * factor;
+        if (!(byte & 0x80)) break;
+        factor *= 128;
+        bytes += 1;
+        if (bytes >= 10) return out;
+      }
+      out.push({ field, varint: val });
+    } else if (wire === 1) {
+      if (i + 8 > n) break;
+      i += 8;
+    } else if (wire === 2) {
+      let len = 0;
+      let s = 0;
+      while (i < n) {
+        const byte = buf[i++];
+        len |= (byte & 0x7f) << s;
+        if (!(byte & 0x80)) break;
+        s += 7;
+        if (s >= 35) return out;
+      }
+      if (len < 0 || i + len > n) break;
+      out.push({ field, bytes: buf.subarray(i, i + len) });
+      i += len;
+    } else if (wire === 5) {
+      if (i + 4 > n) break;
+      i += 4;
+    } else {
+      break;
     }
   }
-  const ofsCache = batchItems(db, neededKeys);
-  let count = 0;
-  for (const rel of paths) {
-    const baseText = reconstructFile(db, rel, start, tracked, ofsCache);
-    const headText = readWorktreeText(root, realRoot, rel);
-    if (baseText !== headText) count += 1;
+  return out;
+}
+
+function loadRootHeader(db: DatabaseSync, sessionId: string, baseDir?: string): RootHeader | null {
+  let rootHex: string | undefined;
+  const rawManifest = readItemText(db, "ItemTable", "agentHost:sessionManifest");
+  if (rawManifest) {
+    try {
+      const manifest = JSON.parse(rawManifest) as SessionManifest;
+      rootHex = manifest.latestRootBlobIdHex;
+    } catch {}
   }
-  return count;
+  if (!rootHex) {
+    try {
+      const metaRaw = readFileSync(path.join(grokDir(baseDir), "sessions", sessionId, "meta.json"), "utf8");
+      const meta = JSON.parse(metaRaw) as SessionManifest;
+      rootHex = meta.latestRootBlobIdHex;
+    } catch {}
+  }
+  if (!rootHex) return null;
+  const rootBytes = readBlobBytes(db, `agentKv:blob:${rootHex}`);
+  if (!rootBytes || rootBytes.length < 4) return null;
+  const headerLength = rootBytes.readUInt32LE(0);
+  if (headerLength <= 0 || 4 + headerLength > rootBytes.length) return null;
+  try {
+    return JSON.parse(rootBytes.subarray(4, 4 + headerLength).toString("utf8")) as RootHeader;
+  } catch {
+    return null;
+  }
+}
+
+function resolveTurnBlobHex(db: DatabaseSync, baseTurnCount: number, rootHeader: RootHeader | null): string | null {
+  if (Array.isArray(rootHeader?.turns) && rootHeader.turns.length >= 2) {
+    const [start, end] = rootHeader.turns;
+    const listedCount = Math.max(0, end - start);
+    if (baseTurnCount < listedCount) {
+      const ref = readBlobBytes(db, `agentHost:turns:${formatTurnIndex(start + baseTurnCount)}`);
+      return ref && ref.length === 32 ? ref.toString("hex") : null;
+    }
+    if (baseTurnCount === listedCount && rootHeader.lastTurn) {
+      return rootHeader.lastTurn;
+    }
+    return null;
+  }
+  const ref = readBlobBytes(db, `agentHost:turns:${formatTurnIndex(baseTurnCount)}`);
+  return ref && ref.length === 32 ? ref.toString("hex") : null;
+}
+
+function loadTurnInfo(db: DatabaseSync, baseTurnCount: number, rootHeader: RootHeader | null): TurnInfo {
+  const fallback: TurnInfo = { id: `turn:${baseTurnCount}`, headline: "Turn", at: "" };
+  const turnHex = resolveTurnBlobHex(db, baseTurnCount, rootHeader);
+  if (!turnHex) return fallback;
+  const turnBlob = readBlobBytes(db, `agentKv:blob:${turnHex}`);
+  if (!turnBlob) return fallback;
+
+  // ConversationTurnStructure: field 1 = AgentConversationTurnStructure
+  const agentTurnBytes = decodeProtoFields(turnBlob).find((f) => f.field === 1)?.bytes;
+  if (!agentTurnBytes) return fallback;
+  const agentFields = decodeProtoFields(agentTurnBytes);
+  const userRef = agentFields.find((f) => f.field === 1)?.bytes;
+  if (!userRef || userRef.length !== 32) return fallback;
+  const fallbackMsgId = agentFields.find((f) => f.field === 10)?.bytes?.toString("utf8");
+
+  const userBlob = readBlobBytes(db, `agentKv:blob:${userRef.toString("hex")}`);
+  if (!userBlob) return fallback;
+
+  const userFields = decodeProtoFields(userBlob);
+  let text = userFields.find((f) => f.field === 1)?.bytes?.toString("utf8") ?? "";
+  if (!text) {
+    const textBlobRef = userFields.find((f) => f.field === 18)?.bytes;
+    if (textBlobRef && textBlobRef.length === 32) {
+      const spilled = readBlobBytes(db, `agentKv:blob:${textBlobRef.toString("hex")}`);
+      if (spilled) text = spilled.toString("utf8");
+    }
+  }
+  const messageId = userFields.find((f) => f.field === 2)?.bytes?.toString("utf8");
+  const dateMs =
+    userFields.find((f) => f.field === 25)?.varint ?? userFields.find((f) => f.field === 26)?.varint ?? null;
+  const at = dateMs !== null && Number.isFinite(dateMs) && dateMs > 0 ? new Date(dateMs).toISOString() : "";
+  const id = messageId || fallbackMsgId || fallback.id;
+  return { id, headline: cleanTurnHeadline(text), at };
 }
 
 function countLineDiff(oldText: string, newText: string): { additions: number; deletions: number } {
@@ -425,117 +434,93 @@ function countLineDiff(oldText: string, newText: string): { additions: number; d
 }
 
 /** Lists recent turns of `sessionId` that modified at least one file in `root`, oldest first. */
-export function loadCursorTurns(sessionId: string, root: string, cursorDir?: string): CursorTurn[] {
-  if (!sessionId || sessionId.startsWith("bc-")) return [];
-  return withGlobalDb(
+export function loadCursorTurns(sessionId: string, root: string, grokBuildBaseDir?: string): CursorTurn[] {
+  return withSessionDb(
+    sessionId,
     [],
     (db) => {
-      const composer = loadComposer(db, sessionId);
-      if (!composer) return [];
       const realRoot = safeRealpath(root);
-      const tracked = trackedFilesOf(composer, root, realRoot);
-      if (tracked.size === 0) return [];
+      const { byPath, turnIndices } = loadCheckpoints(db, root, realRoot, null);
+      if (turnIndices.length === 0) return [];
 
-      const bubbleIds = recentUserBubbleIds(db, sessionId, composer);
-      if (bubbleIds.length === 0) return [];
-      const bubbleMap = batchItems(
-        db,
-        bubbleIds.map((bid) => `bubbleId:${sessionId}:${bid}`),
-      );
-
-      const rawTurns: Array<{ id: string; headline: string; at: string; checkpointId: string }> = [];
-      for (const bid of bubbleIds) {
-        const raw = bubbleMap.get(`bubbleId:${sessionId}:${bid}`);
-        if (!raw) continue;
-        let bubble: UserBubble;
-        try {
-          bubble = JSON.parse(raw) as UserBubble;
-        } catch {
-          continue;
+      const filesByTurn = new Map<number, string[]>();
+      for (const [relPath, entries] of byPath) {
+        for (const entry of entries) {
+          const list = filesByTurn.get(entry.baseTurnCount);
+          if (list) list.push(relPath);
+          else filesByTurn.set(entry.baseTurnCount, [relPath]);
         }
-        if (bubble.type !== 1 || !bubble.checkpointId) continue;
-        rawTurns.push({
-          id: bid,
-          headline: cleanTurnHeadline(bubble.text),
-          at: bubble.createdAt ?? "",
-          checkpointId: bubble.checkpointId,
-        });
-      }
-      if (rawTurns.length === 0) return [];
-
-      const uniqueCpIds = [...new Set(rawTurns.map((t) => t.checkpointId))];
-      const cpRawMap = batchItems(
-        db,
-        uniqueCpIds.map((cpId) => `checkpointId:${sessionId}:${cpId}`),
-      );
-      const parsedCps = new Map<string, ParsedCheckpoint>();
-      for (const cpId of uniqueCpIds) {
-        const raw = cpRawMap.get(`checkpointId:${sessionId}:${cpId}`);
-        if (!raw) continue;
-        const parsed = parseCheckpoint(raw, root, realRoot);
-        if (parsed) parsedCps.set(cpId, parsed);
       }
 
-      const turns: CursorTurn[] = [];
-      for (let i = 0; i < rawTurns.length; i += 1) {
-        const current = rawTurns[i];
-        const startCp = parsedCps.get(current.checkpointId);
-        if (!startCp) continue;
-        const endCpId = i + 1 < rawTurns.length ? rawTurns[i + 1].checkpointId : null;
+      const worktreeCache = new Map<string, string | null>();
+      const changedTurns: Array<{ startT: number; endT: number | null; changed: number }> = [];
+
+      for (let i = 0; i < turnIndices.length; i += 1) {
+        const startT = turnIndices[i];
+        const endT = i + 1 < turnIndices.length ? turnIndices[i + 1] : null;
+        const candidates = filesByTurn.get(startT) ?? [];
         let changed = 0;
-        if (endCpId) {
-          const endCp = parsedCps.get(endCpId);
-          if (!endCp) continue;
-          changed = countChangesBetweenCheckpoints(startCp, endCp, tracked);
-        } else {
-          changed = countChangesToWorktree(db, root, realRoot, startCp, tracked);
+        for (const relPath of candidates) {
+          const baseText = reconstructFile(relPath, startT, byPath, root, realRoot, worktreeCache);
+          const headText =
+            endT !== null
+              ? reconstructFile(relPath, endT, byPath, root, realRoot, worktreeCache)
+              : cachedWorktreeText(relPath, root, realRoot, worktreeCache);
+          if (baseText !== headText) changed += 1;
         }
-        if (changed === 0) continue;
-        turns.push({
-          id: current.id,
-          number: 0,
-          headline: current.headline,
-          at: current.at,
-          startCheckpointId: current.checkpointId,
-          endCheckpointId: endCpId,
-          changedFiles: changed,
-        });
+        if (changed > 0) {
+          changedTurns.push({ startT, endT, changed });
+        }
       }
 
-      const trimmed = turns.length > MAX_TURNS ? turns.slice(-MAX_TURNS) : turns;
-      return trimmed.map((turn, index) => ({ ...turn, number: index + 1 }));
+      if (changedTurns.length === 0) return [];
+      const trimmed = changedTurns.length > MAX_TURNS ? changedTurns.slice(-MAX_TURNS) : changedTurns;
+      const rootHeader = loadRootHeader(db, sessionId, grokBuildBaseDir);
+
+      return trimmed.map((item, index) => {
+        const info = loadTurnInfo(db, item.startT, rootHeader);
+        return {
+          id: info.id,
+          number: index + 1,
+          headline: info.headline,
+          at: info.at,
+          startCheckpointId: String(item.startT),
+          endCheckpointId: item.endT === null ? null : String(item.endT),
+          changedFiles: item.changed,
+        };
+      });
     },
-    cursorDir,
+    grokBuildBaseDir,
   );
 }
 
-/** Reconstructs a single file's content at `checkpointId`. */
+/** Reconstructs a single file's content at `checkpointId` (a `baseTurnCount` string). */
 export function checkpointFileContent(
   sessionId: string,
   checkpointId: string,
   root: string,
   relPath: string,
-  cursorDir?: string,
+  grokBuildBaseDir?: string,
 ): FileContent {
   if (!isSafePath(relPath)) return { text: null, reason: "missing" };
-  return withGlobalDb<FileContent>(
+  const turnIndex = parseTurnCheckpointId(checkpointId);
+  if (turnIndex === null) return { text: null, reason: "missing" };
+
+  return withSessionDb<FileContent>(
+    sessionId,
     { text: null, reason: "missing" },
     (db) => {
-      const composer = loadComposer(db, sessionId);
-      const rawCp = readItem(db, `checkpointId:${sessionId}:${checkpointId}`);
-      if (!composer || !rawCp) return { text: null, reason: "missing" };
       const realRoot = safeRealpath(root);
-      const tracked = trackedFilesOf(composer, root, realRoot);
-      const cp = parseCheckpoint(rawCp, root, realRoot);
-      if (!cp) return { text: null, reason: "missing" };
-      const text = reconstructFile(db, relPath, cp, tracked, null);
+      const { byPath } = loadCheckpoints(db, root, realRoot, turnIndex);
+      const worktreeCache = new Map<string, string | null>();
+      const text = reconstructFile(relPath, turnIndex, byPath, root, realRoot, worktreeCache);
       if (text === null) return { text: null, reason: "missing" };
       const bytes = Buffer.from(text, "utf8");
       if (bytes.byteLength > MAX_TEXT_BYTES) return { text: null, reason: "too-large" };
       if (isBinary(bytes)) return { text: null, reason: "binary" };
       return { text, reason: null };
     },
-    cursorDir,
+    grokBuildBaseDir,
   );
 }
 
@@ -546,56 +531,40 @@ export function diffCheckpointFiles(
   startCheckpointId: string,
   endCheckpointId: string | null,
   statusByPath: ReadonlyMap<string, StatusEntry>,
-  cursorDir?: string,
+  grokBuildBaseDir?: string,
 ): { files: SessionFile[]; truncated: boolean } {
-  return withGlobalDb(
+  const startT = parseTurnCheckpointId(startCheckpointId);
+  if (startT === null) return { files: [], truncated: false };
+  const endT = endCheckpointId === null ? null : parseTurnCheckpointId(endCheckpointId);
+  if (endCheckpointId !== null && endT === null) return { files: [], truncated: false };
+
+  return withSessionDb(
+    sessionId,
     { files: [], truncated: false },
     (db) => {
-      const composer = loadComposer(db, sessionId);
-      const rawStart = readItem(db, `checkpointId:${sessionId}:${startCheckpointId}`);
-      if (!composer || !rawStart) return { files: [], truncated: false };
       const realRoot = safeRealpath(root);
-      const tracked = trackedFilesOf(composer, root, realRoot);
-      const startCp = parseCheckpoint(rawStart, root, realRoot);
-      if (!startCp) return { files: [], truncated: false };
+      const { byPath } = loadCheckpoints(db, root, realRoot, startT);
 
-      let endCp: ParsedCheckpoint | null = null;
-      if (endCheckpointId) {
-        const rawEnd = readItem(db, `checkpointId:${sessionId}:${endCheckpointId}`);
-        if (!rawEnd) return { files: [], truncated: false };
-        endCp = parseCheckpoint(rawEnd, root, realRoot);
-        if (!endCp) return { files: [], truncated: false };
+      const candidates: string[] = [];
+      for (const [relPath, entries] of byPath) {
+        const touched = entries.some(
+          (entry) => entry.baseTurnCount >= startT && (endT === null || entry.baseTurnCount < endT),
+        );
+        if (touched) candidates.push(relPath);
       }
+      candidates.sort();
 
-      let candidates: string[];
-      if (endCp) {
-        const all = new Set<string>([
-          ...startCp.files.keys(),
-          ...endCp.files.keys(),
-          ...startCp.nonExistent,
-          ...endCp.nonExistent,
-        ]);
-        candidates = [...all].filter((rel) => fileDiffersBetweenCheckpoints(rel, startCp, endCp, tracked)).sort();
-      } else {
-        candidates = [...new Set<string>([...tracked.keys(), ...startCp.files.keys(), ...startCp.nonExistent])].sort();
-      }
-
-      const neededKeys: string[] = [];
-      for (const rel of candidates) {
-        const info = tracked.get(rel);
-        if (info && !info.isNewlyCreated && info.inlineContent === undefined && info.contentKey) {
-          neededKeys.push(info.contentKey);
-        }
-      }
-      const ofsCache = batchItems(db, neededKeys);
-
+      const worktreeCache = new Map<string, string | null>();
       const files: SessionFile[] = [];
       let totalChanged = 0;
-      const isLive = endCp === null;
+      const isLive = endT === null;
 
       for (const rel of candidates) {
-        const baseText = reconstructFile(db, rel, startCp, tracked, ofsCache);
-        const headText = endCp ? reconstructFile(db, rel, endCp, tracked, ofsCache) : readWorktreeText(root, realRoot, rel);
+        const baseText = reconstructFile(rel, startT, byPath, root, realRoot, worktreeCache);
+        const headText =
+          endT !== null
+            ? reconstructFile(rel, endT, byPath, root, realRoot, worktreeCache)
+            : cachedWorktreeText(rel, root, realRoot, worktreeCache);
         if (baseText === headText) continue;
         totalChanged += 1;
         if (files.length >= MAX_FILES) continue;
@@ -648,6 +617,6 @@ export function diffCheckpointFiles(
 
       return { files, truncated: totalChanged > MAX_FILES };
     },
-    cursorDir,
+    grokBuildBaseDir,
   );
 }

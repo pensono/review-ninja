@@ -22,7 +22,7 @@ export async function POST(request: Request, ctx: RouteContext<"/api/sessions/[i
 
   return local(request, async () => {
     const session = pinnedSession(id);
-    if (!session?.folder) return errorResponse("This session is not pinned in Cursor", 404);
+    if (!session?.folder) return errorResponse("This session is not pinned in Grok Build", 404);
     await stageFiles(session.folder, paths, staged);
     return Response.json({ ok: true });
   });

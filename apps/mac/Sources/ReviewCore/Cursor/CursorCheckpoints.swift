@@ -1,17 +1,17 @@
 import Foundation
 
-/// One user turn in a local Cursor session that changed at least one file in the checkout.
+/// One user turn in a local Grok Build session that changed at least one file in the checkout.
 public struct CursorTurn: Identifiable, Hashable, Codable, Sendable {
-    /// Cursor's user bubble ID.
+    /// Turn message ID (or `"turn:<index>"` when unavailable).
     public var id: String
     /// 1-based ordinal among the session's listed turns, oldest first.
     public var number: Int
     /// First line of the user's prompt.
     public var headline: String
     public var date: Date
-    /// Checkpoint taken right before this turn began.
+    /// Base turn index (`baseTurnCount`) of the checkpoint taken right before this turn began.
     public var startCheckpointID: String
-    /// Checkpoint taken right before the next turn began, or nil when this turn ends at the live working tree.
+    /// Base turn index of the next checkpointed turn, or nil when this turn ends at the live working tree.
     public var endCheckpointID: String?
     /// Files inside the checkout modified during this turn.
     public var changedFiles: Int
@@ -35,7 +35,7 @@ public struct CursorTurn: Identifiable, Hashable, Codable, Sendable {
     }
 }
 
-/// A run of a Cursor session's turns, as inclusive indices into its turn list.
+/// A run of a session's turns, as inclusive indices into its turn list.
 public struct TurnRange: Hashable, Sendable {
     public var from: Int
     public var to: Int
@@ -58,68 +58,26 @@ public func turnRangeLabel(_ turns: [CursorTurn], _ range: TurnRange) -> String 
     return "\(range.count) turns"
 }
 
-/// One line-range replacement in Cursor's `originalModelDiffWrtV0` checkpoint format.
-public struct CursorDiffHunk: Hashable, Codable, Sendable {
-    public struct OriginalRange: Hashable, Codable, Sendable {
-        /// 1-based inclusive start line in the V0 baseline.
-        public var startLineNumber: Int
-        /// 1-based exclusive end line in the V0 baseline.
-        public var endLineNumberExclusive: Int
-
-        public init(startLineNumber: Int, endLineNumberExclusive: Int) {
-            self.startLineNumber = startLineNumber
-            self.endLineNumberExclusive = endLineNumberExclusive
-        }
-    }
-
-    public var original: OriginalRange
-    public var modified: [String]
-
-    public init(original: OriginalRange, modified: [String]) {
-        self.original = original
-        self.modified = modified
-    }
-}
-
-/// Reads per-turn filesystem checkpoints from Cursor's local `state.vscdb` (`cursorDiskKV`).
+/// Reads per-turn filesystem checkpoints from Grok Build's local `sessions/<sessionID>/session.sqlite`.
+///
+/// Each file modified during turn `baseTurnCount` gets a row in `ItemTable` under
+/// `agentHost:checkpoints:<12-digit baseTurnCount>:<sha256(path)>` containing its pre-turn content (`before`,
+/// omitted when the file did not exist before that turn). A file's content at the start of turn `T` is therefore
+/// the `before` of its earliest checkpoint with `baseTurnCount >= T`, or its live worktree content if no turn
+/// `>= T` touched it.
 public enum CursorCheckpoints {
     /// Maximum number of turns with edits returned per session.
     public static let maxTurns = 40
-    /// How many recent real user bubbles to inspect before capping at `maxTurns` (covers Q&A turns with no edits).
-    private static let maxBubblesToScan = 80
-    /// Maximum checkpoints/bubbles fetched per SQLite `IN` clause.
-    private static let sqlBatchSize = 150
+    private static let checkpointPrefix = "agentHost:checkpoints:"
+    private static let checkpointRangeEnd = "agentHost:checkpoints;"
+    private static let baseTurnDigits = 12
 
     // MARK: Pure helpers (tested directly)
 
-    /// Reconstructs a file's text at a checkpoint by applying Cursor's `originalModelDiffWrtV0` hunks onto `v0`.
-    public static func applyDiff(_ v0: String, hunks: [CursorDiffHunk]) -> String {
-        guard !hunks.isEmpty else { return v0 }
-        let lines = v0.components(separatedBy: "\n")
-        let sorted = hunks.sorted { $0.original.startLineNumber < $1.original.startLineNumber }
-        var out: [String] = []
-        out.reserveCapacity(lines.count)
-        // 1-based line cursor into `lines`.
-        var pos = 1
-        for hunk in sorted {
-            let start = max(pos, min(hunk.original.startLineNumber, lines.count + 1))
-            let endExclusive = max(start, min(hunk.original.endLineNumberExclusive, lines.count + 1))
-            if pos < start {
-                out.append(contentsOf: lines[(pos - 1)..<(start - 1)])
-            }
-            out.append(contentsOf: hunk.modified)
-            pos = endExclusive
-        }
-        if pos <= lines.count {
-            out.append(contentsOf: lines[(pos - 1)...])
-        }
-        return out.joined(separator: "\n")
-    }
-
-    /// Cleans a user bubble's text into a single-line prompt headline.
+    /// Cleans a user message's text into a single-line prompt headline.
     public static func cleanTurnHeadline(_ text: String?) -> String {
         guard var raw = text, !raw.isEmpty else { return "Turn" }
-        // Strip internal XML wrappers Cursor occasionally prepends to prompts.
+        // Strip internal XML wrappers occasionally prepended to prompts.
         raw = raw.replacing(#/<timestamp>[\s\S]*?</timestamp>/#, with: "")
         raw = raw.replacing(#/<system_reminder>[\s\S]*?</system_reminder>/#, with: "")
         raw = raw.replacing(#/<attached_files>[\s\S]*?</attached_files>/#, with: "")
@@ -129,6 +87,17 @@ public enum CursorCheckpoints {
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .first(where: { !$0.isEmpty }) ?? "Turn"
         return line.count > 80 ? "\(line.prefix(79))…" : line
+    }
+
+    /// Parses the 12-digit `baseTurnCount` from an `agentHost:checkpoints:<12-digit>:<hash>` key.
+    static func parseCheckpointTurnIndex(_ key: String) -> Int? {
+        guard key.hasPrefix(checkpointPrefix) else { return nil }
+        let start = key.index(key.startIndex, offsetBy: checkpointPrefix.count)
+        guard let end = key.index(start, offsetBy: baseTurnDigits, limitedBy: key.endIndex) else { return nil }
+        let digits = key[start..<end]
+        guard digits.allSatisfy({ $0.isASCII && $0.isNumber }) else { return nil }
+        if end < key.endIndex, key[end] != ":" { return nil }
+        return Int(digits)
     }
 
     /// Normalizes a `file://` URI or POSIX path into a path relative to `root`, or nil if outside `root`.
@@ -145,7 +114,6 @@ public enum CursorCheckpoints {
         let normalized = URL(fileURLWithPath: posix).standardizedFileURL.path
         let bases = [root, realRoot].compactMap { $0 }
         if let matched = matchRelative(normalized, under: bases) { return matched }
-        // Cursor may record URIs through a symlink (e.g. /var -> /private/var) while git reports realpath.
         let resolved = resolveThroughSymlinks(normalized)
         if resolved != normalized, let matched = matchRelative(resolved, under: bases) { return matched }
         return nil
@@ -177,60 +145,31 @@ public enum CursorCheckpoints {
         return path
     }
 
-    // MARK: SQLite JSON shapes
+    // MARK: Storage shapes
 
-    private struct ComposerData: Decodable {
-        struct HeaderLog: Decodable {
-            var chunkCount: Int?
-        }
-        struct ConversationHeader: Decodable {
-            struct Grouping: Decodable {
-                var isSimulatedMsg: Bool?
-            }
-            var bubbleId: String
-            var type: Int?
-            var grouping: Grouping?
-        }
-        struct OriginalFileState: Decodable {
-            var isNewlyCreated: Bool?
-            var content: String?
-            var contentKey: String?
-        }
-        var headerLog: HeaderLog?
-        var fullConversationHeadersOnly: [ConversationHeader]?
-        var originalFileStates: [String: OriginalFileState]?
+    private struct CheckpointRow: Decodable {
+        var path: String
+        var before: String?
     }
 
-    private struct UserBubble: Decodable {
-        var type: Int?
-        var text: String?
-        var createdAt: String?
-        var checkpointId: String?
+    private struct SessionManifest: Decodable {
+        var latestRootBlobIdHex: String?
     }
 
-    private struct CheckpointRecord: Decodable {
-        struct FileRef: Decodable {
-            struct URI: Decodable {
-                var path: String?
-                var external: String?
-            }
-            var uri: URI?
-            var originalModelDiffWrtV0: [CursorDiffHunk]?
-        }
-        var files: [FileRef]?
-        var nonExistentFiles: [FileRef]?
+    private struct RootHeader: Decodable {
+        var turns: [Int]?
+        var lastTurn: String?
     }
 
-    /// Normalized, repo-relative view of a checkpoint.
-    private struct ParsedCheckpoint {
-        var files: [String: [CursorDiffHunk]]
-        var nonExistent: Set<String>
+    private struct FileCheckpoint {
+        var baseTurnCount: Int
+        var before: String?
     }
 
-    private struct TrackedFile {
-        var isNewlyCreated: Bool
-        var inlineContent: String?
-        var contentKey: String?
+    private struct TurnInfo {
+        var id: String
+        var headline: String
+        var date: Date
     }
 
     // MARK: Public API
@@ -241,94 +180,67 @@ public enum CursorCheckpoints {
         root: String,
         in directory: URL = CursorStore.userDirectory
     ) -> [CursorTurn] {
-        guard !sessionID.isEmpty, !sessionID.hasPrefix("bc-"),
-            let db = ReadOnlyDatabase(path: directory.appendingPathComponent("globalStorage/state.vscdb").path),
-            let composer = loadComposer(db: db, sessionID: sessionID)
-        else { return [] }
-
+        guard let db = openSessionDatabase(sessionID: sessionID, in: directory) else { return [] }
         let realRoot = Checkout.realPath(root)
-        let tracked = trackedFiles(from: composer, root: root, realRoot: realRoot)
-        guard !tracked.isEmpty else { return [] }
+        let (byPath, turnIndices) = loadCheckpoints(db: db, root: root, realRoot: realRoot, fromTurn: nil)
+        guard !turnIndices.isEmpty else { return [] }
 
-        let userBubbleIDs = recentUserBubbleIDs(db: db, sessionID: sessionID, composer: composer)
-        guard !userBubbleIDs.isEmpty else { return [] }
-
-        let bubbles = batchItems(db: db, keys: userBubbleIDs.map { "bubbleId:\(sessionID):\($0)" })
-        let decoder = JSONDecoder()
-
-        struct RawTurn {
-            var id: String
-            var headline: String
-            var date: Date
-            var checkpointID: String
-        }
-
-        var rawTurns: [RawTurn] = []
-        rawTurns.reserveCapacity(userBubbleIDs.count)
-        for bid in userBubbleIDs {
-            guard let raw = bubbles["bubbleId:\(sessionID):\(bid)"],
-                let data = raw.data(using: .utf8),
-                let bubble = try? decoder.decode(UserBubble.self, from: data),
-                bubble.type == 1,
-                let cpID = bubble.checkpointId, !cpID.isEmpty
-            else { continue }
-            rawTurns.append(
-                RawTurn(
-                    id: bid,
-                    headline: cleanTurnHeadline(bubble.text),
-                    date: parseISO8601(bubble.createdAt) ?? .distantPast,
-                    checkpointID: cpID
-                ))
-        }
-        guard !rawTurns.isEmpty else { return [] }
-
-        let uniqueCPIDs = Array(Set(rawTurns.map(\.checkpointID)))
-        let cpRawMap = batchItems(db: db, keys: uniqueCPIDs.map { "checkpointId:\(sessionID):\($0)" })
-        var parsedCPs: [String: ParsedCheckpoint] = [:]
-        parsedCPs.reserveCapacity(uniqueCPIDs.count)
-        for cpID in uniqueCPIDs {
-            guard let raw = cpRawMap["checkpointId:\(sessionID):\(cpID)"],
-                let parsed = parseCheckpoint(raw, root: root, realRoot: realRoot)
-            else { continue }
-            parsedCPs[cpID] = parsed
-        }
-
-        var turns: [CursorTurn] = []
-        for index in rawTurns.indices {
-            let current = rawTurns[index]
-            guard let startCP = parsedCPs[current.checkpointID] else { continue }
-            let endCPID: String? = index + 1 < rawTurns.count ? rawTurns[index + 1].checkpointID : nil
-
-            let changed: Int
-            if let endCPID {
-                guard let endCP = parsedCPs[endCPID] else { continue }
-                changed = countChangesBetweenCheckpoints(start: startCP, end: endCP, tracked: tracked)
-            } else {
-                changed = countChangesToWorktree(
-                    db: db, root: root, realRoot: realRoot, start: startCP, tracked: tracked)
+        // Index files touched at each baseTurnCount so we only diff files touched in that turn.
+        var filesByTurn: [Int: [String]] = [:]
+        for (relPath, entries) in byPath {
+            for entry in entries {
+                filesByTurn[entry.baseTurnCount, default: []].append(relPath)
             }
-            guard changed > 0 else { continue }
-            turns.append(
-                CursorTurn(
-                    id: current.id,
-                    number: 0,
-                    headline: current.headline,
-                    date: current.date,
-                    startCheckpointID: current.checkpointID,
-                    endCheckpointID: endCPID,
-                    changedFiles: changed
-                ))
         }
 
-        let trimmed = turns.count > maxTurns ? Array(turns.suffix(maxTurns)) : turns
-        return trimmed.enumerated().map { idx, turn in
-            var copy = turn
-            copy.number = idx + 1
-            return copy
+        var worktreeCache: [String: String?] = [:]
+        var changedTurns: [(startT: Int, endT: Int?, changed: Int)] = []
+        changedTurns.reserveCapacity(turnIndices.count)
+
+        for index in turnIndices.indices {
+            let startT = turnIndices[index]
+            let endT: Int? = index + 1 < turnIndices.count ? turnIndices[index + 1] : nil
+            let candidates = filesByTurn[startT] ?? []
+            var changed = 0
+            for relPath in candidates {
+                let baseText = reconstructFile(
+                    relPath: relPath, atTurn: startT, byPath: byPath,
+                    root: root, realRoot: realRoot, worktreeCache: &worktreeCache)
+                let headText: String?
+                if let endT {
+                    headText = reconstructFile(
+                        relPath: relPath, atTurn: endT, byPath: byPath,
+                        root: root, realRoot: realRoot, worktreeCache: &worktreeCache)
+                } else {
+                    headText = cachedWorktreeText(
+                        relPath: relPath, root: root, realRoot: realRoot, cache: &worktreeCache)
+                }
+                if baseText != headText { changed += 1 }
+            }
+            if changed > 0 {
+                changedTurns.append((startT, endT, changed))
+            }
+        }
+
+        guard !changedTurns.isEmpty else { return [] }
+        let trimmed = changedTurns.count > maxTurns ? Array(changedTurns.suffix(maxTurns)) : changedTurns
+        let rootHeader = loadRootHeader(db: db, sessionID: sessionID, in: directory)
+
+        return trimmed.enumerated().map { idx, item in
+            let info = loadTurnInfo(db: db, baseTurnCount: item.startT, rootHeader: rootHeader)
+            return CursorTurn(
+                id: info.id,
+                number: idx + 1,
+                headline: info.headline,
+                date: info.date,
+                startCheckpointID: String(item.startT),
+                endCheckpointID: item.endT.map(String.init),
+                changedFiles: item.changed
+            )
         }
     }
 
-    /// Reconstructs a single file's content at `checkpointID`.
+    /// Reconstructs a single file's content at `checkpointID` (a `baseTurnCount` string).
     public static func fileContent(
         sessionID: String,
         checkpointID: String,
@@ -338,16 +250,17 @@ public enum CursorCheckpoints {
     ) -> FileContent {
         let missing = FileContent(text: nil, reason: .missing)
         guard isSafePath(path),
-            let db = ReadOnlyDatabase(path: directory.appendingPathComponent("globalStorage/state.vscdb").path),
-            let composer = loadComposer(db: db, sessionID: sessionID),
-            let rawCP = db.item("cursorDiskKV", "checkpointId:\(sessionID):\(checkpointID)")
+            let turnIndex = Int(checkpointID), turnIndex >= 0,
+            let db = openSessionDatabase(sessionID: sessionID, in: directory)
         else { return missing }
 
         let realRoot = Checkout.realPath(root)
-        let tracked = trackedFiles(from: composer, root: root, realRoot: realRoot)
-        guard let cp = parseCheckpoint(rawCP, root: root, realRoot: realRoot) else { return missing }
-
-        guard let text = reconstructFile(db: db, path: path, checkpoint: cp, tracked: tracked, ofsCache: nil) else {
+        let (byPath, _) = loadCheckpoints(db: db, root: root, realRoot: realRoot, fromTurn: turnIndex)
+        var worktreeCache: [String: String?] = [:]
+        guard let text = reconstructFile(
+            relPath: path, atTurn: turnIndex, byPath: byPath,
+            root: root, realRoot: realRoot, worktreeCache: &worktreeCache)
+        else {
             return missing
         }
         return Checkout.content(Data(text.utf8))
@@ -362,58 +275,45 @@ public enum CursorCheckpoints {
         statusByPath: [String: StatusEntry],
         in directory: URL = CursorStore.userDirectory
     ) -> (files: [SessionFile], truncated: Bool) {
-        guard let db = ReadOnlyDatabase(path: directory.appendingPathComponent("globalStorage/state.vscdb").path),
-            let composer = loadComposer(db: db, sessionID: sessionID),
-            let rawStart = db.item("cursorDiskKV", "checkpointId:\(sessionID):\(startCheckpointID)")
+        guard let startT = Int(startCheckpointID), startT >= 0,
+            let db = openSessionDatabase(sessionID: sessionID, in: directory)
         else { return ([], false) }
 
-        let realRoot = Checkout.realPath(root)
-        let tracked = trackedFiles(from: composer, root: root, realRoot: realRoot)
-        guard let startCP = parseCheckpoint(rawStart, root: root, realRoot: realRoot) else { return ([], false) }
-
-        let endCP: ParsedCheckpoint?
+        let endT: Int?
         if let endCheckpointID {
-            guard let rawEnd = db.item("cursorDiskKV", "checkpointId:\(sessionID):\(endCheckpointID)"),
-                let parsed = parseCheckpoint(rawEnd, root: root, realRoot: realRoot)
-            else { return ([], false) }
-            endCP = parsed
+            guard let parsed = Int(endCheckpointID), parsed >= 0 else { return ([], false) }
+            endT = parsed
         } else {
-            endCP = nil
+            endT = nil
         }
 
-        // Candidate paths inside the checkout.
-        let candidates: [String]
-        if let endCP {
-            var set = Set(startCP.files.keys)
-            set.formUnion(endCP.files.keys)
-            set.formUnion(startCP.nonExistent)
-            set.formUnion(endCP.nonExistent)
-            candidates = set.filter { path in
-                fileDiffersBetweenCheckpoints(path: path, start: startCP, end: endCP, tracked: tracked)
-            }.sorted()
-        } else {
-            var set = Set(tracked.keys)
-            set.formUnion(startCP.files.keys)
-            set.formUnion(startCP.nonExistent)
-            candidates = set.sorted()
-        }
+        let realRoot = Checkout.realPath(root)
+        let (byPath, _) = loadCheckpoints(db: db, root: root, realRoot: realRoot, fromTurn: startT)
 
-        // Batch-load ofsContent for every candidate that needs V0 from SQLite.
-        let neededKeys = candidates.compactMap { path -> String? in
-            guard let info = tracked[path], !info.isNewlyCreated, info.inlineContent == nil else { return nil }
-            return info.contentKey
-        }
-        let ofsCache = batchItems(db: db, keys: neededKeys)
+        // Only files with at least one checkpoint in [startT, endT) (or >= startT when endT is nil) can differ.
+        let candidates = byPath.compactMap { relPath, entries -> String? in
+            let touched = entries.contains { entry in
+                entry.baseTurnCount >= startT && (endT.map { entry.baseTurnCount < $0 } ?? true)
+            }
+            return touched ? relPath : nil
+        }.sorted()
 
+        var worktreeCache: [String: String?] = [:]
         var results: [SessionFile] = []
         var totalChanged = 0
+
         for path in candidates {
-            let baseText = reconstructFile(db: db, path: path, checkpoint: startCP, tracked: tracked, ofsCache: ofsCache)
+            let baseText = reconstructFile(
+                relPath: path, atTurn: startT, byPath: byPath,
+                root: root, realRoot: realRoot, worktreeCache: &worktreeCache)
             let headText: String?
-            if let endCP {
-                headText = reconstructFile(db: db, path: path, checkpoint: endCP, tracked: tracked, ofsCache: ofsCache)
+            if let endT {
+                headText = reconstructFile(
+                    relPath: path, atTurn: endT, byPath: byPath,
+                    root: root, realRoot: realRoot, worktreeCache: &worktreeCache)
             } else {
-                headText = readWorktreeText(root: root, realRoot: realRoot, path: path)
+                headText = cachedWorktreeText(
+                    relPath: path, root: root, realRoot: realRoot, cache: &worktreeCache)
             }
             if baseText == headText { continue }
             totalChanged += 1
@@ -438,8 +338,8 @@ public enum CursorCheckpoints {
                 continue
             }
 
-            let gitEntry = endCP == nil ? statusByPath[path] : nil
-            let isLive = endCP == nil
+            let isLive = endT == nil
+            let gitEntry = isLive ? statusByPath[path] : nil
             let local: LocalChangeKind? =
                 isLive && ((gitEntry?.isStaged ?? false) || (gitEntry?.isUnstaged ?? false)) ? .uncommitted : nil
 
@@ -471,163 +371,81 @@ public enum CursorCheckpoints {
 
     // MARK: Private helpers
 
-    private static func loadComposer(db: ReadOnlyDatabase, sessionID: String) -> ComposerData? {
-        guard let raw = db.item("cursorDiskKV", "composerData:\(sessionID)"),
-            let data = raw.data(using: .utf8)
-        else { return nil }
-        return try? JSONDecoder().decode(ComposerData.self, from: data)
+    private static func isSafeSessionID(_ id: String) -> Bool {
+        !id.isEmpty && !id.hasPrefix("bc-") && !id.contains("/") && !id.contains("\\") && id != "." && id != ".."
     }
 
-    private static func trackedFiles(
-        from composer: ComposerData, root: String, realRoot: String?
-    ) -> [String: TrackedFile] {
-        var out: [String: TrackedFile] = [:]
-        for (uri, state) in composer.originalFileStates ?? [:] {
-            guard let rel = relativePath(of: uri, under: root, realRoot: realRoot) else { continue }
-            out[rel] = TrackedFile(
-                isNewlyCreated: state.isNewlyCreated == true,
-                inlineContent: state.content,
-                contentKey: state.contentKey
-            )
+    private static func openSessionDatabase(sessionID: String, in directory: URL) -> ReadOnlyDatabase? {
+        guard isSafeSessionID(sessionID) else { return nil }
+        let dbPath = directory
+            .appendingPathComponent("sessions", isDirectory: true)
+            .appendingPathComponent(sessionID, isDirectory: true)
+            .appendingPathComponent("session.sqlite")
+            .path
+        return ReadOnlyDatabase(path: dbPath)
+    }
+
+    private static func formatTurnIndex(_ index: Int) -> String {
+        String(format: "%012d", index)
+    }
+
+    private static func loadCheckpoints(
+        db: ReadOnlyDatabase, root: String, realRoot: String?, fromTurn: Int?
+    ) -> (byPath: [String: [FileCheckpoint]], turnIndices: [Int]) {
+        let lowerBound: String
+        if let fromTurn, fromTurn > 0 {
+            lowerBound = "\(checkpointPrefix)\(formatTurnIndex(fromTurn)):"
+        } else {
+            lowerBound = checkpointPrefix
         }
-        return out
-    }
-
-    /// Walks Cursor's chunked `composerConvHeaders` backwards (or `fullConversationHeadersOnly` for older layouts)
-    /// to return up to `maxBubblesToScan` real user bubble IDs, oldest first.
-    private static func recentUserBubbleIDs(
-        db: ReadOnlyDatabase, sessionID: String, composer: ComposerData
-    ) -> [String] {
+        let rows = db.rows(
+            "SELECT key, value FROM ItemTable WHERE key >= ? AND key < ?",
+            [lowerBound, checkpointRangeEnd]
+        )
         let decoder = JSONDecoder()
-        if let chunkCount = composer.headerLog?.chunkCount, chunkCount > 0 {
-            var collected: [String] = []
-            for idx in stride(from: chunkCount - 1, through: 0, by: -1) {
-                let key = String(format: "composerConvHeaders:%@:%06d", sessionID, idx)
-                guard let raw = db.item("cursorDiskKV", key),
-                    let data = raw.data(using: .utf8),
-                    let entries = try? decoder.decode([ComposerData.ConversationHeader].self, from: data)
-                else { continue }
-                let userIDs = entries.compactMap { entry -> String? in
-                    guard entry.type == 1, entry.grouping?.isSimulatedMsg != true else { return nil }
-                    return entry.bubbleId
-                }
-                for id in userIDs.reversed() {
-                    collected.append(id)
-                    if collected.count >= maxBubblesToScan { break }
-                }
-                if collected.count >= maxBubblesToScan { break }
-            }
-            return collected.reversed()
-        }
+        var byPath: [String: [FileCheckpoint]] = [:]
+        var turnSet: Set<Int> = []
 
-        let headers = (composer.fullConversationHeadersOnly ?? []).compactMap { entry -> String? in
-            guard entry.type == 1, entry.grouping?.isSimulatedMsg != true else { return nil }
-            return entry.bubbleId
-        }
-        return headers.count > maxBubblesToScan ? Array(headers.suffix(maxBubblesToScan)) : headers
-    }
-
-    private static func parseCheckpoint(_ raw: String, root: String, realRoot: String?) -> ParsedCheckpoint? {
-        guard let data = raw.data(using: .utf8),
-            let record = try? JSONDecoder().decode(CheckpointRecord.self, from: data)
-        else { return nil }
-        var files: [String: [CursorDiffHunk]] = [:]
-        for ref in record.files ?? [] {
-            guard let candidate = ref.uri?.path ?? ref.uri?.external,
-                let rel = relativePath(of: candidate, under: root, realRoot: realRoot)
+        for row in rows where row.count >= 2 {
+            guard let key = row[0], let raw = row[1],
+                let baseTurn = parseCheckpointTurnIndex(key),
+                let data = raw.data(using: .utf8),
+                let parsed = try? decoder.decode(CheckpointRow.self, from: data),
+                let rel = relativePath(of: parsed.path, under: root, realRoot: realRoot)
             else { continue }
-            files[rel] = ref.originalModelDiffWrtV0 ?? []
+            byPath[rel, default: []].append(FileCheckpoint(baseTurnCount: baseTurn, before: parsed.before))
+            turnSet.insert(baseTurn)
         }
-        var nonExistent: Set<String> = []
-        for ref in record.nonExistentFiles ?? [] {
-            guard let candidate = ref.uri?.path ?? ref.uri?.external,
-                let rel = relativePath(of: candidate, under: root, realRoot: realRoot)
-            else { continue }
-            nonExistent.insert(rel)
-        }
-        return ParsedCheckpoint(files: files, nonExistent: nonExistent)
-    }
 
-    private static func fileDiffersBetweenCheckpoints(
-        path: String, start: ParsedCheckpoint, end: ParsedCheckpoint, tracked: [String: TrackedFile]
-    ) -> Bool {
-        let startGone = start.nonExistent.contains(path)
-        let endGone = end.nonExistent.contains(path)
-        let isNew = tracked[path]?.isNewlyCreated == true
-        let startExists = !startGone && (start.files[path] != nil || (!isNew && tracked[path] != nil))
-        let endExists = !endGone && (end.files[path] != nil || (!isNew && tracked[path] != nil))
-        if startExists != endExists { return true }
-        if !startExists { return false }
-        return (start.files[path] ?? []) != (end.files[path] ?? [])
-    }
-
-    private static func countChangesBetweenCheckpoints(
-        start: ParsedCheckpoint, end: ParsedCheckpoint, tracked: [String: TrackedFile]
-    ) -> Int {
-        var paths = Set(start.files.keys)
-        paths.formUnion(end.files.keys)
-        paths.formUnion(start.nonExistent)
-        paths.formUnion(end.nonExistent)
-        var count = 0
-        for path in paths where fileDiffersBetweenCheckpoints(path: path, start: start, end: end, tracked: tracked) {
-            count += 1
+        for key in byPath.keys {
+            byPath[key]?.sort { $0.baseTurnCount < $1.baseTurnCount }
         }
-        return count
-    }
-
-    private static func countChangesToWorktree(
-        db: ReadOnlyDatabase,
-        root: String,
-        realRoot: String?,
-        start: ParsedCheckpoint,
-        tracked: [String: TrackedFile]
-    ) -> Int {
-        var paths = Set(tracked.keys)
-        paths.formUnion(start.files.keys)
-        paths.formUnion(start.nonExistent)
-        let neededKeys = paths.compactMap { path -> String? in
-            guard let info = tracked[path], !info.isNewlyCreated, info.inlineContent == nil else { return nil }
-            return info.contentKey
-        }
-        let ofsCache = batchItems(db: db, keys: neededKeys)
-        var count = 0
-        for path in paths {
-            let baseText = reconstructFile(db: db, path: path, checkpoint: start, tracked: tracked, ofsCache: ofsCache)
-            let headText = readWorktreeText(root: root, realRoot: realRoot, path: path)
-            if baseText != headText { count += 1 }
-        }
-        return count
+        return (byPath, turnSet.sorted())
     }
 
     private static func reconstructFile(
-        db: ReadOnlyDatabase,
-        path: String,
-        checkpoint: ParsedCheckpoint,
-        tracked: [String: TrackedFile],
-        ofsCache: [String: String]?
+        relPath: String,
+        atTurn turnIndex: Int,
+        byPath: [String: [FileCheckpoint]],
+        root: String,
+        realRoot: String?,
+        worktreeCache: inout [String: String?]
     ) -> String? {
-        if checkpoint.nonExistent.contains(path) { return nil }
-        let info = tracked[path]
-        if let hunks = checkpoint.files[path] {
-            let v0: String
-            if let info, !info.isNewlyCreated {
-                v0 = loadV0(db: db, info: info, ofsCache: ofsCache) ?? ""
-            } else {
-                v0 = ""
-            }
-            return applyDiff(v0, hunks: hunks)
+        if let entries = byPath[relPath],
+            let match = entries.first(where: { $0.baseTurnCount >= turnIndex })
+        {
+            return match.before
         }
-        guard let info, !info.isNewlyCreated else { return nil }
-        return loadV0(db: db, info: info, ofsCache: ofsCache) ?? ""
+        return cachedWorktreeText(relPath: relPath, root: root, realRoot: realRoot, cache: &worktreeCache)
     }
 
-    private static func loadV0(
-        db: ReadOnlyDatabase, info: TrackedFile, ofsCache: [String: String]?
+    private static func cachedWorktreeText(
+        relPath: String, root: String, realRoot: String?, cache: inout [String: String?]
     ) -> String? {
-        if let inline = info.inlineContent { return inline }
-        guard let key = info.contentKey else { return nil }
-        if let ofsCache { return ofsCache[key] }
-        return db.item("cursorDiskKV", key)
+        if let cached = cache[relPath] { return cached }
+        let value = readWorktreeText(root: root, realRoot: realRoot, path: relPath)
+        cache[relPath] = value
+        return value
     }
 
     private static func readWorktreeText(root: String, realRoot: String?, path: String) -> String? {
@@ -644,20 +462,173 @@ public enum CursorCheckpoints {
         return String(decoding: data, as: UTF8.self)
     }
 
-    private static func batchItems(db: ReadOnlyDatabase, keys: [String]) -> [String: String] {
-        let unique = Array(Set(keys))
-        guard !unique.isEmpty else { return [:] }
-        var out: [String: String] = [:]
-        out.reserveCapacity(unique.count)
-        for start in stride(from: 0, to: unique.count, by: sqlBatchSize) {
-            let chunk = Array(unique[start..<min(start + sqlBatchSize, unique.count)])
-            let placeholders = Array(repeating: "?", count: chunk.count).joined(separator: ", ")
-            let rows = db.rows("SELECT key, value FROM cursorDiskKV WHERE key IN (\(placeholders))", chunk)
-            for row in rows where row.count >= 2 {
-                if let key = row[0], let value = row[1] { out[key] = value }
+    private static func loadRootHeader(db: ReadOnlyDatabase, sessionID: String, in directory: URL) -> RootHeader? {
+        let decoder = JSONDecoder()
+        var rootHex: String?
+        if let rawManifest = db.item("ItemTable", "agentHost:sessionManifest"),
+            let data = rawManifest.data(using: .utf8),
+            let manifest = try? decoder.decode(SessionManifest.self, from: data)
+        {
+            rootHex = manifest.latestRootBlobIdHex
+        }
+        if rootHex == nil {
+            let metaURL = directory
+                .appendingPathComponent("sessions", isDirectory: true)
+                .appendingPathComponent(sessionID, isDirectory: true)
+                .appendingPathComponent("meta.json")
+            if let data = try? Data(contentsOf: metaURL),
+                let meta = try? decoder.decode(SessionMeta.self, from: data)
+            {
+                rootHex = meta.latestRootBlobIdHex
+            }
+        }
+        guard let rootHex, !rootHex.isEmpty,
+            let rootBytes = db.blob("cursorDiskKV", "agentKv:blob:\(rootHex)"),
+            rootBytes.count >= 4
+        else { return nil }
+
+        let headerLength = Int(
+            UInt32(rootBytes[0])
+                | (UInt32(rootBytes[1]) << 8)
+                | (UInt32(rootBytes[2]) << 16)
+                | (UInt32(rootBytes[3]) << 24)
+        )
+        guard headerLength > 0, 4 + headerLength <= rootBytes.count else { return nil }
+        let headerData = rootBytes.subdata(in: 4..<(4 + headerLength))
+        return try? decoder.decode(RootHeader.self, from: headerData)
+    }
+
+    private static func loadTurnInfo(
+        db: ReadOnlyDatabase, baseTurnCount: Int, rootHeader: RootHeader?
+    ) -> TurnInfo {
+        let fallback = TurnInfo(id: "turn:\(baseTurnCount)", headline: "Turn", date: .distantPast)
+        guard let turnHex = resolveTurnBlobHex(db: db, baseTurnCount: baseTurnCount, rootHeader: rootHeader),
+            let turnBlob = db.blob("cursorDiskKV", "agentKv:blob:\(turnHex)")
+        else { return fallback }
+
+        // ConversationTurnStructure: field 1 = AgentConversationTurnStructure
+        guard let agentTurnBytes = firstBytesField(in: turnBlob, fieldNumber: 1) else { return fallback }
+        // AgentConversationTurnStructure: field 1 = user_message (32-byte blob ref), field 10 = user_message_id
+        guard let userRef = firstBytesField(in: agentTurnBytes, fieldNumber: 1), userRef.count == 32 else {
+            return fallback
+        }
+        let fallbackMessageID = firstBytesField(in: agentTurnBytes, fieldNumber: 10).flatMap {
+            String(data: $0, encoding: .utf8)
+        }
+
+        let userHex = hexString(userRef)
+        guard let userBlob = db.blob("cursorDiskKV", "agentKv:blob:\(userHex)") else { return fallback }
+
+        let fields = decodeProtoFields(userBlob)
+        var text = fields.first(where: { $0.field == 1 })?.bytes.flatMap { String(data: $0, encoding: .utf8) }
+        if (text == nil || text!.isEmpty),
+            let textBlobRef = fields.first(where: { $0.field == 18 })?.bytes,
+            textBlobRef.count == 32,
+            let textData = db.blob("cursorDiskKV", "agentKv:blob:\(hexString(textBlobRef))")
+        {
+            text = String(data: textData, encoding: .utf8)
+        }
+        let messageID = fields.first(where: { $0.field == 2 })?.bytes.flatMap { String(data: $0, encoding: .utf8) }
+        let startedMs = fields.first(where: { $0.field == 25 })?.varint
+        let completedMs = fields.first(where: { $0.field == 26 })?.varint
+        let dateMs = startedMs ?? completedMs
+        let date = dateMs.map { Date(timeIntervalSince1970: Double($0) / 1000) } ?? .distantPast
+        let chosenID = [messageID, fallbackMessageID].compactMap { $0 }.first { !$0.isEmpty } ?? fallback.id
+        return TurnInfo(id: chosenID, headline: cleanTurnHeadline(text), date: date)
+    }
+
+    private static func resolveTurnBlobHex(
+        db: ReadOnlyDatabase, baseTurnCount: Int, rootHeader: RootHeader?
+    ) -> String? {
+        if let range = rootHeader?.turns, range.count >= 2 {
+            let start = range[0]
+            let end = range[1]
+            let listedCount = max(0, end - start)
+            if baseTurnCount < listedCount {
+                let key = "agentHost:turns:\(formatTurnIndex(start + baseTurnCount))"
+                if let ref = db.blob("cursorDiskKV", key), ref.count == 32 {
+                    return hexString(ref)
+                }
+            } else if baseTurnCount == listedCount, let last = rootHeader?.lastTurn, !last.isEmpty {
+                return last
+            }
+            return nil
+        }
+        // Fallback when root header is unavailable: read direct 0-based turn index.
+        let key = "agentHost:turns:\(formatTurnIndex(baseTurnCount))"
+        if let ref = db.blob("cursorDiskKV", key), ref.count == 32 {
+            return hexString(ref)
+        }
+        return nil
+    }
+
+    // MARK: Minimal protobuf wire decoder
+
+    private struct ProtoField {
+        var field: Int
+        var varint: UInt64?
+        var bytes: Data?
+    }
+
+    private static func decodeProtoFields(_ data: Data) -> [ProtoField] {
+        var out: [ProtoField] = []
+        let bytes = [UInt8](data)
+        var i = 0
+        let n = bytes.count
+        while i < n {
+            guard let tag = readVarint(bytes, &i) else { break }
+            let field = Int(tag >> 3)
+            let wire = Int(tag & 0x7)
+            switch wire {
+            case 0:
+                guard let v = readVarint(bytes, &i) else { return out }
+                out.append(ProtoField(field: field, varint: v, bytes: nil))
+            case 1:
+                guard i + 8 <= n else { return out }
+                i += 8
+            case 2:
+                guard let len64 = readVarint(bytes, &i) else { return out }
+                let len = Int(clamping: len64)
+                guard len >= 0, i + len <= n else { return out }
+                out.append(ProtoField(field: field, varint: nil, bytes: Data(bytes[i..<(i + len)])))
+                i += len
+            case 5:
+                guard i + 4 <= n else { return out }
+                i += 4
+            default:
+                return out
             }
         }
         return out
+    }
+
+    private static func firstBytesField(in data: Data, fieldNumber: Int) -> Data? {
+        decodeProtoFields(data).first(where: { $0.field == fieldNumber })?.bytes
+    }
+
+    private static func readVarint(_ bytes: [UInt8], _ index: inout Int) -> UInt64? {
+        var result: UInt64 = 0
+        var shift: UInt64 = 0
+        while index < bytes.count {
+            let b = bytes[index]
+            index += 1
+            result |= UInt64(b & 0x7f) << shift
+            if (b & 0x80) == 0 { return result }
+            shift += 7
+            if shift >= 64 { return nil }
+        }
+        return nil
+    }
+
+    private static func hexString(_ data: Data) -> String {
+        let digits = Array("0123456789abcdef".utf8)
+        var out = [UInt8]()
+        out.reserveCapacity(data.count * 2)
+        for byte in data {
+            out.append(digits[Int(byte >> 4)])
+            out.append(digits[Int(byte & 0x0f)])
+        }
+        return String(decoding: out, as: UTF8.self)
     }
 
     private static func countTextLines(_ text: String) -> Int {
@@ -680,15 +651,5 @@ public enum CursorCheckpoints {
             return (adds, dels)
         }
         return (newLines.count, oldLines.count)
-    }
-
-    private static func parseISO8601(_ value: String?) -> Date? {
-        guard let value, !value.isEmpty else { return nil }
-        let fractional = ISO8601DateFormatter()
-        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let date = fractional.date(from: value) { return date }
-        let plain = ISO8601DateFormatter()
-        plain.formatOptions = [.withInternetDateTime]
-        return plain.date(from: value)
     }
 }

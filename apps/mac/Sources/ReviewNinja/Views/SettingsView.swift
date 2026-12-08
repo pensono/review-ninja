@@ -254,7 +254,7 @@ struct SettingsView: View {
                 Spacer()
                 cursorActionButton
                 Picker(
-                    "Cursor login",
+                    "Grok Build login",
                     selection: Binding(
                         get: { app.cursorLoginMethod },
                         set: { next in
@@ -299,11 +299,11 @@ struct SettingsView: View {
                 }
             }
         } header: {
-            Text("Cursor")
+            Text("Grok Build")
         } footer: {
             Text(
-                "Local reads Cursor’s local database (state.vscdb) directly and sends replies via Desktop Bridge when "
-                    + "enabled in Cursor Beta settings. Cloud Agents (bc-*) use the Cursor API."
+                "Local reads Grok Build’s local sessions (~/.grok/agent-host-daemon) directly and sends replies via "
+                    + "Desktop Bridge when enabled in Beta settings. Cloud Agents (bc-*) use the Grok Build API."
             )
             .font(.caption)
             .foregroundStyle(.secondary)

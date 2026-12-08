@@ -23,7 +23,7 @@ export async function GET(request: Request, ctx: RouteContext<"/api/sessions/[id
 
   return local(request, async () => {
     const session = pinnedSession(id);
-    if (!session?.folder) return errorResponse("This session is not pinned in Cursor", 404);
+    if (!session?.folder) return errorResponse("This session is not pinned in Grok Build", 404);
     const cache = typeof side === "object" ? "private, max-age=31536000, immutable" : "no-store";
     return Response.json(await fileText(session.folder, path, side, session.id), {
       headers: { "Cache-Control": cache },

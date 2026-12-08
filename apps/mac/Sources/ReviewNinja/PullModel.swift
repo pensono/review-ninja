@@ -541,7 +541,7 @@ final class PullModel {
 
     var pendingNote: String? {
         guard branchSession != nil, localChanges != nil, pending == nil else { return nil }
-        return "A Cursor session works on this branch, but its checkout doesn't have the latest commits, "
+        return "A Grok Build session works on this branch, but its checkout doesn't have the latest commits, "
             + "so its changes aren't listed."
     }
 
@@ -2705,18 +2705,18 @@ final class PullModel {
             } else if app.desktopBridgeAvailable {
                 delivery = try await CursorDesktopBridge.sendMessage(threadId: session.id, text: message)
             } else {
-                app.showToast("Add a Cursor API key in Settings → Logins to send to Cloud Agents.")
+                app.showToast("Add a Grok Build API key in Settings → Logins to send to Cloud Agents.")
                 return
             }
             drafts[key] = nil
             closeComposer()
             switch delivery {
-            case .started: app.showToast("Sent to Cursor")
-            case .steered: app.showToast("Sent to Cursor (steered)")
-            case .queued: app.showToast("Queued in Cursor")
+            case .started: app.showToast("Sent to Grok Build")
+            case .steered: app.showToast("Sent to Grok Build (steered)")
+            case .queued: app.showToast("Queued in Grok Build")
             }
         } catch {
-            Logger.pull.error("Send to Cursor failed: \(error)")
+            Logger.pull.error("Send to Grok Build failed: \(error)")
             app.showToast(error.localizedDescription)
         }
     }

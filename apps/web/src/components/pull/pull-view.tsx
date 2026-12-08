@@ -1084,7 +1084,7 @@ function PullWorkspace({
                     onTurnRange={turns.length > 0 ? showTurnRange : undefined}
                     note={
                       sessionId && local.data && !pending
-                        ? "A Cursor session works on this branch, but its checkout doesn't have the latest " +
+                        ? "A Grok Build session works on this branch, but its checkout doesn't have the latest " +
                           "commits, so its changes aren't listed."
                         : null
                     }
@@ -1185,7 +1185,7 @@ function PullWorkspace({
                 shownCommits && {
                   ...shownCommits,
                   note: cursorSession
-                    ? "It isn't on GitHub yet; replies go to Cursor."
+                    ? "It isn't on GitHub yet; replies go to Grok Build."
                     : "It isn't on GitHub yet, so it takes no comments.",
                 }
               }

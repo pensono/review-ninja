@@ -431,7 +431,7 @@ final class AppModel {
         if Credentials.saveCursorKeyToKeychain(key) {
             cursorKeychainKey = key
         } else {
-            showToast("Could not save the Cursor API key to the Keychain.")
+            showToast("Could not save the Grok Build API key to the Keychain.")
         }
     }
 

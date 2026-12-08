@@ -31,7 +31,7 @@ export async function PUT(request: Request) {
   return authorized(request, async () => {
     const body = (await request.json().catch(() => null)) as { key?: unknown } | null;
     const key = typeof body?.key === "string" ? body.key.trim() : "";
-    if (!key) return errorResponse("Cursor API key is required", 400);
+    if (!key) return errorResponse("Grok Build API key is required", 400);
     await setCursorKey(key);
     if ((await getCursorLoginMethod()) === "env") {
       await setCursorLoginMethod("key");
@@ -44,7 +44,7 @@ export async function PATCH(request: Request) {
   return authorized(request, async () => {
     const body = (await request.json().catch(() => null)) as { method?: unknown } | null;
     if (!isCursorLoginMethod(body?.method)) {
-      return errorResponse("Invalid Cursor login method", 400);
+      return errorResponse("Invalid Grok Build login method", 400);
     }
     await setCursorLoginMethod(body.method);
     return Response.json(await statusPayload());

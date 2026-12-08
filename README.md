@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>Code review for software with consequences.</strong><br />
-  A local-first macOS and web client for reviewing GitHub pull requests and local Cursor sessions in whole-repo context.
+  A local-first macOS and web client for reviewing GitHub pull requests and local Grok Build sessions in whole-repo context.
 </p>
 
 <p align="center">
@@ -24,7 +24,7 @@ Review Ninja talks directly to GitHub and your local workspace—no intermediary
 - **Native macOS diff workbench** — SwiftUI and AppKit diff viewer with unified and split modes, hunk-level intraline highlights, sticky signatures, syntax themes, and local response caching.
 - **Whole-repo context** — Repository-wide search (`⌘⇧F`), file tree browsing, and jump-to-definition right alongside the diff.
 - **Live previews beside the diff** — Built-in preview browser tabs (`⌘T`) for Vercel, Supabase, and deployment previews without leaving your review.
-- **Local Cursor sessions** — Inspect unpushed commits, staged/unstaged changes, and agent turns directly from local checkouts.
+- **Local Grok Build sessions** — Inspect unpushed commits, staged/unstaged changes, and agent turns directly from local checkouts.
 - **Keyboard-first** — Quick open (`⌘K`), single-key file and hunk navigation (`j`/`k`, `z`/`Z`), viewed toggles (`v`), inline comments (`c`), and review submission (`r`).
 - **Full GitHub workflow** — Inline review threads, check runs, draft toggles, merge, and auto-merge with Keychain-stored credentials.
 

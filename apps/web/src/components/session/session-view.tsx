@@ -70,7 +70,7 @@ export function SessionView({ id }: { id: string }) {
   const session = sessions.data?.find((other) => other.id === id);
 
   useEffect(() => {
-    if (session) document.title = `${session.name} · Cursor`;
+    if (session) document.title = `${session.name} · Grok Build`;
     return () => {
       document.title = "Review Ninja";
     };
@@ -82,7 +82,7 @@ export function SessionView({ id }: { id: string }) {
   if (sessions.error) {
     message = (
       <>
-        <div className="text-[15px] font-semibold">Could not read Cursor&apos;s sessions</div>
+        <div className="text-[15px] font-semibold">Could not read Grok Build&apos;s sessions</div>
         <div className="max-w-md text-fg-2">{sessions.error.message}</div>
         <Button onClick={() => void sessions.refetch()}>Try again</Button>
       </>
@@ -93,7 +93,7 @@ export function SessionView({ id }: { id: string }) {
     message = (
       <>
         <div className="text-[15px] font-semibold">This session is not pinned</div>
-        <div className="max-w-md text-fg-2">Pin it in Cursor&apos;s agents window to review its changes here.</div>
+        <div className="max-w-md text-fg-2">Pin it in Grok Build&apos;s agents window to review its changes here.</div>
       </>
     );
   } else {
@@ -136,7 +136,7 @@ function SessionHeader({
       title={
         <>
           <Bot size={14} className="shrink-0 text-fg-2" />
-          <h1 className="selectable truncate text-sm font-semibold">{session?.name ?? "Cursor session"}</h1>
+          <h1 className="selectable truncate text-sm font-semibold">{session?.name ?? "Grok Build session"}</h1>
           {session && (
             <button
               type="button"
@@ -508,7 +508,7 @@ function SessionWorkspace({ session, folder }: { session: CursorSession; folder:
         ? [
             {
               id: "comment",
-              title: "Send selected lines to Cursor",
+              title: "Send selected lines to Grok Build",
               group: "Review",
               shortcut: key("c"),
               run: () => {
@@ -826,7 +826,7 @@ export function LocalFilePane({
       tools={
         cursorSession && onCommentOnFile ? (
           <IconButton
-            label="Send reply on this file to Cursor"
+            label="Send reply on this file to Grok Build"
             onClick={onCommentOnFile}
             disabled={state.status !== "ready"}
           >
@@ -901,7 +901,7 @@ export function LocalUnchangedFilePane({
         <div className="ml-auto flex shrink-0 items-center gap-1">
           {cursorSession && onCommentOnFile && (
             <IconButton
-              label="Send reply on this file to Cursor"
+              label="Send reply on this file to Grok Build"
               onClick={onCommentOnFile}
               disabled={state.status !== "ready"}
             >

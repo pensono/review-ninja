@@ -517,7 +517,7 @@ export function CommitPicker<Preset extends string>({
                 {hasTurns && unpushedTurnsCount > 0 && (
                   <div className={cn(hasUncommitted && "pt-1.5")}>
                     <div className="flex items-center gap-1.5 px-2 pt-0.5 pb-1 text-[11px] font-medium text-fg-3">
-                      <span>Cursor turns</span>
+                      <span>Grok Build turns</span>
                       <span className="rounded-full bg-active px-1.5 py-px text-[10.5px] font-medium tabular-nums">
                         {unpushedTurnsCount}
                       </span>
@@ -539,7 +539,7 @@ export function CommitPicker<Preset extends string>({
                   onClick={() => setShowAllTurns((value) => !value)}
                   className="flex h-8 w-full items-center gap-2 rounded-md px-2 text-left hover:bg-hover"
                 >
-                  <span className="font-medium">{showAllTurns ? "Hide Cursor Turns" : "Show Cursor Turns"}</span>
+                  <span className="font-medium">{showAllTurns ? "Hide Grok Build Turns" : "Show Grok Build Turns"}</span>
                   <span className="ml-auto shrink-0 text-[11px] text-fg-3 tabular-nums">
                     {earlierTurnsCount} {earlierTurnsCount === 1 ? "turn" : "turns"}
                   </span>

@@ -64,7 +64,7 @@ export async function sendToCursorChat(
     | { delivery?: CursorChatDelivery; error?: string }
     | null;
   if (!response.ok) {
-    throw new Error(payload?.error ?? `Cursor request failed (${response.status})`);
+    throw new Error(payload?.error ?? `Grok Build request failed (${response.status})`);
   }
   return { delivery: payload?.delivery ?? "started" };
 }

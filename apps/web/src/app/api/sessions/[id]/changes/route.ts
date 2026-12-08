@@ -24,7 +24,7 @@ export async function GET(request: Request, ctx: RouteContext<"/api/sessions/[id
         : { preset: params.get("preset") === "all" ? "all" : "uncommitted" };
   return local(request, async () => {
     const session = pinnedSession(id);
-    if (!session) return errorResponse("This session is not pinned in Cursor", 404);
+    if (!session) return errorResponse("This session is not pinned in Grok Build", 404);
     if (!session.folder) return errorResponse("This session has no folder on this computer", 404);
     return Response.json(await sessionChanges(session.folder, shown, pushed, session.id), {
       headers: { "Cache-Control": "no-store" },

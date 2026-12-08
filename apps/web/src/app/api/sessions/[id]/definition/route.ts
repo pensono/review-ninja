@@ -35,7 +35,7 @@ export async function GET(request: Request, ctx: RouteContext<"/api/sessions/[id
 
   return local(request, async () => {
     const session = pinnedSession(id);
-    if (!session?.folder) return errorResponse("This session is not pinned in Cursor", 404);
+    if (!session?.folder) return errorResponse("This session is not pinned in Grok Build", 404);
     const result = await findDefinitionsInCheckout(session.folder, {
       token,
       currentPath,

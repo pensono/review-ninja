@@ -1,73 +1,60 @@
 import { describe, expect, it } from "vitest";
 
-import { bySessionUpdate, draftTitle, parsePins, projectOf, readSession, type HeaderRow } from "./cursor-sessions";
-
-function row(header: object, extra: Partial<HeaderRow> = {}): HeaderRow {
-  return { id: "s1", archived: false, updatedAt: Date.UTC(2026, 10, 25), value: JSON.stringify(header), ...extra };
-}
+import { bySessionUpdate, projectOf, readSession, type SessionMeta } from "./cursor-sessions";
 
 describe("readSession", () => {
-  const worktree = "/Users/me/.cursor/worktrees/regbase-research/jiu2";
+  const grokWorktree = "/Users/me/.grok/build-desktop/worktrees/regbase-research-2/36a58e";
 
-  it("takes the folder and latest branch from where the agent works", () => {
-    const session = readSession(
-      "s1",
-      row({
-        name: "Global law tracking",
-        workspaceIdentifier: { uri: { fsPath: worktree } },
-        trackedGitRepos: [
-          { repoPath: `${worktree}/.pr-1`, branches: [{ branchName: "elsewhere", lastInteractionAt: 9 }] },
-          {
-            repoPath: worktree,
-            branches: [
-              { branchName: "cursor/new", lastInteractionAt: 5 },
-              { branchName: "cursor/old", lastInteractionAt: 2 },
-            ],
-          },
-        ],
-      }),
-      null,
-    );
-    expect(session).toEqual({
+  it("reads a pinned non-archived Grok Build session meta", () => {
+    const meta: SessionMeta = {
+      sessionId: "s1",
+      title: "Global law tracking",
+      isArchived: false,
+      pinnedAtMs: 1_796_675_073_413,
+      updatedAtMs: Date.UTC(2026, 10, 25),
+      workspacePaths: [grokWorktree],
+    };
+    expect(readSession("fallback", meta)).toEqual({
       id: "s1",
       name: "Global law tracking",
-      folder: worktree,
-      project: "regbase-research",
-      branch: "cursor/new",
+      folder: grokWorktree,
+      project: "regbase-research-2",
+      branch: null,
       updatedAt: "2026-11-25T00:00:00.000Z",
     });
   });
 
-  it("leaves out archived sessions", () => {
-    expect(readSession("s1", row({ name: "Old" }, { archived: true }), null)).toBeNull();
+  it("leaves out archived and unpinned sessions", () => {
+    expect(
+      readSession("s1", { sessionId: "s1", title: "Old", isArchived: true, pinnedAtMs: 1000, updatedAtMs: 2000 }),
+    ).toBeNull();
+    expect(readSession("s2", { sessionId: "s2", title: "Unpinned", isArchived: false, updatedAtMs: 2000 })).toBeNull();
   });
 
-  it("names a draft by its prompt, and a cloud agent it knows nothing about as such", () => {
-    expect(readSession("s1", row({}), "Let's combine the clients")?.name).toBe("Let's combine the clients");
-    expect(readSession("bc-1", undefined, null)).toMatchObject({ name: "Cloud agent", folder: null, updatedAt: null });
-  });
-});
-
-describe("draftTitle", () => {
-  it("is the first line of the unsent prompt, shortened", () => {
-    expect(draftTitle(JSON.stringify({ text: "\n  First line  \nSecond" }))).toBe("First line");
-    expect(draftTitle(JSON.stringify({ text: "x".repeat(100) }))).toHaveLength(80);
-    expect(draftTitle(JSON.stringify({ text: "" }))).toBeNull();
-    expect(draftTitle("not json")).toBeNull();
-  });
-});
-
-describe("parsePins", () => {
-  it("keeps the ids, in order", () => {
-    expect(parsePins('["a", 3, "bc-b"]')).toEqual(["a", "bc-b"]);
-    expect(parsePins(null)).toEqual([]);
-    expect(parsePins("{")).toEqual([]);
+  it("falls back to New Agent, fallback id, and createdAtMs when optional fields are missing", () => {
+    expect(
+      readSession("dir-id", {
+        title: "   ",
+        isArchived: false,
+        pinnedAtMs: 1000,
+        createdAtMs: Date.UTC(2026, 10, 25),
+        workspacePaths: [],
+      }),
+    ).toEqual({
+      id: "dir-id",
+      name: "New Agent",
+      folder: null,
+      project: null,
+      branch: null,
+      updatedAt: "2026-11-25T00:00:00.000Z",
+    });
   });
 });
 
 describe("projectOf", () => {
-  it("names a Cursor worktree for the repository it came from", () => {
+  it("names Grok Build and Cursor worktrees for the repository they came from", () => {
     expect(projectOf("/Users/me/.cursor/worktrees/regbase-research/jiu2")).toBe("regbase-research");
+    expect(projectOf("/Users/me/.grok/build-desktop/worktrees/regbase-research-2/36a58e")).toBe("regbase-research-2");
     expect(projectOf("/Users/me/code/regbase-research")).toBe("regbase-research");
     expect(projectOf("/Users/me/.cursor/review-ninja-2")).toBe("review-ninja-2");
   });

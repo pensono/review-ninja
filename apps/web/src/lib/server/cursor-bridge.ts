@@ -138,13 +138,13 @@ function postOverSocket(
       },
     );
     req.on("timeout", () => {
-      req.destroy(new CursorBridgeError(504, "timeout", "Timed out waiting for Cursor Desktop."));
+      req.destroy(new CursorBridgeError(504, "timeout", "Timed out waiting for Grok Build Desktop."));
     });
     req.on("error", (err) => {
       if (err instanceof CursorBridgeError) {
         reject(err);
       } else {
-        reject(new CursorBridgeError(502, "connection_error", `Could not reach Cursor Desktop: ${err.message}`));
+        reject(new CursorBridgeError(502, "connection_error", `Could not reach Grok Build Desktop: ${err.message}`));
       }
     });
     req.write(payload);
@@ -176,7 +176,7 @@ export async function sendViaDesktopBridge({
     throw new CursorBridgeError(400, "validation_error", "Message cannot be empty.");
   }
   if (Buffer.byteLength(trimmed, "utf8") > CURSOR_BRIDGE_MAX_TEXT_BYTES) {
-    throw new CursorBridgeError(413, "request_too_large", "Message exceeds Cursor's 256 KB limit.");
+    throw new CursorBridgeError(413, "request_too_large", "Message exceeds Grok Build's 256 KB limit.");
   }
 
   const endpoints = discoverDesktopBridges(dir, isProcessAlive);
@@ -184,7 +184,7 @@ export async function sendViaDesktopBridge({
     throw new CursorBridgeError(
       503,
       "bridge_unavailable",
-      "Cursor Desktop Bridge isn't running. Enable it in Cursor Beta settings to send to local chats.",
+      "Grok Build Desktop Bridge isn't running. Enable it in Grok Build Beta settings to send to local chats.",
     );
   }
 
@@ -199,7 +199,7 @@ export async function sendViaDesktopBridge({
       lastError =
         err instanceof CursorBridgeError
           ? err
-          : new CursorBridgeError(502, "connection_error", "Could not reach Cursor Desktop.");
+          : new CursorBridgeError(502, "connection_error", "Could not reach Grok Build Desktop.");
       continue;
     }
 
@@ -213,22 +213,22 @@ export async function sendViaDesktopBridge({
           lastError = new CursorBridgeError(
             404,
             "unknown_thread",
-            "That chat isn't open in Cursor Desktop. Open it in Cursor and try again.",
+            "That chat isn't open in Grok Build Desktop. Open it in Grok Build and try again.",
           );
           continue;
         case "not-sendable":
           throw new CursorBridgeError(
             409,
             "not_sendable",
-            response.body.reason?.trim() || "Cursor can't accept a message in this chat right now.",
+            response.body.reason?.trim() || "Grok Build can't accept a message in this chat right now.",
           );
         case "timeout":
-          throw new CursorBridgeError(504, "timeout", "Timed out waiting for Cursor Desktop to accept the message.");
+          throw new CursorBridgeError(504, "timeout", "Timed out waiting for Grok Build Desktop to accept the message.");
         default:
           throw new CursorBridgeError(
             502,
             response.body.status || "error",
-            response.body.message?.trim() || "Cursor Desktop rejected the message.",
+            response.body.message?.trim() || "Grok Build Desktop rejected the message.",
           );
       }
     }
@@ -236,7 +236,9 @@ export async function sendViaDesktopBridge({
     throw new CursorBridgeError(
       response.status || 502,
       "http_error",
-      response.body.error?.trim() || response.body.message?.trim() || `Cursor Desktop returned HTTP ${response.status}.`,
+      response.body.error?.trim() ||
+        response.body.message?.trim() ||
+        `Grok Build Desktop returned HTTP ${response.status}.`,
     );
   }
 
@@ -245,7 +247,7 @@ export async function sendViaDesktopBridge({
     new CursorBridgeError(
       503,
       "bridge_unavailable",
-      "Cursor Desktop Bridge isn't running. Enable it in Cursor Beta settings to send to local chats.",
+      "Grok Build Desktop Bridge isn't running. Enable it in Grok Build Beta settings to send to local chats.",
     )
   );
 }

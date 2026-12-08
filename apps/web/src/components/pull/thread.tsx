@@ -357,7 +357,7 @@ export function Composer({
           <Kbd>↵</Kbd>
           <span className="ml-0.5">
             {onSendToCursor
-              ? "to send to Cursor"
+              ? "to send to Grok Build"
               : hasPendingReview
                 ? "to add"
                 : startsReview
@@ -387,7 +387,7 @@ export function Composer({
               busy={sendingToCursor}
               onClick={() => void sendToCursor()}
             >
-              Send to Cursor
+              Send to Grok Build
             </Button>
           </>
         ) : hasPendingReview ? (

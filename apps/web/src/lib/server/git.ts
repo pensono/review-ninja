@@ -306,7 +306,7 @@ async function sides(
   let from: FileSide;
   let to: FileSide;
   if ("turnFrom" in shown) {
-    throw new GitError("Turn diffs use Cursor checkpoints rather than git.");
+    throw new GitError("Turn diffs use Grok Build checkpoints rather than git.");
   }
   if ("preset" in shown) {
     from = { oid: shown.preset === "all" ? branchStart : (head ?? EMPTY_TREE) };
@@ -367,11 +367,11 @@ export async function sessionChanges(
   );
 
   if ("turnFrom" in shown) {
-    if (!sessionId) throw new GitError("Turn diffs are only available for a local Cursor session.");
+    if (!sessionId) throw new GitError("Turn diffs are only available for a local Grok Build session.");
     const fromIndex = turns.findIndex((turn) => turn.id === shown.turnFrom);
     const toIndex = turns.findIndex((turn) => turn.id === shown.turnTo);
     if (fromIndex === -1 || toIndex === -1) {
-      throw new GitError("Those turns are no longer available in this Cursor session.");
+      throw new GitError("Those turns are no longer available in this Grok Build session.");
     }
     const low = Math.min(fromIndex, toIndex);
     const high = Math.max(fromIndex, toIndex);

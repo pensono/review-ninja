@@ -60,7 +60,7 @@ struct Composer: View {
     private var isEmpty: Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
     private var shortcutHint: String {
-        if onSendToCursor != nil { return "⌘↩ to send to Cursor" }
+        if onSendToCursor != nil { return "⌘↩ to send to Grok Build" }
         return hasPendingReview ? "⌘↩ to add" : startsReview ? "⌘↩ to start a review" : "⌘↩ to comment"
     }
 
@@ -107,7 +107,7 @@ struct Composer: View {
                             .help("\(githubLabel) on GitHub (⇧⌘↩)")
                             .disabled(isEmpty || busy)
                     }
-                    Button("Send to Cursor", action: onSendToCursor)
+                    Button("Send to Grok Build", action: onSendToCursor)
                         .keyboardShortcut(.return, modifiers: .command)
                         .buttonStyle(.borderedProminent)
                         .disabled(isEmpty || busy)
@@ -412,7 +412,7 @@ struct NewCommentCard: View {
             Composer(
                 model: model,
                 draftKey: model.newCommentDraftKey,
-                placeholder: cursorSession != nil ? "Send a reply to Cursor" : "Leave a comment",
+                placeholder: cursorSession != nil ? "Send a reply to Grok Build" : "Leave a comment",
                 busyID: "composer",
                 onSubmit: { publish in Task { await model.submitNewComment(publish: publish) } },
                 onCancel: { model.closeComposer() },

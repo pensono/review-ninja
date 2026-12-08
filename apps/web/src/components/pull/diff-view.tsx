@@ -906,13 +906,13 @@ export function DiffView({
         closeComposer();
         showToast(
           result.delivery === "steered"
-            ? "Sent to Cursor (steered)"
+            ? "Sent to Grok Build (steered)"
             : result.delivery === "queued"
-              ? "Queued in Cursor"
-              : "Sent to Cursor",
+              ? "Queued in Grok Build"
+              : "Sent to Grok Build",
         );
       } catch (error) {
-        showToast(error instanceof Error ? error.message : "Could not send to Cursor");
+        showToast(error instanceof Error ? error.message : "Could not send to Grok Build");
         throw error;
       }
     },
@@ -1069,7 +1069,7 @@ export function DiffView({
             </div>
             <Composer
               draftKey={`new:${pull?.id ?? cursorSession?.id ?? "local"}:${path}`}
-              placeholder={cursorSession ? "Send a reply to Cursor" : "Leave a comment"}
+              placeholder={cursorSession ? "Send a reply to Grok Build" : "Leave a comment"}
               hasPendingReview={hasPendingReview}
               onSubmit={submitComment}
               onCancel={closeComposer}

@@ -1,19 +1,19 @@
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { pathToFileURL } from "node:url";
 
 import { afterEach, describe, expect, it } from "vitest";
 
 import { turnRangeLabel, type CursorTurn } from "@/lib/sessions";
 
 import {
-  applyCheckpointDiff,
   checkpointFileContent,
   cleanTurnHeadline,
   diffCheckpointFiles,
   loadCursorTurns,
+  parseCheckpointTurnIndex,
 } from "./cursor-checkpoints";
 
 const tempDirs: string[] = [];
@@ -24,33 +24,71 @@ afterEach(() => {
   }
 });
 
-describe("applyCheckpointDiff", () => {
-  it("applies multiple hunks even when provided out of order", () => {
-    const v0 = "line 1\nline 2\nline 3\nline 4\n";
-    const result = applyCheckpointDiff(v0, [
-      { original: { startLineNumber: 4, endLineNumberExclusive: 4 }, modified: ["inserted"] },
-      { original: { startLineNumber: 2, endLineNumberExclusive: 3 }, modified: ["LINE TWO", "EXTRA"] },
-    ]);
-    expect(result).toBe("line 1\nLINE TWO\nEXTRA\nline 3\ninserted\nline 4\n");
-  });
+function encodeVarint(value: number): Buffer {
+  let v = Math.floor(value);
+  const bytes: number[] = [];
+  for (;;) {
+    let byte = v % 128;
+    v = Math.floor(v / 128);
+    if (v > 0) byte |= 0x80;
+    bytes.push(byte);
+    if (v === 0) break;
+  }
+  return Buffer.from(bytes);
+}
 
-  it("applies hunks onto a newly created empty baseline", () => {
-    const result = applyCheckpointDiff("", [
-      { original: { startLineNumber: 1, endLineNumberExclusive: 2 }, modified: ["hello", "world"] },
-    ]);
-    expect(result).toBe("hello\nworld");
-  });
+function protoBytes(field: number, data: Buffer): Buffer {
+  return Buffer.concat([encodeVarint((field << 3) | 2), encodeVarint(data.length), data]);
+}
 
-  it("deletes lines when modified is empty", () => {
-    const result = applyCheckpointDiff("a\nb\nc\nd", [
-      { original: { startLineNumber: 2, endLineNumberExclusive: 4 }, modified: [] },
-    ]);
-    expect(result).toBe("a\nd");
+function protoVarint(field: number, value: number): Buffer {
+  return Buffer.concat([encodeVarint((field << 3) | 0), encodeVarint(value)]);
+}
+
+function storeBlob(db: DatabaseSync, data: Buffer): { id: Buffer; hex: string } {
+  const id = createHash("sha256").update(data).digest();
+  const hex = id.toString("hex");
+  db.prepare("INSERT INTO cursorDiskKV (key, value) VALUES (?, ?);").run(`agentKv:blob:${hex}`, data);
+  return { id, hex };
+}
+
+function encodeTurn(
+  db: DatabaseSync,
+  options: { messageId: string; text: string; startedAtMs: number; spillTextToBlob?: boolean },
+): { id: Buffer; hex: string } {
+  const parts: Buffer[] = [];
+  if (options.spillTextToBlob) {
+    const textBlob = storeBlob(db, Buffer.from(options.text, "utf8"));
+    parts.push(protoBytes(18, textBlob.id));
+  } else {
+    parts.push(protoBytes(1, Buffer.from(options.text, "utf8")));
+  }
+  parts.push(protoBytes(2, Buffer.from(options.messageId, "utf8")));
+  parts.push(protoVarint(25, options.startedAtMs));
+  const userBlob = storeBlob(db, Buffer.concat(parts));
+  const agentTurn = protoBytes(1, userBlob.id);
+  const turnStructure = protoBytes(1, agentTurn);
+  return storeBlob(db, turnStructure);
+}
+
+function insertCheckpoint(db: DatabaseSync, turn: number, filePath: string, before?: string): void {
+  const hash = createHash("sha256").update(filePath).digest("hex");
+  const key = `agentHost:checkpoints:${String(turn).padStart(12, "0")}:${hash}`;
+  const value = before === undefined ? { v: 1, path: filePath, origin: "daemon" } : { v: 1, path: filePath, before, origin: "daemon" };
+  db.prepare("INSERT INTO ItemTable (key, value) VALUES (?, ?);").run(key, JSON.stringify(value));
+}
+
+describe("parseCheckpointTurnIndex", () => {
+  it("parses valid 12-digit turn indices and rejects malformed keys", () => {
+    expect(parseCheckpointTurnIndex("agentHost:checkpoints:000000000022:abcdef")).toBe(22);
+    expect(parseCheckpointTurnIndex("agentHost:checkpoints:000000000000:0123")).toBe(0);
+    expect(parseCheckpointTurnIndex("agentHost:checkpoints:bad:0123")).toBeNull();
+    expect(parseCheckpointTurnIndex("agentHost:other:000000000001:0123")).toBeNull();
   });
 });
 
 describe("cleanTurnHeadline & turnRangeLabel", () => {
-  it("strips Cursor XML wrappers, trims, and truncates long prompts", () => {
+  it("strips XML wrappers, trims, and truncates long prompts", () => {
     expect(cleanTurnHeadline("  \n  Fix the bug \nsecond line")).toBe("Fix the bug");
     expect(
       cleanTurnHeadline(
@@ -71,8 +109,8 @@ describe("cleanTurnHeadline & turnRangeLabel", () => {
         number: 1,
         headline: "Add parser",
         at: "2026-12-03T10:00:00.000Z",
-        startCheckpointId: "cp1",
-        endCheckpointId: "cp2",
+        startCheckpointId: "0",
+        endCheckpointId: "1",
         changedFiles: 2,
       },
       {
@@ -80,8 +118,8 @@ describe("cleanTurnHeadline & turnRangeLabel", () => {
         number: 2,
         headline: "Refine parser",
         at: "2026-12-03T10:03:00.000Z",
-        startCheckpointId: "cp2",
-        endCheckpointId: "cp3",
+        startCheckpointId: "1",
+        endCheckpointId: "2",
         changedFiles: 1,
       },
       {
@@ -89,7 +127,7 @@ describe("cleanTurnHeadline & turnRangeLabel", () => {
         number: 3,
         headline: "Add tests",
         at: "2026-12-03T10:05:00.000Z",
-        startCheckpointId: "cp3",
+        startCheckpointId: "2",
         endCheckpointId: null,
         changedFiles: 1,
       },
@@ -101,142 +139,116 @@ describe("cleanTurnHeadline & turnRangeLabel", () => {
 });
 
 describe("loadCursorTurns, checkpointFileContent, diffCheckpointFiles", () => {
-  it("reconstructs files across turns, skips empty/simulated turns, and diffs ranges", () => {
-    const tmp = mkdtempSync(path.join(os.tmpdir(), "cursor-cp-test-"));
+  it("reconstructs files across Grok Build turns, skips no-op turns, and diffs ranges", () => {
+    const tmp = mkdtempSync(path.join(os.tmpdir(), "grok-cp-test-"));
     tempDirs.push(tmp);
 
     const repoDir = path.join(tmp, "repo");
-    const cursorDir = path.join(tmp, "cursor-user");
-    const globalStorage = path.join(cursorDir, "globalStorage");
+    const grokDir = path.join(tmp, "grok-build");
+    const sessionId = "sess-1";
+    const sessionDir = path.join(grokDir, "sessions", sessionId);
     mkdirSync(repoDir, { recursive: true });
-    mkdirSync(globalStorage, { recursive: true });
+    mkdirSync(sessionDir, { recursive: true });
 
     const aPath = path.join(repoDir, "a.txt");
     const bPath = path.join(repoDir, "b.txt");
     const newPath = path.join(repoDir, "new.txt");
 
-    // Live worktree state after Turn 3:
-    // - a.txt modified ("beta" -> "BETA") in Turn 1
-    // - new.txt created in Turn 1, modified in Turn 3
-    // - b.txt deleted in Turn 3
+    // Live worktree state after Turn 2:
+    // - Turn 0: edits a.txt ("beta" -> "BETA") and creates new.txt ("created in turn 0\n")
+    // - Turn 1: no-op checkpoint on a.txt (same content as live worktree)
+    // - Turn 2 (lastTurn): edits new.txt and deletes b.txt
     writeFileSync(aPath, "alpha\nBETA\ngamma\n");
-    writeFileSync(newPath, "created in turn 1\nupdated in turn 3\n");
+    writeFileSync(newPath, "created in turn 0\nupdated in turn 2\n");
     writeFileSync(bPath, "keep me\n");
     unlinkSync(bPath);
 
-    const uriA = pathToFileURL(aPath).href;
-    const uriB = pathToFileURL(bPath).href;
-    const uriNew = pathToFileURL(newPath).href;
+    const db = new DatabaseSync(path.join(sessionDir, "session.sqlite"));
+    db.exec(`
+      CREATE TABLE ItemTable (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB);
+      CREATE TABLE cursorDiskKV (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB);
+    `);
 
-    const sessionId = "sess-1";
-    const db = new DatabaseSync(path.join(globalStorage, "state.vscdb"));
-    db.exec("CREATE TABLE cursorDiskKV (key TEXT PRIMARY KEY, value TEXT);");
-    const put = db.prepare("INSERT INTO cursorDiskKV (key, value) VALUES (?, ?);");
-    const putJson = (key: string, value: unknown) => put.run(key, JSON.stringify(value));
-
-    putJson(`composerData:${sessionId}`, {
-      headerLog: { chunkCount: 1 },
-      originalFileStates: {
-        [uriA]: { contentKey: "ofsContent:a", isNewlyCreated: false },
-        [uriB]: { content: "keep me\n", isNewlyCreated: false },
-        [uriNew]: { isNewlyCreated: true },
-      },
-    });
-    putJson(`composerConvHeaders:${sessionId}:000000`, [
-      { bubbleId: "b1", type: 1 },
-      { bubbleId: "a1", type: 2 },
-      { bubbleId: "b-sim", type: 1, grouping: { isSimulatedMsg: true } },
-      { bubbleId: "b2", type: 1 },
-      { bubbleId: "b3", type: 1 },
-    ]);
-    put.run("ofsContent:a", "alpha\nbeta\ngamma\n");
-    putJson(`bubbleId:${sessionId}:b1`, {
-      type: 1,
+    const turn0 = encodeTurn(db, {
+      messageId: "m0",
       text: "Update beta and add new.txt",
-      createdAt: "2026-12-03T10:00:00.000Z",
-      checkpointId: "cp1",
+      startedAtMs: Date.UTC(2026, 11, 3, 10, 0, 0),
     });
-    putJson(`bubbleId:${sessionId}:b2`, {
-      type: 1,
-      text: "Explain what you did",
-      createdAt: "2026-12-03T10:05:00.000Z",
-      checkpointId: "cp2",
+    const turn1 = encodeTurn(db, {
+      messageId: "m1",
+      text: "No-op turn",
+      startedAtMs: Date.UTC(2026, 11, 3, 10, 5, 0),
     });
-    putJson(`bubbleId:${sessionId}:b3`, {
-      type: 1,
+    const turn2 = encodeTurn(db, {
+      messageId: "m2",
       text: "Extend new.txt and delete b.txt",
-      createdAt: "2026-12-03T10:10:00.000Z",
-      checkpointId: "cp3",
+      startedAtMs: Date.UTC(2026, 11, 3, 10, 10, 0),
+      spillTextToBlob: true,
     });
 
-    const cp1 = {
-      files: [],
-      nonExistentFiles: [{ uri: { path: newPath, external: uriNew } }],
-    };
-    const cp2 = {
-      files: [
-        {
-          uri: { path: aPath, external: uriA },
-          originalModelDiffWrtV0: [
-            { original: { startLineNumber: 2, endLineNumberExclusive: 3 }, modified: ["BETA"] },
-          ],
-        },
-        {
-          uri: { path: newPath, external: uriNew },
-          originalModelDiffWrtV0: [
-            { original: { startLineNumber: 1, endLineNumberExclusive: 2 }, modified: ["created in turn 1", ""] },
-          ],
-        },
-      ],
-      nonExistentFiles: [],
-    };
-    putJson(`checkpointId:${sessionId}:cp1`, cp1);
-    putJson(`checkpointId:${sessionId}:cp2`, cp2);
-    putJson(`checkpointId:${sessionId}:cp3`, cp2);
+    db.prepare("INSERT INTO cursorDiskKV (key, value) VALUES (?, ?);").run("agentHost:turns:000000000000", turn0.id);
+    db.prepare("INSERT INTO cursorDiskKV (key, value) VALUES (?, ?);").run("agentHost:turns:000000000001", turn1.id);
+
+    const headerBuf = Buffer.from(JSON.stringify({ version: 1, turns: [0, 2], lastTurn: turn2.hex }), "utf8");
+    const lenBuf = Buffer.alloc(4);
+    lenBuf.writeUInt32LE(headerBuf.length, 0);
+    const rootBlob = storeBlob(db, Buffer.concat([lenBuf, headerBuf]));
+    db.prepare("INSERT INTO ItemTable (key, value) VALUES (?, ?);").run(
+      "agentHost:sessionManifest",
+      JSON.stringify({ manifestVersion: 2, sessionId, latestRootBlobIdHex: rootBlob.hex }),
+    );
+
+    insertCheckpoint(db, 0, aPath, "alpha\nbeta\ngamma\n");
+    insertCheckpoint(db, 0, newPath, undefined);
+    insertCheckpoint(db, 1, aPath, "alpha\nBETA\ngamma\n");
+    insertCheckpoint(db, 2, newPath, "created in turn 0\n");
+    insertCheckpoint(db, 2, bPath, "keep me\n");
     db.close();
 
-    // 1. Turns list skips simulated messages and 0-change turns
-    const turns = loadCursorTurns(sessionId, repoDir, cursorDir);
+    // 1. Turns list skips 0-change turns and decodes both inline text and spilled text_blob_id
+    const turns = loadCursorTurns(sessionId, repoDir, grokDir);
     expect(turns).toHaveLength(2);
     expect(turns[0]).toMatchObject({
-      id: "b1",
+      id: "m0",
       number: 1,
       headline: "Update beta and add new.txt",
-      startCheckpointId: "cp1",
-      endCheckpointId: "cp2",
+      at: "2026-12-03T10:00:00.000Z",
+      startCheckpointId: "0",
+      endCheckpointId: "1",
       changedFiles: 2,
     });
     expect(turns[1]).toMatchObject({
-      id: "b3",
+      id: "m2",
       number: 2,
       headline: "Extend new.txt and delete b.txt",
-      startCheckpointId: "cp3",
+      at: "2026-12-03T10:10:00.000Z",
+      startCheckpointId: "2",
       endCheckpointId: null,
       changedFiles: 2,
     });
 
-    // 2. Single historical turn (cp1 -> cp2)
-    const turn1 = diffCheckpointFiles(sessionId, repoDir, "cp1", "cp2", new Map(), cursorDir);
-    expect(turn1.files.map((f) => [f.path, f.status])).toEqual([
+    // 2. Single historical turn (0 -> 1)
+    const turn0Diff = diffCheckpointFiles(sessionId, repoDir, "0", "1", new Map(), grokDir);
+    expect(turn0Diff.files.map((f) => [f.path, f.status])).toEqual([
       ["a.txt", "modified"],
       ["new.txt", "added"],
     ]);
 
-    expect(checkpointFileContent(sessionId, "cp1", repoDir, "a.txt", cursorDir).text).toBe("alpha\nbeta\ngamma\n");
-    expect(checkpointFileContent(sessionId, "cp2", repoDir, "a.txt", cursorDir).text).toBe("alpha\nBETA\ngamma\n");
-    expect(checkpointFileContent(sessionId, "cp1", repoDir, "new.txt", cursorDir).text).toBeNull();
-    expect(checkpointFileContent(sessionId, "cp2", repoDir, "new.txt", cursorDir).text).toBe("created in turn 1\n");
+    expect(checkpointFileContent(sessionId, "0", repoDir, "a.txt", grokDir).text).toBe("alpha\nbeta\ngamma\n");
+    expect(checkpointFileContent(sessionId, "1", repoDir, "a.txt", grokDir).text).toBe("alpha\nBETA\ngamma\n");
+    expect(checkpointFileContent(sessionId, "0", repoDir, "new.txt", grokDir).text).toBeNull();
+    expect(checkpointFileContent(sessionId, "1", repoDir, "new.txt", grokDir).text).toBe("created in turn 0\n");
 
-    // 3. Latest turn (cp3 -> live worktree)
-    const turn2 = diffCheckpointFiles(sessionId, repoDir, "cp3", null, new Map(), cursorDir);
-    expect(turn2.files.map((f) => [f.path, f.status])).toEqual([
+    // 3. Latest turn (2 -> live worktree)
+    const turn2Diff = diffCheckpointFiles(sessionId, repoDir, "2", null, new Map(), grokDir);
+    expect(turn2Diff.files.map((f) => [f.path, f.status])).toEqual([
       ["b.txt", "removed"],
       ["new.txt", "modified"],
     ]);
 
-    // 4. Multi-turn range (cp1 -> live worktree)
-    const range = diffCheckpointFiles(sessionId, repoDir, "cp1", null, new Map(), cursorDir);
-    expect(range.files.map((f) => [f.path, f.status])).toEqual([
+    // 4. Multi-turn range (0 -> live worktree)
+    const rangeDiff = diffCheckpointFiles(sessionId, repoDir, "0", null, new Map(), grokDir);
+    expect(rangeDiff.files.map((f) => [f.path, f.status])).toEqual([
       ["a.txt", "modified"],
       ["b.txt", "removed"],
       ["new.txt", "added"],

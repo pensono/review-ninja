@@ -19,7 +19,7 @@ async function parseError(response: Response): Promise<{ code: string | null; me
     | { error?: { code?: string; message?: string }; code?: string; message?: string }
     | null;
   const code = body?.error?.code ?? body?.code ?? null;
-  const message = body?.error?.message ?? body?.message ?? `Cursor returned HTTP ${response.status}`;
+  const message = body?.error?.message ?? body?.message ?? `Grok Build returned HTTP ${response.status}`;
   return { code, message };
 }
 
@@ -41,7 +41,7 @@ export async function sendToCloudAgent({
   fetchImpl?: typeof fetch;
 }): Promise<CursorChatDelivery> {
   if (!id.startsWith("bc-")) {
-    throw new CursorApiError(400, "invalid_session", "This session is not a Cursor Cloud Agent.");
+    throw new CursorApiError(400, "invalid_session", "This session is not a Grok Build Cloud Agent.");
   }
   const trimmed = text.trim();
   if (!trimmed) {

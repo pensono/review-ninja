@@ -21,9 +21,9 @@ public enum CursorChatError: Error, LocalizedError, Equatable, Sendable {
 
     public var errorDescription: String? {
         switch self {
-        case .invalidSession: "This session is not a Cursor Cloud Agent."
-        case .invalidResponse: "Cursor returned an unexpected response."
-        case .bridgeUnavailable: "Cursor Desktop Bridge is not running."
+        case .invalidSession: "This session is not a Grok Build Cloud Agent."
+        case .invalidResponse: "Grok Build returned an unexpected response."
+        case .bridgeUnavailable: "Grok Build Desktop Bridge is not running."
         case .api(_, _, let message): message
         }
     }
@@ -158,9 +158,9 @@ public enum CursorChat {
             if let message = envelope.error?.message ?? envelope.message, !message.isEmpty {
                 return (code, message)
             }
-            return (code, "Cursor returned HTTP \(status)")
+            return (code, "Grok Build returned HTTP \(status)")
         }
-        return (nil, "Cursor returned HTTP \(status)")
+        return (nil, "Grok Build returned HTTP \(status)")
     }
 
     private static func formatHeader(path: String, target: CursorChatTarget, pull: PullRef?) -> String {

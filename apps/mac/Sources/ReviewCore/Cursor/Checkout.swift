@@ -383,7 +383,7 @@ public enum Checkout {
             default: to = .commit(end)
             }
         case .turns:
-            throw GitError(message: "Turn diffs use Cursor checkpoints rather than git.")
+            throw GitError(message: "Turn diffs use Grok Build checkpoints rather than git.")
         }
         let arguments: [String]
         switch (from, to) {
@@ -444,12 +444,12 @@ public enum Checkout {
 
         if case .turns(let fromID, let toID) = shown {
             guard let sessionID else {
-                throw GitError(message: "Turn diffs are only available for a local Cursor session.")
+                throw GitError(message: "Turn diffs are only available for a local Grok Build session.")
             }
             guard let fromIndex = turns.firstIndex(where: { $0.id == fromID }),
                 let toIndex = turns.firstIndex(where: { $0.id == toID })
             else {
-                throw GitError(message: "Those turns are no longer available in this Cursor session.")
+                throw GitError(message: "Those turns are no longer available in this Grok Build session.")
             }
             let low = min(fromIndex, toIndex)
             let high = max(fromIndex, toIndex)

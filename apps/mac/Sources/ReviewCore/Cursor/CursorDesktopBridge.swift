@@ -96,7 +96,7 @@ public enum CursorDesktopBridge {
         }
         guard trimmed.utf8.count <= maxTextBytes else {
             throw CursorChatError.api(
-                status: 413, code: "request_too_large", message: "Message exceeds Cursor's 256 KB limit.")
+                status: 413, code: "request_too_large", message: "Message exceeds Grok Build's 256 KB limit.")
         }
         let endpoints = discover(in: directory, isProcessAlive: isProcessAlive)
         guard !endpoints.isEmpty else {
@@ -127,12 +127,12 @@ public enum CursorDesktopBridge {
                         case "timeout":
                             continuation.resume(
                                 throwing: CursorChatError.api(
-                                    status: 504, code: "timeout", message: "Cursor timed out handling the message."))
+                                    status: 504, code: "timeout", message: "Grok Build timed out handling the message."))
                             return
                         case "error":
                             lastError = CursorChatError.api(
                                 status: 500, code: "error",
-                                message: response.message ?? "Cursor Desktop Bridge failed.")
+                                message: response.message ?? "Grok Build Desktop Bridge failed.")
                         default:
                             continuation.resume(throwing: CursorChatError.invalidResponse)
                             return
@@ -153,7 +153,7 @@ public enum CursorDesktopBridge {
                 } else {
                     continuation.resume(
                         throwing: CursorChatError.api(
-                            status: 404, code: "unknown-thread", message: "This chat isn't open in Cursor."))
+                            status: 404, code: "unknown-thread", message: "This chat isn't open in Grok Build."))
                 }
             }
         }
@@ -184,7 +184,7 @@ public enum CursorDesktopBridge {
         let parsed = try parseHTTPResponse(raw)
         let decoded = try? JSONDecoder().decode(BridgeResponse.self, from: parsed.body)
         if !(200..<300).contains(parsed.status) {
-            let message = decoded?.message ?? decoded?.error ?? "Cursor Desktop Bridge returned HTTP \(parsed.status)"
+            let message = decoded?.message ?? decoded?.error ?? "Grok Build Desktop Bridge returned HTTP \(parsed.status)"
             throw CursorChatError.api(status: parsed.status, code: decoded?.error, message: message)
         }
         guard let decoded else { throw CursorChatError.invalidResponse }
@@ -194,7 +194,7 @@ public enum CursorDesktopBridge {
     private static func postUnixHTTP(socketPath: String, token: String, body: Data) throws -> Data {
         let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else {
-            throw CursorChatError.api(status: 500, code: "socket", message: "Could not open Cursor Desktop Bridge socket.")
+            throw CursorChatError.api(status: 500, code: "socket", message: "Could not open Grok Build Desktop Bridge socket.")
         }
         defer { Darwin.close(fd) }
 
@@ -209,7 +209,7 @@ public enum CursorDesktopBridge {
         let pathBytes = Array(socketPath.utf8)
         let maxLen = MemoryLayout.size(ofValue: addr.sun_path)
         guard pathBytes.count < maxLen else {
-            throw CursorChatError.api(status: 500, code: "socket", message: "Cursor Desktop Bridge socket path is too long.")
+            throw CursorChatError.api(status: 500, code: "socket", message: "Grok Build Desktop Bridge socket path is too long.")
         }
         withUnsafeMutableBytes(of: &addr.sun_path) { buffer in
             for (index, byte) in pathBytes.enumerated() {
@@ -245,7 +245,7 @@ public enum CursorDesktopBridge {
                 let written = Darwin.write(fd, base.advanced(by: offset), rawBuffer.count - offset)
                 if written < 0 {
                     if errno == EINTR { continue }
-                    throw CursorChatError.api(status: 500, code: "write", message: "Failed writing to Cursor Desktop Bridge.")
+                    throw CursorChatError.api(status: 500, code: "write", message: "Failed writing to Grok Build Desktop Bridge.")
                 }
                 offset += written
             }
@@ -262,7 +262,7 @@ public enum CursorDesktopBridge {
             } else if errno == EINTR {
                 continue
             } else {
-                throw CursorChatError.api(status: 500, code: "read", message: "Failed reading from Cursor Desktop Bridge.")
+                throw CursorChatError.api(status: 500, code: "read", message: "Failed reading from Grok Build Desktop Bridge.")
             }
         }
         return response

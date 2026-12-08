@@ -217,7 +217,7 @@ struct CommitPicker: View {
         let count = turns.count - start
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 5) {
-                Text("Cursor turns")
+                Text("Grok Build turns")
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(.secondary)
                 Text("\(count)")
@@ -243,7 +243,7 @@ struct CommitPicker: View {
         row(selected: false) {
             showAllTurns.toggle()
         } content: {
-            Text(showAllTurns ? "Hide Cursor Turns" : "Show Cursor Turns")
+            Text(showAllTurns ? "Hide Grok Build Turns" : "Show Grok Build Turns")
                 .fontWeight(.medium)
             Spacer(minLength: 8)
             Text("\(count) \(count == 1 ? "turn" : "turns")")

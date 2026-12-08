@@ -920,7 +920,7 @@ function CursorKeySetting() {
         body: JSON.stringify({ method: next }),
       });
       const data = (await res.json().catch(() => null)) as (CursorKeyStatus & { error?: string }) | null;
-      if (!res.ok || !data) throw new Error(data?.error ?? "Could not update Cursor login method");
+      if (!res.ok || !data) throw new Error(data?.error ?? "Could not update Grok Build login method");
       setStatus(data);
       setEditing(next === "key" && !data.detected.hasCookieKey);
     } catch (failure) {
@@ -942,7 +942,7 @@ function CursorKeySetting() {
         body: JSON.stringify({ key }),
       });
       const data = (await res.json().catch(() => null)) as (CursorKeyStatus & { error?: string }) | null;
-      if (!res.ok || !data) throw new Error(data?.error ?? "Could not save Cursor API key");
+      if (!res.ok || !data) throw new Error(data?.error ?? "Could not save Grok Build API key");
       setStatus(data);
       setInput("");
       setEditing(false);
@@ -971,15 +971,15 @@ function CursorKeySetting() {
   const needsKeyButton = effective === "key" || (method === "auto" && effective === null);
 
   return (
-    <section aria-label="Cursor" className="mt-2 border-t border-line-soft pt-2">
-      <div className="pt-1.5 font-medium">Cursor</div>
+    <section aria-label="Grok Build" className="mt-2 border-t border-line-soft pt-2">
+      <div className="pt-1.5 font-medium">Grok Build</div>
       <Setting
         label="Local"
-        detail="Reads Cursor's local database (state.vscdb) directly and sends replies via Desktop Bridge when enabled in Cursor Beta settings."
+        detail="Reads Grok Build's local sessions (~/.grok/agent-host-daemon) directly and sends replies via Desktop Bridge when enabled in Beta settings."
       >
         <span className="shrink-0 text-xs text-fg-2">{detected?.localLabel ?? "Checking…"}</span>
       </Setting>
-      <Setting label="Cloud Agents" detail="Sends diff replies directly to Cloud Agent (bc-*) chats via the Cursor API.">
+      <Setting label="Cloud Agents" detail="Sends diff replies directly to Cloud Agent (bc-*) chats via the Grok Build API.">
         <div className="flex shrink-0 items-center gap-2">
           {needsKeyButton && (
             <Button size="sm" onClick={() => setEditing((open) => !open)} disabled={busy}>
@@ -987,7 +987,7 @@ function CursorKeySetting() {
             </Button>
           )}
           <select
-            aria-label="Cursor Cloud Agents login method"
+            aria-label="Grok Build Cloud Agents login method"
             value={method}
             disabled={busy}
             onChange={(event) => void changeMethod(event.target.value as CursorLoginMethod)}
@@ -1005,7 +1005,7 @@ function CursorKeySetting() {
           <div className="flex items-center gap-2">
             <input
               type="password"
-              aria-label="Cursor Cloud Agents API key"
+              aria-label="Grok Build Cloud Agents API key"
               placeholder="key_…"
               value={input}
               disabled={busy}

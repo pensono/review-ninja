@@ -6,7 +6,7 @@ import { getCursorKey } from "@/lib/server/session";
 export async function POST(request: Request, context: { params: Promise<{ id: string }> }) {
   const { id } = await context.params;
   if (!isSessionId(id)) {
-    return errorResponse("Invalid Cursor session", 400);
+    return errorResponse("Invalid Grok Build session", 400);
   }
   return local(request, async () => {
     const body = (await request.json().catch(() => null)) as { text?: unknown } | null;
@@ -24,7 +24,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
           const delivery = await sendViaDesktopBridge({ threadId: id, text });
           return Response.json({ delivery });
         }
-        return errorResponse("Add a Cursor API key in Settings → Logins to send to Cloud Agents.", 400);
+        return errorResponse("Add a Grok Build API key in Settings → Logins to send to Cloud Agents.", 400);
       }
 
       const delivery = await sendViaDesktopBridge({ threadId: id, text });

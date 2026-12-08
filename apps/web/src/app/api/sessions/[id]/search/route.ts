@@ -31,7 +31,7 @@ export async function GET(request: Request, ctx: RouteContext<"/api/sessions/[id
 
   return local(request, async () => {
     const session = pinnedSession(id);
-    if (!session?.folder) return errorResponse("This session is not pinned in Cursor", 404);
+    if (!session?.folder) return errorResponse("This session is not pinned in Grok Build", 404);
     try {
       const results = await searchCheckout(session.folder, query, { context, signal: request.signal });
       return Response.json(results, { headers: { "Cache-Control": "no-store" } });

@@ -1,94 +1,61 @@
 import type { CursorSession } from "@/lib/sessions";
 
-/** A row of Cursor's `composerHeaders` table, which holds a summary of each session. */
-export interface HeaderRow {
-  id: string;
-  archived: boolean;
-  /** Milliseconds since the epoch. */
-  updatedAt: number | null;
-  /** The summary itself, as JSON. */
-  value: string;
+/** Metadata stored by Grok Build in `~/.grok/agent-host-daemon/sessions/<sessionId>/meta.json`. */
+export interface SessionMeta {
+  sessionId?: string;
+  title?: string;
+  isArchived?: boolean;
+  pinnedAtMs?: number;
+  updatedAtMs?: number;
+  createdAtMs?: number;
+  workspacePaths?: string[];
+  latestRootBlobIdHex?: string;
 }
 
-interface Header {
-  name?: string;
-  workspaceIdentifier?: { uri?: { fsPath?: string } };
-  trackedGitRepos?: {
-    repoPath?: string;
-    branches?: { branchName?: string; lastInteractionAt?: number }[];
-  }[];
-}
-
-/** The session ids in Cursor's `cursor/pinnedComposers` setting, in the order pinned. */
-export function parsePins(value: string | null): string[] {
-  if (!value) return [];
-  try {
-    const parsed: unknown = JSON.parse(value);
-    return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === "string") : [];
-  } catch {
-    return [];
-  }
-}
-
-/** The first line of a session's unsent prompt, which names a draft that has no name of its own yet. */
-export function draftTitle(composerData: string | null): string | null {
-  if (!composerData) return null;
-  try {
-    const { text } = JSON.parse(composerData) as { text?: unknown };
-    if (typeof text !== "string") return null;
-    const line = text
-      .split("\n")
-      .map((part) => part.trim())
-      .find(Boolean);
-    return line ? (line.length > 80 ? `${line.slice(0, 79)}…` : line) : null;
-  } catch {
-    return null;
-  }
-}
-
-/** The repository a folder is a checkout of: the one a Cursor worktree was made from, else the folder's name. */
+/**
+ * The repository a folder is a checkout of: the one a Grok Build or Cursor worktree was made from, else the
+ * folder's name.
+ */
 export function projectOf(folder: string): string {
   const parts = folder.split(/[\\/]/).filter(Boolean);
   const at = parts.lastIndexOf("worktrees");
-  if (at > 0 && parts[at - 1] === ".cursor" && parts.length > at + 2) return parts[at + 1];
+  if (at > 0 && parts.length > at + 2) {
+    const isCursor = parts[at - 1] === ".cursor";
+    const isGrokBuild = at > 1 && parts[at - 2] === ".grok" && parts[at - 1] === "build-desktop";
+    if (isCursor || isGrokBuild) return parts[at + 1];
+  }
   return parts.at(-1) ?? folder;
 }
 
 /**
- * A pinned session as its summary describes it. Null when it is archived. A session with no summary on this
- * computer, such as a cloud agent, is listed without a folder.
+ * Converts a Grok Build `meta.json` record into a `CursorSession` when it is pinned and not archived.
  */
-export function readSession(id: string, row: HeaderRow | undefined, draft: string | null): CursorSession | null {
-  if (!row) {
-    const name = id.startsWith("bc-") ? "Cloud agent" : "Session";
-    return { id, name, folder: null, project: null, branch: null, updatedAt: null };
-  }
-  if (row.archived) return null;
-  let header: Header = {};
-  try {
-    header = JSON.parse(row.value) as Header;
-  } catch {}
+export function readSession(fallbackId: string, meta: SessionMeta): CursorSession | null {
+  if (meta.isArchived === true) return null;
+  if (typeof meta.pinnedAtMs !== "number" || !Number.isFinite(meta.pinnedAtMs) || meta.pinnedAtMs <= 0) return null;
 
-  const repos = header.trackedGitRepos ?? [];
-  const workspace = header.workspaceIdentifier?.uri?.fsPath;
-  const repo = repos.find((tracked) => tracked.repoPath === workspace) ?? repos[0];
-  const folder = workspace ?? repo?.repoPath ?? null;
-  const latest = (repo?.branches ?? []).reduce<{ branchName?: string; lastInteractionAt?: number } | undefined>(
-    (best, branch) => ((branch.lastInteractionAt ?? 0) >= (best?.lastInteractionAt ?? 0) ? branch : best),
-    undefined,
-  );
+  const id = meta.sessionId?.trim() || fallbackId;
+  if (!id) return null;
+
+  const folder = meta.workspacePaths?.find((p) => typeof p === "string" && p.trim().length > 0) ?? null;
+  const timestampMs =
+    typeof meta.updatedAtMs === "number" && Number.isFinite(meta.updatedAtMs)
+      ? meta.updatedAtMs
+      : typeof meta.createdAtMs === "number" && Number.isFinite(meta.createdAtMs)
+        ? meta.createdAtMs
+        : null;
 
   return {
     id,
-    name: header.name?.trim() || draft || "New Agent",
+    name: meta.title?.trim() || "New Agent",
     folder,
     project: folder ? projectOf(folder) : null,
-    branch: latest?.branchName ?? null,
-    updatedAt: row.updatedAt === null ? null : new Date(row.updatedAt).toISOString(),
+    branch: null,
+    updatedAt: timestampMs === null ? null : new Date(timestampMs).toISOString(),
   };
 }
 
-/** Most recently updated first, as Cursor lists them; those it knows nothing about last. */
+/** Most recently updated first; those without a timestamp last. */
 export function bySessionUpdate(a: CursorSession, b: CursorSession): number {
   return (b.updatedAt ?? "").localeCompare(a.updatedAt ?? "");
 }
