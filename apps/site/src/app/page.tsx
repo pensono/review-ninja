@@ -1,7 +1,20 @@
+import type { Metadata } from "next";
+
 import { ClosingPoster, HeroStage } from "@/components/instrument-sections";
 import { LocalFirstSection } from "@/components/local-first-section";
 import { NinjaMark } from "@/components/ninja-mark";
 import { PillarShowcase } from "@/components/pillar-showcase";
+import {
+  buildHomepageJsonLd,
+  resolveSiteUrl,
+  serializeJsonLd,
+} from "@/lib/agent-readiness";
+
+export const metadata: Metadata = {
+  alternates: {
+    canonical: "/",
+  },
+};
 
 const LEDGER = [
   {
@@ -10,7 +23,8 @@ const LEDGER = [
   },
   {
     label: "GitHub",
-    detail: "ETag polling with immediate reviews, draft toggles, merge, and auto-merge.",
+    detail:
+      "Review GitHub pull requests with ETag polling, immediate reviews, draft toggles, merge, and auto-merge.",
   },
   {
     label: "Keyboard",
@@ -24,8 +38,14 @@ const LEDGER = [
 ];
 
 export default function HomePage() {
+  const jsonLd = serializeJsonLd(buildHomepageJsonLd(resolveSiteUrl()));
+
   return (
     <div className="min-h-screen bg-bg text-fg">
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{ __html: jsonLd }}
+      />
       <main>
         <HeroStage />
 
