@@ -1,5 +1,6 @@
 import AppKit
 import ImageIO
+import ReviewCore
 import SwiftUI
 
 /// An image or Mermaid diagram opened full-size from Markdown.
@@ -43,19 +44,18 @@ struct ImageLightboxOverlay: View {
     let onDismiss: () -> Void
 
     @State private var zoom: CGFloat = 1
-    @State private var pinchBaseZoom: CGFloat?
     @State private var pan: CGSize = .zero
     @State private var dragStartPan: CGSize?
     @State private var copied = false
-    @State private var keyMonitor: Any?
+    @State private var eventMonitor: Any?
+    @State private var metrics = ViewportMetrics()
     @State private var upgradedImage: NSImage?
     @State private var upgradedData: Data?
     @State private var upgradedSVG: Data?
     @State private var crispSVGImage: NSImage?
     @State private var cachedCGImage: CGImage?
 
-    private static let minZoom: CGFloat = 0.5
-    private static let maxZoom: CGFloat = 5.0
+    private static let viewportSpace = "ImageLightboxViewport"
     private static let svgPasteboardType = NSPasteboard.PasteboardType("public.svg-image")
 
     private var activeImage: NSImage {
@@ -73,9 +73,10 @@ struct ImageLightboxOverlay: View {
 
     var body: some View {
         GeometryReader { geo in
+            let viewport = geo.size
             let backingScale = max(NSScreen.main?.backingScaleFactor ?? 2, 1)
             let cgImage = cachedCGImage
-            let fit = fitSize(in: geo.size, cgImage: cgImage, backingScale: backingScale)
+            let fit = fitSize(in: viewport, cgImage: cgImage, backingScale: backingScale)
             let display = CGSize(width: fit.width * zoom, height: fit.height * zoom)
             let targetSVGPixels = Int(min(max((display.width * backingScale / 64).rounded(.up) * 64, 64), 4096))
 
@@ -84,7 +85,11 @@ struct ImageLightboxOverlay: View {
                     .ignoresSafeArea()
                     .contentShape(Rectangle())
                     .onTapGesture { onDismiss() }
-
+            }
+            // Keep the stage strictly viewport-sized so zoomed images render centered in the viewport
+            // instead of expanding the ZStack and getting top-leading aligned by GeometryReader.
+            .frame(width: viewport.width, height: viewport.height)
+            .overlay {
                 renderedImageView(cgImage: cgImage, backingScale: backingScale)
                     .frame(width: display.width, height: display.height)
                     .background(
@@ -93,47 +98,38 @@ struct ImageLightboxOverlay: View {
                     )
                     .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                     .shadow(color: .black.opacity(0.45), radius: 28, y: 12)
-                    .offset(pan)
-                    .onTapGesture(count: 2) {
-                        withAnimation(.easeOut(duration: 0.16)) {
-                            if zoom > 1.05 {
-                                zoom = 1
-                                pan = .zero
-                            } else {
-                                zoom = 2
-                            }
-                        }
-                    }
+                    .contentShape(Rectangle())
                     .gesture(
-                        DragGesture(minimumDistance: 3)
+                        SpatialTapGesture(count: 2, coordinateSpace: .named(Self.viewportSpace))
+                            .onEnded { value in
+                                toggleDoubleClickZoom(at: value.location, viewport: viewport)
+                            }
+                            .exclusively(before: TapGesture())
+                    )
+                    .simultaneousGesture(
+                        DragGesture(minimumDistance: 3, coordinateSpace: .named(Self.viewportSpace))
                             .onChanged { value in
-                                guard zoom > 1.01 else { return }
+                                guard LightboxZoom.canPan(zoom: zoom, pan: pan) else { return }
                                 let start = dragStartPan ?? pan
                                 if dragStartPan == nil { dragStartPan = pan }
-                                pan = CGSize(
-                                    width: start.width + value.translation.width,
-                                    height: start.height + value.translation.height
+                                pan = LightboxZoom.clampDragPan(
+                                    CGSize(
+                                        width: start.width + value.translation.width,
+                                        height: start.height + value.translation.height
+                                    ),
+                                    zoom: zoom,
+                                    fitSize: fit,
+                                    viewportSize: viewport
                                 )
                             }
                             .onEnded { _ in
                                 dragStartPan = nil
                             }
                     )
-                    .gesture(
-                        MagnifyGesture()
-                            .onChanged { value in
-                                let base = pinchBaseZoom ?? zoom
-                                if pinchBaseZoom == nil { pinchBaseZoom = zoom }
-                                let next = Self.clampZoom(base * value.magnification)
-                                zoom = next
-                                if next <= 1.01 { pan = .zero }
-                            }
-                            .onEnded { _ in
-                                pinchBaseZoom = nil
-                            }
-                    )
+                    .offset(pan)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .coordinateSpace(name: Self.viewportSpace)
+            .background(LightboxViewportBridge(metrics: metrics, viewport: viewport, fit: fit))
             .overlay(alignment: .topTrailing) {
                 controls
                     .padding(16)
@@ -147,7 +143,7 @@ struct ImageLightboxOverlay: View {
                         .padding(.horizontal, 12)
                         .padding(.vertical, 6)
                         .floatingGlass(cornerRadius: 10, shadowRadius: 10)
-                        .frame(maxWidth: min(geo.size.width - 64, 620))
+                        .frame(maxWidth: min(viewport.width - 64, 620))
                         .padding(.bottom, 16)
                 }
             }
@@ -179,11 +175,12 @@ struct ImageLightboxOverlay: View {
                 }
             }
         }
-        .onAppear { installKeyMonitor() }
-        .onDisappear { removeKeyMonitor() }
+        .onAppear { installEventMonitor() }
+        .onDisappear { removeEventMonitor() }
         .onChange(of: item.id) { _, _ in
             zoom = 1
             pan = .zero
+            dragStartPan = nil
             copied = false
         }
     }
@@ -206,13 +203,13 @@ struct ImageLightboxOverlay: View {
     private var controls: some View {
         HStack(spacing: 4) {
             Button {
-                adjustZoom(by: 1 / 1.25)
+                stepZoomAtViewportCenter(direction: -1)
             } label: {
                 Image(systemName: "minus.magnifyingglass")
                     .frame(width: 24, height: 24)
             }
             .buttonStyle(.borderless)
-            .disabled(zoom <= Self.minZoom + 0.01)
+            .disabled(zoom <= LightboxZoom.minZoom + 0.01)
             .help("Zoom Out (-)")
 
             Button {
@@ -221,7 +218,7 @@ struct ImageLightboxOverlay: View {
                     pan = .zero
                 }
             } label: {
-                Text(zoom == 1 ? "Fit" : "\(Int((zoom * 100).rounded()))%")
+                Text(abs(zoom - 1) < 0.01 ? "Fit" : "\(Int((zoom * 100).rounded()))%")
                     .font(.system(size: 11, weight: .medium).monospacedDigit())
                     .frame(minWidth: 38, minHeight: 24)
             }
@@ -229,13 +226,13 @@ struct ImageLightboxOverlay: View {
             .help("Reset Zoom (0)")
 
             Button {
-                adjustZoom(by: 1.25)
+                stepZoomAtViewportCenter(direction: 1)
             } label: {
                 Image(systemName: "plus.magnifyingglass")
                     .frame(width: 24, height: 24)
             }
             .buttonStyle(.borderless)
-            .disabled(zoom >= Self.maxZoom - 0.01)
+            .disabled(zoom >= LightboxZoom.maxZoom - 0.01)
             .help("Zoom In (+)")
 
             Divider().frame(height: 14).padding(.horizontal, 2)
@@ -319,15 +316,52 @@ struct ImageLightboxOverlay: View {
         return CGSize(width: 600, height: 400)
     }
 
-    private static func clampZoom(_ value: CGFloat) -> CGFloat {
-        min(max(value, minZoom), maxZoom)
+    private func applyZoom(
+        to targetZoom: CGFloat,
+        anchor: CGPoint,
+        viewport: CGSize,
+        animated: Bool
+    ) {
+        let next = LightboxZoom.zoom(
+            from: zoom,
+            to: targetZoom,
+            pan: pan,
+            anchor: anchor,
+            viewportSize: viewport
+        )
+        if animated {
+            withAnimation(.easeOut(duration: 0.14)) {
+                zoom = next.zoom
+                pan = next.pan
+            }
+        } else {
+            zoom = next.zoom
+            pan = next.pan
+        }
     }
 
-    private func adjustZoom(by factor: CGFloat) {
-        withAnimation(.easeOut(duration: 0.14)) {
-            let next = Self.clampZoom(zoom * factor)
-            zoom = next
-            if next <= 1.01 { pan = .zero }
+    private func stepZoomAtViewportCenter(direction: Int) {
+        let viewport = metrics.viewport
+        let center = CGPoint(x: viewport.width / 2, y: viewport.height / 2)
+        let target = LightboxZoom.steppedZoom(from: zoom, direction: direction)
+        applyZoom(to: target, anchor: center, viewport: viewport, animated: true)
+    }
+
+    private func stepZoomAtCursorOrCenter(direction: Int) {
+        let viewport = metrics.viewport
+        let anchor = metrics.cursorInStage() ?? CGPoint(x: viewport.width / 2, y: viewport.height / 2)
+        let target = LightboxZoom.steppedZoom(from: zoom, direction: direction)
+        applyZoom(to: target, anchor: anchor, viewport: viewport, animated: true)
+    }
+
+    private func toggleDoubleClickZoom(at location: CGPoint, viewport: CGSize) {
+        if zoom > 1.05 {
+            withAnimation(.easeOut(duration: 0.16)) {
+                zoom = 1
+                pan = .zero
+            }
+        } else {
+            applyZoom(to: 2, anchor: location, viewport: viewport, animated: true)
         }
     }
 
@@ -355,38 +389,144 @@ struct ImageLightboxOverlay: View {
         }
     }
 
-    private func installKeyMonitor() {
-        removeKeyMonitor()
-        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-            guard flags.isEmpty || flags == [.shift] || flags == [.command] else { return event }
-            if event.keyCode == 53 { // Escape
-                onDismiss()
-                return nil
-            }
-            switch event.charactersIgnoringModifiers {
-            case "+", "=":
-                adjustZoom(by: 1.25)
-                return nil
-            case "-", "_":
-                adjustZoom(by: 1 / 1.25)
-                return nil
-            case "0":
-                withAnimation(.easeOut(duration: 0.14)) {
-                    zoom = 1
-                    pan = .zero
+    private func installEventMonitor() {
+        removeEventMonitor()
+        eventMonitor = NSEvent.addLocalMonitorForEvents(
+            matching: [.keyDown, .magnify, .smartMagnify, .scrollWheel]
+        ) { event in
+            switch event.type {
+            case .keyDown:
+                let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+                guard flags.isEmpty || flags == [.shift] || flags == [.command] else { return event }
+                if event.keyCode == 53 { // Escape
+                    onDismiss()
+                    return nil
+                }
+                switch event.charactersIgnoringModifiers {
+                case "+", "=":
+                    stepZoomAtCursorOrCenter(direction: 1)
+                    return nil
+                case "-", "_":
+                    stepZoomAtCursorOrCenter(direction: -1)
+                    return nil
+                case "0":
+                    withAnimation(.easeOut(duration: 0.14)) {
+                        zoom = 1
+                        pan = .zero
+                    }
+                    return nil
+                default:
+                    return event
+                }
+
+            case .magnify:
+                guard let location = metrics.cursorLocation(for: event) else { return event }
+                let delta = event.magnification
+                if delta != 0 {
+                    applyZoom(
+                        to: zoom * exp(delta),
+                        anchor: location,
+                        viewport: metrics.viewport,
+                        animated: false
+                    )
                 }
                 return nil
+
+            case .smartMagnify:
+                guard let location = metrics.cursorLocation(for: event) else { return event }
+                toggleDoubleClickZoom(at: location, viewport: metrics.viewport)
+                return nil
+
+            case .scrollWheel:
+                guard let location = metrics.cursorLocation(for: event) else { return event }
+                let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+                if flags.contains(.command) || flags.contains(.control) {
+                    let delta = event.scrollingDeltaY
+                    if delta != 0 {
+                        let sensitivity: CGFloat = event.hasPreciseScrollingDeltas ? 0.01 : 0.12
+                        applyZoom(
+                            to: zoom * exp(delta * sensitivity),
+                            anchor: location,
+                            viewport: metrics.viewport,
+                            animated: false
+                        )
+                    }
+                    return nil
+                }
+                if LightboxZoom.canPan(zoom: zoom, pan: pan) {
+                    let scale: CGFloat = event.hasPreciseScrollingDeltas ? 1 : 16
+                    pan = LightboxZoom.clampDragPan(
+                        CGSize(
+                            width: pan.width + event.scrollingDeltaX * scale,
+                            height: pan.height + event.scrollingDeltaY * scale
+                        ),
+                        zoom: zoom,
+                        fitSize: metrics.fit,
+                        viewportSize: metrics.viewport
+                    )
+                }
+                return nil
+
             default:
                 return event
             }
         }
     }
 
-    private func removeKeyMonitor() {
-        if let keyMonitor {
-            NSEvent.removeMonitor(keyMonitor)
-            self.keyMonitor = nil
+    private func removeEventMonitor() {
+        if let eventMonitor {
+            NSEvent.removeMonitor(eventMonitor)
+            self.eventMonitor = nil
         }
     }
+}
+
+/// Holds the current viewport geometry and its backing `NSView` so AppKit gesture and keyboard events
+/// convert the live mouse position into exact top-left-origin viewport coordinates.
+@MainActor
+private final class ViewportMetrics {
+    weak var view: NSView?
+    var viewport: CGSize = .zero
+    var fit: CGSize = .zero
+
+    func cursorLocation(for event: NSEvent) -> CGPoint? {
+        guard let view, let window = view.window else { return nil }
+        if let eventWindow = event.window, eventWindow !== window { return nil }
+        let windowPoint = window.mouseLocationOutsideOfEventStream
+        return view.convert(windowPoint, from: nil)
+    }
+
+    /// Returns the live cursor position if it lies within the lightbox stage (excluding the top-right controls bar).
+    func cursorInStage() -> CGPoint? {
+        guard let view, let window = view.window else { return nil }
+        let pt = view.convert(window.mouseLocationOutsideOfEventStream, from: nil)
+        guard view.bounds.contains(pt) else { return nil }
+        let inControlsArea = pt.x >= view.bounds.maxX - 280 && pt.y <= 64
+        return inControlsArea ? nil : pt
+    }
+}
+
+private struct LightboxViewportBridge: NSViewRepresentable {
+    let metrics: ViewportMetrics
+    let viewport: CGSize
+    let fit: CGSize
+
+    func makeNSView(context: Context) -> FlippedPassthroughView {
+        let view = FlippedPassthroughView()
+        metrics.view = view
+        metrics.viewport = viewport
+        metrics.fit = fit
+        return view
+    }
+
+    func updateNSView(_ nsView: FlippedPassthroughView, context: Context) {
+        metrics.view = nsView
+        metrics.viewport = viewport
+        metrics.fit = fit
+    }
+}
+
+private final class FlippedPassthroughView: NSView {
+    override var isFlipped: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }

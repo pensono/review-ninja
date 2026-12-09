@@ -307,7 +307,7 @@ private struct PullView: View {
                         PullTabPager(
                             tabs: availableTabs,
                             selection: model.tab,
-                            enabled: !model.orderedFiles.isEmpty && !app.showQuickOpen,
+                            enabled: !model.orderedFiles.isEmpty && !app.showQuickOpen && app.lightboxImage == nil,
                             transition: tabTransition,
                             onSelect: { model.showTab($0) }
                         ) { tab in

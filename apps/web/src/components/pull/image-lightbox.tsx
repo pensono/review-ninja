@@ -3,6 +3,7 @@
 import { ExternalLink, X, ZoomIn, ZoomOut } from "lucide-react";
 import { type MouseEvent, type PointerEvent, useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { canPan, clampDragPan, MAX_ZOOM, MIN_ZOOM, type Point, type Size, steppedZoom, zoomAtPoint } from "@/lib/lightbox-zoom";
 
 export interface LightboxImage {
   /** Overview image URL shown immediately while any higher-resolution `fullSrc` loads. */
@@ -13,27 +14,21 @@ export interface LightboxImage {
   href: string | null;
 }
 
-const MIN_ZOOM = 0.5;
-const MAX_ZOOM = 5;
-
-function clampZoom(value: number): number {
-  return Math.min(Math.max(value, MIN_ZOOM), MAX_ZOOM);
-}
-
 /**
  * Full-viewport overlay showing an enlarged Markdown image or Mermaid diagram
  * with zoom, pan, keyboard shortcuts (Esc, +, -, 0), and backdrop dismissal.
  */
 export function ImageLightbox({ image, onClose }: { image: LightboxImage; onClose: () => void }) {
-  const [zoom, setZoom] = useState(1);
-  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const [view, setView] = useState<{ zoom: number; pan: Point }>({ zoom: 1, pan: { x: 0, y: 0 } });
   const [dragging, setDragging] = useState(false);
   const [loadedFull, setLoadedFull] = useState<{ src: string; width: number; height: number } | null>(null);
   const [loadedNatural, setLoadedNatural] = useState<{ src: string; width: number; height: number } | null>(null);
-  const [viewport, setViewport] = useState(() => ({
+  const [viewport, setViewport] = useState<Size>(() => ({
     width: typeof window === "undefined" ? 1200 : window.innerWidth,
     height: typeof window === "undefined" ? 800 : window.innerHeight,
   }));
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const pointerRef = useRef<Point | null>(null);
   const dragStart = useRef<{ x: number; y: number; panX: number; panY: number } | null>(null);
 
   useEffect(() => {
@@ -67,18 +62,120 @@ export function ImageLightbox({ image, onClose }: { image: LightboxImage; onClos
         ? { width: loadedNatural.width, height: loadedNatural.height }
         : null;
 
+  const caption = image.alt.trim();
+  const isSvg = activeSrc.startsWith("data:image/svg+xml") || /\.svg(?:[?#]|$)/i.test(activeSrc);
+  const fitSize: Size | null = (() => {
+    if (!natural || natural.width <= 0 || natural.height <= 0) return null;
+    const maxW = Math.max(viewport.width - 80, 120);
+    const maxH = Math.max(viewport.height - 112, 120);
+    const fitScale = Math.min(maxW / natural.width, maxH / natural.height);
+    // Vector SVGs scale crisply to the viewport; cap raster Fit at 1:1 native pixels to avoid blurry upscaling.
+    const scale = isSvg ? fitScale : Math.min(fitScale, 1);
+    return { width: Math.floor(natural.width * scale), height: Math.floor(natural.height * scale) };
+  })();
+
+  const fitWidth = fitSize ? fitSize.width : Math.max(viewport.width - 80, 120);
+  const fitHeight = fitSize ? fitSize.height : Math.max(viewport.height - 112, 120);
+  const effectiveFit: Size = { width: fitWidth, height: fitHeight };
+
+  const zoom = view.zoom;
+  const pan = view.pan;
+  const pannable = canPan(zoom, pan);
+
   const reset = useCallback(() => {
-    setZoom(1);
-    setPan({ x: 0, y: 0 });
+    setView({ zoom: 1, pan: { x: 0, y: 0 } });
   }, []);
 
-  const adjustZoom = useCallback((factor: number) => {
-    setZoom((prev) => {
-      const next = clampZoom(prev * factor);
-      if (next <= 1.01) setPan({ x: 0, y: 0 });
-      return next;
-    });
-  }, []);
+  const zoomToward = useCallback(
+    (targetZoomOrFactor: number, mode: "factor" | "target", anchor: Point) => {
+      const vp = { width: viewport.width, height: viewport.height };
+      setView((prev) =>
+        zoomAtPoint({
+          currentZoom: prev.zoom,
+          targetZoom: mode === "factor" ? prev.zoom * targetZoomOrFactor : targetZoomOrFactor,
+          pan: prev.pan,
+          anchor,
+          viewportSize: vp,
+        }),
+      );
+    },
+    [viewport.width, viewport.height],
+  );
+
+  const stepZoom = useCallback(
+    (direction: 1 | -1, anchor: Point) => {
+      const vp = { width: viewport.width, height: viewport.height };
+      setView((prev) =>
+        zoomAtPoint({
+          currentZoom: prev.zoom,
+          targetZoom: steppedZoom(prev.zoom, direction),
+          pan: prev.pan,
+          anchor,
+          viewportSize: vp,
+        }),
+      );
+    },
+    [viewport.width, viewport.height],
+  );
+
+  const stepZoomAtCenter = useCallback(
+    (direction: 1 | -1) => {
+      stepZoom(direction, { x: viewport.width / 2, y: viewport.height / 2 });
+    },
+    [stepZoom, viewport.width, viewport.height],
+  );
+
+  const stepZoomAtCursorOrCenter = useCallback(
+    (direction: 1 | -1) => {
+      const pt = pointerRef.current;
+      const inControlsArea = pt !== null && pt.x >= viewport.width - 280 && pt.y <= 64;
+      const anchor = pt && !inControlsArea ? pt : { x: viewport.width / 2, y: viewport.height / 2 };
+      stepZoom(direction, anchor);
+    },
+    [stepZoom, viewport.width, viewport.height],
+  );
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const fit = { width: fitWidth, height: fitHeight };
+    const onWheel = (event: WheelEvent) => {
+      event.preventDefault();
+      const rect = el.getBoundingClientRect();
+      const vp = { width: rect.width, height: rect.height };
+      if (event.ctrlKey || event.metaKey) {
+        if (event.deltaY === 0) return;
+        const sensitivity = event.deltaMode === 1 ? 0.12 : 0.01;
+        const factor = Math.exp(-event.deltaY * sensitivity);
+        const anchor = { x: event.clientX - rect.left, y: event.clientY - rect.top };
+        setView((prev) =>
+          zoomAtPoint({
+            currentZoom: prev.zoom,
+            targetZoom: prev.zoom * factor,
+            pan: prev.pan,
+            anchor,
+            viewportSize: vp,
+          }),
+        );
+        return;
+      }
+      setView((prev) => {
+        if (!canPan(prev.zoom, prev.pan)) return prev;
+        const scale = event.deltaMode === 1 ? 16 : 1;
+        return {
+          zoom: prev.zoom,
+          pan: clampDragPan(
+            { x: prev.pan.x - event.deltaX * scale, y: prev.pan.y - event.deltaY * scale },
+            prev.zoom,
+            fit,
+            vp,
+          ),
+        };
+      });
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, [fitWidth, fitHeight]);
 
   useEffect(() => {
     const previous = document.activeElement as HTMLElement | null;
@@ -89,10 +186,10 @@ export function ImageLightbox({ image, onClose }: { image: LightboxImage; onClos
         onClose();
       } else if (event.key === "+" || event.key === "=") {
         event.preventDefault();
-        adjustZoom(1.25);
+        stepZoomAtCursorOrCenter(1);
       } else if (event.key === "-" || event.key === "_") {
         event.preventDefault();
-        adjustZoom(1 / 1.25);
+        stepZoomAtCursorOrCenter(-1);
       } else if (event.key === "0") {
         event.preventDefault();
         reset();
@@ -103,19 +200,23 @@ export function ImageLightbox({ image, onClose }: { image: LightboxImage; onClos
       window.removeEventListener("keydown", onKeyDown, true);
       previous?.focus?.();
     };
-  }, [onClose, adjustZoom, reset]);
+  }, [onClose, stepZoomAtCursorOrCenter, reset]);
 
   const handleImageDoubleClick = (event: MouseEvent<HTMLImageElement>) => {
     event.stopPropagation();
     if (zoom > 1.05) {
       reset();
     } else {
-      setZoom(2);
+      const rect = containerRef.current?.getBoundingClientRect();
+      const anchor = rect
+        ? { x: event.clientX - rect.left, y: event.clientY - rect.top }
+        : { x: event.clientX, y: event.clientY };
+      zoomToward(2, "target", anchor);
     }
   };
 
   const handlePointerDown = (event: PointerEvent<HTMLImageElement>) => {
-    if (zoom <= 1.01 || event.button !== 0) return;
+    if (!pannable || event.button !== 0) return;
     event.preventDefault();
     event.currentTarget.setPointerCapture(event.pointerId);
     dragStart.current = { x: event.clientX, y: event.clientY, panX: pan.x, panY: pan.y };
@@ -125,10 +226,18 @@ export function ImageLightbox({ image, onClose }: { image: LightboxImage; onClos
   const handlePointerMove = (event: PointerEvent<HTMLImageElement>) => {
     const start = dragStart.current;
     if (!start) return;
-    setPan({
-      x: start.panX + (event.clientX - start.x),
-      y: start.panY + (event.clientY - start.y),
-    });
+    setView((prev) => ({
+      zoom: prev.zoom,
+      pan: clampDragPan(
+        {
+          x: start.panX + (event.clientX - start.x),
+          y: start.panY + (event.clientY - start.y),
+        },
+        prev.zoom,
+        effectiveFit,
+        viewport,
+      ),
+    }));
   };
 
   const handlePointerUp = () => {
@@ -136,27 +245,23 @@ export function ImageLightbox({ image, onClose }: { image: LightboxImage; onClos
     setDragging(false);
   };
 
-  const caption = image.alt.trim();
-  const isSvg = activeSrc.startsWith("data:image/svg+xml") || /\.svg(?:[?#]|$)/i.test(activeSrc);
-  const fitSize = (() => {
-    if (!natural || natural.width <= 0 || natural.height <= 0) return null;
-    const maxW = Math.max(viewport.width - 80, 120);
-    const maxH = Math.max(viewport.height - 112, 120);
-    const fitScale = Math.min(maxW / natural.width, maxH / natural.height);
-    // Vector SVGs scale crisply to the viewport; cap raster Fit at 1:1 native pixels to avoid blurry upscaling.
-    const scale = isSvg ? fitScale : Math.min(fitScale, 1);
-    return { width: Math.floor(natural.width * scale), height: Math.floor(natural.height * scale) };
-  })();
-
   const displayWidth = fitSize ? Math.round(fitSize.width * zoom) : undefined;
   const displayHeight = fitSize ? Math.round(fitSize.height * zoom) : undefined;
 
   return createPortal(
     <div
+      ref={containerRef}
       role="dialog"
       aria-modal="true"
       aria-label={caption || "Enlarged image"}
       className="fixed inset-0 z-50 flex items-center justify-center overflow-hidden bg-black/75 p-10 backdrop-blur-[2px]"
+      onPointerMove={(event) => {
+        const rect = event.currentTarget.getBoundingClientRect();
+        pointerRef.current = { x: event.clientX - rect.left, y: event.clientY - rect.top };
+      }}
+      onPointerLeave={() => {
+        pointerRef.current = null;
+      }}
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) onClose();
       }}
@@ -164,7 +269,7 @@ export function ImageLightbox({ image, onClose }: { image: LightboxImage; onClos
       <div className="fixed top-4 right-4 z-10 flex items-center gap-0.5 rounded-lg border border-line bg-raised/95 p-1 text-fg shadow-popover backdrop-blur-md">
         <button
           type="button"
-          onClick={() => adjustZoom(1 / 1.25)}
+          onClick={() => stepZoomAtCenter(-1)}
           disabled={zoom <= MIN_ZOOM + 0.01}
           title="Zoom out (-)"
           aria-label="Zoom out"
@@ -182,7 +287,7 @@ export function ImageLightbox({ image, onClose }: { image: LightboxImage; onClos
         </button>
         <button
           type="button"
-          onClick={() => adjustZoom(1.25)}
+          onClick={() => stepZoomAtCenter(1)}
           disabled={zoom >= MAX_ZOOM - 0.01}
           title="Zoom in (+)"
           aria-label="Zoom in"
@@ -242,7 +347,7 @@ export function ImageLightbox({ image, onClose }: { image: LightboxImage; onClos
         }}
         className={
           "shrink-0 select-none rounded-lg bg-bg object-contain shadow-2xl " +
-          (dragging ? "cursor-grabbing" : zoom > 1.01 ? "cursor-grab" : "cursor-zoom-in")
+          (dragging ? "cursor-grabbing" : pannable ? "cursor-grab" : "cursor-zoom-in")
         }
       />
 
