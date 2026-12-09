@@ -70,6 +70,7 @@ describe("isKnownSitePath", () => {
     assert.equal(isKnownSitePath("/download"), true);
     assert.equal(isKnownSitePath("/appcast.xml"), true);
     assert.equal(isKnownSitePath("/_next/static/chunk.js"), true);
+    assert.equal(isKnownSitePath("/_vercel/insights/script.js"), true);
   });
 
   it("rejects nonexistent paths", () => {

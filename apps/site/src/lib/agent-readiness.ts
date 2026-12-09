@@ -105,7 +105,7 @@ const KNOWN_EXACT_PATHS = new Set([
 
 export function isKnownSitePath(pathname: string): boolean {
   if (KNOWN_EXACT_PATHS.has(pathname)) return true;
-  if (pathname.startsWith("/_next/")) return true;
+  if (pathname.startsWith("/_next/") || pathname.startsWith("/_vercel/")) return true;
   return false;
 }
 
