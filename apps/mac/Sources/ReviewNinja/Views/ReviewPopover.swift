@@ -7,7 +7,6 @@ struct ReviewPopover: View {
     let detail: PullDetail
     let onClose: () -> Void
     @State private var confirmDiscard = false
-    @FocusState private var focused: Bool
 
     private var draftKey: String { "review" }
     private var summary: String { model.drafts[draftKey] ?? "" }
@@ -47,7 +46,6 @@ struct ReviewPopover: View {
         }
         .font(.system(size: 13))
         .frame(width: 480)
-        .onAppear { focused = true }
     }
 
     private func footer(pending: Int) -> some View {
@@ -55,24 +53,15 @@ struct ReviewPopover: View {
         // GitHub rejects a "comment" review that says nothing at all.
         let canComment = pending > 0 || !summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         return VStack(spacing: 10) {
-            TextEditor(text: Binding(get: { summary }, set: { model.drafts[draftKey] = $0 }))
-                .font(.system(size: 13))
-                .scrollContentBackground(.hidden)
-                .focused($focused)
-                .frame(height: 60)
-                .padding(.horizontal, 3)
-                .padding(.vertical, 6)
-                .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
-                .overlay(alignment: .topLeading) {
-                    if summary.isEmpty {
-                        Text("Leave a summary (optional)")
-                            .foregroundStyle(.tertiary)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 6)
-                            .allowsHitTesting(false)
-                    }
-                }
-                .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(Color(nsColor: .separatorColor)) }
+            MentionTextEditor(
+                text: Binding(get: { summary }, set: { model.drafts[draftKey] = $0 }),
+                model: model,
+                placeholder: "Leave a summary (optional)",
+                height: 60,
+                disabled: busy,
+                autoFocus: true,
+                showFocusRing: false
+            )
 
             HStack {
                 if confirmDiscard {

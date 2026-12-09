@@ -52,8 +52,6 @@ struct Composer: View {
     /// Whether GitHub comment actions are available alongside Cursor.
     var canPostToGitHub: Bool = true
 
-    @FocusState private var focused: Bool
-
     private var hasPendingReview: Bool { model.detail?.pendingReviewID != nil }
     private var startsReview: Bool { model.commentsStartReview }
     private var text: String { model.drafts[draftKey] ?? "" }
@@ -67,29 +65,15 @@ struct Composer: View {
     var body: some View {
         let busy = model.isBusy(busyID)
         VStack(alignment: .leading, spacing: 8) {
-            TextEditor(text: Binding(get: { text }, set: { model.drafts[draftKey] = $0 }))
-                .font(.system(size: 13))
-                .scrollContentBackground(.hidden)
-                .focused($focused)
-                .frame(height: 84)
-                .padding(.horizontal, 3)
-                .padding(.vertical, 6)
-                .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
-                .overlay(alignment: .topLeading) {
-                    if text.isEmpty {
-                        Text(placeholder)
-                            .foregroundStyle(.tertiary)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 6)
-                            .allowsHitTesting(false)
-                    }
-                }
-                .overlay {
-                    RoundedRectangle(cornerRadius: 6)
-                        .strokeBorder(focused ? Color.accentColor : Color(nsColor: .separatorColor))
-                }
-                .disabled(busy)
-                .onExitCommand(perform: onCancel)
+            MentionTextEditor(
+                text: Binding(get: { text }, set: { model.drafts[draftKey] = $0 }),
+                model: model,
+                placeholder: placeholder,
+                height: 84,
+                disabled: busy,
+                autoFocus: true,
+                onCancel: onCancel
+            )
 
             HStack(spacing: 8) {
                 Text(shortcutHint)
@@ -130,10 +114,6 @@ struct Composer: View {
             }
             .controlSize(.small)
         }
-        .onAppear {
-            // Focus has to wait until the view is in a window.
-            DispatchQueue.main.async { focused = true }
-        }
     }
 }
 
@@ -141,7 +121,7 @@ struct Composer: View {
 struct PullCommentBox: View {
     let model: PullModel
 
-    @FocusState private var focused: Bool
+    @State private var focused = false
 
     private var text: String { model.drafts["comment"] ?? "" }
     private var isEmpty: Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
@@ -149,28 +129,14 @@ struct PullCommentBox: View {
     var body: some View {
         let busy = model.isBusy("comment")
         VStack(alignment: .leading, spacing: 8) {
-            TextEditor(text: Binding(get: { text }, set: { model.drafts["comment"] = $0 }))
-                .font(.system(size: 13))
-                .scrollContentBackground(.hidden)
-                .focused($focused)
-                .frame(height: 84)
-                .padding(.horizontal, 3)
-                .padding(.vertical, 6)
-                .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
-                .overlay(alignment: .topLeading) {
-                    if text.isEmpty {
-                        Text("Leave a comment")
-                            .foregroundStyle(.tertiary)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 6)
-                            .allowsHitTesting(false)
-                    }
-                }
-                .overlay {
-                    RoundedRectangle(cornerRadius: 6)
-                        .strokeBorder(focused ? Color.accentColor : Color(nsColor: .separatorColor))
-                }
-                .disabled(busy)
+            MentionTextEditor(
+                text: Binding(get: { text }, set: { model.drafts["comment"] = $0 }),
+                model: model,
+                placeholder: "Leave a comment",
+                height: 84,
+                disabled: busy,
+                onFocusChange: { focused = $0 }
+            )
 
             HStack(spacing: 8) {
                 Text("⌘↩ to comment").font(.caption).foregroundStyle(.tertiary)

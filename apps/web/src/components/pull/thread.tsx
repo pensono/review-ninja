@@ -7,6 +7,7 @@ import { memo, type MouseEvent, type RefObject, useCallback, useEffect, useLayou
 import { createPortal } from "react-dom";
 
 import { ImageLightbox, type LightboxImage } from "@/components/pull/image-lightbox";
+import { MentionTextarea } from "@/components/pull/mention-textarea";
 import { MermaidDiagram } from "@/components/pull/mermaid";
 import { AddReactionButton, ReactionsBar } from "@/components/pull/reactions";
 import { Ago, Avatar, Badge, Button, IconButton, Kbd, SlowSwap, Spinner } from "@/components/ui";
@@ -322,12 +323,12 @@ export function Composer({
 
   return (
     <div className="flex flex-col gap-2 font-sans">
-      <textarea
+      <MentionTextarea
         ref={textarea}
         value={body}
         placeholder={placeholder}
         disabled={sendingToCursor}
-        onChange={(event) => change(event.target.value)}
+        onValueChange={change}
         onKeyDown={(event) => {
           if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
             event.preventDefault();
@@ -451,12 +452,12 @@ export function CommentBox({ draftKey, onSubmit }: { draftKey: string; onSubmit:
 
   return (
     <div className="flex flex-col gap-2 font-sans">
-      <textarea
+      <MentionTextarea
         ref={textarea}
         value={body}
         placeholder="Leave a comment"
         aria-label="Comment on this pull request"
-        onChange={(event) => change(event.target.value)}
+        onValueChange={change}
         onKeyDown={(event) => {
           if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
             event.preventDefault();

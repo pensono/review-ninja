@@ -77,6 +77,7 @@ import type { DiffViewHandle, InitialPosition, RevealTarget } from "./diff-view"
 import { useGoToDefinition } from "./use-go-to-definition";
 import { FilePane, UnchangedFilePane, type ShownCommits } from "./file-pane";
 import { FileTree, type TreeWords } from "./file-tree";
+import { MentionProvider } from "./mention-textarea";
 import { MergePopover } from "./merge-popover";
 import { Overview } from "./overview";
 import { PreviewSlot, previewKey } from "./preview-pool";
@@ -1007,6 +1008,7 @@ function PullWorkspace({
   useProvidePaletteFiles(paletteFiles);
 
   return (
+    <MentionProvider pull={pull}>
     <div className="flex h-full min-w-0 flex-col">
       <PullHeader
         pull={pull}
@@ -1332,6 +1334,7 @@ function PullWorkspace({
         />
       )}
     </div>
+    </MentionProvider>
   );
 }
 

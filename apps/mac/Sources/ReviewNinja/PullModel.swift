@@ -3048,23 +3048,51 @@ final class PullModel {
         await send(.discardReview, id: "review")
     }
 
-    // MARK: Reviewers
+    // MARK: Reviewers & Mentions
 
     private(set) var cachedReviewerCandidates: [ReviewerCandidate]?
+    private(set) var isLoadingMentionCandidates = false
+    private var reviewerCandidatesTask: Task<[ReviewerCandidate], Never>?
+
+    var mentionCandidates: [MentionCandidate] {
+        let participants = detail.map { pullMentionParticipants(from: $0) } ?? []
+        return mergeMentionCandidates(participants: participants, remote: cachedReviewerCandidates ?? [])
+    }
+
+    func ensureMentionCandidatesLoaded() {
+        guard !isSession, cachedReviewerCandidates == nil else { return }
+        _ = startLoadingReviewerCandidates()
+    }
 
     func loadReviewerCandidates() async -> [ReviewerCandidate] {
         guard !isSession else { return [] }
-        do {
-            let loaded = try await client.reviewerCandidates(ref)
-            cachedReviewerCandidates = loaded
-            return loaded
-        } catch is CancellationError {
-            return cachedReviewerCandidates ?? []
-        } catch {
-            Logger.pull.error("Could not load reviewer candidates for \(self.ref): \(error)")
-            app.handleAuthFailure(error)
-            return cachedReviewerCandidates ?? []
+        return await startLoadingReviewerCandidates().value
+    }
+
+    private func startLoadingReviewerCandidates() -> Task<[ReviewerCandidate], Never> {
+        if let existing = reviewerCandidatesTask {
+            return existing
         }
+        isLoadingMentionCandidates = true
+        let task = Task<[ReviewerCandidate], Never> { @MainActor in
+            defer {
+                self.reviewerCandidatesTask = nil
+                self.isLoadingMentionCandidates = false
+            }
+            do {
+                let loaded = try await self.client.reviewerCandidates(self.ref)
+                self.cachedReviewerCandidates = loaded
+                return loaded
+            } catch is CancellationError {
+                return self.cachedReviewerCandidates ?? []
+            } catch {
+                Logger.pull.error("Could not load reviewer candidates for \(self.ref): \(error)")
+                self.app.handleAuthFailure(error)
+                return self.cachedReviewerCandidates ?? []
+            }
+        }
+        reviewerCandidatesTask = task
+        return task
     }
 
     func searchGitHubUsers(_ query: String) async -> [ReviewerCandidate] {

@@ -9,6 +9,7 @@ import type { PullActions } from "@/lib/pull-hooks";
 import { pendingComments, threadPlace, type PendingComment } from "@/lib/review";
 import { cn } from "@/lib/util";
 
+import { MentionTextarea } from "./mention-textarea";
 import { excerpt } from "./thread";
 
 interface ReviewPopoverProps {
@@ -92,10 +93,10 @@ export function ReviewPopover({
       )}
 
       <div className="flex flex-col gap-2 border-t border-line-soft p-3">
-        <textarea
+        <MentionTextarea
           ref={textarea}
           value={summary}
-          onChange={(e) => onSummaryChange(e.target.value)}
+          onValueChange={onSummaryChange}
           onKeyDown={(e) => {
             if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
               e.preventDefault();
