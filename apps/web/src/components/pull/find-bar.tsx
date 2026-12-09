@@ -1,7 +1,7 @@
 "use client";
 
 import { ArrowDown, ArrowUp, X } from "lucide-react";
-import { useEffect, useRef } from "react";
+import { useLayoutEffect, useRef } from "react";
 
 import { QueryInput } from "@/components/query-input";
 import { IconButton } from "@/components/ui";
@@ -32,7 +32,7 @@ export function FindBar({
   const input = useRef<HTMLInputElement>(null);
 
   // Opened by revealing a search result (request 0), the bar leaves focus where it is.
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (focusRequest === 0) return;
     input.current?.focus();
     input.current?.select();

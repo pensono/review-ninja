@@ -2022,7 +2022,11 @@ final class PullModel {
 
     // MARK: Find in file
 
-    private(set) var find: FindState?
+    private(set) var find: FindState? {
+        didSet {
+            if find == nil { findFocus = 0 }
+        }
+    }
     private(set) var findFocus = 0
     private(set) var revealRequest: RevealRequest?
     /// The text selected in the diff, if it is on one line. Find and search start from it.
@@ -2073,17 +2077,7 @@ final class PullModel {
         }
         lastFindQuery = query
         findFocus += 1
-        findFocusPending = true
         revealCurrentMatch()
-    }
-
-    @ObservationIgnored private var findFocusPending = false
-
-    /// Whether the find field should take focus. Opening a search result shows
-    /// the find bar without moving focus out of the results.
-    func takeFindFocus() -> Bool {
-        defer { findFocusPending = false }
-        return findFocusPending
     }
 
     func setFindQuery(_ query: SearchQuery) {
@@ -2384,6 +2378,7 @@ final class PullModel {
         guard let start else { return }
         lastFindQuery = query
         if case .ready(let diff, _, _) = diffState(for: path), let row = diff.rows.firstIndex(where: { $0.newLine == line }) {
+            findFocus = 0
             find = FindState(query: query, row: row, start: start)
             revealCurrentMatch()
         } else {
@@ -2400,6 +2395,7 @@ final class PullModel {
         guard pending.path == path, selection == .file(path) else { return }
         var state = pending.state
         state.row = diff.rows.firstIndex { $0.newLine == pending.line } ?? 0
+        findFocus = 0
         find = state
     }
 

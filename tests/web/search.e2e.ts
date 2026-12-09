@@ -58,4 +58,17 @@ describe('search', { platforms: ['web'] }, () => {
     // 7 in the new file, plus the removed version of line 27.
     await expect(screen.getByRole('search', 'Find in file')).toContainText('of 8');
   });
+
+  test('focuses the find input on Control+F so the next keystrokes type into it', async ({ app, browser, screen }) => {
+    await app.open(changedFile);
+    await screen.getByRole('group', 'Line 13').waitFor();
+
+    await browser.keyboard.press('Control+F');
+    await browser.keyboard.type('getStores');
+
+    const input = screen.getByRole('textbox', 'Find in file');
+    await expect(input).toBeFocused();
+    await expect(input).toHaveValue('getStores');
+    await expect(screen.getByRole('search', 'Find in file')).toContainText('of 8');
+  });
 });

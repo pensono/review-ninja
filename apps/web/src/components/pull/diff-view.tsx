@@ -692,6 +692,7 @@ export function DiffView({
 
   const closeFind = useCallback(() => {
     setFind(null);
+    setFindFocus(0);
     scroller.current?.focus();
   }, []);
 
@@ -824,6 +825,7 @@ export function DiffView({
         const row = rowForLine(diff.rows, target.line);
         if (target.find) {
           lastFindQuery = target.find.query;
+          setFindFocus(0);
           setFind({ query: target.find.query, at: { row, start: target.find.start } });
         } else {
           revealRow(row, null);

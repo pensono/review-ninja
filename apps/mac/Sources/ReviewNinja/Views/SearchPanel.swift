@@ -24,7 +24,6 @@ struct SearchPanel: View {
     @Bindable var model: PullModel
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.controlActiveState) private var activeState
-    @FocusState private var fieldFocused: Bool
     @FocusState private var listFocused: Bool
     @State private var collapsed: Set<String> = []
     @State private var selection: String?
@@ -52,8 +51,6 @@ struct SearchPanel: View {
         .task(id: model.searchResults?.files ?? []) {
             await highlightResults(model.searchResults?.files ?? [])
         }
-        .onAppear { fieldFocused = true }
-        .onChange(of: model.searchFocus) { fieldFocused = true }
         .onChange(of: model.searchedQuery) { collapsed = [] }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Search")
@@ -65,18 +62,20 @@ struct SearchPanel: View {
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(.secondary)
             QueryField(
-                query: $model.searchQuery, prompt: "Search in repository", invalid: isInvalid,
-                focused: $fieldFocused
+                query: $model.searchQuery,
+                prompt: "Search in repository",
+                invalid: isInvalid,
+                focusRequest: model.searchFocus,
+                onDownArrow: {
+                    guard let first = rows.first(where: { if case .line = $0 { true } else { false } }) else {
+                        return false
+                    }
+                    selection = first.id
+                    listFocused = true
+                    return true
+                }
             )
             .frame(maxWidth: 420)
-            .onKeyPress(.downArrow) {
-                guard let first = rows.first(where: { if case .line = $0 { true } else { false } }) else {
-                    return .ignored
-                }
-                selection = first.id
-                listFocused = true
-                return .handled
-            }
             status
             Spacer(minLength: 8)
             SettingsLink {
