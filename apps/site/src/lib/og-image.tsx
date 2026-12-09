@@ -187,12 +187,12 @@ export async function renderOgImage(): Promise<ImageResponse> {
             padding: "64px 40px 64px 72px",
           }}
         >
-          <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 18 }}>
             <svg
               xmlns="http://www.w3.org/2000/svg"
               viewBox="100 100 824 824"
-              width={46}
-              height={46}
+              width={64}
+              height={64}
             >
               <path
                 d="M286 100 H738 C840.3 100 924 183.7 924 286 V738 C924 840.3 840.3 924 738 924 H286 C183.7 924 100 840.3 100 738 V286 C100 183.7 183.7 100 286 100 Z"
@@ -215,9 +215,10 @@ export async function renderOgImage(): Promise<ImageResponse> {
             </svg>
             <span
               style={{
-                fontSize: 27,
+                fontSize: 54,
                 fontWeight: 600,
-                letterSpacing: "-0.035em",
+                lineHeight: 1,
+                letterSpacing: "-0.04em",
                 color: COLORS.fg,
               }}
             >
@@ -225,15 +226,15 @@ export async function renderOgImage(): Promise<ImageResponse> {
             </span>
           </div>
 
-          <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
+          <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
             <div
               style={{
                 display: "flex",
                 flexDirection: "column",
-                fontSize: 58,
+                fontSize: 44,
                 fontWeight: 600,
-                lineHeight: 1.03,
-                letterSpacing: "-0.042em",
+                lineHeight: 1.08,
+                letterSpacing: "-0.038em",
                 color: COLORS.fg,
               }}
             >
