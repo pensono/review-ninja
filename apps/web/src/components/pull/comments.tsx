@@ -16,7 +16,7 @@ import { basename, cn } from "@/lib/util";
 import { FileIcon } from "./file-tree";
 import { excerpt, ThreadCard } from "./thread";
 
-export type CommentsFilter = "open" | "resolved" | "all";
+export type CommentsFilter = "all" | "open" | "resolved";
 
 /** What the Comments tab shows, kept while another tab is open. Null for the defaults. */
 export interface CommentsPlace {
@@ -30,9 +30,9 @@ export interface CommentsHandle {
 }
 
 const FILTERS: { id: CommentsFilter; label: string }[] = [
+  { id: "all", label: "All" },
   { id: "open", label: "Open" },
   { id: "resolved", label: "Resolved" },
-  { id: "all", label: "All" },
 ];
 
 const EMPTY: Record<CommentsFilter, string> = {

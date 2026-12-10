@@ -24,21 +24,21 @@ struct ListedPass: Identifiable {
 }
 
 enum CommentsFilter: CaseIterable, Hashable {
-    case open, resolved, all
+    case all, open, resolved
 
     var label: String {
         switch self {
+        case .all: "All"
         case .open: "Open"
         case .resolved: "Resolved"
-        case .all: "All"
         }
     }
 
     func shows(_ thread: ReviewThread) -> Bool {
         switch self {
+        case .all: true
         case .open: !thread.isResolved
         case .resolved: thread.isResolved
-        case .all: true
         }
     }
 }
