@@ -780,6 +780,17 @@ public struct PullDetail: Sendable, Equatable {
     public var pendingCommentCount: Int {
         threads.reduce(0) { $0 + $1.comments.filter(\.isPending).count }
     }
+
+    /// Marks the thread with `id` as resolved or unresolved, keeping viewer permissions and `summary.openThreadCount` in sync.
+    @discardableResult
+    public mutating func setThreadResolved(id: String, resolved: Bool) -> Bool {
+        guard let index = threads.firstIndex(where: { $0.id == id }) else { return false }
+        threads[index].isResolved = resolved
+        threads[index].viewerCanResolve = !resolved
+        threads[index].viewerCanUnresolve = resolved
+        summary.openThreadCount = threads.filter { !$0.isResolved }.count
+        return true
+    }
 }
 
 public struct FileContent: Sendable, Equatable {
