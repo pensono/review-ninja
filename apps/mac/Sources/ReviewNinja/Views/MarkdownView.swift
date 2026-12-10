@@ -87,6 +87,8 @@ final class MarkdownTextView: NSTextView {
     private var hovered: Int?
     private var hoverArea: NSTrackingArea?
     private var syntaxObserver: NSObjectProtocol?
+    private var imageAuthObserver: NSObjectProtocol?
+    private weak var hoveredBrokenAttachment: BrokenMarkdownImageAttachment?
     private var sourceOnlyMermaid: Set<String> = []
     /// Tracks async loads already requested for the current `shown.source` so concurrent layout passes
     /// or cache evictions can never trigger a `render() -> load -> render()` spin loop.
@@ -170,10 +172,32 @@ final class MarkdownTextView: NSTextView {
                 }
             }
         }
+        if imageAuthObserver == nil {
+            imageAuthObserver = NotificationCenter.default.addObserver(
+                forName: MarkdownImageLoader.authChanged, object: nil, queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self, !self.needsRender else { return }
+                    self.requestedImageURLs.removeAll()
+                    self.cachedSizes.removeAll(keepingCapacity: true)
+                    self.render(width: self.currentRenderWidth)
+                    self.invalidateIntrinsicContentSize()
+                    self.needsLayout = true
+                }
+            }
+        }
     }
 
     deinit {
         if let syntaxObserver { NotificationCenter.default.removeObserver(syntaxObserver) }
+        if let imageAuthObserver { NotificationCenter.default.removeObserver(imageAuthObserver) }
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if newWindow == nil {
+            hideBrokenImageTooltip()
+        }
     }
 
     /// Renders again once the highlighter has looked at the code blocks, unless the text has changed meanwhile.
@@ -601,6 +625,34 @@ final class MarkdownTextView: NSTextView {
             return baseMenu
         }
 
+        if let attachment = textStorage.attribute(.attachment, at: index, effectiveRange: nil) as? BrokenMarkdownImageAttachment {
+            var items: [NSMenuItem] = []
+
+            let openItem = NSMenuItem(
+                title: "Open Image in Browser", action: #selector(openMarkdownImage(_:)), keyEquivalent: "")
+            openItem.target = self
+            openItem.representedObject = attachment.url
+            items.append(openItem)
+
+            let copyURLItem = NSMenuItem(
+                title: "Copy Image URL", action: #selector(copyMarkdownImageURL(_:)), keyEquivalent: "")
+            copyURLItem.target = self
+            copyURLItem.representedObject = attachment.url
+            items.append(copyURLItem)
+
+            let copyErrorItem = NSMenuItem(
+                title: "Copy Error Details", action: #selector(copyBrokenImageError(_:)), keyEquivalent: "")
+            copyErrorItem.target = self
+            copyErrorItem.representedObject = attachment.tooltipText
+            items.append(copyErrorItem)
+
+            if !baseMenu.items.isEmpty { items.append(.separator()) }
+            for (offset, item) in items.enumerated() {
+                baseMenu.insertItem(item, at: offset)
+            }
+            return baseMenu
+        }
+
         if let source = textStorage.attribute(.mermaidSource, at: index, effectiveRange: nil) as? String {
             let showDiagramItem = NSMenuItem(
                 title: "Show Mermaid Diagram", action: #selector(toggleMermaidSource(_:)), keyEquivalent: "")
@@ -679,6 +731,12 @@ final class MarkdownTextView: NSTextView {
         NSPasteboard.general.setString(url.absoluteString, forType: .string)
     }
 
+    @objc private func copyBrokenImageError(_ sender: NSMenuItem) {
+        guard let text = sender.representedObject as? String else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+    }
+
     @objc private func toggleMermaidSource(_ sender: NSMenuItem) {
         guard let source = sender.representedObject as? String else { return }
         if sourceOnlyMermaid.contains(source) {
@@ -712,13 +770,68 @@ final class MarkdownTextView: NSTextView {
         {
             NSCursor.pointingHand.set()
         }
+        updateBrokenImageTooltip(at: event.locationInWindow)
         let point = convert(event.locationInWindow, from: nil)
         hover(rows.indices.first { rect(of: rows[$0]).contains(point) })
     }
 
     override func mouseExited(with event: NSEvent) {
         super.mouseExited(with: event)
+        hideBrokenImageTooltip()
         hover(nil)
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        hideBrokenImageTooltip()
+        super.scrollWheel(with: event)
+    }
+
+    private func updateBrokenImageTooltip(at windowPoint: NSPoint) {
+        guard let window, let textStorage, let layoutManager, let textContainer else {
+            hideBrokenImageTooltip()
+            return
+        }
+        let point = convert(windowPoint, from: nil)
+        let containerPoint = NSPoint(x: point.x - textContainerOrigin.x, y: point.y - textContainerOrigin.y)
+        var fraction: CGFloat = 0
+        let glyphIndex = layoutManager.glyphIndex(
+            for: containerPoint, in: textContainer, fractionOfDistanceThroughGlyph: &fraction)
+        guard glyphIndex < layoutManager.numberOfGlyphs else {
+            hideBrokenImageTooltip()
+            return
+        }
+        let glyphRect = layoutManager.boundingRect(
+            forGlyphRange: NSRange(location: glyphIndex, length: 1), in: textContainer)
+        guard glyphRect.contains(containerPoint) else {
+            hideBrokenImageTooltip()
+            return
+        }
+        let charIndex = layoutManager.characterIndexForGlyph(at: glyphIndex)
+        guard charIndex < textStorage.length,
+              let broken = textStorage.attribute(.attachment, at: charIndex, effectiveRange: nil)
+                  as? BrokenMarkdownImageAttachment
+        else {
+            hideBrokenImageTooltip()
+            return
+        }
+
+        let iconRect = broken.cell.warningIconRect(in: glyphRect).insetBy(dx: -5, dy: -5)
+        guard iconRect.contains(containerPoint) else {
+            hideBrokenImageTooltip()
+            return
+        }
+
+        if hoveredBrokenAttachment === broken { return }
+        hoveredBrokenAttachment = broken
+        let viewRect = iconRect.offsetBy(dx: textContainerOrigin.x, dy: textContainerOrigin.y)
+        let screenRect = window.convertToScreen(convert(viewRect, to: nil))
+        BrokenImageTooltipPanel.shared.show(for: broken, anchorScreenRect: screenRect, in: window)
+    }
+
+    private func hideBrokenImageTooltip() {
+        guard hoveredBrokenAttachment != nil else { return }
+        hoveredBrokenAttachment = nil
+        BrokenImageTooltipPanel.shared.hide()
     }
 
     private func rect(of row: MarkdownTableRow) -> NSRect {
@@ -740,5 +853,93 @@ final class MarkdownTextView: NSTextView {
             setNeedsDisplay(rect(of: rows[changed]))
         }
         hovered = index
+    }
+}
+
+/// Non-activating floating tooltip shown when hovering a broken Markdown image's warning icon.
+@MainActor
+private final class BrokenImageTooltipPanel {
+    static let shared = BrokenImageTooltipPanel()
+
+    private var panel: NSPanel?
+    private weak var parentWindow: NSWindow?
+
+    private init() {}
+
+    func show(for attachment: BrokenMarkdownImageAttachment, anchorScreenRect: NSRect, in parent: NSWindow) {
+        hide()
+
+        let content = NSHostingView(
+            rootView: VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 5) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Color(nsColor: .systemOrange))
+                    Text("Image failed to load")
+                        .font(.system(size: 11.5, weight: .semibold))
+                }
+                Text(attachment.error)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(attachment.url.absoluteString)
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(3)
+                    .truncationMode(.middle)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .frame(maxWidth: 340, alignment: .leading)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.75)
+            )
+            .shadow(color: .black.opacity(0.18), radius: 8, y: 3)
+            .padding(8)
+        )
+
+        let fitting = content.fittingSize
+        let size = NSSize(width: ceil(fitting.width), height: ceil(fitting.height))
+        let screenFrame = parent.screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? .zero
+
+        // Position slightly above the warning icon, flipping below if near the top of the screen.
+        var originX = anchorScreenRect.minX - 8
+        if screenFrame != .zero {
+            originX = min(max(originX, screenFrame.minX + 4), screenFrame.maxX - size.width - 4)
+        }
+        var originY = anchorScreenRect.maxY - 2
+        if screenFrame != .zero, originY + size.height > screenFrame.maxY {
+            originY = max(screenFrame.minY + 4, anchorScreenRect.minY - size.height + 2)
+        }
+
+        let panel = NSPanel(
+            contentRect: NSRect(origin: NSPoint(x: originX, y: originY), size: size),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = false
+        panel.ignoresMouseEvents = true
+        panel.level = .floating
+        panel.collectionBehavior = [.transient, .ignoresCycle]
+        panel.contentView = content
+        parent.addChildWindow(panel, ordered: .above)
+        panel.orderFront(nil)
+
+        self.panel = panel
+        self.parentWindow = parent
+    }
+
+    func hide() {
+        if let panel {
+            parentWindow?.removeChildWindow(panel)
+            panel.orderOut(nil)
+        }
+        panel = nil
+        parentWindow = nil
     }
 }

@@ -309,4 +309,36 @@ public struct GitHubClient: Sendable {
             .map { $0.addingPercentEncoding(withAllowedCharacters: allowed) ?? String($0) }
             .joined(separator: "/")
     }
+
+    private static func encodeQueryValue(_ value: String) -> String {
+        var allowed = CharacterSet.alphanumerics
+        allowed.insert(charactersIn: "-._~/")
+        return value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value
+    }
+
+    /// Fetches raw bytes for a repository file via the Contents API (`Accept: application/vnd.github.raw+json`).
+    /// Immutable commit SHAs are served cache-first from `ResponseCache`; slashed branch names are resolved
+    /// across candidate `(ref, path)` splits on 404.
+    public func rawFile(_ target: GitHubRepoImageURL) async throws -> (data: Data, contentType: String?) {
+        let client = target.isCommitSHA ? with(.cacheFirst) : self
+        let splits = target.candidateSplits()
+        var lastError: Error?
+        for (index, split) in splits.enumerated() {
+            let encodedPath = Self.encodePath(split.path)
+            let encodedRef = Self.encodeQueryValue(split.ref)
+            let path = "/repos/\(target.owner)/\(target.repo)/contents/\(encodedPath)?ref=\(encodedRef)"
+            do {
+                let (data, http) = try await client.restRaw(
+                    path,
+                    accept: "application/vnd.github.raw+json",
+                    keep: target.isCommitSHA
+                )
+                return (data, http.value(forHTTPHeaderField: "Content-Type"))
+            } catch let error as GitHubError where error.status == 404 && index + 1 < splits.count {
+                lastError = error
+                continue
+            }
+        }
+        throw lastError ?? GitHubError("Not found", status: 404)
+    }
 }

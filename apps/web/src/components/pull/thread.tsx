@@ -1,7 +1,7 @@
 "use client";
 
 import DOMPurify from "dompurify";
-import { Check, ChevronRight, MessageSquare, Trash2 } from "lucide-react";
+import { AlertTriangle, Check, ChevronRight, MessageSquare, Trash2 } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { memo, type MouseEvent, type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -12,6 +12,7 @@ import { MermaidDiagram } from "@/components/pull/mermaid";
 import { AddReactionButton, ReactionsBar } from "@/components/pull/reactions";
 import { Ago, Avatar, Badge, Button, IconButton, Kbd, SlowSwap, Spinner } from "@/components/ui";
 import { CODEX_LOGIN } from "@/lib/github/bots";
+import { rewriteGitHubImageUrl } from "@/lib/github/repo-image";
 import type { ReactionContent, ReviewComment, ReviewThread } from "@/lib/github/types";
 import { findMermaidBlocks, hasMermaidMarkup } from "@/lib/mermaid";
 import { usePrefs } from "@/lib/prefs";
@@ -40,6 +41,13 @@ function sanitize(html: string): string {
           node.setAttribute("target", "_blank");
           node.setAttribute("rel", "noopener noreferrer");
         }
+      } else if (node.tagName === "IMG") {
+        const src = node.getAttribute("src");
+        const rewritten = src ? rewriteGitHubImageUrl(src) : null;
+        if (rewritten && src) {
+          node.setAttribute("data-original-src", src);
+          node.setAttribute("src", rewritten);
+        }
       }
     });
   }
@@ -51,6 +59,90 @@ interface MermaidSlot {
   host: HTMLDivElement;
   source: string;
   originalHtml: string;
+}
+
+interface BrokenImageSlot {
+  key: string;
+  host: HTMLSpanElement;
+  alt: string;
+  url: string;
+  error: string;
+}
+
+function brokenImageLabel(alt: string, url: string): string {
+  const trimmed = alt.trim();
+  if (trimmed) return trimmed;
+  try {
+    const parsed = new URL(url);
+    const segment = parsed.pathname.split("/").filter(Boolean).pop();
+    if (segment) return decodeURIComponent(segment);
+  } catch {
+    // Fall back to generic label.
+  }
+  return "Image unavailable";
+}
+
+function BrokenImageBox({ alt, url, error }: { alt: string; url: string; error: string }) {
+  const iconRef = useRef<HTMLSpanElement>(null);
+  const [tooltipPos, setTooltipPos] = useState<{ left: number; top: number; below: boolean } | null>(null);
+  const label = brokenImageLabel(alt, url);
+
+  const showTooltip = useCallback(() => {
+    const el = iconRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const maxW = 320;
+    const left = Math.min(Math.max(rect.left - 8, 8), window.innerWidth - maxW - 8);
+    const below = rect.top < 110;
+    setTooltipPos({ left, top: below ? rect.bottom + 6 : rect.top - 6, below });
+  }, []);
+
+  const hideTooltip = useCallback(() => {
+    setTooltipPos(null);
+  }, []);
+
+  return (
+    <span className="broken-image-box" title={`Image failed to load: ${error}`}>
+      <span
+        ref={iconRef}
+        className="broken-image-warn"
+        tabIndex={0}
+        role="img"
+        aria-label={`Image failed to load: ${error}`}
+        onMouseEnter={showTooltip}
+        onMouseLeave={hideTooltip}
+        onFocus={showTooltip}
+        onBlur={hideTooltip}
+        onClick={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+        }}
+      >
+        <AlertTriangle className="size-3.5" aria-hidden="true" />
+      </span>
+      <span className="broken-image-label">{label}</span>
+      {tooltipPos &&
+        createPortal(
+          <div
+            role="tooltip"
+            className="broken-image-tooltip"
+            style={{
+              left: tooltipPos.left,
+              top: tooltipPos.top,
+              transform: tooltipPos.below ? "none" : "translateY(-100%)",
+            }}
+          >
+            <div className="flex items-center gap-1.5 text-[11.5px] font-semibold text-fg">
+              <AlertTriangle className="size-3.5 shrink-0 text-warn" aria-hidden="true" />
+              <span>Image failed to load</span>
+            </div>
+            <div className="mt-1 text-[11px] text-fg-2">{error}</div>
+            {url && <div className="mt-1 break-all font-mono text-[10px] text-fg-3 line-clamp-3">{url}</div>}
+          </div>,
+          document.body,
+        )}
+    </span>
+  );
 }
 
 const MarkdownHtml = memo(function MarkdownHtml({
@@ -99,10 +191,12 @@ function isSelfImageLink(anchor: HTMLAnchorElement, img: HTMLImageElement): bool
   const href = anchor.getAttribute("href");
   if (!href) return false;
   const rawSrc = img.getAttribute("src");
+  const original = img.getAttribute("data-original-src");
   const canonical = img.getAttribute("data-canonical-src");
   return (
     anchor.href === img.src ||
     href === rawSrc ||
+    (original !== null && href === original) ||
     (canonical !== null && href === canonical) ||
     looksLikeImageUrl(anchor.href)
   );
@@ -119,6 +213,7 @@ export const Markdown = memo(function Markdown({
   const clean = useMemo(() => sanitize(html), [html]);
   const containerRef = useRef<HTMLDivElement>(null);
   const [slots, setSlots] = useState<MermaidSlot[]>([]);
+  const [brokenImages, setBrokenImages] = useState<BrokenImageSlot[]>([]);
   const [lightbox, setLightbox] = useState<LightboxImage | null>(null);
 
   const handleClick = useCallback(
@@ -139,14 +234,23 @@ export const Markdown = memo(function Markdown({
           if (!src) return;
           event.preventDefault();
           event.stopPropagation();
-          const linkedFullSrc =
-            anchor &&
+          const originalSrc = target.getAttribute("data-original-src");
+          const anchorIsSelfImage =
+            anchor !== null &&
             (anchor.textContent ?? "").trim().length === 0 &&
-            anchor.href !== src &&
-            looksLikeImageUrl(anchor.href)
-              ? anchor.href
-              : null;
-          const href = linkedFullSrc ?? (src.startsWith("http://") || src.startsWith("https://") ? src : null);
+            looksLikeImageUrl(anchor.href);
+          const anchorRewritten = anchorIsSelfImage ? rewriteGitHubImageUrl(anchor.href) : null;
+          const resolvedAnchorHref = anchorIsSelfImage
+            ? anchorRewritten
+              ? new URL(anchorRewritten, window.location.origin).href
+              : anchor.href
+            : null;
+          const linkedFullSrc =
+            resolvedAnchorHref && resolvedAnchorHref !== src ? resolvedAnchorHref : null;
+          const href =
+            (anchorIsSelfImage ? anchor.href : null) ??
+            originalSrc ??
+            (src.startsWith("http://") || src.startsWith("https://") ? src : null);
           setLightbox({ src, fullSrc: linkedFullSrc, alt: target.alt || "", href });
           return;
         }
@@ -195,6 +299,81 @@ export const Markdown = memo(function Markdown({
     };
   }, [clean]);
 
+  useEffect(() => {
+    const root = containerRef.current;
+    if (!root) return;
+
+    let cancelled = false;
+    let counter = 0;
+    const seen = new WeakSet<HTMLImageElement>();
+    const mounted: Array<{ host: HTMLSpanElement; original: HTMLImageElement }> = [];
+
+    const markBroken = (img: HTMLImageElement) => {
+      if (cancelled || seen.has(img) || !img.parentNode) return;
+      seen.add(img);
+
+      const rawSrc = img.getAttribute("src") ?? "";
+      const originalSrc = img.getAttribute("data-original-src");
+      const displayUrl = originalSrc || img.currentSrc || img.src || rawSrc;
+      const alt = img.getAttribute("alt") ?? "";
+      const key = `broken-${counter++}-${displayUrl}`;
+
+      const host = document.createElement("span");
+      host.className = "broken-image-slot";
+      img.replaceWith(host);
+      mounted.push({ host, original: img });
+
+      setBrokenImages((prev) => [
+        ...prev,
+        { key, host, alt, url: displayUrl, error: "Could not load image" },
+      ]);
+
+      if (rawSrc.startsWith("/api/github/raw?")) {
+        void (async () => {
+          try {
+            const res = await fetch(rawSrc, { cache: "no-store" });
+            if (cancelled || res.ok) return;
+            let detail = res.statusText || `Request failed (${res.status})`;
+            try {
+              const body = (await res.json()) as { error?: string };
+              if (body.error) detail = body.error;
+            } catch {
+              // Non-JSON error body; keep status text.
+            }
+            const message = `HTTP ${res.status} — ${detail}`;
+            setBrokenImages((prev) =>
+              prev.map((slot) => (slot.key === key ? { ...slot, error: message } : slot)),
+            );
+          } catch {
+            // Network error; keep generic message.
+          }
+        })();
+      }
+    };
+
+    const onError = (event: Event) => {
+      if (event.target instanceof HTMLImageElement) {
+        markBroken(event.target);
+      }
+    };
+
+    root.addEventListener("error", onError, true);
+    for (const img of root.querySelectorAll("img")) {
+      if (img.complete && img.naturalWidth === 0) {
+        markBroken(img);
+      }
+    }
+
+    return () => {
+      cancelled = true;
+      root.removeEventListener("error", onError, true);
+      for (const { host, original } of mounted) {
+        if (host.parentNode) host.replaceWith(original);
+      }
+      setBrokenImages((prev) => (prev.length === 0 ? prev : []));
+    };
+  }, [clean]);
+
   return (
     <>
       <MarkdownHtml
@@ -210,6 +389,13 @@ export const Markdown = memo(function Markdown({
             originalHtml={slot.originalHtml}
             onOpenImage={setLightbox}
           />,
+          slot.host,
+          slot.key,
+        ),
+      )}
+      {brokenImages.map((slot) =>
+        createPortal(
+          <BrokenImageBox alt={slot.alt} url={slot.url} error={slot.error} />,
           slot.host,
           slot.key,
         ),

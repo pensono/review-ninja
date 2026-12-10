@@ -22,7 +22,9 @@ final class AppModel {
 
     private(set) var session: Session = .starting
     /// Set once GitHub has accepted the token, or once it could not be reached to check.
-    private(set) var client: GitHubClient?
+    private(set) var client: GitHubClient? {
+        didSet { MarkdownImageLoader.shared.setClient(client) }
+    }
     @ObservationIgnored private let githubAPIURL: URL
     @ObservationIgnored private let cache: ResponseCache
     /// Answers only from what was kept of GitHub's answers, to show the last known state straight away.

@@ -541,10 +541,26 @@ private struct MarkdownRenderer {
                         result.append(NSAttributedString(string: alt, attributes: attributes))
                     }
                     continue
-                case .failed:
-                    if !alt.isEmpty {
-                        result.append(NSAttributedString(string: alt, attributes: attributes))
+                case .failed(let error):
+                    fitsWidth = true
+                    let attachment = BrokenMarkdownImageAttachment(
+                        url: imageURL,
+                        alt: alt,
+                        error: error,
+                        maxWidth: maxWidth ?? 360,
+                        font: font
+                    )
+                    let brokenText = NSMutableAttributedString(attachment: attachment)
+                    brokenText.addAttribute(
+                        .toolTip,
+                        value: attachment.tooltipText,
+                        range: NSRange(location: 0, length: brokenText.length)
+                    )
+                    if let link = run.link {
+                        brokenText.addAttribute(
+                            .link, value: link, range: NSRange(location: 0, length: brokenText.length))
                     }
+                    result.append(brokenText)
                     continue
                 }
             }

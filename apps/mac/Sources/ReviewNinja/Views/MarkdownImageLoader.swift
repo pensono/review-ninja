@@ -11,7 +11,171 @@ struct LoadedMarkdownImage {
 
 enum MarkdownImageCacheEntry {
     case loaded(LoadedMarkdownImage)
-    case failed
+    case failed(String)
+}
+
+/// Dotted-border placeholder shown inline when a remote Markdown image fails to load,
+/// with a warning icon whose hover tooltip explains why the image could not be loaded.
+final class BrokenMarkdownImageAttachment: NSTextAttachment {
+    let url: URL
+    let alt: String
+    let error: String
+    let cell: BrokenMarkdownImageAttachmentCell
+
+    var tooltipText: String {
+        "Image failed to load\n\(error)\n\(url.absoluteString)"
+    }
+
+    init(url: URL, alt: String, error: String, maxWidth: CGFloat, font: NSFont) {
+        self.url = url
+        self.alt = alt
+        self.error = error
+
+        let label: String
+        let trimmedAlt = alt.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedAlt.isEmpty {
+            label = trimmedAlt
+        } else if !url.lastPathComponent.isEmpty, url.lastPathComponent != "/" {
+            label = url.lastPathComponent
+        } else {
+            label = "Image unavailable"
+        }
+
+        let labelFont = NSFont.systemFont(ofSize: max(font.pointSize - 1, 11), weight: .regular)
+        let measured = (label as NSString).size(withAttributes: [.font: labelFont]).width
+        let horizontalChrome: CGFloat = 44  // left pad + icon + gap + right pad
+        let availableMax = max(maxWidth, 160)
+        let width = min(max(ceil(measured) + horizontalChrome, 140), availableMax)
+        let height: CGFloat = 30
+        let baselineOffset = floor(font.descender - (height - (font.ascender - font.descender)) / 2)
+
+        let cell = BrokenMarkdownImageAttachmentCell(
+            label: label,
+            font: labelFont,
+            displaySize: CGSize(width: width, height: height),
+            baselineOffset: baselineOffset
+        )
+        self.cell = cell
+        super.init(data: nil, ofType: nil)
+        self.attachmentCell = cell
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+}
+
+final class BrokenMarkdownImageAttachmentCell: NSTextAttachmentCell {
+    private let label: String
+    private let labelFont: NSFont
+    private let displaySize: CGSize
+    private let baseline: CGFloat
+
+    init(label: String, font: NSFont, displaySize: CGSize, baselineOffset: CGFloat) {
+        self.label = label
+        self.labelFont = font
+        self.displaySize = displaySize
+        self.baseline = baselineOffset
+        super.init(imageCell: nil)
+    }
+
+    @available(*, unavailable)
+    required init(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func cellSize() -> NSSize {
+        displaySize
+    }
+
+    override func cellBaselineOffset() -> NSPoint {
+        NSPoint(x: 0, y: baseline)
+    }
+
+    override func cellFrame(
+        for textContainer: NSTextContainer,
+        proposedLineFragment lineFrag: NSRect,
+        glyphPosition position: NSPoint,
+        characterIndex charIndex: Int
+    ) -> NSRect {
+        var size = displaySize
+        if lineFrag.width > 0, size.width > lineFrag.width {
+            size.width = max(floor(lineFrag.width), 80)
+        }
+        return NSRect(origin: NSPoint(x: 0, y: baseline), size: size)
+    }
+
+    /// Rect of the warning icon in `cellFrame` coordinates, used for hover hit-testing.
+    func warningIconRect(in cellFrame: NSRect) -> NSRect {
+        let iconSize: CGFloat = 15
+        return NSRect(
+            x: cellFrame.minX + 9,
+            y: cellFrame.midY - iconSize / 2,
+            width: iconSize,
+            height: iconSize
+        )
+    }
+
+    override func draw(withFrame cellFrame: NSRect, in controlView: NSView?) {
+        NSGraphicsContext.saveGraphicsState()
+
+        let boxRect = cellFrame.insetBy(dx: 0.75, dy: 0.75)
+        let path = NSBezierPath(roundedRect: boxRect, xRadius: 6, yRadius: 6)
+
+        NSColor.labelColor.withAlphaComponent(0.025).setFill()
+        path.fill()
+
+        NSColor.tertiaryLabelColor.withAlphaComponent(0.75).setStroke()
+        path.lineWidth = 1.25
+        path.lineCapStyle = .round
+        let dash: [CGFloat] = [1.5, 3.0]
+        path.setLineDash(dash, count: dash.count, phase: 0)
+        path.stroke()
+
+        // Warning icon
+        let iconRect = warningIconRect(in: cellFrame)
+        let symbolConfig = NSImage.SymbolConfiguration(pointSize: 12.5, weight: .medium)
+            .applying(NSImage.SymbolConfiguration(paletteColors: [NSColor.systemOrange]))
+        if let icon = NSImage(
+            systemSymbolName: "exclamationmark.triangle.fill",
+            accessibilityDescription: "Image failed to load"
+        )?.withSymbolConfiguration(symbolConfig) {
+            icon.draw(in: iconRect, from: .zero, operation: .sourceOver, fraction: 0.95, respectFlipped: true, hints: nil)
+        }
+
+        // Label text
+        let textX = iconRect.maxX + 7
+        let textWidth = max(cellFrame.maxX - textX - 10, 0)
+        if textWidth > 4 {
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.lineBreakMode = .byTruncatingMiddle
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: labelFont,
+                .foregroundColor: NSColor.secondaryLabelColor,
+                .paragraphStyle: paragraph,
+            ]
+            let textHeight = ceil(labelFont.ascender - labelFont.descender)
+            let textRect = NSRect(
+                x: textX,
+                y: cellFrame.midY - textHeight / 2,
+                width: textWidth,
+                height: textHeight + 2
+            )
+            (label as NSString).draw(in: textRect, withAttributes: attrs)
+        }
+
+        NSGraphicsContext.restoreGraphicsState()
+    }
+
+    override func highlight(_ flag: Bool, withFrame cellFrame: NSRect, in controlView: NSView?) {
+        draw(withFrame: cellFrame, in: controlView)
+        guard flag else { return }
+        NSGraphicsContext.saveGraphicsState()
+        NSColor.selectedTextBackgroundColor.withAlphaComponent(0.35).setFill()
+        NSBezierPath(roundedRect: cellFrame, xRadius: 6, yRadius: 6).fill()
+        NSGraphicsContext.restoreGraphicsState()
+    }
 }
 
 /// Text attachment for a Markdown image (`![alt](url)` or `<img ...>`), supporting inline badges
@@ -162,6 +326,7 @@ private final class MarkdownImageAttachmentCell: NSTextAttachmentCell {
 @MainActor
 final class MarkdownImageLoader {
     static let shared = MarkdownImageLoader()
+    static let authChanged = Notification.Name("MarkdownImageLoader.authChanged")
 
     private static let maxBytes = 15 * 1024 * 1024
     private static let maxCachedEntries = 1000
@@ -173,6 +338,7 @@ final class MarkdownImageLoader {
         var tick: UInt64
     }
 
+    private var client: GitHubClient?
     private var cache: [String: CacheRecord] = [:]
     private var cachedBytes = 0
     private var accessTick: UInt64 = 0
@@ -186,6 +352,24 @@ final class MarkdownImageLoader {
     }()
 
     private init() {}
+
+    /// Updates the authenticated GitHub client used to fetch private repository images.
+    /// Evicts cached failures so previously-unauthorized images retry automatically.
+    func setClient(_ client: GitHubClient?) {
+        let hadClient = self.client != nil
+        self.client = client
+        var evictedFailure = false
+        for (key, record) in cache {
+            if case .failed = record.entry {
+                cache.removeValue(forKey: key)
+                cachedBytes -= record.bytes
+                evictedFailure = true
+            }
+        }
+        if evictedFailure || (!hadClient && client != nil) {
+            NotificationCenter.default.post(name: Self.authChanged, object: nil)
+        }
+    }
 
     func entry(for url: URL) -> MarkdownImageCacheEntry? {
         let key = url.absoluteString
@@ -263,35 +447,104 @@ final class MarkdownImageLoader {
     private func fetch(url: URL) async -> MarkdownImageCacheEntry {
         let resolved = MarkdownImageMap.shared.resolvedURL(for: url)
         guard let scheme = resolved.scheme?.lowercased(), scheme == "https" || scheme == "http" else {
-            return .failed
+            return .failed("Unsupported URL scheme")
         }
 
-        var request = URLRequest(url: resolved)
+        if let repoImage = GitHubRepoImageURL.parse(resolved) {
+            if !repoImage.isRawHost {
+                // `github.com/<owner>/<repo>/(blob|raw)/...`: authenticate via GitHub's Contents API first
+                // so private repository images load cleanly without an unauthenticated 404.
+                if let client {
+                    let apiEntry = await fetchFromGitHubAPI(repoImage, client: client, resolvedURL: resolved)
+                    if case .loaded = apiEntry { return apiEntry }
+                    let directEntry = await fetchDirect(url: resolved)
+                    if case .loaded = directEntry { return directEntry }
+                    return apiEntry
+                }
+                let directEntry = await fetchDirect(url: resolved)
+                if case .loaded = directEntry { return directEntry }
+                if case .failed(let reason) = directEntry, reason.hasPrefix("HTTP 404") {
+                    return .failed("\(reason) — sign in to load private repository images")
+                }
+                return directEntry
+            } else {
+                // `raw.githubusercontent.com/...`: try direct first to avoid API rate-limit usage on public repos,
+                // then fall back to the authenticated Contents API for private repos.
+                let directEntry = await fetchDirect(url: resolved)
+                if case .loaded = directEntry { return directEntry }
+                if let client {
+                    let apiEntry = await fetchFromGitHubAPI(repoImage, client: client, resolvedURL: resolved)
+                    if case .loaded = apiEntry { return apiEntry }
+                    return apiEntry
+                }
+                return directEntry
+            }
+        }
+
+        return await fetchDirect(url: resolved)
+    }
+
+    private func fetchFromGitHubAPI(
+        _ target: GitHubRepoImageURL,
+        client: GitHubClient,
+        resolvedURL: URL
+    ) async -> MarkdownImageCacheEntry {
+        do {
+            let (data, contentType) = try await client.rawFile(target)
+            return await decodeImage(data: data, contentType: (contentType ?? "").lowercased(), url: resolvedURL)
+        } catch let error as GitHubError {
+            if error.status > 0 {
+                return .failed("GitHub API HTTP \(error.status) — \(error.message)")
+            }
+            return .failed(error.message)
+        } catch {
+            return .failed(error.localizedDescription)
+        }
+    }
+
+    private func fetchDirect(url: URL) async -> MarkdownImageCacheEntry {
+        var request = URLRequest(url: url)
         request.setValue("image/*,*/*;q=0.8", forHTTPHeaderField: "Accept")
 
         do {
             let (data, response) = try await session.data(for: request)
-            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
-                  !data.isEmpty, data.count <= Self.maxBytes
-            else {
-                return .failed
+            guard let http = response as? HTTPURLResponse else {
+                return .failed("Unexpected non-HTTP response")
             }
-
+            guard (200..<300).contains(http.statusCode) else {
+                let statusText = HTTPURLResponse.localizedString(forStatusCode: http.statusCode).capitalized
+                return .failed("HTTP \(http.statusCode) — \(statusText)")
+            }
             let contentType = (http.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
-            if Self.looksLikeSVG(data: data, contentType: contentType, url: resolved) {
-                if let image = await SVGRasterizer.shared.rasterize(data) {
-                    return .loaded(LoadedMarkdownImage(image: image, data: data, isSVG: true))
-                }
-                return .failed
-            }
-
-            guard let image = NSImage(data: data), image.size.width > 0, image.size.height > 0 else {
-                return .failed
-            }
-            return .loaded(LoadedMarkdownImage(image: image, data: data, isSVG: false))
+            return await decodeImage(data: data, contentType: contentType, url: url)
         } catch {
-            return .failed
+            return .failed(error.localizedDescription)
         }
+    }
+
+    private func decodeImage(data: Data, contentType: String, url: URL) async -> MarkdownImageCacheEntry {
+        guard !data.isEmpty else {
+            return .failed("Empty response body")
+        }
+        guard data.count <= Self.maxBytes else {
+            return .failed("Image exceeds 15 MB limit")
+        }
+
+        if Self.looksLikeSVG(data: data, contentType: contentType, url: url) {
+            if let image = await SVGRasterizer.shared.rasterize(data) {
+                return .loaded(LoadedMarkdownImage(image: image, data: data, isSVG: true))
+            }
+            return .failed("Could not render SVG image")
+        }
+
+        guard let image = NSImage(data: data), image.size.width > 0, image.size.height > 0 else {
+            let mime = contentType.split(separator: ";").first.map { String($0).trimmingCharacters(in: .whitespaces) } ?? ""
+            if !mime.isEmpty {
+                return .failed("Could not decode image data (\(mime))")
+            }
+            return .failed("Could not decode image data")
+        }
+        return .loaded(LoadedMarkdownImage(image: image, data: data, isSVG: false))
     }
 
     private static func looksLikeSVG(data: Data, contentType: String, url: URL) -> Bool {

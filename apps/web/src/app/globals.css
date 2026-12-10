@@ -616,6 +616,54 @@ a {
   border-radius: 4px;
   cursor: zoom-in;
 }
+.markdown .broken-image-slot {
+  display: inline-flex;
+  max-width: 100%;
+  vertical-align: middle;
+}
+.markdown .broken-image-box {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  max-width: 100%;
+  padding: 5px 10px 5px 8px;
+  border: 1.5px dotted color-mix(in srgb, var(--fg-3) 65%, transparent);
+  border-radius: 6px;
+  background: var(--panel);
+  color: var(--fg-2);
+  font-size: 12px;
+  line-height: 1.3;
+  text-decoration: none;
+}
+.markdown .broken-image-warn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--warn);
+  cursor: help;
+  border-radius: 4px;
+  outline: none;
+}
+.markdown .broken-image-warn:focus-visible {
+  box-shadow: 0 0 0 2px var(--accent);
+}
+.markdown .broken-image-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.broken-image-tooltip {
+  position: fixed;
+  z-index: 60;
+  max-width: 320px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--raised);
+  box-shadow: var(--shadow);
+  pointer-events: none;
+}
 .markdown table {
   border-collapse: collapse;
   display: block;
