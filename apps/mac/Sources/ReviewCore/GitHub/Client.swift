@@ -80,12 +80,14 @@ public enum CachePolicy: Sendable {
 /// Talks to GitHub's REST and GraphQL APIs on behalf of one user.
 public struct GitHubClient: Sendable {
     public static let defaultAPI = URL(string: "https://api.github.com")!
+    public static let defaultUploads = URL(string: "https://uploads.github.com")!
 
     private let token: String
     private let session: URLSession
     private let cache: ResponseCache?
     public private(set) var policy: CachePolicy = .network
     private let api: URL
+    let uploads: URL
 
     /// GitHub lets its REST answers be reused for a minute, which `URLSession.shared` does without asking, so a
     /// refresh could show files as they were. What is worth keeping goes in a `ResponseCache` instead.
@@ -100,12 +102,14 @@ public struct GitHubClient: Sendable {
         token: String,
         session: URLSession = uncachedSession,
         cache: ResponseCache? = nil,
-        api: URL = defaultAPI
+        api: URL = defaultAPI,
+        uploads: URL = defaultUploads
     ) {
         self.token = token
         self.session = session
         self.cache = cache
         self.api = api
+        self.uploads = uploads
     }
 
     /// A client that shows what was kept, for before a token is at hand.
@@ -239,6 +243,22 @@ public struct GitHubClient: Sendable {
         request.httpBody = try JSONEncoder().encode(body)
         request.timeoutInterval = 20
         _ = try await send(request, keep: false)
+    }
+
+    /// Sends a binary POST request (never cached), such as uploading an image attachment.
+    func postBinary(
+        _ url: URL,
+        accept: String = "application/json",
+        contentType: String,
+        data: Data,
+        timeout: TimeInterval = 60
+    ) async throws -> (Data, HTTPURLResponse) {
+        var request = request(url, accept: accept)
+        request.httpMethod = "POST"
+        request.setValue(contentType, forHTTPHeaderField: "Content-Type")
+        request.httpBody = data
+        request.timeoutInterval = timeout
+        return try await send(request, keep: false)
     }
 
     /// `allowMissing` returns what GitHub found when the only errors are nodes it could not find.

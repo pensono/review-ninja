@@ -123,6 +123,15 @@ export const api = {
     request<DirectoryEntry[]>(`${pullPath(ref)}/tree?${new URLSearchParams({ path, sha })}`),
   act: (ref: PullRef, action: PullAction) =>
     request<{ ok: true }>(`${pullPath(ref)}/actions`, change(action)),
+  uploadAttachment: (ref: PullRef, file: File) => {
+    const body = new FormData();
+    body.append("file", file, file.name || "screenshot.png");
+    return request<{ url: string }>(`${pullPath(ref)}/attachments`, {
+      method: "POST",
+      body,
+      signal: AbortSignal.timeout(60_000),
+    });
+  },
   reviewerCandidates: (ref: PullRef) => request<ReviewerCandidate[]>(`${pullPath(ref)}/reviewers`),
   searchGitHubUsers: (ref: PullRef, query: string) =>
     request<ReviewerCandidate[]>(`${pullPath(ref)}/reviewers?${new URLSearchParams({ global: "1", q: query })}`),

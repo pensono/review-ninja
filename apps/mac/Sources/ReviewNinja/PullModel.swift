@@ -3125,6 +3125,28 @@ final class PullModel {
         }
     }
 
+    /// Uploads an image attachment to GitHub for embedding in a PR or review comment.
+    func uploadCommentImage(filename: String, contentType: String, data: Data) async throws -> URL {
+        guard !isSession else {
+            throw GitHubError("Image uploads are only available on GitHub pull requests.", status: 400)
+        }
+        guard let client = app.client else {
+            throw GitHubError("Sign in to GitHub to upload images.", status: 401)
+        }
+        do {
+            return try await client.uploadAttachment(
+                owner: ref.owner,
+                repo: ref.repo,
+                filename: filename,
+                contentType: contentType,
+                data: data
+            )
+        } catch {
+            app.handleAuthFailure(error)
+            throw error
+        }
+    }
+
     @discardableResult
     func requestReviewer(_ login: String, avatarURL: URL? = nil, isTeam: Bool = false) async -> Bool {
         let trimmed = login.trimmingCharacters(in: .whitespacesAndNewlines)

@@ -1,6 +1,6 @@
 "use client";
 
-import { Users } from "lucide-react";
+import { AlertTriangle, Image as ImageIcon, ImagePlus, Users, X } from "lucide-react";
 import {
   createContext,
   forwardRef,
@@ -11,6 +11,8 @@ import {
   useMemo,
   useRef,
   useState,
+  type ClipboardEvent,
+  type DragEvent,
   type KeyboardEvent,
   type ReactNode,
   type TextareaHTMLAttributes,
@@ -19,7 +21,18 @@ import { createPortal } from "react-dom";
 
 import { Avatar, Spinner } from "@/components/ui";
 import { api } from "@/lib/api";
-import type { PullDetail, ReviewerCandidate } from "@/lib/github/types";
+import {
+  MAX_IMAGE_BYTES,
+  attachmentMarkdown,
+  attachmentPlaceholder,
+  composeCommentWithAttachments,
+  isSupportedImageFile,
+  removeAttachmentPlaceholder,
+  replaceAttachmentPlaceholder,
+  splitCommentAttachments,
+  type CommentAttachmentToken,
+} from "@/lib/attachments";
+import type { PullDetail, PullRef, ReviewerCandidate } from "@/lib/github/types";
 import {
   activeMention,
   applyMention,
@@ -35,6 +48,7 @@ import { cn } from "@/lib/util";
 
 interface MentionContextValue {
   owner: string;
+  pullRef: PullRef;
   candidates: readonly MentionCandidate[];
   isLoading: boolean;
   ensureLoaded: () => void;
@@ -100,9 +114,14 @@ export function MentionProvider({ pull, children }: { pull: PullDetail; children
     });
   }, [pullKey, pull.owner, pull.repo, pull.number]);
 
+  const pullRef = useMemo<PullRef>(
+    () => ({ owner: pull.owner, repo: pull.repo, number: pull.number }),
+    [pull.owner, pull.repo, pull.number],
+  );
+
   const value = useMemo(
-    () => ({ owner: pull.owner, candidates, isLoading, ensureLoaded }),
-    [pull.owner, candidates, isLoading, ensureLoaded],
+    () => ({ owner: pull.owner, pullRef, candidates, isLoading, ensureLoaded }),
+    [pull.owner, pullRef, candidates, isLoading, ensureLoaded],
   );
 
   return <MentionContext.Provider value={value}>{children}</MentionContext.Provider>;
@@ -173,6 +192,18 @@ function caretViewportRect(
   };
 }
 
+function hasFilePayload(dataTransfer: DataTransfer | null): boolean {
+  if (!dataTransfer) return false;
+  return Array.from(dataTransfer.types).includes("Files");
+}
+
+function randomUploadToken(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID().slice(0, 8);
+  }
+  return Math.random().toString(36).slice(2, 10);
+}
+
 export interface MentionTextareaProps
   extends Omit<TextareaHTMLAttributes<HTMLTextAreaElement>, "value" | "onChange"> {
   value: string;
@@ -182,18 +213,143 @@ export interface MentionTextareaProps
 const MENU_WIDTH = 264;
 const MENU_MAX_HEIGHT = 252;
 
-/** Drop-in `<textarea>` with caret-anchored `@mention` typeahead when inside a `MentionProvider`. */
+/** Drop-in `<textarea>` with caret-anchored `@mention` typeahead and drag-and-drop / paste image upload. */
 export const MentionTextarea = forwardRef<HTMLTextAreaElement, MentionTextareaProps>(function MentionTextarea(
-  { value, onValueChange, onKeyDown, onBlur, onClick, onKeyUp, onSelect, disabled, ...rest },
+  {
+    value,
+    onValueChange,
+    onKeyDown,
+    onBlur,
+    onClick,
+    onKeyUp,
+    onSelect,
+    onDragEnter,
+    onDragOver,
+    onDragLeave,
+    onDrop,
+    onPaste,
+    disabled,
+    className,
+    ...rest
+  },
   forwardedRef,
 ) {
   const mentionCtx = useContext(MentionContext);
   const innerRef = useRef<HTMLTextAreaElement | null>(null);
   const dismissedStartRef = useRef<number | null>(null);
+  const valueRef = useRef(value);
+  const mountedRef = useRef(true);
+  const previewUrlsRef = useRef<Map<string, string>>(new Map());
+
+  useLayoutEffect(() => {
+    valueRef.current = value;
+  }, [value]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    const previews = previewUrlsRef.current;
+    return () => {
+      mountedRef.current = false;
+      for (const objectUrl of previews.values()) {
+        URL.revokeObjectURL(objectUrl);
+      }
+      previews.clear();
+    };
+  }, []);
 
   const [activeRange, setActiveRange] = useState<MentionRange | null>(null);
   const [highlightState, setHighlightState] = useState<{ query: string; index: number }>({ query: "", index: 0 });
   const [coords, setCoords] = useState<{ top: number; left: number; openAbove: boolean } | null>(null);
+  const [isDropTargeted, setIsDropTargeted] = useState(false);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [previews, setPreviews] = useState<Record<string, string>>({});
+
+  const canUploadImages = Boolean(mentionCtx && !disabled);
+  const { prose, attachments } = useMemo(() => splitCommentAttachments(value), [value]);
+
+  const commitValue = useCallback(
+    (next: string) => {
+      valueRef.current = next;
+      onValueChange(next);
+    },
+    [onValueChange],
+  );
+
+  const commitProse = useCallback(
+    (nextProse: string) => {
+      const currentAttachments = splitCommentAttachments(valueRef.current).attachments;
+      commitValue(composeCommentWithAttachments(nextProse, currentAttachments));
+    },
+    [commitValue],
+  );
+
+  const removeAttachment = useCallback(
+    (token: CommentAttachmentToken) => {
+      const cleaned = removeAttachmentPlaceholder(valueRef.current, token.rawMarkdown);
+      commitValue(cleaned);
+    },
+    [commitValue],
+  );
+
+  const uploadFiles = useCallback(
+    (files: File[]) => {
+      if (!mentionCtx || disabled || files.length === 0) return;
+      const supported = files.filter(isSupportedImageFile);
+      if (supported.length === 0) {
+        setUploadError("Unsupported image format. Drop a PNG, JPEG, GIF, WebP, or SVG.");
+        return;
+      }
+
+      setUploadError(null);
+
+      for (const file of supported) {
+        if (file.size === 0) {
+          setUploadError("The image file is empty.");
+          continue;
+        }
+        if (file.size > MAX_IMAGE_BYTES) {
+          setUploadError("Image exceeds GitHub's 10 MB limit.");
+          continue;
+        }
+
+        const filename = file.name || "screenshot.png";
+        const token = randomUploadToken();
+        const placeholder = attachmentPlaceholder(filename, token);
+        const placeholderUrl = `#uploading-${token}`;
+        const previewUrl = URL.createObjectURL(file);
+        previewUrlsRef.current.set(placeholderUrl, previewUrl);
+        setPreviews((prev) => ({ ...prev, [placeholderUrl]: previewUrl }));
+
+        const current = valueRef.current;
+        const sep = current.length > 0 && !current.endsWith("\n") ? "\n" : "";
+        commitValue(`${current}${sep}${placeholder}`);
+
+        const pullRef = mentionCtx.pullRef;
+        void api
+          .uploadAttachment(pullRef, file)
+          .then(({ url }) => {
+            if (!mountedRef.current) return;
+            previewUrlsRef.current.set(url, previewUrl);
+            setPreviews((prev) => ({ ...prev, [url]: previewUrl }));
+            const markdown = attachmentMarkdown(filename, url);
+            const updated = replaceAttachmentPlaceholder(valueRef.current, placeholder, markdown);
+            if (updated !== valueRef.current) {
+              commitValue(updated);
+            }
+          })
+          .catch((error: unknown) => {
+            if (!mountedRef.current) return;
+            const cleaned = removeAttachmentPlaceholder(valueRef.current, placeholder);
+            if (cleaned !== valueRef.current) {
+              commitValue(cleaned);
+            }
+            const message = error instanceof Error ? error.message : "Could not upload image.";
+            setUploadError(message);
+          });
+      }
+    },
+    [mentionCtx, disabled, commitValue],
+  );
 
   const setRefs = useCallback(
     (node: HTMLTextAreaElement | null) => {
@@ -266,10 +422,10 @@ export const MentionTextarea = forwardRef<HTMLTextAreaElement, MentionTextareaPr
     (candidate: MentionCandidate) => {
       if (!mentionCtx || !activeRange) return;
       const handle = mentionHandle(candidate, mentionCtx.owner);
-      const next = applyMention(value, activeRange, handle);
+      const next = applyMention(prose, activeRange, handle);
       setActiveRange(null);
       dismissedStartRef.current = null;
-      onValueChange(next.text);
+      commitProse(next.text);
       requestAnimationFrame(() => {
         const el = innerRef.current;
         if (!el) return;
@@ -277,7 +433,7 @@ export const MentionTextarea = forwardRef<HTMLTextAreaElement, MentionTextareaPr
         el.setSelectionRange(next.cursor, next.cursor);
       });
     },
-    [mentionCtx, activeRange, value, onValueChange],
+    [mentionCtx, activeRange, prose, commitProse],
   );
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -318,50 +474,178 @@ export const MentionTextarea = forwardRef<HTMLTextAreaElement, MentionTextareaPr
     onKeyDown?.(event);
   };
 
+  const handleDragEnter = (event: DragEvent<HTMLTextAreaElement>) => {
+    if (canUploadImages && hasFilePayload(event.dataTransfer)) {
+      event.preventDefault();
+      setIsDropTargeted(true);
+    }
+    onDragEnter?.(event);
+  };
+
+  const handleDragOver = (event: DragEvent<HTMLTextAreaElement>) => {
+    if (canUploadImages && hasFilePayload(event.dataTransfer)) {
+      event.preventDefault();
+      event.dataTransfer.dropEffect = "copy";
+      if (!isDropTargeted) setIsDropTargeted(true);
+    }
+    onDragOver?.(event);
+  };
+
+  const handleDragLeave = (event: DragEvent<HTMLTextAreaElement>) => {
+    setIsDropTargeted(false);
+    onDragLeave?.(event);
+  };
+
+  const handleDrop = (event: DragEvent<HTMLTextAreaElement>) => {
+    setIsDropTargeted(false);
+    if (canUploadImages && event.dataTransfer.files.length > 0) {
+      event.preventDefault();
+      event.stopPropagation();
+      uploadFiles(Array.from(event.dataTransfer.files));
+      return;
+    }
+    onDrop?.(event);
+  };
+
+  const handlePaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
+    if (canUploadImages && event.clipboardData) {
+      const files: File[] = [];
+      for (const item of Array.from(event.clipboardData.items)) {
+        if (item.kind === "file") {
+          const file = item.getAsFile();
+          if (file && isSupportedImageFile(file)) files.push(file);
+        }
+      }
+      if (files.length > 0) {
+        event.preventDefault();
+        uploadFiles(files);
+        return;
+      }
+    }
+    onPaste?.(event);
+  };
+
   return (
-    <>
-      <textarea
-        ref={setRefs}
-        value={value}
-        disabled={disabled}
-        onChange={(event) => {
-          const nextValue = event.target.value;
-          onValueChange(nextValue);
-          syncMention(nextValue, event.target.selectionStart, event.target.selectionEnd);
-        }}
-        onSelect={(event) => {
-          syncMention(
-            event.currentTarget.value,
-            event.currentTarget.selectionStart,
-            event.currentTarget.selectionEnd,
-          );
-          onSelect?.(event);
-        }}
-        onClick={(event) => {
-          syncMention(
-            event.currentTarget.value,
-            event.currentTarget.selectionStart,
-            event.currentTarget.selectionEnd,
-          );
-          onClick?.(event);
-        }}
-        onKeyUp={(event) => {
-          if (event.key !== "ArrowDown" && event.key !== "ArrowUp" && event.key !== "Escape") {
+    <div className="flex w-full flex-col gap-1.5">
+      <div className="relative w-full">
+        <textarea
+          ref={setRefs}
+          value={prose}
+          disabled={disabled}
+          onChange={(event) => {
+            const nextProse = event.target.value;
+            commitProse(nextProse);
+            syncMention(nextProse, event.target.selectionStart, event.target.selectionEnd);
+          }}
+          onSelect={(event) => {
             syncMention(
               event.currentTarget.value,
               event.currentTarget.selectionStart,
               event.currentTarget.selectionEnd,
             );
-          }
-          onKeyUp?.(event);
-        }}
-        onKeyDown={handleKeyDown}
-        onBlur={(event) => {
-          setActiveRange(null);
-          onBlur?.(event);
-        }}
-        {...rest}
-      />
+            onSelect?.(event);
+          }}
+          onClick={(event) => {
+            syncMention(
+              event.currentTarget.value,
+              event.currentTarget.selectionStart,
+              event.currentTarget.selectionEnd,
+            );
+            onClick?.(event);
+          }}
+          onKeyUp={(event) => {
+            if (event.key !== "ArrowDown" && event.key !== "ArrowUp" && event.key !== "Escape") {
+              syncMention(
+                event.currentTarget.value,
+                event.currentTarget.selectionStart,
+                event.currentTarget.selectionEnd,
+              );
+            }
+            onKeyUp?.(event);
+          }}
+          onKeyDown={handleKeyDown}
+          onDragEnter={handleDragEnter}
+          onDragOver={handleDragOver}
+          onDragLeave={handleDragLeave}
+          onDrop={handleDrop}
+          onPaste={handlePaste}
+          onBlur={(event) => {
+            setActiveRange(null);
+            onBlur?.(event);
+          }}
+          className={cn(
+            "text-fg",
+            className,
+            isDropTargeted && "border-accent ring-2 ring-accent/25",
+          )}
+          {...rest}
+        />
+        {isDropTargeted && (
+          <div className="pointer-events-none absolute inset-0 flex items-center justify-center rounded-md bg-accent/8">
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-accent/30 bg-raised/95 px-2.5 py-1 text-[12px] font-medium text-accent shadow-sm">
+              <ImagePlus size={13} />
+              Drop image to upload
+            </span>
+          </div>
+        )}
+      </div>
+      {attachments.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          {attachments.map((item, idx) => {
+            const preview = previews[item.url];
+            return (
+              <span
+                key={`${item.url}-${idx}`}
+                title={item.isUploading ? item.label : `${item.label} (attached image)`}
+                className={cn(
+                  "inline-flex max-w-[220px] items-center gap-1.5 rounded-md border px-1.5 py-0.5 text-[11.5px] font-medium",
+                  item.isUploading
+                    ? "border-line bg-hover/60 text-fg-2"
+                    : "border-accent/35 bg-accent/12 text-fg",
+                )}
+              >
+                {item.isUploading ? (
+                  <Spinner className="size-3 shrink-0" />
+                ) : preview ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={preview}
+                    alt=""
+                    className="size-3.5 shrink-0 rounded-[2px] object-cover"
+                  />
+                ) : (
+                  <ImageIcon size={12} className="shrink-0 text-accent" />
+                )}
+                <span className="truncate">{item.label}</span>
+                {!disabled && (
+                  <button
+                    type="button"
+                    aria-label={`Remove ${item.label}`}
+                    onClick={() => removeAttachment(item)}
+                    className="shrink-0 rounded p-0.5 text-fg-3 hover:bg-hover hover:text-fg"
+                  >
+                    <X size={10.5} />
+                  </button>
+                )}
+              </span>
+            );
+          })}
+        </div>
+      )}
+      {uploadError && (
+        <div role="alert" className="flex items-center gap-1.5 px-0.5 text-[11px] text-danger">
+          <AlertTriangle size={12} className="shrink-0" />
+          <span className="min-w-0 flex-1">{uploadError}</span>
+          <button
+            type="button"
+            aria-label="Dismiss upload error"
+            onClick={() => setUploadError(null)}
+            className="shrink-0 rounded p-0.5 hover:bg-hover"
+          >
+            <X size={11} />
+          </button>
+        </div>
+      )}
       {isOpen &&
         coords &&
         mentionCtx &&
@@ -446,6 +730,6 @@ export const MentionTextarea = forwardRef<HTMLTextAreaElement, MentionTextareaPr
           </div>,
           document.body,
         )}
-    </>
+    </div>
   );
 });
