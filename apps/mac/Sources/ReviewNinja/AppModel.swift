@@ -269,6 +269,20 @@ final class AppModel {
         previewCache.peek(ref)
     }
 
+    /// Preview deployment hosts known from the active PR and cached preview tabs.
+    var knownPreviewDomains: Set<String> {
+        var hosts: Set<String> = []
+        if let pages = pull?.detail?.previewPages {
+            for page in pages {
+                if let host = page.url.host() { hosts.insert(host.lowercased()) }
+            }
+        }
+        for tabs in previewCache.values {
+            if let host = tabs.home.host() { hosts.insert(host.lowercased()) }
+        }
+        return hosts
+    }
+
     func rememberPreview(_ preview: PullPlace.Preview, for ref: PullRef) {
         var current = place(for: ref) ?? .init(tab: .preview, file: pull?.ref == ref ? pull?.lastFile : nil)
         current.preview = preview

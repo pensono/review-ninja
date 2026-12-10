@@ -48,6 +48,8 @@ public final class PreviewTabCache<Key: Hashable, Value> {
 
     public var count: Int { entries.count }
 
+    public var values: [Value] { entries.values.map(\.value) }
+
     public var estimatedStoredBytes: UInt64 {
         entries.values.reduce(0) { $0 &+ costBytes($1.value) }
     }

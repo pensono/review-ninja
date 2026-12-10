@@ -41,6 +41,11 @@ struct ReviewNinjaApp: App {
         .defaultSize(width: 1440, height: 900)
         .commands { AppCommands(app: app, keys: keys, updater: updater) }
 
+        Window("Browser Sign-ins", id: "browser-sign-ins") {
+            BrowserSignInsView(app: app)
+        }
+        .defaultSize(width: 540, height: 480)
+
         Settings {
             SettingsView(app: app)
         }
@@ -377,10 +382,16 @@ struct AppCommands: Commands {
     let app: AppModel
     let keys: KeyCommands
     let updater: UpdaterModel
+    @Environment(\.openWindow) private var openWindow
 
     private func item(_ command: KeyCommand, title: String? = nil) -> some View {
         Button(title ?? command.title) { keys.run(command) }
             .keyboardShortcut(KeyEquivalent(Character(command.rawValue)), modifiers: [])
+    }
+
+    private var activePreviewTabs: PreviewTabs? {
+        guard let pull = app.pull, pull.hasPreview else { return nil }
+        return app.cachedPreviewTabs(for: pull.ref)
     }
 
     var body: some Commands {
@@ -389,9 +400,6 @@ struct AppCommands: Commands {
                 .keyboardShortcut("k")
             Button("Refresh") { app.refresh() }
                 .keyboardShortcut("r")
-            Button("New Preview Tab") { app.pull?.newPreviewTab() }
-                .keyboardShortcut("t")
-                .disabled(app.pull?.hasPreview != true)
         }
         CommandGroup(after: .textEditing) {
             Divider()
@@ -448,6 +456,32 @@ struct AppCommands: Commands {
             if let summary = app.pull?.detail?.summary, PullStateButtons.available(summary) {
                 Divider()
                 PullStateButtons(app: app, pull: summary)
+            }
+        }
+        CommandMenu("Browser") {
+            let tabs = activePreviewTabs
+            let browser = tabs?.current
+            Button("Back") { browser?.webView.goBack() }
+                .disabled(browser?.canGoBack != true)
+            Button("Forward") { browser?.webView.goForward() }
+                .disabled(browser?.canGoForward != true)
+            Button("Reload") { browser?.reload() }
+                .disabled(browser == nil)
+            Button("Hard Reload") { browser?.hardReload() }
+                .disabled(browser == nil)
+            Divider()
+            Button("New Tab") { app.pull?.newPreviewTab() }
+                .keyboardShortcut("t")
+                .disabled(app.pull?.hasPreview != true)
+            Button("Close Tab") { _ = app.pull?.closePreviewTab() }
+                .disabled(app.pull?.tab != .preview || (tabs?.browsers.count ?? 0) <= 1)
+            Button("Open in Default Browser") {
+                if let url = browser?.url { NSWorkspace.shared.open(url) }
+            }
+            .disabled(browser?.url == nil)
+            Divider()
+            Button("View Sign-ins…") {
+                openWindow(id: "browser-sign-ins")
             }
         }
         CommandGroup(after: .appInfo) {
