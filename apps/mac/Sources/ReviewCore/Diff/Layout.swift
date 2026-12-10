@@ -3,6 +3,35 @@ public enum ViewMode: String, Sendable, CaseIterable {
     case split
 }
 
+public enum CommentDisplayStyle: String, Sendable, CaseIterable {
+    case floating
+    case inline
+
+    public var label: String {
+        switch self {
+        case .floating: "Floating windows"
+        case .inline: "Inline"
+        }
+    }
+}
+
+/// An open review thread displayed as a floating window over the diff.
+public struct FloatingThread: Equatable, Sendable {
+    public var thread: ReviewThread
+    /// Row index in `FileDiff.rows` that the thread is anchored to, or `nil` for outdated or file-level threads.
+    public var rowIndex: Int?
+    /// Start row index for a multi-line thread when available in the diff.
+    public var startRowIndex: Int?
+    public var side: DiffSide
+
+    public init(thread: ReviewThread, rowIndex: Int?, startRowIndex: Int? = nil, side: DiffSide) {
+        self.thread = thread
+        self.rowIndex = rowIndex
+        self.startRowIndex = startRowIndex
+        self.side = side
+    }
+}
+
 /// A row together with its index in `FileDiff.rows`.
 public struct DiffCell: Equatable, Sendable {
     public var row: DiffRow
@@ -64,6 +93,13 @@ public struct DiffLayout: Equatable, Sendable {
     /// Collapsed threads on a line, by the row they belong to. They take no
     /// item of their own; the line shows a mark that opens them.
     public var collapsedThreads: [Int: [ReviewThread]] = [:]
+    /// Expanded threads anchored to a line while floating comments are enabled.
+    /// They take no inline row in `items`, but their line still shows a gutter mark and ruler tick.
+    public var openRowThreads: [Int: [ReviewThread]] = [:]
+    /// Expanded threads rendered as floating windows over the diff.
+    public var floatingThreads: [FloatingThread] = []
+    /// Active comment composer rendered as a floating window when floating comments are enabled.
+    public var floatingComposer: ComposerPlacement? = nil
 
     public init() {}
 }
@@ -89,6 +125,12 @@ struct RowIndex {
     func row(of thread: ReviewThread) -> Int? {
         guard let line = thread.line, !thread.isFileLevel else { return nil }
         return thread.side == .left ? byOldLine[line] : byNewLine[line]
+    }
+
+    func startRow(of thread: ReviewThread) -> Int? {
+        guard let line = thread.startLine, !thread.isFileLevel else { return nil }
+        let side = thread.startSide ?? thread.side
+        return side == .left ? byOldLine[line] : byNewLine[line]
     }
 }
 
@@ -167,7 +209,9 @@ public func buildLayout(
     threads: [ReviewThread] = [],
     /// Ids of threads shown only as a mark on their line, until opened.
     collapsedThreads: Set<String> = [],
-    composer: ComposerPlacement? = nil
+    composer: ComposerPlacement? = nil,
+    /// Render open conversations and the comment composer as floating windows instead of inline rows.
+    floatingComments: Bool = false
 ) -> DiffLayout {
     let rows = diff.rows
     var anchor: ComposerAnchor?
@@ -182,13 +226,27 @@ public func buildLayout(
             if let row = index.row(of: thread) {
                 if collapsedThreads.contains(thread.id) {
                     layout.collapsedThreads[row, default: []].append(thread)
+                } else if floatingComments {
+                    layout.openRowThreads[row, default: []].append(thread)
+                    layout.floatingThreads.append(
+                        FloatingThread(
+                            thread: thread, rowIndex: row, startRowIndex: index.startRow(of: thread),
+                            side: thread.side))
                 } else {
                     threadsByRow[row, default: []].append(thread)
                 }
             } else {
                 layout.unanchored.append(thread)
+                if floatingComments && !collapsedThreads.contains(thread.id) {
+                    layout.floatingThreads.append(
+                        FloatingThread(thread: thread, rowIndex: nil, startRowIndex: nil, side: thread.side))
+                }
             }
         }
+    }
+
+    if floatingComments {
+        layout.floatingComposer = composer
     }
 
     // Rows that must stay visible when collapsing: changes and anything with a
@@ -198,6 +256,7 @@ public func buildLayout(
         var interesting = rows.map { $0.kind != .context }
         for row in threadsByRow.keys { interesting[row] = true }
         for row in layout.collapsedThreads.keys { interesting[row] = true }
+        for row in layout.openRowThreads.keys { interesting[row] = true }
         if let anchor {
             for i in anchor.startRowIndex...anchor.rowIndex where interesting.indices.contains(i) {
                 interesting[i] = true
@@ -209,8 +268,14 @@ public func buildLayout(
     var gapsBefore: [Int: DiffGap] = [:]
     for gap in diff.gaps { gapsBefore[gap.beforeRow] = gap }
 
-    var items: [DisplayItem] = layout.unanchored.map { .thread($0, detached: true) }
-    if composer == .file { items.append(.composer(.file)) }
+    // In floating mode, collapsed unanchored threads still stay listed at the top so the user can reopen them;
+    // expanded ones float instead of pushing code down.
+    let inlineUnanchored =
+        floatingComments
+        ? layout.unanchored.filter { collapsedThreads.contains($0.id) }
+        : layout.unanchored
+    var items: [DisplayItem] = inlineUnanchored.map { .thread($0, detached: true) }
+    if !floatingComments && composer == .file { items.append(.composer(.file)) }
     var rowToItem = [Int](repeating: -1, count: rows.count)
     let all = units(rows, mode)
 
@@ -229,12 +294,14 @@ public func buildLayout(
         // In split view a context row is one cell shown on both sides.
         let cells = unit.context ? [unit.left] : [unit.left, unit.right]
         for case let cell? in cells { rowToItem[cell.index] = itemIndex }
-        for case let cell? in cells {
-            for thread in threadsByRow[cell.index] ?? [] {
-                items.append(.thread(thread, detached: false))
-            }
-            if let anchor, anchor.rowIndex == cell.index {
-                items.append(.composer(.line(anchor)))
+        if !floatingComments {
+            for case let cell? in cells {
+                for thread in threadsByRow[cell.index] ?? [] {
+                    items.append(.thread(thread, detached: false))
+                }
+                if let anchor, anchor.rowIndex == cell.index {
+                    items.append(.composer(.line(anchor)))
+                }
             }
         }
     }

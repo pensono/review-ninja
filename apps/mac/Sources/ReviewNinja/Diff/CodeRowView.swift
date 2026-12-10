@@ -59,24 +59,42 @@ final class CodeRowView: NSView {
         updateThreadTips()
     }
 
-    // MARK: Collapsed conversations
+    // MARK: Collapsed & floating conversations
 
-    /// The hidden conversations the row marks, and where. In split view each
+    private struct ThreadMark {
+        var rect: NSRect
+        var threads: [ReviewThread]
+        var allOpenFloating: Bool
+    }
+
+    /// The conversations the row marks in its gutter, and where. In split view each
     /// half marks those on its own side.
-    private var threadMarks: [(rect: NSRect, threads: [ReviewThread])] {
+    private var threadMarks: [ThreadMark] {
         guard isCurrent, let coordinator, let item else { return [] }
         let markRect = { (rect: NSRect) in NSRect(x: rect.minX + 2, y: 0, width: 12, height: Theme.lineHeight) }
-        var marks: [(rect: NSRect, threads: [ReviewThread])] = []
+        var marks: [ThreadMark] = []
         switch item {
         case .line(let cell):
-            let threads = coordinator.collapsedThreads(cell.index)
-            if !threads.isEmpty { marks.append((markRect(bounds), threads)) }
+            let collapsed = coordinator.collapsedThreads(cell.index)
+            let open = coordinator.openRowThreads(cell.index)
+            if !collapsed.isEmpty || !open.isEmpty {
+                marks.append(
+                    ThreadMark(
+                        rect: markRect(bounds), threads: open + collapsed,
+                        allOpenFloating: !open.isEmpty && collapsed.isEmpty))
+            }
         case .pair(let left, let right):
             let halves = halves
             for (cell, side, rect) in [(left, DiffSide.left, halves.left), (right, .right, halves.right)] {
                 guard let cell else { continue }
-                let threads = coordinator.collapsedThreads(cell.index).filter { $0.side == side }
-                if !threads.isEmpty { marks.append((markRect(rect), threads)) }
+                let collapsed = coordinator.collapsedThreads(cell.index).filter { $0.side == side }
+                let open = coordinator.openRowThreads(cell.index).filter { $0.side == side }
+                if !collapsed.isEmpty || !open.isEmpty {
+                    marks.append(
+                        ThreadMark(
+                            rect: markRect(rect), threads: open + collapsed,
+                            allOpenFloating: !open.isEmpty && collapsed.isEmpty))
+                }
             }
         default:
             break
@@ -95,7 +113,8 @@ final class CodeRowView: NSView {
     private func updateThreadTips() {
         removeAllToolTips()
         for mark in threadMarks {
-            addToolTip(mark.rect, owner: "\(Self.conversations(mark.threads)). Click to show." as NSString, userData: nil)
+            let action = mark.allOpenFloating ? "Click to hide." : "Click to show."
+            addToolTip(mark.rect, owner: "\(Self.conversations(mark.threads)). \(action)" as NSString, userData: nil)
         }
     }
 
@@ -118,6 +137,11 @@ final class CodeRowView: NSView {
     private func drawThreadMarks() {
         for mark in threadMarks {
             let hovered = hover.map(mark.rect.contains) ?? false
+            if mark.allOpenFloating {
+                NSColor.controlAccentColor.withAlphaComponent(hovered ? 0.24 : 0.14).setFill()
+                let pill = NSRect(x: mark.rect.minX - 1, y: 2, width: mark.rect.width + 2, height: Theme.lineHeight - 4)
+                NSBezierPath(roundedRect: pill, xRadius: 3.5, yRadius: 3.5).fill()
+            }
             let icons = mark.threads.allSatisfy(\.isResolved) ? Self.resolvedIcons : Self.openIcons
             guard let icon = hovered ? icons.hovered : icons.rest else { continue }
             let size = icon.size
@@ -316,6 +340,7 @@ final class CodeRowView: NSView {
     ) {
         let row = cell.row
         let selected = interactive && coordinator.isSelected(cell.index, side: side)
+        let floatingHighlighted = !selected && coordinator.isFloatingHighlighted(cell.index, side: side)
 
         let background: NSColor
         let gutter: NSColor
@@ -334,6 +359,13 @@ final class CodeRowView: NSView {
         let numbersWidth = numbers == .both ? Theme.numberWidth * 2 : Theme.numberWidth
         gutter.setFill()
         NSRect(x: rect.minX, y: 0, width: numbersWidth, height: rect.height).fill()
+
+        if floatingHighlighted {
+            NSColor.controlAccentColor.withAlphaComponent(0.10).setFill()
+            rect.fill()
+            NSColor.controlAccentColor.setFill()
+            NSRect(x: rect.minX, y: 0, width: 2, height: rect.height).fill()
+        }
 
         var x = rect.minX
         if numbers != .new {
@@ -585,7 +617,7 @@ final class CodeRowView: NSView {
             return
         }
         if let mark = threadMarks.first(where: { $0.rect.contains(point) }) {
-            coordinator.expand(mark.threads)
+            coordinator.toggleThreads(mark.threads, allOpenFloating: mark.allOpenFloating)
             return
         }
         if let hit = hit(at: point), hit.zone != .code {

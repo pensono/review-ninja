@@ -734,6 +734,15 @@ function CommentView({
   );
 }
 
+export interface FloatingCardChrome {
+  /** Whether this floating window is currently hovered or focused. */
+  active?: boolean;
+  /** Starts dragging the floating window from its title bar. */
+  onDragStart: (event: React.PointerEvent) => void;
+  /** Double-click handler to snap the floating window back to its default anchor position. */
+  onResetPosition?: () => void;
+}
+
 interface ThreadCardProps {
   thread: ReviewThread;
   hasPendingReview: boolean;
@@ -743,6 +752,8 @@ interface ThreadCardProps {
   /** Null for one that always shows its comments, with no header: whoever shows it says where and what it is. */
   expanded: boolean | null;
   onExpandedChange?: (threadId: string, expanded: boolean) => void;
+  /** Present when rendered as a draggable floating window over the diff. */
+  floating?: FloatingCardChrome;
 }
 
 export const ThreadCard = memo(function ThreadCard({
@@ -752,6 +763,7 @@ export const ThreadCard = memo(function ThreadCard({
   location,
   expanded,
   onExpandedChange,
+  floating,
 }: ThreadCardProps) {
   const setExpanded = (value: boolean) => onExpandedChange?.(thread.id, value);
   const draftKey = `reply:${thread.id}`;
@@ -798,27 +810,68 @@ export const ThreadCard = memo(function ThreadCard({
   }
 
   return (
-    <div className="overflow-hidden rounded-lg border border-line bg-raised font-sans shadow-[0_1px_2px_rgb(0_0_0/0.04)]">
-      {expanded !== null && (
-        <div className="flex h-7 items-center gap-2 border-b border-line-soft bg-panel px-3 text-[11px] text-fg-2">
-          {location && <span className="truncate font-mono">{location}</span>}
-          {thread.isOutdated && <Badge>Outdated</Badge>}
-          <button
-            type="button"
-            className="ml-auto flex items-center gap-1 hover:text-fg"
-            onClick={() => setExpanded(false)}
-          >
-            {thread.isResolved ? (
-              <>
-                <Check size={12} className="text-add" /> Resolved · Hide
-              </>
-            ) : (
-              "Hide"
-            )}
-          </button>
-        </div>
+    <div
+      className={cn(
+        "overflow-hidden rounded-lg border bg-raised font-sans",
+        floating
+          ? cn(
+              "floating-comment-window",
+              floating.active ? "border-accent/60" : "border-line",
+            )
+          : "border-line shadow-[0_1px_2px_rgb(0_0_0/0.04)]",
       )}
-      <div className="divide-y divide-line-soft">
+    >
+      {expanded !== null &&
+        (floating ? (
+          <div
+            className="relative flex h-[26px] cursor-grab items-center gap-1.5 border-b border-line-soft bg-panel px-2.5 text-[11px] text-fg-2 select-none active:cursor-grabbing"
+            onPointerDown={floating.onDragStart}
+            onDoubleClick={floating.onResetPosition}
+          >
+            <span
+              aria-hidden="true"
+              className={cn(
+                "pointer-events-none absolute top-1/2 left-1/2 h-[3px] w-7 -translate-x-1/2 -translate-y-1/2 rounded-full transition-colors",
+                floating.active ? "bg-fg-3/50" : "bg-fg-3/30",
+              )}
+            />
+            {thread.subjectType === "FILE" && <span className="truncate font-medium">Whole file</span>}
+            {thread.isOutdated && <Badge>Outdated</Badge>}
+            {thread.isResolved && (
+              <span className="inline-flex items-center gap-1 text-add">
+                <Check size={11} /> Resolved
+              </span>
+            )}
+            <div className="ml-auto flex items-center" onPointerDown={(e) => e.stopPropagation()}>
+              <button
+                type="button"
+                className="flex items-center gap-1 hover:text-fg"
+                onClick={() => setExpanded(false)}
+              >
+                Hide
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="flex h-7 items-center gap-2 border-b border-line-soft bg-panel px-3 text-[11px] text-fg-2">
+            {location && <span className="truncate font-mono">{location}</span>}
+            {thread.isOutdated && <Badge>Outdated</Badge>}
+            <button
+              type="button"
+              className="ml-auto flex items-center gap-1 hover:text-fg"
+              onClick={() => setExpanded(false)}
+            >
+              {thread.isResolved ? (
+                <>
+                  <Check size={12} className="text-add" /> Resolved · Hide
+                </>
+              ) : (
+                "Hide"
+              )}
+            </button>
+          </div>
+        ))}
+      <div className={cn("divide-y divide-line-soft", floating && "max-h-[360px] overflow-y-auto")}>
         {thread.comments.map((comment) => (
           <CommentView
             key={comment.id}

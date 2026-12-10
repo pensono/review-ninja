@@ -118,10 +118,15 @@ interface CodeCellProps {
   selected: boolean;
   /** Hidden conversations on this line, marked in the gutter. */
   collapsed: readonly ReviewThread[] | undefined;
+  /** Open floating conversations anchored to this line, marked in the gutter. */
+  openFloating?: readonly ReviewThread[] | undefined;
+  /** Soft highlight when the floating window anchored to this line is hovered or focused. */
+  threadHighlight?: boolean;
   onSelect: SelectHandler;
   onComment: CommentHandler;
   onLineDrag: LineDragHandler;
   onOpenThreads: OpenThreadsHandler;
+  onToggleFloatingThreads?: OpenThreadsHandler;
 }
 
 const MARKS = { add: "+", del: "−", context: "" } as const;
@@ -144,10 +149,13 @@ function CodeCell({
   found,
   selected,
   collapsed,
+  openFloating,
+  threadHighlight,
   onSelect,
   onComment,
   onLineDrag,
   onOpenThreads,
+  onToggleFloatingThreads,
 }: CodeCellProps) {
   const { row, index } = cell;
   const side = rowSide(row);
@@ -165,6 +173,17 @@ function CodeCell({
         }
       : undefined;
 
+  const hasCollapsed = Boolean(collapsed && collapsed.length > 0);
+  const hasOpenFloating = Boolean(openFloating && openFloating.length > 0);
+  const markThreads = hasCollapsed && hasOpenFloating
+    ? [...openFloating!, ...collapsed!]
+    : hasCollapsed
+      ? collapsed
+      : hasOpenFloating
+        ? openFloating
+        : undefined;
+  const allOpenFloating = hasOpenFloating && !hasCollapsed;
+
   return (
     <div
       className="diff-cell"
@@ -173,18 +192,27 @@ function CodeCell({
       aria-label={lineLabel(row, numbers)}
       data-kind={row.kind}
       data-selected={selected || undefined}
+      data-thread-highlight={threadHighlight || undefined}
     >
       <div className="diff-gutter">
-        {collapsed && (
+        {markThreads && (
           <button
             type="button"
             className="diff-thread-mark"
-            data-open={collapsed.some((thread) => !thread.isResolved) || undefined}
-            aria-label={`Show ${conversations(collapsed)}`}
-            title={`${conversations(collapsed)}. Click to show.`}
-            onClick={() => onOpenThreads(collapsed)}
+            data-open={markThreads.some((thread) => !thread.isResolved) || undefined}
+            data-floating-open={allOpenFloating || undefined}
+            aria-label={allOpenFloating ? `Hide ${conversations(markThreads)}` : `Show ${conversations(markThreads)}`}
+            title={
+              allOpenFloating
+                ? `${conversations(markThreads)}. Click to hide.`
+                : `${conversations(markThreads)}. Click to show.`
+            }
+            onClick={() => {
+              if (hasCollapsed) onOpenThreads(collapsed!);
+              else if (openFloating && onToggleFloatingThreads) onToggleFloatingThreads(openFloating);
+            }}
           >
-            {collapsed.some((thread) => !thread.isResolved) ? (
+            {markThreads.some((thread) => !thread.isResolved) ? (
               <MessageSquareText size={12} />
             ) : (
               <MessageSquareCheck size={12} />
@@ -242,6 +270,8 @@ interface LineRowProps {
   found: FoundInLine | undefined;
   selected: boolean;
   collapsed: readonly ReviewThread[] | undefined;
+  openFloating?: readonly ReviewThread[] | undefined;
+  threadHighlight?: boolean;
   active: boolean;
   /** No selecting or commenting. */
   readOnly: boolean;
@@ -250,6 +280,7 @@ interface LineRowProps {
   onComment: CommentHandler;
   onLineDrag: LineDragHandler;
   onOpenThreads: OpenThreadsHandler;
+  onToggleFloatingThreads?: OpenThreadsHandler;
 }
 
 /** One line of the unified view. */
@@ -274,6 +305,10 @@ interface PairRowProps {
   rightSelected: boolean;
   leftCollapsed: readonly ReviewThread[] | undefined;
   rightCollapsed: readonly ReviewThread[] | undefined;
+  leftOpenFloating?: readonly ReviewThread[] | undefined;
+  rightOpenFloating?: readonly ReviewThread[] | undefined;
+  leftThreadHighlight?: boolean;
+  rightThreadHighlight?: boolean;
   active: boolean;
   readOnly: boolean;
   allowAllLines: boolean;
@@ -281,6 +316,7 @@ interface PairRowProps {
   onComment: CommentHandler;
   onLineDrag: LineDragHandler;
   onOpenThreads: OpenThreadsHandler;
+  onToggleFloatingThreads?: OpenThreadsHandler;
 }
 
 /** One line of the split view: the old file on the left, the new file on the right. */
@@ -297,6 +333,10 @@ export const PairRow = memo(function PairRow({
   rightSelected,
   leftCollapsed,
   rightCollapsed,
+  leftOpenFloating,
+  rightOpenFloating,
+  leftThreadHighlight,
+  rightThreadHighlight,
   active,
   readOnly,
   allowAllLines,
@@ -304,6 +344,7 @@ export const PairRow = memo(function PairRow({
   onComment,
   onLineDrag,
   onOpenThreads,
+  onToggleFloatingThreads,
 }: PairRowProps) {
   // An unchanged line appears on both sides but is one line of the new file,
   // so only its right half takes comments.
@@ -321,10 +362,13 @@ export const PairRow = memo(function PairRow({
           found={leftFound}
           selected={leftSelected}
           collapsed={leftCollapsed}
+          openFloating={leftOpenFloating}
+          threadHighlight={leftThreadHighlight}
           onSelect={onSelect}
           onComment={onComment}
           onLineDrag={onLineDrag}
           onOpenThreads={onOpenThreads}
+          onToggleFloatingThreads={onToggleFloatingThreads}
         />
       ) : (
         <div className="diff-cell" data-kind="empty" />
@@ -340,10 +384,13 @@ export const PairRow = memo(function PairRow({
           found={rightFound}
           selected={rightSelected}
           collapsed={rightCollapsed}
+          openFloating={rightOpenFloating}
+          threadHighlight={rightThreadHighlight}
           onSelect={onSelect}
           onComment={onComment}
           onLineDrag={onLineDrag}
           onOpenThreads={onOpenThreads}
+          onToggleFloatingThreads={onToggleFloatingThreads}
         />
       ) : (
         <div className="diff-cell" data-kind="empty" />

@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 
-import type { ViewMode } from "@/lib/diff/layout";
+import type { CommentDisplayStyle, ViewMode } from "@/lib/diff/layout";
 import { clampStickyMaxLines, DEFAULT_STICKY_MAX_LINES, type StickyModel } from "@/lib/diff/sticky-scopes";
 import { DEFAULT_PRIORITY, type PriorityRules } from "@/lib/priority";
 import {
@@ -27,6 +27,8 @@ export interface Prefs {
   stickyMaxLines: number;
   /** Whether sticky lines scroll horizontally with the diff content. */
   stickyScrollWithEditor: boolean;
+  /** Whether diff comments appear in floating windows over the diff or inline between lines. */
+  commentDisplayStyle: CommentDisplayStyle;
   /** Whether a new comment starts a review rather than being posted at once, while no review is under way. */
   commentsStartReview: boolean;
   /** What makes human approvals count as ready (green) on the Reviews status dot. */
@@ -64,6 +66,7 @@ const DEFAULTS: Prefs = {
   stickyModel: "outline",
   stickyMaxLines: DEFAULT_STICKY_MAX_LINES,
   stickyScrollWithEditor: true,
+  commentDisplayStyle: "floating",
   commentsStartReview: false,
   humanReviewReadyRule: DEFAULT_HUMAN_REVIEW_RULE,
   botReviewReadyRule: DEFAULT_BOT_REVIEW_RULE,
@@ -104,6 +107,9 @@ function load(): Prefs {
         current.stickyModel = DEFAULTS.stickyModel;
       }
       current.stickyMaxLines = clampStickyMaxLines(current.stickyMaxLines);
+      if (current.commentDisplayStyle !== "floating" && current.commentDisplayStyle !== "inline") {
+        current.commentDisplayStyle = DEFAULTS.commentDisplayStyle;
+      }
       if (!isReviewReadyRule(current.humanReviewReadyRule)) {
         current.humanReviewReadyRule = DEFAULTS.humanReviewReadyRule;
       }

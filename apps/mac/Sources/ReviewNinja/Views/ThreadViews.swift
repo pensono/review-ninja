@@ -216,6 +216,84 @@ private struct CommentView: View {
     }
 }
 
+/// Controls and visual state for a comment card displayed in a draggable floating window over the diff.
+struct FloatingChrome {
+    var active: Bool
+    var onDragStart: () -> Void
+    var onDragDelta: (CGSize) -> Void
+    var onDragEnd: () -> Void
+    var onResetPosition: () -> Void
+}
+
+/// A title bar that drags its floating comment window using screen coordinates so moving the window never jitters.
+private struct FloatingDragArea: ViewModifier {
+    private enum CursorState { case none, open, closed }
+
+    let floating: FloatingChrome?
+    @State private var dragStartScreen: NSPoint?
+    @State private var hovering = false
+    @State private var cursorState: CursorState = .none
+
+    private func syncCursor(hovering: Bool, dragging: Bool) {
+        let desired: CursorState = dragging ? .closed : (hovering ? .open : .none)
+        if desired == cursorState {
+            if desired == .closed { NSCursor.closedHand.set() }
+            return
+        }
+        if cursorState != .none { NSCursor.pop() }
+        switch desired {
+        case .none: break
+        case .open: NSCursor.openHand.push()
+        case .closed: NSCursor.closedHand.push()
+        }
+        cursorState = desired
+    }
+
+    func body(content: Content) -> some View {
+        if let floating {
+            content
+                .contentShape(Rectangle())
+                .onHover { inside in
+                    hovering = inside
+                    syncCursor(hovering: inside, dragging: dragStartScreen != nil)
+                }
+                .onDisappear {
+                    hovering = false
+                    dragStartScreen = nil
+                    syncCursor(hovering: false, dragging: false)
+                }
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { _ in
+                            let current = NSEvent.mouseLocation
+                            if let start = dragStartScreen {
+                                syncCursor(hovering: hovering, dragging: true)
+                                let dx = current.x - start.x
+                                let dy = -(current.y - start.y)
+                                if abs(dx) > 0.5 || abs(dy) > 0.5 {
+                                    floating.onDragDelta(CGSize(width: dx, height: dy))
+                                }
+                            } else if NSApp.currentEvent?.clickCount == 2 {
+                                floating.onResetPosition()
+                            } else {
+                                dragStartScreen = current
+                                syncCursor(hovering: hovering, dragging: true)
+                                floating.onDragStart()
+                            }
+                        }
+                        .onEnded { _ in
+                            let wasDragging = dragStartScreen != nil
+                            dragStartScreen = nil
+                            syncCursor(hovering: hovering, dragging: false)
+                            if wasDragging { floating.onDragEnd() }
+                        }
+                )
+        } else {
+            content
+        }
+    }
+}
+
 /// A conversation on a line or file: its comments, a reply box, and resolving.
 struct ThreadCard: View {
     let thread: ReviewThread
@@ -224,8 +302,12 @@ struct ThreadCard: View {
     var location: String?
     /// Always shows its comments, with no header: whoever shows it says where and what it is.
     var alwaysExpanded = false
+    /// Non-nil when displayed as a draggable floating window over the diff.
+    var floating: FloatingChrome? = nil
 
-    private var expanded: Bool { alwaysExpanded || model.isExpanded(thread) }
+    @State private var commentsHeight: CGFloat = 0
+
+    private var expanded: Bool { alwaysExpanded || floating != nil || model.isExpanded(thread) }
     private var draftKey: String { "reply:\(thread.id)" }
 
     var body: some View {
@@ -234,7 +316,12 @@ struct ThreadCard: View {
         }
         .font(.system(size: 13))
         .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
-        .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(Color(nsColor: .separatorColor)) }
+        .overlay {
+            RoundedRectangle(cornerRadius: 8)
+                .strokeBorder(
+                    floating?.active == true ? Color.accentColor.opacity(0.65) : Color(nsColor: .separatorColor),
+                    lineWidth: 1)
+        }
         .environment(\.openPull, { model.openPull($0) })
         .environment(\.pullRepo, model.isSession ? nil : model.ref.repoRef)
     }
@@ -278,6 +365,15 @@ struct ThreadCard: View {
             || (thread.isResolved ? thread.viewerCanUnresolve : thread.viewerCanResolve)
     }
 
+    private var commentsList: some View {
+        VStack(spacing: 0) {
+            ForEach(Array(thread.comments.enumerated()), id: \.element.id) { index, comment in
+                if index > 0 { Divider() }
+                CommentView(comment: comment, model: model)
+            }
+        }
+    }
+
     private var full: some View {
         VStack(spacing: 0) {
             if !alwaysExpanded {
@@ -285,9 +381,19 @@ struct ThreadCard: View {
                 Divider()
             }
 
-            ForEach(Array(thread.comments.enumerated()), id: \.element.id) { index, comment in
-                if index > 0 { Divider() }
-                CommentView(comment: comment, model: model)
+            let measuredComments = commentsList
+                .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { height in
+                    if height > 0, abs(commentsHeight - height) > 1 {
+                        commentsHeight = height
+                    }
+                }
+            if floating != nil, commentsHeight > 360 {
+                ScrollView {
+                    measuredComments
+                }
+                .frame(height: 360)
+            } else {
+                measuredComments
             }
 
             if showsFooter {
@@ -300,25 +406,59 @@ struct ThreadCard: View {
     }
 
     private var header: some View {
-        HStack(spacing: 6) {
-            if let location { Text(location).font(.system(size: 11, design: .monospaced)).lineLimit(1) }
-            if thread.isOutdated { Badge(text: "Outdated") }
-            Spacer()
-            Button {
-                model.threadExpanded[thread.id] = false
-            } label: {
-                if thread.isResolved {
-                    Label("Resolved · Hide", systemImage: "checkmark")
-                } else {
-                    Text("Hide")
+        Group {
+            if let floating {
+                ZStack {
+                    Capsule()
+                        .fill(Color.secondary.opacity(floating.active ? 0.45 : 0.28))
+                        .frame(width: 28, height: 3)
+                        .allowsHitTesting(false)
+
+                    HStack(spacing: 6) {
+                        if thread.isFileLevel {
+                            Text("Whole file").fontWeight(.medium)
+                        }
+                        if thread.isOutdated { Badge(text: "Outdated") }
+                        if thread.isResolved {
+                            Label("Resolved", systemImage: "checkmark")
+                                .foregroundStyle(Color.diffAdd)
+                        }
+                        Spacer()
+                        Button("Hide") {
+                            model.threadExpanded[thread.id] = false
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.horizontal, 10)
                 }
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .frame(height: 26)
+                .background(Color.panel)
+                .clipShape(UnevenRoundedRectangle(topLeadingRadius: 8, topTrailingRadius: 8))
+                .modifier(FloatingDragArea(floating: floating))
+            } else {
+                HStack(spacing: 6) {
+                    if let location { Text(location).font(.system(size: 11, design: .monospaced)).lineLimit(1) }
+                    if thread.isOutdated { Badge(text: "Outdated") }
+                    Spacer()
+                    Button {
+                        model.threadExpanded[thread.id] = false
+                    } label: {
+                        if thread.isResolved {
+                            Label("Resolved · Hide", systemImage: "checkmark")
+                        } else {
+                            Text("Hide")
+                        }
+                    }
+                    .buttonStyle(.plain)
+                }
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 12)
+                .frame(height: 28)
             }
-            .buttonStyle(.plain)
         }
-        .font(.system(size: 11))
-        .foregroundStyle(.secondary)
-        .padding(.horizontal, 12)
-        .frame(height: 28)
     }
 
     @ViewBuilder private var footer: some View {
@@ -362,6 +502,7 @@ struct NewCommentCard: View {
     let model: PullModel
     let placement: ComposerPlacement
     let diff: FileDiff
+    var floating: FloatingChrome? = nil
 
     private var cursorSession: CursorSession? { model.cursorSession }
     private var canPostToGitHub: Bool { model.canPostToGitHub(placement, in: diff) }
@@ -378,31 +519,97 @@ struct NewCommentCard: View {
         return "\(prefix) line \(end)"
     }
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                Text(target).font(.system(size: 11)).foregroundStyle(.secondary)
-                if let cursorSession {
-                    Text("·").font(.system(size: 11)).foregroundStyle(.quaternary)
-                    Text(cursorSession.name)
-                        .font(.system(size: 11))
-                        .foregroundStyle(.tertiary)
-                        .lineLimit(1)
-                }
-            }
-            Composer(
-                model: model,
-                draftKey: model.newCommentDraftKey,
-                placeholder: cursorSession != nil ? "Send a reply to Grok Build" : "Leave a comment",
-                busyID: "composer",
-                onSubmit: { publish in Task { await model.submitNewComment(publish: publish) } },
-                onCancel: { model.closeComposer() },
-                onSendToCursor: cursorSession != nil ? { Task { await model.submitToCursor() } } : nil,
-                canPostToGitHub: canPostToGitHub)
+    private var floatingTitle: String {
+        if cursorSession != nil {
+            return placement == .file ? "Reply on file" : "Reply"
         }
-        .padding(12)
+        return placement == .file ? "Comment on file" : "New comment"
+    }
+
+    var body: some View {
+        Group {
+            if let floating {
+                VStack(spacing: 0) {
+                    ZStack {
+                        Capsule()
+                            .fill(Color.secondary.opacity(floating.active ? 0.45 : 0.28))
+                            .frame(width: 28, height: 3)
+                            .allowsHitTesting(false)
+
+                        HStack(spacing: 6) {
+                            Text(floatingTitle)
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                            if let cursorSession {
+                                Text("·").font(.system(size: 11)).foregroundStyle(.quaternary)
+                                Text(cursorSession.name)
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.tertiary)
+                                    .lineLimit(1)
+                            }
+                            Spacer()
+                            Button {
+                                model.closeComposer()
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 10, weight: .medium))
+                            }
+                            .buttonStyle(.plain)
+                            .help("Cancel (Esc)")
+                            .accessibilityLabel("Close comment composer")
+                        }
+                        .padding(.horizontal, 10)
+                    }
+                    .foregroundStyle(.secondary)
+                    .frame(height: 26)
+                    .background(Color.panel)
+                    .clipShape(UnevenRoundedRectangle(topLeadingRadius: 8, topTrailingRadius: 8))
+                    .modifier(FloatingDragArea(floating: floating))
+                    Divider()
+                    Composer(
+                        model: model,
+                        draftKey: model.newCommentDraftKey,
+                        placeholder: cursorSession != nil ? "Send a reply to Grok Build" : "Leave a comment",
+                        busyID: "composer",
+                        onSubmit: { publish in Task { await model.submitNewComment(publish: publish) } },
+                        onCancel: { model.closeComposer() },
+                        onSendToCursor: cursorSession != nil ? { Task { await model.submitToCursor() } } : nil,
+                        canPostToGitHub: canPostToGitHub)
+                    .padding(12)
+                }
+            } else {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 6) {
+                        Text(target).font(.system(size: 11)).foregroundStyle(.secondary)
+                        if let cursorSession {
+                            Text("·").font(.system(size: 11)).foregroundStyle(.quaternary)
+                            Text(cursorSession.name)
+                                .font(.system(size: 11))
+                                .foregroundStyle(.tertiary)
+                                .lineLimit(1)
+                        }
+                    }
+                    Composer(
+                        model: model,
+                        draftKey: model.newCommentDraftKey,
+                        placeholder: cursorSession != nil ? "Send a reply to Grok Build" : "Leave a comment",
+                        busyID: "composer",
+                        onSubmit: { publish in Task { await model.submitNewComment(publish: publish) } },
+                        onCancel: { model.closeComposer() },
+                        onSendToCursor: cursorSession != nil ? { Task { await model.submitToCursor() } } : nil,
+                        canPostToGitHub: canPostToGitHub)
+                }
+                .padding(12)
+            }
+        }
         .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
-        .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(Color(nsColor: .separatorColor)) }
+        .overlay {
+            RoundedRectangle(cornerRadius: 8)
+                .strokeBorder(
+                    floating?.active == true ? Color.accentColor.opacity(0.65) : Color(nsColor: .separatorColor),
+                    lineWidth: 1)
+        }
     }
 }
 

@@ -4,6 +4,18 @@ import type { DiffRow, FileDiff } from "./model";
 
 export type ViewMode = "unified" | "split";
 
+export type CommentDisplayStyle = "floating" | "inline";
+
+/** An open review thread displayed as a floating window over the diff. */
+export interface FloatingThread {
+  thread: ReviewThread;
+  /** Row index in `FileDiff.rows` that the thread is anchored to, or null for outdated / whole-file threads. */
+  rowIndex: number | null;
+  /** Start row index for multi-line threads when available in the diff. */
+  startRowIndex: number | null;
+  side: DiffSide;
+}
+
 /** A row together with its index in `FileDiff.rows`. */
 export interface Cell {
   row: DiffRow;
@@ -47,6 +59,8 @@ export interface LayoutInput {
   collapsedThreads?: ReadonlySet<string>;
   /** Where a comment is being written; `"file"` for a comment on the whole file. */
   composer: ComposerAnchor | "file" | null;
+  /** Render open conversations and the comment composer as floating windows instead of inline rows. */
+  floatingComments?: boolean;
 }
 
 export interface Layout {
@@ -65,6 +79,15 @@ export interface Layout {
    * of their own; the line shows a mark that opens them.
    */
   collapsedThreads: Map<number, ReviewThread[]>;
+  /**
+   * Expanded threads anchored to a line while floating comments are enabled.
+   * They take no inline row, but their line still shows a gutter mark and ruler tick.
+   */
+  openRowThreads: Map<number, ReviewThread[]>;
+  /** Expanded threads rendered as floating windows over the diff. */
+  floatingThreads: FloatingThread[];
+  /** Active comment composer rendered as a floating window when floating comments are enabled. */
+  floatingComposer: ComposerAnchor | "file" | null;
 }
 
 /** Unchanged lines kept visible around each change when collapsing. */
@@ -78,6 +101,13 @@ export function threadRow(diff: FileDiff, thread: ReviewThread, index?: RowIndex
   const lookup = index ?? indexRows(diff);
   const map = thread.side === "LEFT" ? lookup.byOldLine : lookup.byNewLine;
   return map.get(thread.line) ?? -1;
+}
+
+function threadStartRow(diff: FileDiff, thread: ReviewThread, index: RowIndex): number | null {
+  if (thread.startLine === null || thread.subjectType === "FILE") return null;
+  const side = thread.startSide ?? thread.side;
+  const map = side === "LEFT" ? index.byOldLine : index.byNewLine;
+  return map.get(thread.startLine) ?? null;
 }
 
 interface RowIndex {
@@ -156,12 +186,15 @@ function keepAround(interesting: Uint8Array): Uint8Array {
 
 export function buildLayout(input: LayoutInput): Layout {
   const { diff, mode } = input;
+  const floatingComments = input.floatingComments ?? false;
   const composer = input.composer === "file" ? null : input.composer;
   const { rows } = diff;
 
   // Group anchored threads by the row they follow. Only index line numbers when threads exist.
   const threadsByRow = new Map<number, ReviewThread[]>();
   const collapsedThreads = new Map<number, ReviewThread[]>();
+  const openRowThreads = new Map<number, ReviewThread[]>();
+  const floatingThreads: FloatingThread[] = [];
   const unanchored: ReviewThread[] = [];
   if (input.threads.length > 0) {
     const index = indexRows(diff);
@@ -169,14 +202,39 @@ export function buildLayout(input: LayoutInput): Layout {
       const row = threadRow(diff, thread, index);
       if (row === -1) {
         unanchored.push(thread);
+        if (floatingComments && !input.collapsedThreads?.has(thread.id)) {
+          floatingThreads.push({
+            thread,
+            rowIndex: null,
+            startRowIndex: null,
+            side: thread.side,
+          });
+        }
         continue;
       }
-      const byRow = input.collapsedThreads?.has(thread.id) ? collapsedThreads : threadsByRow;
-      const list = byRow.get(row);
-      if (list) list.push(thread);
-      else byRow.set(row, [thread]);
+      if (input.collapsedThreads?.has(thread.id)) {
+        const list = collapsedThreads.get(row);
+        if (list) list.push(thread);
+        else collapsedThreads.set(row, [thread]);
+      } else if (floatingComments) {
+        const list = openRowThreads.get(row);
+        if (list) list.push(thread);
+        else openRowThreads.set(row, [thread]);
+        floatingThreads.push({
+          thread,
+          rowIndex: row,
+          startRowIndex: threadStartRow(diff, thread, index),
+          side: thread.side,
+        });
+      } else {
+        const list = threadsByRow.get(row);
+        if (list) list.push(thread);
+        else threadsByRow.set(row, [thread]);
+      }
     }
   }
+
+  const floatingComposer = floatingComments ? input.composer : null;
 
   // Rows that must stay visible when collapsing: changes and anything with a
   // conversation attached, plus a little context around each.
@@ -188,6 +246,7 @@ export function buildLayout(input: LayoutInput): Layout {
     });
     for (const row of threadsByRow.keys()) interesting[row] = 1;
     for (const row of collapsedThreads.keys()) interesting[row] = 1;
+    for (const row of openRowThreads.keys()) interesting[row] = 1;
     if (composer) {
       for (let i = composer.startRowIndex; i <= composer.rowIndex; i++) interesting[i] = 1;
     }
@@ -196,10 +255,17 @@ export function buildLayout(input: LayoutInput): Layout {
 
   const gapsBefore = new Map(diff.gaps.map((gap) => [gap.beforeRow, gap.count]));
   const items: DisplayItem[] = [];
-  for (const thread of unanchored) {
+  // In floating mode, collapsed unanchored threads stay listed at the top so they can be reopened;
+  // expanded ones float over the diff instead of pushing code down.
+  const inlineUnanchored = floatingComments
+    ? unanchored.filter((thread) => input.collapsedThreads?.has(thread.id))
+    : unanchored;
+  for (const thread of inlineUnanchored) {
     items.push({ type: "thread", key: `thread:${thread.id}`, thread, side: thread.side, detached: true });
   }
-  if (input.composer === "file") items.push({ type: "composer", key: "composer", anchor: null });
+  if (!floatingComments && input.composer === "file") {
+    items.push({ type: "composer", key: "composer", anchor: null });
+  }
   const rowToItem = new Int32Array(rows.length).fill(-1);
   const all = units(rows, mode);
 
@@ -223,19 +289,21 @@ export function buildLayout(input: LayoutInput): Layout {
     for (const cell of cells) {
       if (cell) rowToItem[cell.index] = itemIndex;
     }
-    for (const cell of cells) {
-      if (!cell) continue;
-      for (const thread of threadsByRow.get(cell.index) ?? []) {
-        items.push({
-          type: "thread",
-          key: `thread:${thread.id}`,
-          thread,
-          side: thread.side,
-          detached: false,
-        });
-      }
-      if (composer && composer.rowIndex === cell.index) {
-        items.push({ type: "composer", key: "composer", anchor: composer });
+    if (!floatingComments) {
+      for (const cell of cells) {
+        if (!cell) continue;
+        for (const thread of threadsByRow.get(cell.index) ?? []) {
+          items.push({
+            type: "thread",
+            key: `thread:${thread.id}`,
+            thread,
+            side: thread.side,
+            detached: false,
+          });
+        }
+        if (composer && composer.rowIndex === cell.index) {
+          items.push({ type: "composer", key: "composer", anchor: composer });
+        }
       }
     }
   };
@@ -278,5 +346,5 @@ export function buildLayout(input: LayoutInput): Layout {
     if (item !== -1 && changeItems[changeItems.length - 1] !== item) changeItems.push(item);
   }
 
-  return { items, changeItems, rowToItem, unanchored, collapsedThreads };
+  return { items, changeItems, rowToItem, unanchored, collapsedThreads, openRowThreads, floatingThreads, floatingComposer };
 }

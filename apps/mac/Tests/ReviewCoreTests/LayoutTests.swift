@@ -264,3 +264,87 @@ private func describe(_ item: DisplayItem) -> String {
         #expect(PullRef(parsing: "https://github.com/acme/web/issues/3") == nil)
     }
 }
+
+@Suite struct FloatingLayoutTests {
+    @Test func keepsCodeContiguousWhenFloatingCommentsEnabled() {
+        let threads = [
+            ReviewThread(id: "open", path: "file.ts", line: 28, startLine: 26, side: .right),
+            ReviewThread(id: "resolved", path: "file.ts", line: 10, side: .left, isResolved: true),
+            ReviewThread(id: "outdated", path: "file.ts", line: nil, isOutdated: true),
+            ReviewThread(id: "file-collapsed", path: "file.ts", line: nil, isFileLevel: true, isResolved: true),
+        ]
+        let layout = buildLayout(
+            diff: sampleDiff(), mode: .unified, collapseUnchanged: true, threads: threads,
+            collapsedThreads: ["resolved", "file-collapsed"],
+            composer: .line(ComposerAnchor(rowIndex: 10, startRowIndex: 9, side: .right)),
+            floatingComments: true)
+        let described = layout.items.map(describe)
+
+        // Expanded anchored threads and the composer do not split code lines.
+        #expect(!described.contains("thread:open"))
+        #expect(!described.contains("thread:outdated"))
+        #expect(!described.contains("composer"))
+        // Collapsed unanchored threads remain at the top so they can be reopened.
+        #expect(described.first == "thread:file-collapsed")
+        // Open anchored thread keeps its line unfolded and recorded in openRowThreads & floatingThreads.
+        #expect(described.contains("context:line 26"))
+        #expect(layout.openRowThreads.values.flatMap { $0 }.map(\.id) == ["open"])
+        #expect(layout.collapsedThreads.values.flatMap { $0 }.map(\.id) == ["resolved"])
+        #expect(layout.floatingThreads.map(\.thread.id) == ["open", "outdated"])
+        #expect(layout.floatingThreads[0].rowIndex != nil)
+        #expect(layout.floatingThreads[0].startRowIndex != nil)
+        #expect(layout.floatingThreads[1].rowIndex == nil)
+        #expect(layout.floatingComposer == .line(ComposerAnchor(rowIndex: 10, startRowIndex: 9, side: .right)))
+    }
+
+    @Test func avoidsVerticalOverlapAndComputesConnectors() {
+        let placements = layoutFloatingWindows(
+            inputs: [
+                FloatingWindowInput(id: "a", anchorY: 100, side: .right, height: 140),
+                FloatingWindowInput(id: "b", anchorY: 120, side: .right, height: 120),
+            ],
+            viewportWidth: 1000, mode: .unified, splitX: 500, gutterWidth: 116)
+        #expect(placements.count == 2)
+        #expect(placements[0].y == 87)
+        #expect(placements[1].y >= placements[0].maxY + 12)
+        #expect(placements[0].connector != nil)
+        #expect(placements[1].connector?.anchor.y == 120)
+        #expect(placements[1].connector?.target.y == placements[1].y + 13)
+    }
+
+    @Test func placesSplitViewCommentsAcrossTheDividerOnOppositePane() {
+        let placements = layoutFloatingWindows(
+            inputs: [
+                FloatingWindowInput(id: "left", anchorY: 100, side: .left, height: 120),
+                FloatingWindowInput(id: "right", anchorY: 100, side: .right, height: 120),
+            ],
+            viewportWidth: 1200, mode: .split, splitX: 600, gutterWidth: 68)
+        let leftSide = placements.first { $0.id == "left" }!
+        let rightSide = placements.first { $0.id == "right" }!
+
+        #expect(leftSide.y == 87)
+        #expect(rightSide.y == 87)
+        // Add-side (.right) comment sits just left of the divider on the remove side.
+        #expect(rightSide.x + rightSide.width == 600 - 14)
+        #expect(rightSide.connector?.anchor.x == 602)
+        #expect(rightSide.connector?.target.x == rightSide.x + rightSide.width)
+        // Remove-side (.left) comment sits just right of the divider on the add side.
+        #expect(leftSide.x == 600 + 14)
+        #expect(leftSide.connector?.anchor.x == 598)
+        #expect(leftSide.connector?.target.x == leftSide.x)
+    }
+
+    @Test func respectsDraggedOffsetsAndClampsToViewport() {
+        let placements = layoutFloatingWindows(
+            inputs: [
+                FloatingWindowInput(
+                    id: "a", anchorY: 200, side: .right, height: 120,
+                    dragOffset: FloatingPoint(x: -300, y: 40)),
+            ],
+            viewportWidth: 1000, mode: .unified, splitX: 500, gutterWidth: 116)
+        let first = placements[0]
+        #expect(first.isDragged)
+        #expect(first.x == first.defaultX - 300)
+        #expect(first.y == first.defaultY + 40)
+    }
+}

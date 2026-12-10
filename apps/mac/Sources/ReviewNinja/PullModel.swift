@@ -221,6 +221,7 @@ private struct LayoutKey: Equatable, Sendable {
     var threads: [ReviewThread]
     var collapsedThreads: Set<String>
     var composer: ComposerPlacement?
+    var floatingComments: Bool
 }
 
 /// One open pull request: its data, which file is showing, and review actions.
@@ -297,7 +298,8 @@ final class PullModel {
     private var seenThreads: Set<String>?
 
     func isExpanded(_ thread: ReviewThread) -> Bool {
-        threadExpanded[thread.id] ?? false
+        if let explicit = threadExpanded[thread.id] { return explicit }
+        return app.commentDisplayStyle == .floating && !thread.isResolved
     }
 
     /// Which conversations the Comments tab lists; nil for open ones if there are any, otherwise all.
@@ -1599,7 +1601,8 @@ final class PullModel {
             path: path, diffID: diffID, mode: app.viewMode, collapse: app.collapseUnchanged,
             folds: expandedFolds[path] ?? [], threads: fileThreads,
             collapsedThreads: Set(fileThreads.filter { !isExpanded($0) }.map(\.id)),
-            composer: selection == .file(path) ? composer : nil)
+            composer: selection == .file(path) ? composer : nil,
+            floatingComments: app.commentDisplayStyle == .floating)
     }
 
     /// Warms a file's diff and highlight ahead of time, e.g. when hovering its row in the file tree.
@@ -1767,7 +1770,8 @@ final class PullModel {
             let layout = buildLayout(
                 diff: full, mode: layoutKey.mode, collapseUnchanged: layoutKey.collapse,
                 expandedFolds: layoutKey.folds, threads: layoutKey.threads,
-                collapsedThreads: layoutKey.collapsedThreads, composer: layoutKey.composer)
+                collapsedThreads: layoutKey.collapsedThreads, composer: layoutKey.composer,
+                floatingComments: layoutKey.floatingComments)
             let scopes = app.stickySignatures
                 ? computeStickyScopes(full, path: file.path, model: app.stickyModel)
                 : nil
@@ -1933,7 +1937,8 @@ final class PullModel {
             let layout = layoutKey.map { key in
                 buildLayout(
                     diff: diff, mode: key.mode, collapseUnchanged: key.collapse, expandedFolds: key.folds,
-                    threads: key.threads, collapsedThreads: key.collapsedThreads, composer: key.composer)
+                    threads: key.threads, collapsedThreads: key.collapsedThreads, composer: key.composer,
+                    floatingComments: key.floatingComments)
             }
             return BuiltDiff(
                 state: .ready(diff, id: id), metrics: metrics, stickyModel: stickyModel, stickyScopes: scopes,
@@ -1990,7 +1995,8 @@ final class PullModel {
         let key = LayoutKey(
             path: path, diffID: diffID, mode: app.viewMode, collapse: app.collapseUnchanged,
             folds: expandedFolds[path] ?? [], threads: threads,
-            collapsedThreads: Set(threads.filter { !isExpanded($0) }.map(\.id)), composer: composer)
+            collapsedThreads: Set(threads.filter { !isExpanded($0) }.map(\.id)), composer: composer,
+            floatingComments: app.commentDisplayStyle == .floating)
         if let index = layoutCache.firstIndex(where: { $0.key == key }) {
             let entry = layoutCache[index]
             if index != layoutCache.count - 1 {
@@ -2001,7 +2007,8 @@ final class PullModel {
         }
         let layout = buildLayout(
             diff: diff, mode: key.mode, collapseUnchanged: key.collapse, expandedFolds: key.folds,
-            threads: key.threads, collapsedThreads: key.collapsedThreads, composer: key.composer)
+            threads: key.threads, collapsedThreads: key.collapsedThreads, composer: key.composer,
+            floatingComments: key.floatingComments)
         let version = makeID()
         layoutCache.append((key, layout, version))
         if layoutCache.count > 256 { layoutCache.removeFirst() }

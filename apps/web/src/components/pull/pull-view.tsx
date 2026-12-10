@@ -938,6 +938,18 @@ function PullWorkspace({
         run: () => setPrefs({ wrapLines: !prefs.wrapLines }),
       },
       {
+        id: "view.comments-style",
+        title:
+          prefs.commentDisplayStyle === "floating"
+            ? "Show comments inline"
+            : "Show comments in floating windows",
+        group: "View",
+        run: () =>
+          setPrefs({
+            commentDisplayStyle: prefs.commentDisplayStyle === "floating" ? "inline" : "floating",
+          }),
+      },
+      {
         id: "pin",
         title: pinned ? "Unpin pull request" : "Pin pull request",
         group: "Navigate",

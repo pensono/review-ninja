@@ -17,10 +17,14 @@ final class OverviewRulerView: NSView {
 
     override var isFlipped: Bool { true }
 
-    func update(items: [DisplayItem], hiddenThreads: [Int: [ReviewThread]]) {
+    func update(
+        items: [DisplayItem], hiddenThreads: [Int: [ReviewThread]], openThreads: [Int: [ReviewThread]] = [:]
+    ) {
         marks = []
         for (index, item) in items.enumerated() {
-            guard let mark = Self.mark(for: item, hiddenThreads: hiddenThreads) else { continue }
+            guard let mark = Self.mark(for: item, hiddenThreads: hiddenThreads, openThreads: openThreads) else {
+                continue
+            }
             if let last = marks.last, last.items.upperBound == index, last.mark == mark {
                 marks[marks.count - 1].items = last.items.lowerBound..<index + 1
             } else {
@@ -30,13 +34,16 @@ final class OverviewRulerView: NSView {
         needsDisplay = true
     }
 
-    private static func mark(for item: DisplayItem, hiddenThreads: [Int: [ReviewThread]]) -> Mark? {
+    private static func mark(
+        for item: DisplayItem, hiddenThreads: [Int: [ReviewThread]], openThreads: [Int: [ReviewThread]]
+    ) -> Mark? {
+        let hasThread = { (row: Int) in hiddenThreads[row] != nil || openThreads[row] != nil }
         switch item {
         case .thread: return .thread
-        case .line(let cell) where hiddenThreads[cell.index] != nil: return .thread
+        case .line(let cell) where hasThread(cell.index): return .thread
         case .line(let cell): return cell.row.kind == .add ? .add : cell.row.kind == .del ? .del : nil
         case .pair(let left, let right):
-            if [left, right].contains(where: { $0.map { hiddenThreads[$0.index] != nil } ?? false }) { return .thread }
+            if [left, right].contains(where: { $0.map { hasThread($0.index) } ?? false }) { return .thread }
             if left?.index == right?.index { return nil }
             return left != nil && right != nil ? .both : left != nil ? .del : .add
         default: return nil

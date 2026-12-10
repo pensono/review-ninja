@@ -24,6 +24,7 @@ import { getPrefs, setPrefs, usePrefs } from "@/lib/prefs";
 import { hasPriorityRules, parseLabels, parsePeople, parseRepos, type PriorityRules } from "@/lib/priority";
 import { REVIEW_READY_RULES, type ReviewReadyRule } from "@/lib/review";
 import { MAX_CONTEXT_LINES } from "@/lib/search";
+import type { CommentDisplayStyle } from "@/lib/diff/layout";
 import { MAX_STICKY_MAX_LINES, MIN_STICKY_MAX_LINES, type StickyModel } from "@/lib/diff/sticky-scopes";
 import { moveSection, newSection, sidebarSections, type CustomSection } from "@/lib/sections";
 import { completeEntry, type SuggestionKind, typedEntry } from "@/lib/suggestions";
@@ -220,7 +221,7 @@ const CONTEXT_CHOICES = Array.from({ length: MAX_CONTEXT_LINES + 1 }, (_, n) => 
 
 const TABS = [
   { id: "diff", label: "Diff", icon: Columns2 },
-  { id: "comments", label: "Comments", icon: MessageSquare },
+  { id: "review", label: "Review", icon: MessageSquare },
   { id: "search", label: "Search", icon: Search },
   { id: "sidebar", label: "Sidebar", icon: PanelLeft },
   { id: "logins", label: "Logins", icon: KeyRound },
@@ -290,7 +291,7 @@ export function SettingsDialog({ target, onClose }: { target: SettingsTarget; on
         className="overflow-y-auto px-4 py-2"
       >
         {tab === "diff" && <DiffSettings />}
-        {tab === "comments" && <CommentSettings />}
+        {tab === "review" && <ReviewSettings />}
         {tab === "search" && <SearchSettings />}
         {tab === "sidebar" && <SidebarSettings initialSection={target.section} />}
         {tab === "logins" && <LoginSettings />}
@@ -314,6 +315,20 @@ function DiffSettings() {
           checked={prefs.viewMode === "split"}
           onChange={(split) => setPrefs({ viewMode: split ? "split" : "unified" })}
         />
+      </Setting>
+      <Setting
+        label="Comments"
+        detail="Show review comments in draggable floating windows beside the code, or inline between lines."
+      >
+        <select
+          aria-label="Comment display in diffs"
+          value={prefs.commentDisplayStyle}
+          onChange={(event) => setPrefs({ commentDisplayStyle: event.target.value as CommentDisplayStyle })}
+          className="h-7 rounded-md border border-line bg-bg px-2 text-[13px]"
+        >
+          <option value="floating">Floating windows</option>
+          <option value="inline">Inline</option>
+        </select>
       </Setting>
       <Setting label="Show changes only" detail="Fold away unchanged parts of each file.">
         <Toggle
@@ -547,7 +562,7 @@ function SyntaxSettings() {
   );
 }
 
-function CommentSettings() {
+function ReviewSettings() {
   const prefs = usePrefs();
   return (
     <>

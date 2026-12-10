@@ -21,6 +21,7 @@ import { changeRows, firstChangeToShow } from "@/lib/diff/first-change";
 import type { Range } from "@/lib/diff/intraline";
 import {
   buildLayout,
+  threadRow,
   type ComposerAnchor,
   type DisplayItem,
   type ViewMode,
@@ -46,6 +47,7 @@ import { cn } from "@/lib/util";
 import { useDefinitionLink, type DefinitionClickRequest } from "./definition-link";
 import { LineRow, PairRow, renderCode, rowSide, type FoundInLine } from "./diff-rows";
 import { FindBar } from "./find-bar";
+import { FLOATING_COMPOSER_ID, FloatingCommentsLayer } from "./floating-comments";
 import { useSameTextHighlight } from "./same-text";
 import { Composer, ThreadCard } from "./thread";
 
@@ -246,8 +248,23 @@ export function DiffView({
   // Split view always wraps: each half is too narrow to scroll sideways usefully.
   const wrapping = wrap || mode === "split";
 
-  // Conversations start as a mark in the gutter, except ones that appear while the file is
-  // open, such as one just posted. Whatever the user opens or hides sticks.
+  const {
+    splitRatio,
+    skipImports,
+    stickySignatures,
+    stickyModel,
+    stickyMaxLines,
+    stickyScrollWithEditor,
+    commentDisplayStyle,
+  } = usePrefs();
+  const floatingComments = commentDisplayStyle === "floating";
+
+  const [focusedFloatingId, setFocusedFloatingId] = useState<string | null>(null);
+  const [hoveredFloatingId, setHoveredFloatingId] = useState<string | null>(null);
+  const [floatingMaxBottom, setFloatingMaxBottom] = useState(0);
+
+  // Conversations start as a mark in the gutter in inline mode, or floating open when unresolved in floating mode.
+  // Whatever the user opens or hides sticks.
   const [threadOpen, setThreadOpen] = useState<ReadonlyMap<string, boolean>>(() =>
     initialPosition && typeof initialPosition === "object" && "threadId" in initialPosition
       ? new Map([[initialPosition.threadId, true]])
@@ -255,16 +272,26 @@ export function DiffView({
   );
   const [initialThreads] = useState(() => new Set(threads.map((thread) => thread.id)));
   const isOpen = useCallback(
-    (thread: ReviewThread) => threadOpen.get(thread.id) ?? !initialThreads.has(thread.id),
-    [threadOpen, initialThreads],
+    (thread: ReviewThread) =>
+      threadOpen.get(thread.id) ?? (floatingComments ? !thread.isResolved : !initialThreads.has(thread.id)),
+    [threadOpen, floatingComments, initialThreads],
   );
   const setOpen = useCallback((threadId: string, open: boolean) => {
     setThreadOpen((current) => new Map(current).set(threadId, open));
+    if (open) setFocusedFloatingId(threadId);
   }, []);
   const openThreads = useCallback((list: readonly ReviewThread[]) => {
     setThreadOpen((current) => {
       const next = new Map(current);
       for (const thread of list) next.set(thread.id, true);
+      return next;
+    });
+    if (list[0]) setFocusedFloatingId(list[0].id);
+  }, []);
+  const hideThreads = useCallback((list: readonly ReviewThread[]) => {
+    setThreadOpen((current) => {
+      const next = new Map(current);
+      for (const thread of list) next.set(thread.id, false);
       return next;
     });
   }, []);
@@ -274,8 +301,18 @@ export function DiffView({
   );
 
   const layout = useMemo(
-    () => buildLayout({ diff, mode, collapseUnchanged, expandedFolds, threads, collapsedThreads, composer }),
-    [diff, mode, collapseUnchanged, expandedFolds, threads, collapsedThreads, composer],
+    () =>
+      buildLayout({
+        diff,
+        mode,
+        collapseUnchanged,
+        expandedFolds,
+        threads,
+        collapsedThreads,
+        composer,
+        floatingComments,
+      }),
+    [diff, mode, collapseUnchanged, expandedFolds, threads, collapsedThreads, composer, floatingComments],
   );
   const { items } = layout;
   const collapsedBySide = useMemo(() => {
@@ -288,6 +325,46 @@ export function DiffView({
     }
     return bySide;
   }, [layout.collapsedThreads]);
+  const openBySide = useMemo(() => {
+    const bySide = { LEFT: new Map<number, ReviewThread[]>(), RIGHT: new Map<number, ReviewThread[]>() };
+    for (const [row, list] of layout.openRowThreads) {
+      for (const side of ["LEFT", "RIGHT"] as const) {
+        const onSide = list.filter((thread) => thread.side === side);
+        if (onSide.length > 0) bySide[side].set(row, onSide);
+      }
+    }
+    return bySide;
+  }, [layout.openRowThreads]);
+
+  const activeFloatingAnchor = useMemo<{ start: number; end: number; side: DiffSide } | null>(() => {
+    if (!floatingComments) return null;
+    const activeId = hoveredFloatingId ?? focusedFloatingId;
+    if (!activeId) return null;
+    if (activeId === FLOATING_COMPOSER_ID) {
+      if (layout.floatingComposer && layout.floatingComposer !== "file") {
+        return {
+          start: Math.min(layout.floatingComposer.startRowIndex, layout.floatingComposer.rowIndex),
+          end: Math.max(layout.floatingComposer.startRowIndex, layout.floatingComposer.rowIndex),
+          side: layout.floatingComposer.side,
+        };
+      }
+      return null;
+    }
+    const entry = layout.floatingThreads.find((candidate) => candidate.thread.id === activeId);
+    if (!entry || entry.rowIndex === null) return null;
+    const start = entry.startRowIndex ?? entry.rowIndex;
+    return {
+      start: Math.min(start, entry.rowIndex),
+      end: Math.max(start, entry.rowIndex),
+      side: entry.side,
+    };
+  }, [floatingComments, hoveredFloatingId, focusedFloatingId, layout.floatingComposer, layout.floatingThreads]);
+
+  const isThreadHighlighted = (rowIndex: number, side: DiffSide) =>
+    activeFloatingAnchor !== null &&
+    activeFloatingAnchor.side === side &&
+    rowIndex >= activeFloatingAnchor.start &&
+    rowIndex <= activeFloatingAnchor.end;
 
   useLayoutEffect(() => {
     const element = scroller.current;
@@ -311,7 +388,6 @@ export function DiffView({
     return () => observer.disconnect();
   }, []);
 
-  const { splitRatio, skipImports, stickySignatures, stickyModel, stickyMaxLines, stickyScrollWithEditor } = usePrefs();
   const stickyScopes = useMemo(
     () => (stickySignatures ? computeStickyScopes(diff, path, stickyModel) : { old: [], new: [] }),
     [diff, path, stickySignatures, stickyModel],
@@ -406,6 +482,11 @@ export function DiffView({
   });
   // Brings the virtualizer's measurements up to date, which the ruler reads.
   const contentHeight = virtualizer.getTotalSize();
+  // Half a viewport of empty space below the last line so the end of the file can scroll up to center.
+  const scrollContentHeight = Math.max(
+    contentHeight > 0 ? contentHeight + Math.round(viewport.height / 2) : 0,
+    floatingComments ? floatingMaxBottom : 0,
+  );
 
   // The width to scroll sideways through when lines do not wrap.
   const contentWidth = useMemo(() => {
@@ -561,10 +642,18 @@ export function DiffView({
 
     if (initialPosition && typeof initialPosition === "object") {
       if ("threadId" in initialPosition) {
-        const index = items.findIndex(
-          (item) => item.type === "thread" && item.thread.id === initialPosition.threadId,
-        );
-        if (index !== -1) virtualizer.scrollToIndex(index, { align: "center" });
+        if (floatingComments) {
+          setFocusedFloatingId(initialPosition.threadId);
+          const targetThread = threads.find((t) => t.id === initialPosition.threadId);
+          const row = targetThread ? threadRow(diff, targetThread) : -1;
+          if (row !== -1) revealRow(row, null);
+          else virtualizer.scrollToOffset(0);
+        } else {
+          const index = items.findIndex(
+            (item) => item.type === "thread" && item.thread.id === initialPosition.threadId,
+          );
+          if (index !== -1) virtualizer.scrollToIndex(index, { align: "center" });
+        }
       } else if (!initialPosition.find) {
         // With a find match, revealing the current match takes care of it.
         revealRow(rowForLine(diff.rows, initialPosition.line), null);
@@ -592,6 +681,8 @@ export function DiffView({
     diff,
     skipImports,
     centerChange,
+    floatingComments,
+    threads,
   ]);
 
   // Rows above the change are estimated until drawn, and move it when measured.
@@ -737,6 +828,7 @@ export function DiffView({
     const range = inSelection ? current : { side, start: rowIndex, end: rowIndex };
     setSelection(range);
     setComposer({ side, startRowIndex: range.start, rowIndex: range.end });
+    setFocusedFloatingId(FLOATING_COMPOSER_ID);
   }, []);
 
   const endLineDrag = useRef<(() => void) | null>(null);
@@ -796,11 +888,13 @@ export function DiffView({
         const current = selectionRef.current;
         if (!current || readOnly) return false;
         setComposer({ side: current.side, startRowIndex: current.start, rowIndex: current.end });
+        setFocusedFloatingId(FLOATING_COMPOSER_ID);
         return true;
       },
       commentOnFile() {
         if (readOnly) return;
         setComposer("file");
+        setFocusedFloatingId(FLOATING_COMPOSER_ID);
         centered.current = null;
         virtualizer.scrollToOffset(0);
       },
@@ -832,8 +926,17 @@ export function DiffView({
         }
       },
       revealThread(threadId) {
-        const index = items.findIndex((item) => item.type === "thread" && item.thread.id === threadId);
         centered.current = null;
+        if (floatingComments) {
+          setOpen(threadId, true);
+          setFocusedFloatingId(threadId);
+          const targetThread = threads.find((t) => t.id === threadId);
+          const row = targetThread ? threadRow(diff, targetThread) : -1;
+          if (row !== -1) revealRow(row, null);
+          else virtualizer.scrollToOffset(0);
+          return;
+        }
+        const index = items.findIndex((item) => item.type === "thread" && item.thread.id === threadId);
         if (index !== -1) {
           virtualizer.scrollToIndex(index, { align: "center" });
         } else {
@@ -842,7 +945,20 @@ export function DiffView({
         }
       },
     }),
-    [goToChange, virtualizer, find, topVisible, stepFind, diff.rows, revealRow, items, readOnly, setOpen],
+    [
+      goToChange,
+      virtualizer,
+      find,
+      topVisible,
+      stepFind,
+      diff,
+      revealRow,
+      items,
+      readOnly,
+      setOpen,
+      floatingComments,
+      threads,
+    ],
   );
 
   const closeComposer = useCallback(() => {
@@ -974,15 +1090,18 @@ export function DiffView({
 
   const renderItem = (item: DisplayItem, index: number) => {
     switch (item.type) {
-      case "line":
+      case "line": {
+        const side = rowSide(item.cell.row);
         return (
           <LineRow
             cell={item.cell}
             tokens={highlight?.tokens(item.cell.index)}
             classes={highlight?.classes(item.cell.index) ?? NO_CLASSES}
             found={foundByRow.get(item.cell.index)}
-            selected={isSelected(item.cell.index, rowSide(item.cell.row))}
+            selected={isSelected(item.cell.index, side)}
             collapsed={layout.collapsedThreads.get(item.cell.index)}
+            openFloating={floatingComments ? layout.openRowThreads.get(item.cell.index) : undefined}
+            threadHighlight={isThreadHighlighted(item.cell.index, side)}
             active={activeItem === index}
             readOnly={readOnly}
             allowAllLines={allowAllLines}
@@ -990,8 +1109,10 @@ export function DiffView({
             onComment={openComposer}
             onLineDrag={startLineDrag}
             onOpenThreads={openThreads}
+            onToggleFloatingThreads={hideThreads}
           />
         );
+      }
       case "pair":
         return (
           <PairRow
@@ -1007,6 +1128,10 @@ export function DiffView({
             rightSelected={item.right !== null && isSelected(item.right.index, "RIGHT")}
             leftCollapsed={item.left ? collapsedBySide.LEFT.get(item.left.index) : undefined}
             rightCollapsed={item.right ? collapsedBySide.RIGHT.get(item.right.index) : undefined}
+            leftOpenFloating={floatingComments && item.left ? openBySide.LEFT.get(item.left.index) : undefined}
+            rightOpenFloating={floatingComments && item.right ? openBySide.RIGHT.get(item.right.index) : undefined}
+            leftThreadHighlight={item.left !== null && isThreadHighlighted(item.left.index, "LEFT")}
+            rightThreadHighlight={item.right !== null && isThreadHighlighted(item.right.index, "RIGHT")}
             active={activeItem === index}
             readOnly={readOnly}
             allowAllLines={allowAllLines}
@@ -1014,6 +1139,7 @@ export function DiffView({
             onComment={openComposer}
             onLineDrag={startLineDrag}
             onOpenThreads={openThreads}
+            onToggleFloatingThreads={hideThreads}
           />
         );
       case "fold":
@@ -1231,7 +1357,10 @@ export function DiffView({
         </span>
         <div
           className="relative"
-          style={{ height: contentHeight, minWidth: contentWidth ?? "100%" }}
+          style={{
+            height: scrollContentHeight,
+            minWidth: contentWidth ?? "100%",
+          }}
         >
           {stickyFrameHeight > 0 && (
             <div className="diff-sticky" aria-label="Enclosing signatures">
@@ -1253,6 +1382,36 @@ export function DiffView({
                 )}
               </div>
             </div>
+          )}
+          {floatingComments && (layout.floatingThreads.length > 0 || layout.floatingComposer !== null) && (
+            <FloatingCommentsLayer
+              key={path}
+              path={path}
+              floatingThreads={layout.floatingThreads}
+              floatingComposer={layout.floatingComposer}
+              rowToItem={layout.rowToItem}
+              measurements={virtualizer.measurementsCache}
+              viewportWidth={viewport.width}
+              contentHeight={contentHeight}
+              viewportHeight={viewport.height}
+              mode={mode}
+              splitRatio={splitRatio}
+              gutterWidth={mode === "split" ? LINE_NUMBER_WIDTH + MARK_WIDTH : LINE_NUMBER_WIDTH * 2 + MARK_WIDTH}
+              pull={pull}
+              actions={actions}
+              cursorSession={cursorSession}
+              hasPendingReview={hasPendingReview}
+              canPostToGitHub={canPostToGitHub}
+              focusedId={focusedFloatingId}
+              hoveredId={hoveredFloatingId}
+              onFocusWindow={setFocusedFloatingId}
+              onHoverWindow={setHoveredFloatingId}
+              onExpandedChange={setOpen}
+              onSubmitComment={submitComment}
+              onSubmitToCursor={submitToCursor}
+              onCloseComposer={closeComposer}
+              onMaxBottomChange={setFloatingMaxBottom}
+            />
           )}
           {virtualizer.getVirtualItems().map((virtual) => {
             const item = items[virtual.index];
@@ -1276,10 +1435,12 @@ export function DiffView({
       <OverviewRuler
         items={items}
         hiddenThreads={layout.collapsedThreads}
-        total={contentHeight}
+        openThreads={layout.openRowThreads}
+        total={scrollContentHeight}
         measurements={virtualizer.measurementsCache}
         onJump={(offset) => {
-          const target = virtualizer.getVirtualItemForOffset(offset);
+          const clamped = Math.min(Math.max(0, contentHeight - 1), offset);
+          const target = virtualizer.getVirtualItemForOffset(clamped);
           if (!target) return;
           forgetCursor();
           virtualizer.scrollToIndex(target.index, { align: "center" });
@@ -1373,6 +1534,7 @@ type Mark = "add" | "del" | "both" | "thread";
 const OverviewRuler = memo(function OverviewRuler({
   items,
   hiddenThreads,
+  openThreads,
   measurements,
   total,
   onJump,
@@ -1380,6 +1542,8 @@ const OverviewRuler = memo(function OverviewRuler({
   items: DisplayItem[];
   /** Conversations shown only as a gutter mark, by row. */
   hiddenThreads: ReadonlyMap<number, unknown>;
+  /** Conversations open in floating windows, by row. */
+  openThreads: ReadonlyMap<number, unknown>;
   /** Where each item starts and ends in the scrolled content, measured or estimated. */
   measurements: readonly { start: number; end: number }[];
   /** The height of the scrolled content. */
@@ -1394,13 +1558,14 @@ const OverviewRuler = memo(function OverviewRuler({
       if (run) out.push(run);
       run = null;
     };
+    const hasRowThread = (row: number) => hiddenThreads.has(row) || openThreads.has(row);
     items.forEach((item, index) => {
       let mark: Mark | null = null;
       if (item.type === "thread") mark = "thread";
-      else if (item.type === "line" && hiddenThreads.has(item.cell.index)) mark = "thread";
+      else if (item.type === "line" && hasRowThread(item.cell.index)) mark = "thread";
       else if (
         item.type === "pair" &&
-        ((item.left && hiddenThreads.has(item.left.index)) || (item.right && hiddenThreads.has(item.right.index)))
+        ((item.left && hasRowThread(item.left.index)) || (item.right && hasRowThread(item.right.index)))
       ) {
         mark = "thread";
       } else if (item.type === "line" && item.cell.row.kind !== "context") mark = item.cell.row.kind;
@@ -1416,7 +1581,7 @@ const OverviewRuler = memo(function OverviewRuler({
     });
     flush();
     return out;
-  }, [items, hiddenThreads]);
+  }, [items, hiddenThreads, openThreads]);
 
   const marks = useMemo(() => {
     if (total <= 0) return [];

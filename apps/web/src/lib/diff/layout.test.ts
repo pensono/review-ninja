@@ -215,4 +215,34 @@ describe("buildLayout", () => {
     expect(describeItem(items[0])).toBe("gap(9)");
     expect(describeItem(items[items.length - 1])).toBe("gap(null)");
   });
+
+  it("keeps code contiguous and collects floating threads & composer in floating mode", () => {
+    const threads = [
+      thread({ id: "open", line: 28, startLine: 26, side: "RIGHT" }),
+      thread({ id: "resolved", line: 10, side: "LEFT", isResolved: true }),
+      thread({ id: "outdated", line: null, isOutdated: true }),
+      thread({ id: "file-collapsed", line: null, subjectType: "FILE", isResolved: true }),
+    ];
+    const result = layout({
+      threads,
+      collapseUnchanged: true,
+      collapsedThreads: new Set(["resolved", "file-collapsed"]),
+      composer: { rowIndex: 10, startRowIndex: 9, side: "RIGHT" },
+      floatingComments: true,
+    });
+    const described = result.items.map(describeItem);
+
+    expect(described).not.toContain("thread:open");
+    expect(described).not.toContain("thread:outdated");
+    expect(described).not.toContain("composer");
+    expect(described[0]).toBe("thread:file-collapsed");
+    expect(described).toContain("context:line 26");
+    expect([...result.openRowThreads.values()].flat().map((t) => t.id)).toEqual(["open"]);
+    expect([...result.collapsedThreads.values()].flat().map((t) => t.id)).toEqual(["resolved"]);
+    expect(result.floatingThreads.map((entry) => entry.thread.id)).toEqual(["open", "outdated"]);
+    expect(result.floatingThreads[0].rowIndex).not.toBeNull();
+    expect(result.floatingThreads[0].startRowIndex).not.toBeNull();
+    expect(result.floatingThreads[1].rowIndex).toBeNull();
+    expect(result.floatingComposer).toEqual({ rowIndex: 10, startRowIndex: 9, side: "RIGHT" });
+  });
 });

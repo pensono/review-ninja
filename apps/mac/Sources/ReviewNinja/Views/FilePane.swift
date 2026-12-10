@@ -195,6 +195,7 @@ struct FilePane: View {
                     model: model, path: file.path, diff: diff, diffID: id, isPreview: isPreview, metrics: metrics,
                     stickyScopes: stickyScopes, layout: layout, layoutVersion: version,
                     mode: app.viewMode, wrap: app.wrapLines, skipImports: app.skipImports,
+                    floatingComments: app.commentDisplayStyle == .floating,
                     stickySignatures: app.stickySignatures, stickyModel: app.stickyModel,
                     stickyMaxLines: app.stickyMaxLines, stickyScrollWithEditor: app.stickyScrollWithEditor,
                     selection: model.lineSelection,

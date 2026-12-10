@@ -17,6 +17,8 @@ struct DiffTable: NSViewRepresentable, Equatable {
     let wrap: Bool
     /// Whether the file opens past changes that only change imports.
     let skipImports: Bool
+    /// Whether open comments and the composer float over the diff instead of splitting lines inline.
+    let floatingComments: Bool
     /// Whether enclosing scopes stay pinned at the top while scrolling.
     let stickySignatures: Bool
     let stickyModel: StickyScrollModel
@@ -43,6 +45,7 @@ struct DiffTable: NSViewRepresentable, Equatable {
             && lhs.mode == rhs.mode
             && lhs.wrap == rhs.wrap
             && lhs.skipImports == rhs.skipImports
+            && lhs.floatingComments == rhs.floatingComments
             && lhs.stickySignatures == rhs.stickySignatures
             && lhs.stickyModel == rhs.stickyModel
             && lhs.stickyMaxLines == rhs.stickyMaxLines
@@ -108,6 +111,7 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
     private let scrollView = DiffScrollView()
     private let tableView = NSTableView()
     private let stickyView = StickyHeaderView()
+    private let floatingOverlay = FloatingCommentsOverlayView()
     private let scrollBar = HorizontalScrollBar()
     private let splitHandle = SplitHandleView()
     private let ruler = OverviewRulerView()
@@ -166,6 +170,11 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
     private var appliedSelection: LineSelection?
     private var appliedScrollRequest: Int?
     private var lastWidth: CGFloat = 0
+    /// Empty space below the last row: always at least half a screen of overscroll, expanded further if a floating
+    /// comment extends past the end of the file.
+    private var bottomSpacerHeight: CGFloat = 1
+    private var lastFloatingMaxBottom: CGFloat = 0
+    private var pendingSpacerUpdate = false
     private var positioned = false
     private var hadComposer = false
     /// The first item of the change last jumped to, marked in the gutter.
@@ -177,6 +186,7 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
 
     private static let codeID = NSUserInterfaceItemIdentifier("code")
     private static let hostedID = NSUserInterfaceItemIdentifier("hosted")
+    private static let spacerID = NSUserInterfaceItemIdentifier("spacer")
 
     private let paragraphStyle: NSParagraphStyle = {
         let style = NSMutableParagraphStyle()
@@ -245,21 +255,29 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
         ruler.tableView = tableView
         ruler.scrollView = scrollView
         ruler.onJump = { [weak self] item in
-            self?.changeCursor = nil
-            self?.scroll(toItem: item, centered: true)
+            guard let self, !self.items.isEmpty else { return }
+            self.changeCursor = nil
+            self.scroll(toItem: min(item, self.items.count - 1), centered: true)
         }
         stickyView.coordinator = self
         stickyView.scrollView = scrollView
         stickyView.onSelectRow = { [weak self] row, slot in
             self?.jumpToStickyRow(row, slotIndex: slot)
         }
+        floatingOverlay.coordinator = self
+        floatingOverlay.scrollView = scrollView
+        floatingOverlay.onMaxBottomChange = { [weak self] bottom in
+            self?.updateBottomSpacer(floatingMaxBottom: bottom)
+        }
         container.splitHandle = splitHandle
         container.scrollView = scrollView
         container.stickyView = stickyView
+        container.floatingOverlay = floatingOverlay
         container.scrollBar = scrollBar
         container.ruler = ruler
         container.addSubview(scrollView)
         container.addSubview(stickyView)
+        container.addSubview(floatingOverlay)
         container.addSubview(scrollBar)
         container.addSubview(splitHandle)
         container.addSubview(ruler)
@@ -290,6 +308,7 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
         flagsMonitor = nil
         definitionPopover?.close()
         definitionPopover = nil
+        floatingOverlay.resetForDiffChange()
         widthSettled?.cancel()
         if parent.model.diffNavigator === self { parent.model.diffNavigator = nil }
     }
@@ -307,6 +326,7 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
         let diffChanged = new.diffID != appliedDiffID
         let modeChanged = new.mode != parent.mode
         let wrapChanged = new.wrap != parent.wrap
+        let floatingChanged = new.floatingComments != parent.floatingComments
         let syntaxChanged = new.syntax != parent.syntax
         let stickyModelChanged = new.stickyModel != parent.stickyModel
         let stickyScrollChanged = new.stickyScrollWithEditor != parent.stickyScrollWithEditor
@@ -329,6 +349,7 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
                 }
             }
             stickyView.update(mode: new.mode, unified: .empty, splitLeft: .empty, splitRight: .empty)
+            floatingOverlay.resetForDiffChange()
             widthSettled?.cancel()
             widthSettled = nil
             maxColumns = new.metrics.maxColumns
@@ -363,6 +384,7 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
             hadComposer = false
             activeItem = nil
             changeCursor = nil
+            lastFloatingMaxBottom = 0
         } else {
             stickyScopes = new.stickyScopes
             if highlightID != appliedHighlight || syntaxChanged {
@@ -385,10 +407,14 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
             setHOffset(hOffset)
             container.needsLayout = true
             updateStickyHeader()
+            syncFloatingOverlay()
         } else if modeChanged {
             container.needsLayout = true
         } else if !diffChanged, stickyChanged {
             updateStickyHeader()
+        }
+        if !diffChanged, floatingChanged {
+            syncFloatingOverlay()
         }
         if stickyScrollChanged || diffChanged {
             stickyView.needsDisplay = true
@@ -439,8 +465,11 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
         heights.removeAll()
         activeItem = nil
         updateColumnWidth()
+        bottomSpacerHeight = max(1, (clip.bounds.height / 2).rounded())
         tableView.reloadData()
-        ruler.update(items: items, hiddenThreads: parent.layout.collapsedThreads)
+        ruler.update(
+            items: items, hiddenThreads: parent.layout.collapsedThreads,
+            openThreads: parent.layout.openRowThreads)
         if let jump = pendingStickyJump, parent.layout.rowToItem.indices.contains(jump.row),
             parent.layout.rowToItem[jump.row] != -1
         {
@@ -450,20 +479,82 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
             restore(anchor)
         }
 
-        let composer =
-            model.composer == nil ? nil : items.firstIndex { if case .composer = $0 { true } else { false } }
-        if let composer, !hadComposer, positioned {
-            // Give the new comment box room, so it is not opened half off screen.
-            let rect = tableView.rect(ofRow: composer)
-            if rect.maxY > clip.bounds.maxY - 8 {
-                scroll(toY: rect.maxY - clip.bounds.height + 24)
-            } else if rect.minY < clip.bounds.minY {
-                scroll(toY: rect.minY - Theme.scrollPadding)
+        let hasComposer: Bool
+        if parent.floatingComments {
+            hasComposer = parent.layout.floatingComposer != nil
+            if let composer = parent.layout.floatingComposer, !hadComposer, positioned {
+                switch composer {
+                case .file:
+                    scroll(toY: 0)
+                case .line(let lineAnchor):
+                    if parent.layout.rowToItem.indices.contains(lineAnchor.rowIndex) {
+                        let itemIndex = parent.layout.rowToItem[lineAnchor.rowIndex]
+                        if itemIndex != -1 {
+                            let rect = tableView.rect(ofRow: itemIndex)
+                            if rect.maxY > clip.bounds.maxY - 60 || rect.minY < clip.bounds.minY + 24 {
+                                scroll(toItem: itemIndex, centered: true)
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            let composer =
+                model.composer == nil ? nil : items.firstIndex { if case .composer = $0 { true } else { false } }
+            hasComposer = composer != nil
+            if let composer, !hadComposer, positioned {
+                // Give the new comment box room, so it is not opened half off screen.
+                let rect = tableView.rect(ofRow: composer)
+                if rect.maxY > clip.bounds.maxY - 8 {
+                    scroll(toY: rect.maxY - clip.bounds.height + 24)
+                } else if rect.minY < clip.bounds.minY {
+                    scroll(toY: rect.minY - Theme.scrollPadding)
+                }
             }
         }
-        hadComposer = composer != nil
+        hadComposer = hasComposer
         updateScrollBar()
         updateStickyHeader()
+        syncFloatingOverlay()
+        updateBottomSpacer()
+    }
+
+    private func desiredBottomSpacerHeight() -> CGFloat {
+        let overscroll = (clip.bounds.height / 2).rounded()
+        let contentEndY = items.isEmpty ? 0 : tableView.rect(ofRow: items.count - 1).maxY
+        let floatingExtra = parent.floatingComments ? max(0, lastFloatingMaxBottom - contentEndY) : 0
+        return max(1, max(overscroll, floatingExtra))
+    }
+
+    private func updateBottomSpacer(floatingMaxBottom: CGFloat? = nil) {
+        if let floatingMaxBottom { lastFloatingMaxBottom = floatingMaxBottom }
+        guard !items.isEmpty else { return }
+        let target = desiredBottomSpacerHeight()
+        guard abs(bottomSpacerHeight - target) > 1 else { return }
+        bottomSpacerHeight = target
+        guard !pendingSpacerUpdate else { return }
+        pendingSpacerUpdate = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.pendingSpacerUpdate = false
+            let spacerRow = self.items.count
+            guard self.tableView.numberOfRows > spacerRow else { return }
+            self.noteHeights(IndexSet(integer: spacerRow))
+            self.ruler.needsDisplay = true
+        }
+    }
+
+    private func syncFloatingOverlay() {
+        floatingOverlay.sync(
+            enabled: parent.floatingComments,
+            threads: parent.layout.floatingThreads,
+            composer: parent.layout.floatingComposer,
+            diff: parent.diff,
+            rowToItem: parent.layout.rowToItem,
+            mode: mode,
+            splitRatio: splitRatio,
+            scrollY: clip.bounds.minY,
+            tableView: tableView)
     }
 
     private func rebuildRowToVisual() {
@@ -653,6 +744,27 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
         case .lastChange:
             if !changes.isEmpty { jump(to: changes.count - 1) }
         case .thread(let id):
+            if parent.floatingComments {
+                floatingOverlay.focus(id)
+                if let entry = parent.layout.floatingThreads.first(where: { $0.thread.id == id }) {
+                    if let row = entry.rowIndex, parent.layout.rowToItem.indices.contains(row),
+                        parent.layout.rowToItem[row] != -1
+                    {
+                        scroll(toItem: parent.layout.rowToItem[row], centered: true)
+                    } else {
+                        scroll(toY: 0)
+                    }
+                    return
+                }
+                if let thread = model.threads(for: parent.path).first(where: { $0.id == id }),
+                    let row = threadRow(parent.diff, thread),
+                    parent.layout.rowToItem.indices.contains(row),
+                    parent.layout.rowToItem[row] != -1
+                {
+                    scroll(toItem: parent.layout.rowToItem[row], centered: true)
+                    return
+                }
+            }
             let index = items.firstIndex { if case .thread(let thread, _) = $0 { thread.id == id } else { false } }
             if let index { scroll(toItem: index, centered: true) }
         case .line(let number):
@@ -757,6 +869,7 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
     @objc private func clipBoundsChanged() {
         if positioned, !parent.isPreview { model.scrollMemory[parent.path] = clip.bounds.minY }
         updateStickyHeader()
+        floatingOverlay.updateScroll(scrollY: clip.bounds.minY, tableView: tableView)
         let visible = tableView.rows(in: tableView.visibleRect)
         for row in visible.location..<NSMaxRange(visible) {
             (tableView.view(atColumn: 0, row: row, makeIfNecessary: false) as? CodeRowView)?.refreshHover()
@@ -767,8 +880,11 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
     @objc private func tableFrameChanged() {
         // The table settles its row heights while the window draws, when asking for another draw does nothing.
         DispatchQueue.main.async { [weak self] in
-            self?.ruler.needsDisplay = true
-            self?.updateStickyHeader()
+            guard let self else { return }
+            self.ruler.needsDisplay = true
+            self.updateStickyHeader()
+            self.floatingOverlay.updateScroll(scrollY: self.clip.bounds.minY, tableView: self.tableView)
+            self.updateBottomSpacer()
         }
     }
 
@@ -789,10 +905,12 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
             widthSettled = work
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: work)
         }
+        updateBottomSpacer()
         layoutStickyView()
         positionIfNeeded()
         flushReveal()
         updateStickyHeader()
+        syncFloatingOverlay()
     }
 
     private func updateColumnWidth() {
@@ -857,6 +975,7 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
         if parent.wrap && mode == .split { rewrap() }
         redrawVisibleRows()
         stickyView.needsDisplay = true
+        syncFloatingOverlay()
         // Comment cards follow the split, and wrap to new heights.
         let visible = tableView.rows(in: tableView.visibleRect)
         let hosted = IndexSet(
@@ -977,8 +1096,27 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
         parent.layout.collapsedThreads[rowIndex] ?? []
     }
 
-    func expand(_ threads: [ReviewThread]) {
-        for thread in threads { model.threadExpanded[thread.id] = true }
+    /// Open floating conversations anchored to a row, which its gutter also marks.
+    func openRowThreads(_ rowIndex: Int) -> [ReviewThread] {
+        parent.floatingComments ? (parent.layout.openRowThreads[rowIndex] ?? []) : []
+    }
+
+    func toggleThreads(_ threads: [ReviewThread], allOpenFloating: Bool) {
+        if allOpenFloating {
+            for thread in threads { model.threadExpanded[thread.id] = false }
+        } else {
+            for thread in threads { model.threadExpanded[thread.id] = true }
+            if let first = threads.first { floatingOverlay.focus(first.id) }
+        }
+    }
+
+    func isFloatingHighlighted(_ rowIndex: Int, side: DiffSide) -> Bool {
+        guard parent.floatingComments, let highlight = floatingOverlay.activeHighlight else { return false }
+        return highlight.side == side && rowIndex >= highlight.startRow && rowIndex <= highlight.endRow
+    }
+
+    func floatingHighlightChanged() {
+        redrawVisibleRows()
     }
 
     /// A line of code with its syntax colors and the parts that changed marked.
@@ -1202,10 +1340,11 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
     }
 
     private func cell(at item: Int, _ side: DiffSide) -> DiffCell? {
+        guard items.indices.contains(item) else { return nil }
         switch items[item] {
-        case .line(let cell): cell
-        case .pair(let left, let right): side == .left ? left : right
-        default: nil
+        case .line(let cell): return cell
+        case .pair(let left, let right): return side == .left ? left : right
+        default: return nil
         }
     }
 
@@ -1216,7 +1355,7 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
         let half = splitX(column.width)
         let side = fixed ?? (mode == .split && point.x < half ? .left : .right)
         var index = tableView.row(at: NSPoint(x: 1, y: point.y))
-        if index < 0 { index = point.y < 0 ? 0 : items.count - 1 }
+        if index < 0 || index >= items.count { index = point.y < 0 ? 0 : items.count - 1 }
 
         if let cell = cell(at: index, side) {
             let origin = mode == .split && side == .right ? half : 0
@@ -1565,17 +1704,20 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
     private func elementsOnScreen() -> [Any] {
         let visible = tableView.rows(in: tableView.visibleRect)
         return (visible.location..<NSMaxRange(visible)).flatMap { row -> [Any] in
-            guard let view = tableView.view(atColumn: 0, row: row, makeIfNecessary: false) else { return [] }
+            guard items.indices.contains(row),
+                let view = tableView.view(atColumn: 0, row: row, makeIfNecessary: false)
+            else { return [] }
             // A code row describes its lines itself; the rest are views.
             return (view as? CodeRowView)?.accessibilityChildren() ?? NSAccessibility.unignoredChildren(from: [view])
         }
     }
 
     func numberOfRows(in tableView: NSTableView) -> Int {
-        items.count
+        items.isEmpty ? 0 : items.count + 1
     }
 
     func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
+        if row == items.count { return bottomSpacerHeight }
         let item = items[row]
         switch item {
         case .line(let cell): return Theme.lineHeight * CGFloat(lineCount(cell, in: nil))
@@ -1591,6 +1733,14 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
     }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        if row == items.count {
+            return tableView.makeView(withIdentifier: Self.spacerID, owner: nil)
+                ?? {
+                    let view = NSView()
+                    view.identifier = Self.spacerID
+                    return view
+                }()
+        }
         let item = items[row]
         guard isHosted(item) else {
             let view =
@@ -1643,6 +1793,7 @@ final class DiffContainerView: NSView, NSMenuItemValidation {
     var splitPosition: (() -> CGFloat?)?
     weak var splitHandle: NSView?
     weak var stickyView: StickyHeaderView?
+    weak var floatingOverlay: FloatingCommentsOverlayView?
     weak var ruler: NSView?
 
     override var isFlipped: Bool { true }
@@ -1697,6 +1848,13 @@ final class DiffContainerView: NSView, NSMenuItemValidation {
         if let stickyView {
             stickyView.frame = NSRect(
                 x: contentRect.minX, y: 0, width: contentRect.width, height: stickyView.totalHeight)
+        }
+        if let floatingOverlay {
+            let next = NSRect(x: contentRect.minX, y: 0, width: contentRect.width, height: bounds.height)
+            if floatingOverlay.frame != next {
+                floatingOverlay.frame = next
+                floatingOverlay.needsDisplay = true
+            }
         }
         ruler?.frame = NSRect(x: width, y: 0, width: rulerWidth, height: bounds.height)
         ruler?.needsDisplay = true

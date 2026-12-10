@@ -64,6 +64,8 @@ final class AppModel {
     private(set) var stickyMaxLines: Int
     /// Whether sticky lines scroll horizontally with unwrapped code.
     private(set) var stickyScrollWithEditor: Bool
+    /// Whether diff comments appear in floating windows over the diff or inline between lines.
+    private(set) var commentDisplayStyle: CommentDisplayStyle
     /// Whether a new comment starts a review rather than being posted at once, while no review is under way.
     private(set) var commentsStartReview: Bool
     /// What makes human approvals count as ready (green) on the Reviews status dot.
@@ -130,6 +132,8 @@ final class AppModel {
             ? defaultStickyMaxLines : clampStickyMaxLines(defaults.integer(forKey: "stickyMaxLines"))
         stickyScrollWithEditor =
             defaults.object(forKey: "stickyScrollWithEditor") == nil || defaults.bool(forKey: "stickyScrollWithEditor")
+        commentDisplayStyle =
+            defaults.string(forKey: "commentDisplayStyle").flatMap(CommentDisplayStyle.init(rawValue:)) ?? .floating
         commentsStartReview = defaults.bool(forKey: "commentsStartReview")
         humanReviewReadyRule =
             defaults.string(forKey: "humanReviewReadyRule").flatMap(ReviewReadyRule.init(rawValue:)) ?? .anyCommit
@@ -406,6 +410,11 @@ final class AppModel {
     func setStickyScrollWithEditor(_ scrollWithEditor: Bool) {
         stickyScrollWithEditor = scrollWithEditor
         defaults.set(scrollWithEditor, forKey: "stickyScrollWithEditor")
+    }
+
+    func setCommentDisplayStyle(_ style: CommentDisplayStyle) {
+        commentDisplayStyle = style
+        defaults.set(style.rawValue, forKey: "commentDisplayStyle")
     }
 
     func setCommentsStartReview(_ startReview: Bool) {

@@ -2,7 +2,7 @@ import ReviewCore
 import SwiftUI
 
 enum SettingsTab: Hashable {
-    case diff, comments, search, sidebar, logins
+    case diff, review, search, sidebar, logins
 }
 
 struct SettingsView: View {
@@ -19,7 +19,7 @@ struct SettingsView: View {
     var body: some View {
         TabView(selection: $app.settingsTab) {
             pane(diff).tabItem { tab("Diff", "rectangle.split.2x1") }.tag(SettingsTab.diff)
-            pane(comments).tabItem { tab("Comments", "text.bubble") }.tag(SettingsTab.comments)
+            pane(review).tabItem { tab("Review", "checkmark.bubble") }.tag(SettingsTab.review)
             pane(search).tabItem { tab("Search", "magnifyingglass") }.tag(SettingsTab.search)
             pane(sidebar).tabItem { tab("Sidebar", "sidebar.left") }.tag(SettingsTab.sidebar)
             pane(logins).tabItem { tab("Logins", "person.badge.key") }.tag(SettingsTab.logins)
@@ -58,6 +58,14 @@ struct SettingsView: View {
                 Text("Unified").tag(ViewMode.unified)
                 Text("Split").tag(ViewMode.split)
             }
+            Picker(
+                "Comments",
+                selection: Binding(get: { app.commentDisplayStyle }, set: { app.setCommentDisplayStyle($0) })
+            ) {
+                ForEach(CommentDisplayStyle.allCases, id: \.self) { style in
+                    Text(style.label).tag(style)
+                }
+            }
             Toggle(
                 "Collapse unchanged lines",
                 isOn: Binding(get: { app.collapseUnchanged }, set: { app.setCollapseUnchanged($0) }))
@@ -93,7 +101,7 @@ struct SettingsView: View {
         SyntaxSettings(app: app)
     }
 
-    @ViewBuilder private var comments: some View {
+    @ViewBuilder private var review: some View {
         Section {
             Picker(
                 "New comments",

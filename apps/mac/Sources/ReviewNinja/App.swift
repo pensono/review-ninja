@@ -429,6 +429,13 @@ struct AppCommands: Commands {
             item(.toggleLayout)
             item(.toggleCollapse)
             item(.toggleWrap)
+            Button(
+                app.commentDisplayStyle == .floating
+                    ? "Show Comments Inline"
+                    : "Show Comments in Floating Windows"
+            ) {
+                app.setCommentDisplayStyle(app.commentDisplayStyle == .floating ? .inline : .floating)
+            }
             Button("Show or Hide Search") { app.pull?.toggleSearch() }
                 .keyboardShortcut("j")
             item(.toggleStatus)
