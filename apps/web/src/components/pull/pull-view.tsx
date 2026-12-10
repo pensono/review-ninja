@@ -1039,7 +1039,15 @@ function PullWorkspace({
         review={
           showsMergeInPopover(pull) ? (
             <div className="flex w-[480px] flex-col">
-              <MergePopover pullRef={pullRef} pull={pull} actions={actions} embedded onClose={() => setReviewing(false)} />
+              <MergePopover
+                pullRef={pullRef}
+                pull={pull}
+                actions={actions}
+                embedded
+                onOpenThread={openThread}
+                onOpenCommentsTab={() => showTab("comments")}
+                onClose={() => setReviewing(false)}
+              />
               <div className="border-t border-line" />
               <ReviewPopover
                 pull={pull}
@@ -1078,7 +1086,16 @@ function PullWorkspace({
         }
         mergeState={mergeButton(mergeOptions.data, pull.isDraft)}
         more={stateMenu}
-        merge={<MergePopover pullRef={pullRef} pull={pull} actions={actions} onClose={() => setReviewing(false)} />}
+        merge={
+          <MergePopover
+            pullRef={pullRef}
+            pull={pull}
+            actions={actions}
+            onOpenThread={openThread}
+            onOpenCommentsTab={() => showTab("comments")}
+            onClose={() => setReviewing(false)}
+          />
+        }
         onRequestReviewer={actions.requestReviewer}
         onRemoveReviewer={actions.removeReviewer}
       />

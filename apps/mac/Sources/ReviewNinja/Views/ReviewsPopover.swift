@@ -183,6 +183,8 @@ struct ReviewsPopover: View {
             }
 
             VStack(alignment: .leading, spacing: 0) {
+                let commentsByReviewer = reviewerComments(
+                    reviewers: detail.reviewers, activity: detail.activity, threads: detail.threads)
                 if detail.reviewers.isEmpty && bots.isEmpty {
                     Text("No reviewers yet").foregroundStyle(.tertiary).padding(.horizontal, 8).frame(height: 30)
                 }
@@ -194,17 +196,44 @@ struct ReviewsPopover: View {
                         rules: rules
                     )
                     let staleApproval = entry.state == .approved && !approvalIsGreen
+                    let summary = commentsByReviewer[entry.reviewer.login.lowercased()]
+                    let hasComments = summary?.hasComments == true
+                    let openCount = summary?.openThreads.count ?? 0
+                    let helpText: String = {
+                        var parts: [String] = []
+                        if staleApproval { parts.append("Approved an earlier commit") }
+                        if openCount > 0 { parts.append("\(openCount) open \(openCount == 1 ? "comment" : "comments")") }
+                        if let note = summary?.approvalNote { parts.append("“\(note.text)”") }
+                        return parts.joined(separator: " · ")
+                    }()
                     HStack(spacing: 8) {
                         Avatar(actor: entry.reviewer, size: 20)
                         Text(entry.reviewer.login).fontWeight(.medium).lineLimit(1)
                         Spacer(minLength: 8)
                         ReviewStateIcon(state: entry.state, muted: staleApproval).font(.system(size: 10, weight: .bold))
                         Text(reviewLabel(entry.state)).foregroundStyle(.secondary)
+                        if hasComments {
+                            HStack(spacing: 3) {
+                                Image(systemName: "text.bubble")
+                                    .font(.system(size: 10.5))
+                                if openCount > 0 {
+                                    Text(String(openCount))
+                                        .font(.system(size: 11, weight: .medium))
+                                        .monospacedDigit()
+                                }
+                            }
+                            .foregroundStyle(openCount > 0 ? Color.orange : Color.secondary)
+                        }
                     }
                     .padding(.horizontal, 8)
                     .frame(height: 30)
                     .contentShape(Rectangle())
-                    .help(staleApproval ? "Approved an earlier commit" : "")
+                    .help(helpText)
+                    .onTapGesture {
+                        if let first = summary?.openThreads.first {
+                            model.openThread(path: first.path, id: first.id)
+                        }
+                    }
                     .contextMenu {
                         if canEditReviewers {
                             ReviewerContextMenu(model: model, entry: entry)

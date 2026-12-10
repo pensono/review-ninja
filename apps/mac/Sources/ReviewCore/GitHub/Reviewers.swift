@@ -138,6 +138,141 @@ public func featuredReviewers(
     return FeaturedReviewers(people: people, bots: bots, tone: ready ? .success : nil)
 }
 
+/// A non-empty top-level comment body submitted with an `APPROVED` review.
+public struct ApprovalNote: Identifiable, Equatable, Sendable {
+    public var id: String
+    public var reviewer: Actor
+    public var text: String
+    public var date: Date
+
+    public init(id: String, reviewer: Actor, text: String, date: Date) {
+        self.id = id
+        self.reviewer = reviewer
+        self.text = text
+        self.date = date
+    }
+}
+
+/// Open inline threads and any approval body note left by a reviewer.
+public struct ReviewerCommentSummary: Equatable, Sendable {
+    public var openThreads: [ReviewThread]
+    public var approvalNote: ApprovalNote?
+
+    public init(openThreads: [ReviewThread] = [], approvalNote: ApprovalNote? = nil) {
+        self.openThreads = openThreads
+        self.approvalNote = approvalNote
+    }
+
+    public var hasComments: Bool { !openThreads.isEmpty || approvalNote != nil }
+}
+
+/// Approval notes and unresolved inline threads to surface right before merging.
+public struct MergeCommentsSummary: Equatable, Sendable {
+    public var approvalNotes: [ApprovalNote]
+    public var openThreads: [ReviewThread]
+
+    public init(approvalNotes: [ApprovalNote] = [], openThreads: [ReviewThread] = []) {
+        self.approvalNotes = approvalNotes
+        self.openThreads = openThreads
+    }
+
+    public var isEmpty: Bool { approvalNotes.isEmpty && openThreads.isEmpty }
+}
+
+/// Collapses a Markdown comment body into a compact plain-text excerpt for popovers and tooltips.
+public func plainCommentExcerpt(_ body: String) -> String {
+    var text = body
+    // Drop HTML comments (often injected by bots/templates) and simple inline tags.
+    text = text.replacingOccurrences(of: #"<!--[\s\S]*?-->"#, with: " ", options: .regularExpression)
+    text = text.replacingOccurrences(of: #"<[^>]+>"#, with: " ", options: .regularExpression)
+    // Turn Markdown links `[label](url)` into `label`.
+    text = text.replacingOccurrences(of: #"\[([^\]]+)\]\([^)]+\)"#, with: "$1", options: .regularExpression)
+    // Collapse whitespace.
+    text = text.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+    return text.trimmingCharacters(in: .whitespacesAndNewlines)
+}
+
+/// Indexes open inline threads and latest approval body notes by lowercased reviewer login.
+public func reviewerComments(
+    reviewers: [ReviewerState],
+    activity: [ActivityEntry],
+    threads: [ReviewThread]
+) -> [String: ReviewerCommentSummary] {
+    let approvedLogins = Set(
+        reviewers.filter { $0.state == .approved }.map { $0.reviewer.login.lowercased() }
+    )
+
+    var byLogin: [String: ReviewerCommentSummary] = [:]
+
+    for entry in activity {
+        guard case .review(.approved, _, _) = entry.kind,
+            entry.hiddenReason == nil,
+            let author = entry.author
+        else { continue }
+        let key = author.login.lowercased()
+        guard approvedLogins.contains(key) else { continue }
+        let excerpt = plainCommentExcerpt(entry.body)
+        if excerpt.isEmpty {
+            // A newer approval without a body supersedes an earlier approval note.
+            if let existing = byLogin[key]?.approvalNote, entry.date >= existing.date {
+                byLogin[key]?.approvalNote = nil
+            }
+        } else {
+            var summary = byLogin[key] ?? ReviewerCommentSummary()
+            if summary.approvalNote == nil || entry.date >= summary.approvalNote!.date {
+                summary.approvalNote = ApprovalNote(id: entry.id, reviewer: author, text: excerpt, date: entry.date)
+                byLogin[key] = summary
+            }
+        }
+    }
+
+    for thread in threads where !thread.isResolved {
+        guard let first = thread.comments.first, !first.isPending, let author = first.author else { continue }
+        let key = author.login.lowercased()
+        var summary = byLogin[key] ?? ReviewerCommentSummary()
+        summary.openThreads.append(thread)
+        byLogin[key] = summary
+    }
+
+    return byLogin
+}
+
+/// Collects approval notes and unresolved inline threads to surface in the Merge popover.
+/// Threads started by currently-approved reviewers appear first.
+public func mergeComments(
+    reviewers: [ReviewerState],
+    activity: [ActivityEntry],
+    threads: [ReviewThread]
+) -> MergeCommentsSummary {
+    let byReviewer = reviewerComments(reviewers: reviewers, activity: activity, threads: threads)
+    let approvedLogins = Set(
+        reviewers.filter { $0.state == .approved }.map { $0.reviewer.login.lowercased() }
+    )
+
+    var notes: [ApprovalNote] = []
+    var seenLogins: Set<String> = []
+    for entry in reviewers where entry.state == .approved {
+        let key = entry.reviewer.login.lowercased()
+        guard seenLogins.insert(key).inserted, let note = byReviewer[key]?.approvalNote else { continue }
+        notes.append(note)
+    }
+
+    let open = threads.filter { thread in
+        guard !thread.isResolved, let first = thread.comments.first, !first.isPending else { return false }
+        return true
+    }
+    let fromApproved = open.filter {
+        guard let login = $0.comments.first?.author?.login.lowercased() else { return false }
+        return approvedLogins.contains(login)
+    }
+    let fromOthers = open.filter {
+        guard let login = $0.comments.first?.author?.login.lowercased() else { return true }
+        return !approvedLogins.contains(login)
+    }
+
+    return MergeCommentsSummary(approvalNotes: notes, openThreads: fromApproved + fromOthers)
+}
+
 /// Scores how well `query` matches a reviewer candidate's login or display name (substring and fuzzy).
 /// Higher is better; nil when neither matches.
 public func reviewerMatchScore(_ query: String, _ candidate: ReviewerCandidate) -> Int? {

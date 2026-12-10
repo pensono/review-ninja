@@ -1,4 +1,5 @@
 import type {
+  ActivityEntry,
   Actor,
   BotStatus,
   BotSummary,
@@ -244,6 +245,136 @@ export function threadPlace(thread: ReviewThread): string {
     return `Lines ${thread.startLine}–${thread.line}`;
   }
   return `Line ${thread.line}`;
+}
+
+/** A non-empty top-level comment body submitted with an `APPROVED` review. */
+export interface ApprovalNote {
+  id: string;
+  reviewer: Actor;
+  text: string;
+  at: string;
+}
+
+/** Open inline threads and any approval body note left by a reviewer. */
+export interface ReviewerCommentSummary {
+  openThreads: ReviewThread[];
+  approvalNote: ApprovalNote | null;
+}
+
+/** Approval notes and unresolved inline threads to surface right before merging. */
+export interface MergeCommentsSummary {
+  approvalNotes: ApprovalNote[];
+  openThreads: ReviewThread[];
+}
+
+const HTML_ENTITIES: Record<string, string> = {
+  "&amp;": "&",
+  "&lt;": "<",
+  "&gt;": ">",
+  "&quot;": '"',
+  "&#39;": "'",
+  "&#x27;": "'",
+  "&nbsp;": " ",
+};
+
+/** Strips HTML tags/comments and collapses whitespace into a compact plain-text excerpt. */
+export function plainCommentExcerpt(htmlOrText: string): string {
+  return htmlOrText
+    .replace(/<!--[\s\S]*?-->/g, " ")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&(?:amp|lt|gt|quot|#39|#x27|nbsp);/g, (entity) => HTML_ENTITIES[entity] ?? entity)
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/** Indexes open inline threads and latest approval body notes by lowercased reviewer login. */
+export function reviewerComments(
+  reviewers: readonly ReviewerState[],
+  activity: readonly ActivityEntry[],
+  threads: readonly ReviewThread[],
+): Map<string, ReviewerCommentSummary> {
+  const approvedLogins = new Set(
+    reviewers.filter((entry) => entry.state === "APPROVED").map((entry) => entry.reviewer.login.toLowerCase()),
+  );
+
+  const byLogin = new Map<string, ReviewerCommentSummary>();
+  const ensure = (key: string): ReviewerCommentSummary => {
+    let summary = byLogin.get(key);
+    if (!summary) {
+      summary = { openThreads: [], approvalNote: null };
+      byLogin.set(key, summary);
+    }
+    return summary;
+  };
+
+  for (const entry of activity) {
+    if (entry.kind.type !== "review" || entry.kind.state !== "APPROVED") continue;
+    if (entry.hiddenReason !== null || !entry.author) continue;
+    const key = entry.author.login.toLowerCase();
+    if (!approvedLogins.has(key)) continue;
+    const excerpt = plainCommentExcerpt(entry.bodyHTML);
+    const summary = ensure(key);
+    if (!excerpt) {
+      // A newer approval without a body supersedes an earlier approval note.
+      if (!summary.approvalNote || entry.at >= summary.approvalNote.at) {
+        summary.approvalNote = null;
+      }
+    } else if (!summary.approvalNote || entry.at >= summary.approvalNote.at) {
+      summary.approvalNote = {
+        id: entry.id,
+        reviewer: { login: entry.author.login, avatarUrl: entry.author.avatarUrl ?? "" },
+        text: excerpt,
+        at: entry.at,
+      };
+    }
+  }
+
+  for (const thread of threads) {
+    if (thread.isResolved) continue;
+    const first = thread.comments[0];
+    if (!first || first.isPending || !first.author) continue;
+    ensure(first.author.login.toLowerCase()).openThreads.push(thread);
+  }
+
+  return byLogin;
+}
+
+/** Collects approval notes and unresolved inline threads to surface in the Merge popover. */
+export function mergeComments(
+  reviewers: readonly ReviewerState[],
+  activity: readonly ActivityEntry[],
+  threads: readonly ReviewThread[],
+): MergeCommentsSummary {
+  const byReviewer = reviewerComments(reviewers, activity, threads);
+  const approvedLogins = new Set(
+    reviewers.filter((entry) => entry.state === "APPROVED").map((entry) => entry.reviewer.login.toLowerCase()),
+  );
+
+  const approvalNotes: ApprovalNote[] = [];
+  const seen = new Set<string>();
+  for (const entry of reviewers) {
+    if (entry.state !== "APPROVED") continue;
+    const key = entry.reviewer.login.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const note = byReviewer.get(key)?.approvalNote;
+    if (note) approvalNotes.push(note);
+  }
+
+  const open = threads.filter((thread) => {
+    const first = thread.comments[0];
+    return !thread.isResolved && Boolean(first && !first.isPending);
+  });
+  const fromApproved = open.filter((thread) => {
+    const login = thread.comments[0]?.author?.login.toLowerCase();
+    return Boolean(login && approvedLogins.has(login));
+  });
+  const fromOthers = open.filter((thread) => {
+    const login = thread.comments[0]?.author?.login.toLowerCase();
+    return !(login && approvedLogins.has(login));
+  });
+
+  return { approvalNotes, openThreads: [...fromApproved, ...fromOthers] };
 }
 
 /** Scores how well `query` matches a reviewer candidate's login or display name (substring and fuzzy). */

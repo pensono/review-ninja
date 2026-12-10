@@ -185,4 +185,59 @@ private func codex(_ status: BotStatus, reviewedOids: [String] = ["665d4b0"]) ->
         #expect(all.org.map(\.login) == ["jannisp", "alex-dev"])
         #expect(all.participants.map(\.login) == ["contrib", "other"])
     }
+
+    @Test func extractsApprovalNotesAndOrdersApprovedThreadsFirstForMerge() {
+        let t1 = Date(timeIntervalSince1970: 1_700_000_000)
+        let t2 = t1.addingTimeInterval(60)
+        let reviewers = [
+            person("maya", .approved),
+            person("alex", .approved),
+            person("bob", .changesRequested),
+        ]
+        let activity = [
+            ActivityEntry(
+                id: "r1", author: Actor(login: "maya"), date: t1,
+                kind: .review(.approved, inlineComments: 1, inline: []),
+                body: "LGTM once you fix [this](https://example.com) nit\n"),
+            ActivityEntry(
+                id: "r2", author: Actor(login: "alex"), date: t1,
+                kind: .review(.approved, inlineComments: 0, inline: []),
+                body: "First note"),
+            ActivityEntry(
+                id: "r3", author: Actor(login: "alex"), date: t2,
+                kind: .review(.approved, inlineComments: 0, inline: []),
+                body: "  "),
+            ActivityEntry(
+                id: "r4", author: Actor(login: "bob"), date: t1,
+                kind: .review(.approved, inlineComments: 0, inline: []),
+                body: "Stale approval before change request"),
+        ]
+        let threads = [
+            ReviewThread(
+                id: "bob-open", path: "a.swift", line: 10, side: .right,
+                comments: [ReviewComment(id: "c1", author: Actor(login: "bob"), body: "Fix this")]),
+            ReviewThread(
+                id: "maya-open", path: "b.swift", line: 45, side: .right,
+                comments: [ReviewComment(id: "c2", author: Actor(login: "maya"), body: "Don't drop inFlight")]),
+            ReviewThread(
+                id: "maya-resolved", path: "c.swift", line: 5, side: .right, isResolved: true,
+                comments: [ReviewComment(id: "c3", author: Actor(login: "maya"), body: "Resolved nit")]),
+            ReviewThread(
+                id: "maya-pending", path: "d.swift", line: 8, side: .right,
+                comments: [ReviewComment(id: "c4", author: Actor(login: "maya"), body: "Draft", isPending: true)]),
+        ]
+
+        let byReviewer = reviewerComments(reviewers: reviewers, activity: activity, threads: threads)
+        #expect(byReviewer["maya"]?.approvalNote?.text == "LGTM once you fix this nit")
+        #expect(byReviewer["maya"]?.openThreads.map(\.id) == ["maya-open"])
+        // Alex's newer empty approval supersedes the earlier approval note.
+        #expect(byReviewer["alex"]?.approvalNote == nil)
+        // Bob is no longer approved, so his old approval note is excluded while his open thread remains.
+        #expect(byReviewer["bob"]?.approvalNote == nil)
+        #expect(byReviewer["bob"]?.openThreads.map(\.id) == ["bob-open"])
+
+        let merge = mergeComments(reviewers: reviewers, activity: activity, threads: threads)
+        #expect(merge.approvalNotes.map(\.reviewer.login) == ["maya"])
+        #expect(merge.openThreads.map(\.id) == ["maya-open", "bob-open"])
+    }
 }

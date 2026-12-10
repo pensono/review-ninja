@@ -60,9 +60,12 @@ import {
   botReviewStatus,
   DEFAULT_REVIEW_READY_RULES,
   reviewerApprovalIsGreen,
+  reviewerComments,
   type ReviewReadyRules,
 } from "@/lib/review";
 import { cn, parsePullLink, pullHref } from "@/lib/util";
+
+import { MergeCommentsCallout } from "./merge-popover";
 
 import { useDismiss } from "./pull-header";
 import { AddReactionButton, ReactionsBar } from "./reactions";
@@ -758,12 +761,16 @@ export function Overview({
   onReact,
 }: OverviewProps) {
   const [addingReviewer, setAddingReviewer] = useState(false);
+  const [openReviewerComments, setOpenReviewerComments] = useState<string | null>(null);
   const [reviewerMenu, setReviewerMenu] = useState<{ at: { x: number; y: number }; entry: ReviewerState } | null>(null);
   const addReviewerRoot = useRef<HTMLDivElement>(null);
+  const reviewerCommentsRoot = useRef<HTMLDivElement>(null);
   useDismiss(addingReviewer, addReviewerRoot, () => setAddingReviewer(false));
+  useDismiss(openReviewerComments !== null, reviewerCommentsRoot, () => setOpenReviewerComments(null));
 
   const reviewBots = pull.bots.filter((bot) => REVIEWING_BOTS.has(bot.name));
   const otherBots = pull.bots.filter((bot) => !REVIEWING_BOTS.has(bot.name));
+  const commentsByReviewer = reviewerComments(pull.reviewers, pull.activity, pull.threads);
   const canEditReviewers = pull.state === "OPEN" && Boolean(onRequestReviewer && onRemoveReviewer);
   const hasSide = pull.reviewers.length > 0 || pull.checks.length > 0 || pull.bots.length > 0 || canEditReviewers;
   const showReviewers = pull.reviewers.length > 0 || reviewBots.length > 0 || canEditReviewers;
@@ -845,10 +852,85 @@ export function Overview({
                         reviewReadyRules,
                       );
                       const staleApproval = state === "APPROVED" && !approvalIsGreen;
+                      const loginKey = reviewer.login.toLowerCase();
+                      const summary = commentsByReviewer.get(loginKey);
+                      const openCount = summary?.openThreads.length ?? 0;
+                      const hasComments = Boolean(summary && (openCount > 0 || summary.approvalNote !== null));
+                      const helpParts: string[] = [];
+                      if (staleApproval) helpParts.push("Approved an earlier commit");
+                      if (openCount > 0) helpParts.push(`${openCount} open ${openCount === 1 ? "comment" : "comments"}`);
+                      if (summary?.approvalNote) helpParts.push(`“${summary.approvalNote.text}”`);
+                      const tooltip = helpParts.length > 0 ? helpParts.join(" · ") : undefined;
+                      const pillKey = entry.teamSlug ? `team:${entry.teamSlug}` : reviewer.login;
+                      const isShowingComments = openReviewerComments === loginKey;
+
+                      const pillInner = (
+                        <>
+                          <Avatar src={reviewer.avatarUrl} name={reviewer.login} size={18} />
+                          <span className="font-medium">{reviewer.login}</span>
+                          <ReviewStateIcon state={state} size={12} muted={staleApproval} />
+                          <span className="text-fg-2">{state ? REVIEWER_LABEL[state] : "Review requested"}</span>
+                          {hasComments && (
+                            <span
+                              className={cn(
+                                "ml-0.5 inline-flex items-center gap-0.5 text-[11px] tabular-nums",
+                                openCount > 0 ? "font-medium text-warn" : "text-fg-2",
+                              )}
+                            >
+                              <MessageSquare size={11} />
+                              {openCount > 0 && <span>{openCount}</span>}
+                            </span>
+                          )}
+                        </>
+                      );
+
+                      if (hasComments && summary) {
+                        return (
+                          <div
+                            key={pillKey}
+                            ref={isShowingComments ? reviewerCommentsRoot : undefined}
+                            className="relative"
+                          >
+                            <button
+                              type="button"
+                              title={tooltip}
+                              aria-expanded={isShowingComments}
+                              onClick={() => setOpenReviewerComments((cur) => (cur === loginKey ? null : loginKey))}
+                              onContextMenu={(event) => {
+                                if (!canEditReviewers) return;
+                                event.preventDefault();
+                                setReviewerMenu({ at: { x: event.clientX, y: event.clientY }, entry });
+                              }}
+                              className={cn(
+                                "flex h-7 items-center gap-1.5 rounded-full border border-line pr-2.5 pl-1 hover:bg-hover",
+                                isShowingComments && "bg-hover",
+                              )}
+                            >
+                              {pillInner}
+                            </button>
+                            {isShowingComments && (
+                              <div className="absolute right-0 z-30 mt-1.5 w-[340px] rounded-lg border border-line bg-raised p-2 shadow-popover">
+                                <MergeCommentsCallout
+                                  comments={{
+                                    approvalNotes: summary.approvalNote ? [summary.approvalNote] : [],
+                                    openThreads: summary.openThreads,
+                                  }}
+                                  titleOverride={`${reviewer.login}'s comments`}
+                                  onOpenThread={(thread) => {
+                                    setOpenReviewerComments(null);
+                                    onOpenThread(thread);
+                                  }}
+                                />
+                              </div>
+                            )}
+                          </div>
+                        );
+                      }
+
                       return (
                         <span
-                          key={entry.teamSlug ? `team:${entry.teamSlug}` : reviewer.login}
-                          title={staleApproval ? "Approved an earlier commit" : undefined}
+                          key={pillKey}
+                          title={tooltip}
                           onContextMenu={(event) => {
                             if (!canEditReviewers) return;
                             event.preventDefault();
@@ -856,10 +938,7 @@ export function Overview({
                           }}
                           className="flex h-7 items-center gap-1.5 rounded-full border border-line pr-2.5 pl-1"
                         >
-                          <Avatar src={reviewer.avatarUrl} name={reviewer.login} size={18} />
-                          <span className="font-medium">{reviewer.login}</span>
-                          <ReviewStateIcon state={state} size={12} muted={staleApproval} />
-                          <span className="text-fg-2">{state ? REVIEWER_LABEL[state] : "Review requested"}</span>
+                          {pillInner}
                         </span>
                       );
                     })}

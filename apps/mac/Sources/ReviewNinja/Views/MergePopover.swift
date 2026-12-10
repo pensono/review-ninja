@@ -214,6 +214,18 @@ struct MergePopover: View {
             .padding(.leading, Self.textInset)
         }
 
+        let reviewComments = mergeComments(
+            reviewers: detail.reviewers, activity: detail.activity, threads: detail.threads)
+        if !reviewComments.isEmpty {
+            MergeCommentsCallout(comments: reviewComments) { thread in
+                onClose()
+                model.openThread(path: thread.path, id: thread.id)
+            } onOpenAll: {
+                onClose()
+                model.showTab(.comments)
+            }
+        }
+
         if isNeedsBypass {
             row {
                 Toggle("Bypass rules and merge", isOn: $bypass).toggleStyle(.checkbox).labelsHidden()
@@ -306,5 +318,142 @@ struct MergePopover: View {
                 if let detail { Text(detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
             }
         }
+    }
+}
+
+/// Informational summary of approval notes and unresolved inline threads shown inside `MergePopover`
+/// (and when clicking a reviewer's comment icon in the Overview sidebar).
+struct MergeCommentsCallout: View {
+    let comments: MergeCommentsSummary
+    var titleOverride: String? = nil
+    let onOpenThread: (ReviewThread) -> Void
+    var onOpenAll: (() -> Void)? = nil
+
+    private var title: String {
+        if let titleOverride { return titleOverride }
+        let open = comments.openThreads.count
+        let notes = comments.approvalNotes.count
+        if open > 0 && notes > 0 {
+            return "Comments from approvals (\(open) open)"
+        } else if open > 0 {
+            return "\(open) open \(open == 1 ? "comment" : "comments")"
+        } else {
+            return notes == 1 ? "Comment on approval" : "Comments on approvals"
+        }
+    }
+
+    var body: some View {
+        let visibleThreads = Array(comments.openThreads.prefix(6))
+        let overflow = max(0, comments.openThreads.count - visibleThreads.count)
+
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "text.bubble")
+                    .font(.system(size: 11, weight: .semibold))
+                Text(title)
+                    .font(.system(size: 11.5, weight: .semibold))
+                Spacer()
+            }
+            .foregroundStyle(comments.openThreads.isEmpty ? Color.secondary : Color.orange)
+
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(comments.approvalNotes) { note in
+                    HStack(alignment: .top, spacing: 7) {
+                        Avatar(actor: note.reviewer, size: 16)
+                            .padding(.top, 1)
+                        (Text(note.reviewer.login).fontWeight(.semibold) + Text(": ") + Text(note.text))
+                            .font(.system(size: 12))
+                            .foregroundStyle(.primary)
+                            .lineLimit(3)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .help(note.text)
+                }
+
+                ForEach(visibleThreads) { thread in
+                    MergeCommentThreadRow(thread: thread) {
+                        onOpenThread(thread)
+                    }
+                }
+
+                if overflow > 0, let onOpenAll {
+                    Button {
+                        onOpenAll()
+                    } label: {
+                        Text("View \(overflow) more in Comments →")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(Color.accentColor)
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.top, 2)
+                }
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            (comments.openThreads.isEmpty ? Color.primary.opacity(0.04) : Color.orange.opacity(0.08)),
+            in: RoundedRectangle(cornerRadius: 8)
+        )
+        .overlay {
+            RoundedRectangle(cornerRadius: 8)
+                .strokeBorder(
+                    comments.openThreads.isEmpty ? Color(nsColor: .separatorColor) : Color.orange.opacity(0.28)
+                )
+        }
+    }
+}
+
+private struct MergeCommentThreadRow: View {
+    let thread: ReviewThread
+    let onOpen: () -> Void
+    @State private var hovering = false
+
+    private var location: String {
+        let name = (thread.path as NSString).lastPathComponent
+        if thread.isFileLevel { return name }
+        if let line = thread.line { return "\(name):\(line)" }
+        return name
+    }
+
+    private var excerpt: String {
+        guard let body = thread.comments.first?.body else { return "" }
+        return plainCommentExcerpt(body)
+    }
+
+    var body: some View {
+        Button(action: onOpen) {
+            HStack(spacing: 6) {
+                if let author = thread.comments.first?.author {
+                    Avatar(actor: author, size: 15)
+                }
+                Text(location)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(Color.accentColor)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                Text(excerpt)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, 7)
+            .padding(.vertical, 5)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                hovering ? Color.primary.opacity(0.1) : Color.primary.opacity(0.05),
+                in: RoundedRectangle(cornerRadius: 5)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 5))
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .handCursor()
+        .help("\(thread.path)\n\(excerpt)")
     }
 }

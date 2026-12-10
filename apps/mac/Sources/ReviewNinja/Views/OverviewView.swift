@@ -191,6 +191,8 @@ struct OverviewView: View {
                     let reviewBots = detail.reviewBots
                     let otherBots = detail.bots.filter { !reviewingBots.contains($0.name) }
                     let canEditReviewers = detail.summary.state == .open && !model.isSession
+                    let commentsByReviewer = reviewerComments(
+                        reviewers: detail.reviewers, activity: detail.activity, threads: detail.threads)
                     VStack(alignment: .leading, spacing: OverviewColumns.rowGap) {
                         if !detail.reviewers.isEmpty || !reviewBots.isEmpty || canEditReviewers {
                             SectionBox(title: "Reviewers") {
@@ -203,23 +205,15 @@ struct OverviewView: View {
                                             rules: app.reviewReadyRules
                                         )
                                         let staleApproval = entry.state == .approved && !approvalIsGreen
-                                        HStack(spacing: 6) {
-                                            Avatar(actor: entry.reviewer, size: 18)
-                                            Text(entry.reviewer.login).fontWeight(.medium)
-                                            Text(reviewerLabel(entry.state))
-                                                .foregroundStyle(reviewerColor(entry.state, isGreen: approvalIsGreen))
-                                        }
-                                        .padding(.leading, 4)
-                                        .padding(.trailing, 10)
-                                        .frame(height: 26)
-                                        .overlay { Capsule().strokeBorder(Color(nsColor: .separatorColor)) }
-                                        .contentShape(Capsule())
-                                        .help(staleApproval ? "Approved an earlier commit" : "")
-                                        .contextMenu {
-                                            if canEditReviewers {
-                                                ReviewerContextMenu(model: model, entry: entry)
-                                            }
-                                        }
+                                        let commentSummary = commentsByReviewer[entry.reviewer.login.lowercased()]
+                                        OverviewReviewerPill(
+                                            model: model,
+                                            entry: entry,
+                                            approvalIsGreen: approvalIsGreen,
+                                            staleApproval: staleApproval,
+                                            canEditReviewers: canEditReviewers,
+                                            comments: commentSummary
+                                        )
                                     }
                                     ForEach(reviewBots, id: \.id) { bot in
                                         let status = botReviewStatus(
@@ -375,6 +369,107 @@ struct OverviewView: View {
         }
     }
 
+}
+
+private struct OverviewReviewerPill: View {
+    let model: PullModel
+    let entry: ReviewerState
+    let approvalIsGreen: Bool
+    let staleApproval: Bool
+    let canEditReviewers: Bool
+    let comments: ReviewerCommentSummary?
+    @State private var showComments = false
+
+    private var label: String {
+        switch entry.state {
+        case .approved: "Approved"
+        case .changesRequested: "Changes requested"
+        case .commented: "Commented"
+        case .dismissed: "Dismissed"
+        case .pending: "Pending"
+        case nil: "Review requested"
+        }
+    }
+
+    private var color: Color {
+        switch entry.state {
+        case .approved: approvalIsGreen ? .diffAdd : .secondary
+        case .changesRequested: .diffDel
+        default: .secondary
+        }
+    }
+
+    private var hasComments: Bool { comments?.hasComments == true }
+    private var openCount: Int { comments?.openThreads.count ?? 0 }
+
+    private var helpText: String {
+        var parts: [String] = []
+        if staleApproval { parts.append("Approved an earlier commit") }
+        if openCount > 0 { parts.append("\(openCount) open \(openCount == 1 ? "comment" : "comments")") }
+        if let note = comments?.approvalNote { parts.append("“\(note.text)”") }
+        return parts.joined(separator: " · ")
+    }
+
+    var body: some View {
+        let pill = HStack(spacing: 6) {
+            Avatar(actor: entry.reviewer, size: 18)
+            Text(entry.reviewer.login).fontWeight(.medium)
+            Text(label).foregroundStyle(color)
+            if hasComments {
+                HStack(spacing: 3) {
+                    Image(systemName: "text.bubble")
+                        .font(.system(size: 10.5))
+                    if openCount > 0 {
+                        Text(String(openCount))
+                            .font(.system(size: 11, weight: .medium))
+                            .monospacedDigit()
+                    }
+                }
+                .foregroundStyle(openCount > 0 ? Color.orange : Color.secondary)
+            }
+        }
+        .padding(.leading, 4)
+        .padding(.trailing, 10)
+        .frame(height: 26)
+        .overlay { Capsule().strokeBorder(Color(nsColor: .separatorColor)) }
+        .contentShape(Capsule())
+        .help(helpText)
+        .contextMenu {
+            if canEditReviewers {
+                ReviewerContextMenu(model: model, entry: entry)
+            }
+        }
+
+        if let comments, comments.hasComments {
+            Button {
+                showComments.toggle()
+            } label: {
+                pill
+            }
+            .buttonStyle(.plain)
+            .handCursor()
+            .popover(isPresented: $showComments, arrowEdge: .bottom) {
+                let summary = MergeCommentsSummary(
+                    approvalNotes: comments.approvalNote.map { [$0] } ?? [],
+                    openThreads: comments.openThreads
+                )
+                MergeCommentsCallout(
+                    comments: summary,
+                    titleOverride: "\(entry.reviewer.login)'s comments"
+                ) { thread in
+                    showComments = false
+                    model.openThread(path: thread.path, id: thread.id)
+                } onOpenAll: {
+                    showComments = false
+                    model.showTab(.comments)
+                }
+                .padding(10)
+                .frame(width: 340)
+            }
+        } else {
+            pill
+        }
+    }
 }
 
 /// A post, push or force push on the vertical timeline rail. Compact events sit lightly beside the rail;

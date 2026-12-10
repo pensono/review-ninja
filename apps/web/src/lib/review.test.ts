@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type {
+  ActivityEntry,
   BotSummary,
   PullDetail,
   ReviewComment,
@@ -12,8 +13,11 @@ import {
   botReviewStatus,
   featuredReviewers,
   filterReviewerCandidates,
+  mergeComments,
   pendingComments,
+  plainCommentExcerpt,
   reviewerApprovalIsGreen,
+  reviewerComments,
   threadPlace,
   threadsByPass,
 } from "./review";
@@ -272,5 +276,78 @@ describe("filterReviewerCandidates", () => {
     const all = filterReviewerCandidates(candidates, "", "author", new Set(["pending-user"]));
     expect(all.org.map((c) => c.login)).toEqual(["jannisp", "alex-dev"]);
     expect(all.participants.map((c) => c.login)).toEqual(["contrib", "other"]);
+  });
+});
+
+describe("reviewerComments & mergeComments", () => {
+  it("extracts latest approval notes and puts approved-reviewer open threads first", () => {
+    const reviewers: ReviewerState[] = [
+      { reviewer: { login: "maya", avatarUrl: "" }, state: "APPROVED" },
+      { reviewer: { login: "alex", avatarUrl: "" }, state: "APPROVED" },
+      { reviewer: { login: "bob", avatarUrl: "" }, state: "CHANGES_REQUESTED" },
+    ];
+    const activity: ActivityEntry[] = [
+      {
+        id: "r1",
+        author: { login: "maya", avatarUrl: "" },
+        at: "2026-01-01T00:00:00Z",
+        kind: { type: "review", state: "APPROVED", inlineComments: 1, inline: [] },
+        bodyHTML: "<p>LGTM &amp; ship once you fix the nit</p>",
+        automated: false,
+        hiddenReason: null,
+      },
+      {
+        id: "r2",
+        author: { login: "alex", avatarUrl: "" },
+        at: "2026-01-01T00:00:00Z",
+        kind: { type: "review", state: "APPROVED", inlineComments: 0, inline: [] },
+        bodyHTML: "<p>Earlier note</p>",
+        automated: false,
+        hiddenReason: null,
+      },
+      {
+        id: "r3",
+        author: { login: "alex", avatarUrl: "" },
+        at: "2026-01-01T00:05:00Z",
+        kind: { type: "review", state: "APPROVED", inlineComments: 0, inline: [] },
+        bodyHTML: "",
+        automated: false,
+        hiddenReason: null,
+      },
+      {
+        id: "r4",
+        author: { login: "bob", avatarUrl: "" },
+        at: "2026-01-01T00:00:00Z",
+        kind: { type: "review", state: "APPROVED", inlineComments: 0, inline: [] },
+        bodyHTML: "<p>Stale approval</p>",
+        automated: false,
+        hiddenReason: null,
+      },
+    ];
+    const threads: ReviewThread[] = [
+      thread("bob-open", "a.ts", 10, [comment("c1", { author: { login: "bob", avatarUrl: "" }, isPending: false })]),
+      thread("maya-open", "b.ts", 45, [comment("c2", { author: { login: "maya", avatarUrl: "" }, isPending: false })]),
+      thread(
+        "maya-resolved",
+        "c.ts",
+        5,
+        [comment("c3", { author: { login: "maya", avatarUrl: "" }, isPending: false })],
+        { isResolved: true },
+      ),
+      thread("maya-pending", "d.ts", 8, [comment("c4", { author: { login: "maya", avatarUrl: "" }, isPending: true })]),
+    ];
+
+    expect(plainCommentExcerpt("<!-- bot --><p>Hello &amp; <code>world</code></p>")).toBe("Hello & world");
+
+    const byReviewer = reviewerComments(reviewers, activity, threads);
+    expect(byReviewer.get("maya")?.approvalNote?.text).toBe("LGTM & ship once you fix the nit");
+    expect(byReviewer.get("maya")?.openThreads.map((t) => t.id)).toEqual(["maya-open"]);
+    expect(byReviewer.get("alex")?.approvalNote).toBeNull();
+    expect(byReviewer.get("bob")?.approvalNote).toBeNull();
+    expect(byReviewer.get("bob")?.openThreads.map((t) => t.id)).toEqual(["bob-open"]);
+
+    const merge = mergeComments(reviewers, activity, threads);
+    expect(merge.approvalNotes.map((n) => n.reviewer.login)).toEqual(["maya"]);
+    expect(merge.openThreads.map((t) => t.id)).toEqual(["maya-open", "bob-open"]);
   });
 });

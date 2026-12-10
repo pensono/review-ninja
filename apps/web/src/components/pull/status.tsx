@@ -1,6 +1,19 @@
 "use client";
 
-import { Check, CircleDot, ExternalLink, Globe, Minus, Plus, Search, TriangleAlert, UserPlus, Users, X } from "lucide-react";
+import {
+  Check,
+  CircleDot,
+  ExternalLink,
+  Globe,
+  MessageSquare,
+  Minus,
+  Plus,
+  Search,
+  TriangleAlert,
+  UserPlus,
+  Users,
+  X,
+} from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { BOT_LOGOS } from "@/components/logos";
@@ -28,6 +41,7 @@ import {
   DEFAULT_REVIEW_READY_RULES,
   filterReviewerCandidates,
   reviewerApprovalIsGreen,
+  reviewerComments,
   type ReviewReadyRules,
 } from "@/lib/review";
 import { cn } from "@/lib/util";
@@ -553,35 +567,56 @@ export function ReviewsDetail({
 
       {pull.reviewers.length === 0 && bots.length === 0 && <span className="py-1 text-fg-3">No reviewers yet</span>}
       <div className="-mx-1.5 flex flex-col">
-        {pull.reviewers.map((entry) => {
-          const { reviewer, state } = entry;
-          const approvalIsGreen = reviewerApprovalIsGreen(
-            entry,
-            pull.headRefOid,
-            pull.reviewDecision,
-            reviewReadyRules,
-          );
-          const staleApproval = state === "APPROVED" && !approvalIsGreen;
-          return (
-            <div
-              key={entry.teamSlug ? `team:${entry.teamSlug}` : reviewer.login}
-              title={staleApproval ? "Approved an earlier commit" : undefined}
-              onContextMenu={(event) => {
-                if (!canEdit) return;
-                event.preventDefault();
-                setMenu({ at: { x: event.clientX, y: event.clientY }, entry });
-              }}
-              className="flex h-8 items-center gap-2 rounded-md px-1.5 hover:bg-hover/60"
-            >
-              <Avatar src={reviewer.avatarUrl} name={reviewer.login} size={20} />
-              <span className="truncate font-medium">{reviewer.login}</span>
-              <span className="ml-auto flex shrink-0 items-center gap-1.5 text-fg-2">
-                <ReviewStateIcon state={state} size={12} muted={staleApproval} />
-                {state ? REVIEW_LABEL[state] : "Requested"}
-              </span>
-            </div>
-          );
-        })}
+        {(() => {
+          const commentsByReviewer = reviewerComments(pull.reviewers, pull.activity, pull.threads);
+          return pull.reviewers.map((entry) => {
+            const { reviewer, state } = entry;
+            const approvalIsGreen = reviewerApprovalIsGreen(
+              entry,
+              pull.headRefOid,
+              pull.reviewDecision,
+              reviewReadyRules,
+            );
+            const staleApproval = state === "APPROVED" && !approvalIsGreen;
+            const summary = commentsByReviewer.get(reviewer.login.toLowerCase());
+            const openCount = summary?.openThreads.length ?? 0;
+            const hasComments = Boolean(summary && (openCount > 0 || summary.approvalNote !== null));
+            const helpParts: string[] = [];
+            if (staleApproval) helpParts.push("Approved an earlier commit");
+            if (openCount > 0) helpParts.push(`${openCount} open ${openCount === 1 ? "comment" : "comments"}`);
+            if (summary?.approvalNote) helpParts.push(`“${summary.approvalNote.text}”`);
+            return (
+              <div
+                key={entry.teamSlug ? `team:${entry.teamSlug}` : reviewer.login}
+                title={helpParts.length > 0 ? helpParts.join(" · ") : undefined}
+                onContextMenu={(event) => {
+                  if (!canEdit) return;
+                  event.preventDefault();
+                  setMenu({ at: { x: event.clientX, y: event.clientY }, entry });
+                }}
+                className="flex h-8 items-center gap-2 rounded-md px-1.5 hover:bg-hover/60"
+              >
+                <Avatar src={reviewer.avatarUrl} name={reviewer.login} size={20} />
+                <span className="truncate font-medium">{reviewer.login}</span>
+                <span className="ml-auto flex shrink-0 items-center gap-1.5 text-fg-2">
+                  <ReviewStateIcon state={state} size={12} muted={staleApproval} />
+                  {state ? REVIEW_LABEL[state] : "Requested"}
+                  {hasComments && (
+                    <span
+                      className={cn(
+                        "inline-flex items-center gap-0.5 text-[11px] tabular-nums",
+                        openCount > 0 ? "font-medium text-warn" : "text-fg-3",
+                      )}
+                    >
+                      <MessageSquare size={11} />
+                      {openCount > 0 && <span>{openCount}</span>}
+                    </span>
+                  )}
+                </span>
+              </div>
+            );
+          });
+        })()}
         {bots.map((bot) => {
           const status = botReviewStatus(bot, pull.headRefOid, pull.reviewDecision, reviewReadyRules.bots);
           const stale = bot.status === "success" && status !== "success";
