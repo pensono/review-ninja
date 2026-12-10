@@ -5,6 +5,7 @@ import os
 
 enum PullSelection: Hashable {
     case overview
+    case agent
     /// A changed file, or any other file of the repository opened from search.
     case file(String)
     case comments
@@ -12,7 +13,7 @@ enum PullSelection: Hashable {
 }
 
 enum PullTab: Hashable {
-    case overview, changes, comments, preview
+    case overview, agent, changes, comments, preview
 }
 
 /// A review pass with the conversations in it the Comments tab lists.
@@ -739,6 +740,7 @@ final class PullModel {
         reloadAsked = true
         if detail?.headerAction == .merge { Task { await loadMergeOptions() } }
         if selection == .preview { app.cachedPreviewTabs(for: ref)?.current.reload() }
+        if selection == .agent { app.cachedAgentTabs(for: ref)?.current.reload() }
     }
 
     /// A reload asked for while one is running, such as when signing in finishes, runs once that one is done.
@@ -856,6 +858,7 @@ final class PullModel {
         }
         switch place.tab {
         case .overview: break
+        case .agent: showTab(.agent)
         case .changes: if let path = lastFile { select(.file(path)) }
         case .comments: select(.comments)
         case .preview: showTab(.preview)
@@ -876,6 +879,7 @@ final class PullModel {
         let tab: AppModel.PullPlace.Tab =
             switch selection {
             case .overview: .overview
+            case .agent: .agent
             case .file: .changes
             case .comments: .comments
             case .preview: .preview
@@ -1435,24 +1439,38 @@ final class PullModel {
     var tab: PullTab {
         switch selection {
         case .overview: .overview
+        case .agent: .agent
         case .file: .changes
         case .comments: .comments
         case .preview: .preview
         }
     }
 
-    /// Shows the overview, the comments, the preview, or the changes at the file last open there.
+    /// Shows the overview, the agent session, the comments, the preview, or the changes at the file last open there.
     func showTab(_ new: PullTab) {
         // A session has only its changes.
         if isSession, new != .changes { return }
         switch new {
         case .overview: select(.overview)
+        case .agent: if agentTabs != nil { select(.agent) }
         case .comments: select(.comments)
         case .preview: if previewTabs != nil { select(.preview) }
         case .changes:
             guard tab != .changes, let path = lastFile ?? orderedFiles.first?.path else { return }
             select(.file(path))
         }
+    }
+
+    /// Whether the Agent tab can be shown for this pull request (a linked web agent session exists).
+    var hasAgent: Bool {
+        !isSession && (detail?.agentSessions.isEmpty == false || app.cachedAgentTabs(for: ref) != nil)
+    }
+
+    /// The Agent tab's web view, made on first need and retained across pull request switches.
+    var agentTabs: PreviewTabs? {
+        if let cached = app.cachedAgentTabs(for: ref) { return cached }
+        guard let home = detail?.agentSessions.first?.url else { return nil }
+        return app.agentTabs(for: ref, home: home)
     }
 
     /// Whether this pull request has opened a preview tab (even without a Vercel deployment).
@@ -1502,7 +1520,7 @@ final class PullModel {
         guard !orderedFiles.isEmpty else { return false }
         let index: Int
         switch selection {
-        case .overview, .comments, .preview:
+        case .overview, .agent, .comments, .preview:
             // Forward goes back to the changes; backward goes nowhere.
             guard direction > 0 else { return false }
             if position == .automatic {

@@ -60,6 +60,7 @@ enum KeyCommand: String, CaseIterable {
     case nextChange = "z"
     case previousChange = "Z"
     case toggleTab = "g"
+    case toggleAgent = "a"
     case toggleComments = "m"
     case filterFiles = "f"
     case toggleViewed = "v"
@@ -82,6 +83,7 @@ enum KeyCommand: String, CaseIterable {
         case .nextChange: "Next Change"
         case .previousChange: "Previous Change"
         case .toggleTab: "Switch Between Overview and Changes"
+        case .toggleAgent: "Switch Between Agent and Changes"
         case .toggleComments: "Switch Between Comments and Changes"
         case .filterFiles: "Filter Files"
         case .toggleViewed: "Mark as Viewed and Continue"
@@ -127,14 +129,17 @@ final class KeyCommands {
         }
     }
 
-    /// Returns the active preview tab's `WKWebView` when the preview is focused or targeted by `event`,
-    /// so back/forward inputs navigate the preview browser instead of app-level history.
+    /// Returns the active web tab's `WKWebView` (Preview or Agent) when it is focused or targeted by `event`,
+    /// so back/forward inputs navigate the embedded browser instead of app-level history.
     private func previewTarget(in window: NSWindow, event: NSEvent) -> WKWebView? {
-        guard let app, let pull = app.pull, pull.tab == .preview,
-            let tabs = app.cachedPreviewTabs(for: pull.ref)
-        else {
-            return nil
-        }
+        guard let app, let pull = app.pull else { return nil }
+        let tabs: PreviewTabs? =
+            switch pull.tab {
+            case .preview: app.cachedPreviewTabs(for: pull.ref)
+            case .agent: app.cachedAgentTabs(for: pull.ref)
+            default: nil
+            }
+        guard let tabs else { return nil }
         let webView = tabs.current.webView
         guard webView.window === window else { return nil }
 
@@ -237,7 +242,7 @@ final class KeyCommands {
             case .toggleTab:
                 pull.choosePreset(pull.preset == .all ? .unreviewed : .all)
                 return
-            case .review, .openOnGitHub, .toggleStatus, .toggleComments, .togglePreview: return
+            case .review, .openOnGitHub, .toggleStatus, .toggleComments, .togglePreview, .toggleAgent: return
             default: break
             }
         }
@@ -248,6 +253,7 @@ final class KeyCommands {
         case .nextChange: pull.goToChange(1)
         case .previousChange: pull.goToChange(-1)
         case .toggleTab: pull.showTab(pull.tab == .overview ? .changes : .overview)
+        case .toggleAgent: pull.showTab(pull.tab == .agent ? .changes : .agent)
         case .toggleComments: pull.showTab(pull.tab == .comments ? .changes : .comments)
         case .filterFiles:
             pull.showTab(.changes)
@@ -389,9 +395,15 @@ struct AppCommands: Commands {
             .keyboardShortcut(KeyEquivalent(Character(command.rawValue)), modifiers: [])
     }
 
-    private var activePreviewTabs: PreviewTabs? {
-        guard let pull = app.pull, pull.hasPreview else { return nil }
-        return app.cachedPreviewTabs(for: pull.ref)
+    private var activeBrowserTabs: PreviewTabs? {
+        guard let pull = app.pull else { return nil }
+        if pull.tab == .agent, let tabs = app.cachedAgentTabs(for: pull.ref) {
+            return tabs
+        }
+        if pull.hasPreview, let tabs = app.cachedPreviewTabs(for: pull.ref) {
+            return tabs
+        }
+        return app.cachedAgentTabs(for: pull.ref)
     }
 
     var body: some Commands {
@@ -437,6 +449,7 @@ struct AppCommands: Commands {
             item(.previousChange)
             Divider()
             item(.toggleTab)
+            item(.toggleAgent)
             item(.toggleComments)
             item(.togglePreview)
             item(.filterFiles)
@@ -459,7 +472,7 @@ struct AppCommands: Commands {
             }
         }
         CommandMenu("Browser") {
-            let tabs = activePreviewTabs
+            let tabs = activeBrowserTabs
             let browser = tabs?.current
             Button("Back") { browser?.webView.goBack() }
                 .disabled(browser?.canGoBack != true)

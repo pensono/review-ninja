@@ -7,6 +7,7 @@ extension PullTab {
     var title: String {
         switch self {
         case .overview: "Overview"
+        case .agent: "Agent"
         case .changes: "Changes"
         case .comments: "Comments"
         case .preview: "Preview"

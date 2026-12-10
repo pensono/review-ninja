@@ -774,6 +774,8 @@ public struct PullDetail: Sendable, Equatable {
     public var checks: [CheckItem]
     /// Empty when nothing is deployed, which hides the Preview tab.
     public var previewPages: [PreviewPage]
+    /// Web UI sessions for AI coding agents linked from the PR description or comments (empty hides the Agent tab).
+    public var agentSessions: [AgentSessionLink] = []
 
     public var ref: PullRef { summary.ref }
 

@@ -886,7 +886,11 @@ extension GitHubClient {
             bots: bots,
             reviewers: reviewerOrder.compactMap { reviewers[$0] },
             checks: pull.checkCommit.nodes.first?.commit.statusCheckRollup?.contexts.nodes.map(\.item) ?? [],
-            previewPages: previewPages(previews, description: pull.body)
+            previewPages: previewPages(previews, description: pull.body),
+            agentSessions: agentSessionLinks(
+                description: pull.body,
+                comments: pull.comments.nodes.filter { !handled.contains($0.id) }.map(\.body)
+            )
         )
     }
 

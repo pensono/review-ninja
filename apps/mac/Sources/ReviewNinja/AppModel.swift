@@ -197,6 +197,15 @@ final class AppModel {
             tabs.tearDown()
         }
     )
+    /// Live agent session web views kept in memory across pull request switches.
+    @ObservationIgnored private lazy var agentCache: PreviewTabCache<PullRef, PreviewTabs> = PreviewTabCache(
+        baselineBytes: { Self.processMemoryFootprint() },
+        costBytes: { $0.estimatedMemoryBytes },
+        onEvict: { ref, tabs in
+            Logger.session.info("Evicted cached agent view for \(ref.description, privacy: .public)")
+            tabs.tearDown()
+        }
+    )
     @ObservationIgnored private var memoryPressureSource: DispatchSourceMemoryPressure?
     @ObservationIgnored private var previewSweepTask: Task<Void, Never>?
 
@@ -269,6 +278,23 @@ final class AppModel {
         previewCache.peek(ref)
     }
 
+    func agentTabs(for ref: PullRef, home: URL) -> PreviewTabs {
+        if let cached = agentCache.get(ref, activeKey: pull?.ref ?? ref) {
+            cached.home = home
+            return cached
+        }
+        let tabs = PreviewTabs(urls: [home], active: 0, home: home, downloads: previewDownloads)
+        tabs.onChange = { [weak self] _ in
+            self?.agentCache.touch(ref, activeKey: self?.pull?.ref)
+        }
+        agentCache.set(tabs, for: ref, activeKey: pull?.ref ?? ref)
+        return tabs
+    }
+
+    func cachedAgentTabs(for ref: PullRef) -> PreviewTabs? {
+        agentCache.peek(ref)
+    }
+
     /// Preview deployment hosts known from the active PR and cached preview tabs.
     var knownPreviewDomains: Set<String> {
         var hosts: Set<String> = []
@@ -291,6 +317,7 @@ final class AppModel {
 
     private func prunePreviewCache(memoryCapOverride: UInt64? = nil) {
         previewCache.prune(excluding: pull?.ref, memoryCapOverride: memoryCapOverride)
+        agentCache.prune(excluding: pull?.ref, memoryCapOverride: memoryCapOverride)
     }
 
     /// How the token was found last time, which is assumed to find the same token now.
@@ -524,7 +551,7 @@ final class AppModel {
 
     /// Where the user was in a pull request, to return there when it opens again.
     struct PullPlace: Codable, Equatable {
-        enum Tab: String, Codable { case overview, changes, comments, preview }
+        enum Tab: String, Codable { case overview, agent, changes, comments, preview }
 
         /// The Preview tab's own tabs: the page each shows, and which is in front.
         struct Preview: Codable, Equatable {
@@ -948,6 +975,7 @@ final class AppModel {
         pull = nil
         history.clear()
         previewCache.removeAll()
+        agentCache.removeAll()
         inbox = [:]
         inboxErrors = [:]
         suggestionCache = [:]
@@ -1275,12 +1303,18 @@ final class AppModel {
     private func open(_ ref: PullRef?, recordHistory: Bool) {
         let outgoing = pull?.ref
         guard let ref, viewer != nil else {
-            if let outgoing { previewCache.touch(outgoing, activeKey: nil) }
+            if let outgoing {
+                previewCache.touch(outgoing, activeKey: nil)
+                agentCache.touch(outgoing, activeKey: nil)
+            }
             pull = nil
             return
         }
         if pull?.ref == ref { return }
-        if let outgoing { previewCache.touch(outgoing, activeKey: ref) }
+        if let outgoing {
+            previewCache.touch(outgoing, activeKey: ref)
+            agentCache.touch(outgoing, activeKey: ref)
+        }
         if let id = ref.sessionID {
             if openSession(id), recordHistory {
                 history.visit(NavigationLocation(pull: ref))

@@ -780,7 +780,7 @@ private func samePage(_ a: URL?, _ b: URL) -> Bool {
 }
 
 /// Hosts the browser's web view, which outlives any one appearance of the tab.
-private struct WebViewHost: NSViewRepresentable {
+struct WebViewHost: NSViewRepresentable {
     let webView: WKWebView
 
     func makeNSView(context: Context) -> NSView { NSView() }
@@ -796,11 +796,11 @@ private struct WebViewHost: NSViewRepresentable {
     }
 }
 
-private final class PassiveAnchorNSView: NSView {
+final class PassiveAnchorNSView: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
 
-private struct PreviewContainerAnchor: NSViewRepresentable {
+struct PreviewContainerAnchor: NSViewRepresentable {
     let onAttach: (NSView) -> Void
 
     func makeNSView(context: Context) -> PassiveAnchorNSView {

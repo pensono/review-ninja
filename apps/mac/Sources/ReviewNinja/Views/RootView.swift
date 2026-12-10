@@ -285,7 +285,12 @@ private struct PullView: View {
     private var showsChangeControls: Bool { changeControlsShown ?? (model.tab == .changes) }
 
     private var availableTabs: [PullTab] {
-        model.hasPreview ? [.overview, .changes, .comments, .preview] : [.overview, .changes, .comments]
+        var tabs: [PullTab] = [.overview]
+        if model.hasAgent { tabs.append(.agent) }
+        tabs.append(.changes)
+        tabs.append(.comments)
+        if model.hasPreview { tabs.append(.preview) }
+        return tabs
     }
 
     var body: some View {
@@ -314,6 +319,10 @@ private struct PullView: View {
                             switch tab {
                             case .overview:
                                 OverviewView(app: app, model: model, detail: detail)
+                            case .agent:
+                                if let tabs = model.agentTabs {
+                                    AgentView(tabs: tabs, sessions: detail.agentSessions)
+                                }
                             case .changes:
                                 SidePane {
                                     FileTreeView(model: model)
