@@ -123,8 +123,20 @@ private func readVercel(_ body: String, _: Int) -> Reading? {
         let previewURL = project.previewUrl.flatMap { preview in
             preview.isEmpty ? nil : URL(string: preview.hasPrefix("http") ? preview : "https://\(preview)")
         }
+        let deploymentID = project.inspectorUrl.flatMap(VercelResponseInfo.deploymentID(fromInspectorURL:))
+        let inspectorURL = deploymentID != nil ? project.inspectorUrl.flatMap(URL.init(string:)) : nil
         // A deployment still building shows Vercel's progress page, and then the deployment, in the Preview tab.
-        if let previewURL { previews.append(Preview(name: project.name, url: previewURL)) }
+        if let previewURL {
+            previews.append(
+                Preview(
+                    name: project.name,
+                    url: previewURL,
+                    deploymentID: deploymentID,
+                    deployedAt: date,
+                    deploymentReady: deploymentID != nil || date != nil ? status == .success : nil,
+                    inspectorURL: inspectorURL
+                ))
+        }
         if status == .success, let previewURL {
             links.append(BotLink(label: named ? project.name : "Preview", url: previewURL, date: date))
         } else if status == .failure, let inspector = project.inspectorUrl, let url = URL(string: inspector) {

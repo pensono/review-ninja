@@ -45,20 +45,31 @@ function place(url: URL): string {
   return path === "/" ? url.host : path;
 }
 
+function toPreviewPage(label: string, url: string, preview: Preview): PreviewPage {
+  const page: PreviewPage = { label, url };
+  if (preview.deploymentId) page.deploymentId = preview.deploymentId;
+  if (preview.deployedAt) page.deployedAt = preview.deployedAt;
+  if (preview.deploymentReady !== undefined) page.deploymentReady = preview.deploymentReady;
+  if (preview.inspectorUrl) page.inspectorUrl = preview.inspectorUrl;
+  return page;
+}
+
 /**
  * The pages to offer in the Preview tab: each deployment, then the pages of
  * them the description links to, labelled with their link text.
  */
 export function previewPages(previews: Preview[], description: string): PreviewPage[] {
-  const pages: PreviewPage[] = previews.map((preview) => ({ label: preview.name, url: preview.url }));
+  const pages: PreviewPage[] = previews.map((preview) => toPreviewPage(preview.name, preview.url, preview));
   const seen = new Set(pages.map((page) => parse(page.url)?.href));
   for (const { url, text } of linksIn(description)) {
     const parsed = parse(url);
-    if (!parsed || seen.has(parsed.href) || !previews.some((preview) => onPreview(parsed, preview))) continue;
+    if (!parsed || seen.has(parsed.href)) continue;
+    const preview = previews.find((item) => onPreview(parsed, item));
+    if (!preview) continue;
     seen.add(parsed.href);
     // Link text that is just the URL again says less than the path does.
     const named = text && !text.includes(parsed.host);
-    pages.push({ label: named ? text : place(parsed), url: parsed.href });
+    pages.push(toPreviewPage(named ? text : place(parsed), parsed.href, preview));
   }
   return pages;
 }

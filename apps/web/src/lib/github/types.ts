@@ -269,12 +269,24 @@ export interface Preview {
   /** The project deployed, e.g. "web". */
   name: string;
   url: string;
+  /** Normalized Vercel deployment ID (`dpl_...`), when available from the bot's inspector URL. */
+  deploymentId?: string;
+  /** ISO timestamp of this deployment, when reported by the deploy bot. */
+  deployedAt?: string;
+  /** Whether this deployment is ready (vs still building or failed). */
+  deploymentReady?: boolean;
+  /** Vercel deployment dashboard URL, when available. */
+  inspectorUrl?: string;
 }
 
 /** A page to open in the Preview tab: a deployment, or a page of one the description links to. */
 export interface PreviewPage {
   label: string;
   url: string;
+  deploymentId?: string;
+  deployedAt?: string;
+  deploymentReady?: boolean;
+  inspectorUrl?: string;
 }
 
 export interface BotSummary {

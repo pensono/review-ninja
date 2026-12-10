@@ -245,7 +245,16 @@ export class PreviewPool {
 function samePages(a: PreviewPage[], b: PreviewPage[]): boolean {
   if (a.length !== b.length) return false;
   for (let i = 0; i < a.length; i += 1) {
-    if (a[i].url !== b[i].url || a[i].label !== b[i].label) return false;
+    if (
+      a[i].url !== b[i].url ||
+      a[i].label !== b[i].label ||
+      a[i].deploymentId !== b[i].deploymentId ||
+      a[i].deployedAt !== b[i].deployedAt ||
+      a[i].deploymentReady !== b[i].deploymentReady ||
+      a[i].inspectorUrl !== b[i].inspectorUrl
+    ) {
+      return false;
+    }
   }
   return true;
 }

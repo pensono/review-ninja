@@ -1,15 +1,21 @@
 "use client";
 
-import { ArrowLeft, ArrowRight, Check, ChevronDown, ExternalLink, Lock, Monitor, Plus, RotateCw, Smartphone, X } from "lucide-react";
+import { AlertTriangle, ArrowLeft, ArrowRight, Check, ChevronDown, ExternalLink, Lock, Monitor, Plus, RotateCw, Smartphone, SquarePlus, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 
-import { Button, IconButton } from "@/components/ui";
+import { Ago, Button, IconButton } from "@/components/ui";
 import { useDismiss } from "./pull-header";
 import { mod, shortcutLabel, useCommands } from "@/lib/commands";
 import type { PreviewPage } from "@/lib/github/types";
 import type { PreviewTabs } from "@/lib/pull-places";
 import type { FrameRefusal } from "@/lib/server/framing";
 import { cn } from "@/lib/util";
+import {
+  resolveVercelDeploymentStatus,
+  type VercelDeploymentStatus,
+  type VercelResponseInfo,
+} from "@/lib/vercel-deployment";
 
 /**
  * The URL typed in the address bar, with `https://` assumed and a path taken
@@ -39,44 +45,292 @@ function tabTitle(url: string): string {
   }
 }
 
-function AddressBar({ url, autoFocus, onGo }: { url: string; autoFocus: boolean; onGo: (url: string) => void }) {
-  const [text, setText] = useState(url);
+interface TabVercelState {
+  loaded: VercelResponseInfo | null;
+  probe: VercelResponseInfo | null;
+}
+
+function VercelDeploymentBadge({
+  status,
+  currentUrl,
+  onOpenInNewTab,
+  onHardReload,
+}: {
+  status: VercelDeploymentStatus;
+  currentUrl: string;
+  onOpenInNewTab: (targetUrl: string) => void;
+  onHardReload: () => void;
+}) {
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  const openTimerRef = useRef<number | null>(null);
+  const closeTimerRef = useRef<number | null>(null);
+  const [popoverPos, setPopoverPos] = useState<{ left: number; top: number } | null>(null);
+
+  const openTargetUrl = status.deploymentUrl ?? currentUrl;
+
+  const clearTimers = useCallback(() => {
+    if (openTimerRef.current !== null) {
+      window.clearTimeout(openTimerRef.current);
+      openTimerRef.current = null;
+    }
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+  }, []);
+
+  const showNow = useCallback(() => {
+    const el = buttonRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const width = 260;
+    const left = Math.min(Math.max(rect.right - width, 8), window.innerWidth - width - 8);
+    setPopoverPos({ left, top: rect.bottom + 6 });
+  }, []);
+
+  const scheduleOpen = useCallback(() => {
+    clearTimers();
+    if (popoverPos) return;
+    openTimerRef.current = window.setTimeout(() => {
+      openTimerRef.current = null;
+      showNow();
+    }, 120);
+  }, [clearTimers, popoverPos, showNow]);
+
+  const scheduleClose = useCallback(() => {
+    clearTimers();
+    closeTimerRef.current = window.setTimeout(() => {
+      closeTimerRef.current = null;
+      setPopoverPos(null);
+    }, 220);
+  }, [clearTimers]);
+
+  const dismiss = useCallback(() => {
+    clearTimers();
+    setPopoverPos(null);
+  }, [clearTimers]);
+
+  useEffect(() => clearTimers, [clearTimers]);
+
   return (
-    <input
-      aria-label="Address"
-      value={text}
-      spellCheck={false}
-      autoFocus={autoFocus}
-      onChange={(event) => setText(event.target.value)}
-      onFocus={(event) => event.target.select()}
-      onKeyDown={(event) => {
-        if (event.key === "Enter") {
-          const next = addressURL(text, url);
-          if (next) onGo(next);
-        } else if (event.key === "Escape") {
-          setText(url);
-          event.currentTarget.blur();
-        }
-      }}
-      className="h-7 min-w-0 flex-1 rounded-md border border-line bg-bg px-2.5 font-mono text-xs text-fg outline-none focus:border-accent"
-    />
+    <>
+      <button
+        ref={buttonRef}
+        type="button"
+        aria-label={status.isOutOfDate ? "Outdated Vercel deployment" : "Vercel deployment"}
+        aria-expanded={popoverPos !== null}
+        onMouseEnter={scheduleOpen}
+        onMouseLeave={scheduleClose}
+        onFocus={showNow}
+        onClick={() => {
+          if (status.isOutOfDate) {
+            dismiss();
+            onHardReload();
+          } else if (popoverPos) {
+            dismiss();
+          } else {
+            clearTimers();
+            showNow();
+          }
+        }}
+        className={cn(
+          "inline-flex h-5 shrink-0 items-center gap-1 rounded px-1.5 text-[11px] font-medium tabular-nums transition-colors",
+          status.isOutOfDate
+            ? "border border-warn/40 bg-warn-bg text-warn hover:brightness-95"
+            : "bg-panel text-fg-2 hover:bg-hover hover:text-fg",
+        )}
+      >
+        {status.isOutOfDate && <AlertTriangle size={11} className="shrink-0" aria-hidden="true" />}
+        <svg viewBox="0 0 16 14" className="h-[7.5px] w-[8.5px] shrink-0 fill-current" aria-hidden="true">
+          <path d="M8 0L16 14H0L8 0Z" />
+        </svg>
+        {status.timestamp ? <Ago at={status.timestamp} phrase /> : <span>{status.isOutOfDate ? "Outdated" : "Vercel"}</span>}
+      </button>
+      {popoverPos &&
+        createPortal(
+          <div
+            role="dialog"
+            aria-label="Vercel deployment details"
+            onMouseEnter={clearTimers}
+            onMouseLeave={scheduleClose}
+            style={{ left: popoverPos.left, top: popoverPos.top }}
+            className="fixed z-50 rounded-xl border border-line bg-raised p-2.5 text-xs text-fg shadow-popover"
+          >
+            <div className="flex items-center gap-2">
+              {status.isOutOfDate ? (
+                <>
+                  <AlertTriangle size={13} className="shrink-0 text-warn" aria-hidden="true" />
+                  <span className="font-semibold">Outdated deployment</span>
+                </>
+              ) : (
+                <>
+                  <svg viewBox="0 0 16 14" className="h-2.5 w-3 shrink-0 fill-current text-fg" aria-hidden="true">
+                    <path d="M8 0L16 14H0L8 0Z" />
+                  </svg>
+                  <span className="font-semibold">Vercel deployment</span>
+                </>
+              )}
+              <span
+                className={cn(
+                  "ml-auto rounded-full px-1.5 py-0.5 text-[10px] font-medium",
+                  status.isOutOfDate ? "bg-warn-bg text-warn" : "bg-add-bg text-add",
+                )}
+              >
+                {status.isOutOfDate ? "Out of date" : "Up to date"}
+              </span>
+            </div>
+
+            {status.isOutOfDate && (
+              <p className="mt-1.5 text-[11.5px] text-fg-2">
+                {status.latestTimestamp ? (
+                  <>
+                    Newer deployment ready <Ago at={status.latestTimestamp} phrase />.
+                  </>
+                ) : (
+                  "A newer deployment is available."
+                )}
+              </p>
+            )}
+
+            <div className="mt-2 flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  dismiss();
+                  onOpenInNewTab(openTargetUrl);
+                }}
+                className="inline-flex h-6 items-center gap-1.5 rounded-md border border-line bg-bg px-2 text-[11px] font-medium whitespace-nowrap text-fg transition-colors hover:bg-hover"
+              >
+                <SquarePlus size={12} aria-hidden="true" />
+                Open deployment in new tab
+              </button>
+              {status.isOutOfDate && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    dismiss();
+                    onHardReload();
+                  }}
+                  className="inline-flex h-6 items-center gap-1 rounded-md border border-warn/40 bg-warn-bg px-2 text-[11px] font-medium whitespace-nowrap text-warn transition-colors hover:brightness-95"
+                >
+                  <RotateCw size={11} aria-hidden="true" />
+                  Hard refresh
+                </button>
+              )}
+            </div>
+          </div>,
+          document.body,
+        )}
+    </>
   );
 }
 
-/** Whether `url` can show in a frame, once known. */
-function useFrameRefusal(url: string): FrameRefusal | null {
-  const [checked, setChecked] = useState<{ url: string; refusal: FrameRefusal | null } | null>(null);
+function AddressBar({
+  url,
+  autoFocus,
+  deployment,
+  onGo,
+  onOpenInNewTab,
+  onHardReload,
+}: {
+  url: string;
+  autoFocus: boolean;
+  deployment: VercelDeploymentStatus | null;
+  onGo: (url: string) => void;
+  onOpenInNewTab: (targetUrl: string) => void;
+  onHardReload: () => void;
+}) {
+  const [text, setText] = useState(url);
+  return (
+    <div
+      className={cn(
+        "flex h-7 min-w-0 flex-1 items-center gap-1.5 rounded-md border border-line bg-bg pl-2.5 focus-within:border-accent",
+        deployment ? "pr-1" : "pr-2.5",
+      )}
+    >
+      <input
+        aria-label="Address"
+        value={text}
+        spellCheck={false}
+        autoFocus={autoFocus}
+        onChange={(event) => setText(event.target.value)}
+        onFocus={(event) => event.target.select()}
+        onKeyDown={(event) => {
+          if (event.key === "Enter") {
+            const next = addressURL(text, url);
+            if (next) onGo(next);
+          } else if (event.key === "Escape") {
+            setText(url);
+            event.currentTarget.blur();
+          }
+        }}
+        className="h-full min-w-0 flex-1 bg-transparent font-mono text-xs text-fg outline-none"
+      />
+      {deployment && (
+        <VercelDeploymentBadge
+          status={deployment}
+          currentUrl={url}
+          onOpenInNewTab={onOpenInNewTab}
+          onHardReload={onHardReload}
+        />
+      )}
+    </div>
+  );
+}
+
+/** Fetches framing status and live Vercel response headers for `url` (re-probing periodically while visible). */
+function usePreviewMeta(
+  url: string,
+  reloads: number,
+  active: boolean,
+  onVercelChange: (state: TabVercelState) => void,
+): FrameRefusal | null {
+  const [checked, setChecked] = useState<{
+    key: string;
+    refusal: FrameRefusal | null;
+    loaded: VercelResponseInfo | null;
+  } | null>(null);
+  const key = `${url}#${reloads}`;
+
   useEffect(() => {
     let current = true;
-    fetch(`/api/preview/framing?url=${encodeURIComponent(url)}`)
-      .then((response) => (response.ok ? response.json() : { refusal: null }))
-      .then(({ refusal }: { refusal: FrameRefusal | null }) => current && setChecked({ url, refusal }))
+    const refresh = reloads > 0 ? "&refresh=1" : "";
+    fetch(`/api/preview/framing?url=${encodeURIComponent(url)}${refresh}`, {
+      cache: reloads > 0 ? "no-store" : "default",
+    })
+      .then((response) => (response.ok ? response.json() : { refusal: null, vercel: null }))
+      .then(({ refusal, vercel }: { refusal: FrameRefusal | null; vercel: VercelResponseInfo | null }) => {
+        if (!current) return;
+        setChecked({ key, refusal, loaded: vercel ?? null });
+        onVercelChange({ loaded: vercel ?? null, probe: null });
+      })
       .catch(() => {});
     return () => {
       current = false;
     };
-  }, [url]);
-  return checked?.url === url ? checked.refusal : null;
+  }, [url, reloads, key, onVercelChange]);
+
+  const loadedVercel = checked?.key === key ? checked.loaded : null;
+
+  useEffect(() => {
+    if (!active || !loadedVercel) return;
+    let current = true;
+    const interval = window.setInterval(() => {
+      fetch(`/api/preview/framing?url=${encodeURIComponent(url)}&refresh=1`, { cache: "no-store" })
+        .then((response) => (response.ok ? response.json() : null))
+        .then((data: { vercel?: VercelResponseInfo | null } | null) => {
+          if (!current || !data?.vercel) return;
+          onVercelChange({ loaded: loadedVercel, probe: data.vercel });
+        })
+        .catch(() => {});
+    }, 60_000);
+    return () => {
+      current = false;
+      window.clearInterval(interval);
+    };
+  }, [active, loadedVercel, url, onVercelChange]);
+
+  return checked?.key === key ? checked.refusal : null;
 }
 
 function Refused({ refusal, onOpen }: { refusal: FrameRefusal; onOpen: () => void }) {
@@ -132,18 +386,26 @@ const DEFAULT_PREVIEW_DEVICE = PREVIEW_DEVICES[1];
 function TabFrame({
   tab,
   hidden,
+  paneVisible,
   viewport,
   device,
   landscape,
+  onVercelChange,
 }: {
   tab: Tab;
   hidden: boolean;
+  paneVisible: boolean;
   viewport: PreviewViewport;
   device: PreviewDevice;
   landscape: boolean;
+  onVercelChange: (tabId: number, state: TabVercelState) => void;
 }) {
   const url = tabURL(tab);
-  const refusal = useFrameRefusal(url);
+  const handleVercel = useCallback(
+    (state: TabVercelState) => onVercelChange(tab.id, state),
+    [onVercelChange, tab.id],
+  );
+  const refusal = usePreviewMeta(url, tab.reloads, paneVisible && !hidden, handleVercel);
   const mobile = viewport === "mobile";
   const maxWidth = landscape ? device.height : device.width;
   const maxHeight = landscape ? device.width : device.height;
@@ -213,9 +475,33 @@ export function PreviewPane({
   const [device, setDevice] = useState<PreviewDevice>(DEFAULT_PREVIEW_DEVICE);
   const [landscape, setLandscape] = useState(false);
   const [deviceMenuOpen, setDeviceMenuOpen] = useState(false);
+  const [vercelByTab, setVercelByTab] = useState<Record<number, TabVercelState>>({});
+  const [knownDeploymentDates, setKnownDeploymentDates] = useState<Map<string, string>>(() => {
+    const initialDates = new Map<string, string>();
+    for (const page of pages) {
+      if (page.deploymentId && page.deployedAt) initialDates.set(page.deploymentId, page.deployedAt);
+    }
+    return initialDates;
+  });
+  const [trackedPages, setTrackedPages] = useState(pages);
+  if (pages !== trackedPages) {
+    setTrackedPages(pages);
+    let next: Map<string, string> | null = null;
+    for (const page of pages) {
+      if (page.deploymentId && page.deployedAt && knownDeploymentDates.get(page.deploymentId) !== page.deployedAt) {
+        if (!next) next = new Map(knownDeploymentDates);
+        next.set(page.deploymentId, page.deployedAt);
+      }
+    }
+    if (next) setKnownDeploymentDates(next);
+  }
   const deviceMenuRef = useRef<HTMLDivElement>(null);
   const closeDeviceMenu = useCallback(() => setDeviceMenuOpen(false), []);
   useDismiss(deviceMenuOpen, deviceMenuRef, closeDeviceMenu);
+
+  const handleVercelChange = useCallback((tabId: number, next: TabVercelState) => {
+    setVercelByTab((prev) => ({ ...prev, [tabId]: next }));
+  }, []);
 
   const addTab = () => {
     setState((s) => ({
@@ -224,6 +510,18 @@ export function PreviewPane({
       next: s.next + 1,
     }));
     setTypingIn(state.next);
+  };
+  const openInNewTab = (targetUrl: string) => {
+    setState((s) => {
+      const existing = s.tabs.find((t) => sameURL(tabURL(t), targetUrl));
+      if (existing) return { ...s, active: existing.id };
+      return {
+        tabs: [...s.tabs, { id: s.next, stack: [targetUrl], index: 0, reloads: 0 }],
+        active: s.next,
+        next: s.next + 1,
+      };
+    });
+    setTypingIn(null);
   };
   const [handledNewTab, setHandledNewTab] = useState(0);
   if (newTab !== handledNewTab) {
@@ -289,6 +587,33 @@ export function PreviewPane({
   };
   const step = (by: number) => update((t) => ({ ...t, index: t.index + by }));
 
+  const activeDeployment = useMemo(() => {
+    const tabMeta = vercelByTab[tab.id];
+    if (!tabMeta?.loaded) return null;
+    let currentHost: string | null = null;
+    try {
+      currentHost = new URL(url).host.toLowerCase();
+    } catch {
+      currentHost = null;
+    }
+    const matchedPage =
+      currentHost === null
+        ? null
+        : (pages.find((page) => {
+            try {
+              return new URL(page.url).host.toLowerCase() === currentHost;
+            } catch {
+              return false;
+            }
+          }) ?? null);
+    return resolveVercelDeploymentStatus({
+      loaded: tabMeta.loaded,
+      latestPage: matchedPage,
+      probe: tabMeta.probe,
+      knownDeploymentDates,
+    });
+  }, [vercelByTab, tab.id, url, pages, knownDeploymentDates]);
+
   const saved = JSON.stringify({ urls: state.tabs.map(tabURL), active: state.tabs.indexOf(tab) });
   useEffect(() => onChange(JSON.parse(saved) as PreviewTabs), [saved, onChange]);
 
@@ -342,7 +667,15 @@ export function PreviewPane({
             <RotateCw size={14} />
           </IconButton>
         </div>
-        <AddressBar key={`${tab.id}:${url}#${tab.reloads}`} url={url} autoFocus={typingIn === tab.id} onGo={go} />
+        <AddressBar
+          key={`${tab.id}:${url}#${tab.reloads}`}
+          url={url}
+          autoFocus={typingIn === tab.id}
+          deployment={activeDeployment}
+          onGo={go}
+          onOpenInNewTab={openInNewTab}
+          onHardReload={reload}
+        />
         <div className="flex shrink-0 items-center gap-0.5" role="group" aria-label="Preview viewport">
           <IconButton
             label="Desktop view"
@@ -472,7 +805,16 @@ export function PreviewPane({
         </div>
       )}
       {state.tabs.map((t) => (
-        <TabFrame key={t.id} tab={t} hidden={t.id !== tab.id} viewport={viewport} device={device} landscape={landscape} />
+        <TabFrame
+          key={t.id}
+          tab={t}
+          hidden={t.id !== tab.id}
+          paneVisible={visible}
+          viewport={viewport}
+          device={device}
+          landscape={landscape}
+          onVercelChange={handleVercelChange}
+        />
       ))}
     </div>
   );

@@ -218,6 +218,9 @@ final class PreviewBrowser: NSObject, WKNavigationDelegate, WKUIDelegate {
     private(set) var progress = 0.0
     private(set) var failure: (url: URL, message: String)?
     private(set) var isInspectorOpen = false
+    private(set) var vercelInfo: VercelResponseInfo?
+    private(set) var vercelProbe: VercelResponseInfo?
+    @ObservationIgnored private var knownDeploymentDates: [String: Date] = [:]
     @ObservationIgnored private var observations: [NSKeyValueObservation] = []
     @ObservationIgnored private var inspectorPollTask: Task<Void, Never>?
     @ObservationIgnored private var started = false
@@ -314,6 +317,74 @@ final class PreviewBrowser: NSObject, WKNavigationDelegate, WKUIDelegate {
         } else {
             webView.reload()
         }
+    }
+
+    /// Hard-reloads the current page, bypassing local and CDN caches to fetch a fresh deployment.
+    func hardReload() {
+        vercelProbe = nil
+        if let failure {
+            var request = makeRequest(for: failure.url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData)
+            request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
+            request.setValue("no-cache", forHTTPHeaderField: "Pragma")
+            started = true
+            self.url = failure.url
+            self.failure = nil
+            webView.load(request)
+        } else if let target = webView.url ?? url, !localization.requestHeaders(for: target).isEmpty {
+            var request = makeRequest(for: target, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData)
+            request.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
+            request.setValue("no-cache", forHTTPHeaderField: "Pragma")
+            webView.load(request)
+        } else {
+            webView.reloadFromOrigin()
+        }
+    }
+
+    func recordKnownDeployments(from pages: [PreviewPage]) {
+        for page in pages {
+            if let id = page.deploymentID, let date = page.deployedAt {
+                knownDeploymentDates[id] = date
+            }
+        }
+    }
+
+    func deploymentStatus(matching pages: [PreviewPage]) -> VercelDeploymentStatus? {
+        guard let loaded = vercelInfo else { return nil }
+        let currentHost = (webView.url ?? url)?.host()?.lowercased()
+        let matched = currentHost.flatMap { host in
+            pages.first { $0.url.host()?.lowercased() == host }
+        }
+        return VercelDeploymentStatus.resolve(
+            loaded: loaded,
+            latestPage: matched,
+            probe: vercelProbe,
+            knownDeploymentDates: knownDeploymentDates
+        )
+    }
+
+    /// Probes the current Vercel page's headers in-place (carrying the web view's session cookies)
+    /// to detect when a newer deployment has shipped before the PR metadata refreshes.
+    func checkForNewDeployment() async {
+        guard vercelInfo != nil, !isLoading,
+              let currentURL = webView.url ?? url,
+              currentURL.scheme?.lowercased() == "https"
+        else { return }
+        let script = """
+            const res = await fetch(window.location.href, {
+              method: 'HEAD',
+              cache: 'no-store',
+              credentials: 'same-origin'
+            });
+            const headers = {};
+            res.headers.forEach((value, key) => { headers[key] = value; });
+            return headers;
+            """
+        guard let raw = try? await webView.callAsyncJavaScript(script, arguments: [:], in: nil, contentWorld: .page),
+              let headers = raw as? [String: String],
+              (webView.url ?? url) == currentURL,
+              let probed = VercelResponseInfo.parse(headers: headers)
+        else { return }
+        vercelProbe = probed
     }
 
     func setAppearance(_ appearance: PreviewAppearance) {
@@ -458,6 +529,14 @@ final class PreviewBrowser: NSObject, WKNavigationDelegate, WKUIDelegate {
         _ webView: WKWebView,
         decidePolicyFor navigationResponse: WKNavigationResponse
     ) async -> WKNavigationResponsePolicy {
+        if navigationResponse.isForMainFrame, let http = navigationResponse.response as? HTTPURLResponse {
+            let host = http.url?.host()?.lowercased() ?? ""
+            // Skip Vercel's SSO interstitial so signing in doesn't mask the preview deployment's headers.
+            if host != "vercel.com" && host != "www.vercel.com" {
+                vercelInfo = VercelResponseInfo.parse(headers: http.allHeaderFields)
+                vercelProbe = nil
+            }
+        }
         let disposition = (navigationResponse.response as? HTTPURLResponse)?
             .value(forHTTPHeaderField: "Content-Disposition")
         if !navigationResponse.canShowMIMEType
@@ -466,6 +545,31 @@ final class PreviewBrowser: NSObject, WKNavigationDelegate, WKUIDelegate {
             return .download
         }
         return .allow
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard vercelInfo != nil, vercelInfo?.deploymentID == nil else { return }
+        let expectedURL = webView.url
+        let script = """
+            (() => {
+              const d = document.documentElement?.getAttribute('data-dpl-id');
+              if (d) return d;
+              const nodes = document.querySelectorAll('script[src*="dpl="], link[href*="dpl="]');
+              for (const el of nodes) {
+                const raw = el.getAttribute('src') || el.getAttribute('href') || '';
+                const match = /[?&]dpl=(dpl_[A-Za-z0-9_-]+)/.exec(raw);
+                if (match) return match[1];
+              }
+              return null;
+            })()
+            """
+        Task { @MainActor [weak self] in
+            guard let self,
+                  let id = (try? await webView.evaluateJavaScript(script)) as? String,
+                  webView.url == expectedURL
+            else { return }
+            self.vercelInfo = self.vercelInfo?.withDeploymentID(id)
+        }
     }
 
     func webView(
@@ -758,6 +862,201 @@ private struct PreviewTabButton: View {
     }
 }
 
+private struct VercelTriangle: Shape {
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        path.move(to: CGPoint(x: rect.midX, y: rect.minY))
+        path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
+        path.addLine(to: CGPoint(x: rect.minX, y: rect.maxY))
+        path.closeSubpath()
+        return path
+    }
+}
+
+/// Interactive Vercel deployment pill in the preview address bar.
+/// Hovering (or clicking when up to date) opens a tooltip card explaining the deployment status
+/// with an action to open the Vercel deployment in a new preview browser tab; clicking when out of date
+/// immediately hard-refreshes the page.
+private struct VercelDeploymentBadge: View {
+    let status: VercelDeploymentStatus
+    let currentURL: URL?
+    let onOpenInNewTab: (URL) -> Void
+    let onHardReload: () -> Void
+
+    @State private var showPopover = false
+    @State private var hoveringBadge = false
+    @State private var hoveringPopover = false
+    @State private var hoverTask: Task<Void, Never>?
+
+    private var openTargetURL: URL? {
+        status.deploymentURL ?? currentURL
+    }
+
+    var body: some View {
+        Button {
+            if status.isOutOfDate {
+                dismissPopover()
+                onHardReload()
+            } else {
+                hoverTask?.cancel()
+                showPopover.toggle()
+            }
+        } label: {
+            HStack(spacing: 3.5) {
+                if status.isOutOfDate {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 9.5, weight: .semibold))
+                }
+                VercelTriangle()
+                    .fill(status.isOutOfDate ? Color.orange : Color.secondary)
+                    .frame(width: 8.5, height: 7.5)
+                if let timestamp = status.timestamp {
+                    Ago(timestamp, phrase: true) { text in
+                        Text(text)
+                            .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                    }
+                } else {
+                    Text(status.isOutOfDate ? "Outdated" : "Vercel")
+                        .font(.system(size: 10.5, weight: .medium))
+                }
+            }
+            .foregroundStyle(status.isOutOfDate ? Color.orange : Color.secondary)
+            .padding(.horizontal, 6)
+            .frame(height: 18)
+            .background(
+                status.isOutOfDate
+                    ? Color.orange.opacity(hoveringBadge ? 0.22 : 0.15)
+                    : Color.primary.opacity(hoveringBadge ? 0.1 : 0.06),
+                in: RoundedRectangle(cornerRadius: 4)
+            )
+            .overlay {
+                if status.isOutOfDate {
+                    RoundedRectangle(cornerRadius: 4)
+                        .strokeBorder(Color.orange.opacity(0.45), lineWidth: 0.75)
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .onHover { hovering in
+            hoveringBadge = hovering
+            updateHoverPopover()
+        }
+        .onDisappear {
+            hoverTask?.cancel()
+            hoverTask = nil
+        }
+        .popover(isPresented: $showPopover, arrowEdge: .bottom) {
+            popoverContent
+                .onHover { hovering in
+                    hoveringPopover = hovering
+                    updateHoverPopover()
+                }
+        }
+        .accessibilityLabel(status.isOutOfDate ? "Outdated Vercel deployment" : "Vercel deployment")
+    }
+
+    private var popoverContent: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                if status.isOutOfDate {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(Color.orange)
+                    Text("Outdated deployment")
+                        .font(.system(size: 12, weight: .semibold))
+                } else {
+                    VercelTriangle()
+                        .fill(Color.primary)
+                        .frame(width: 10, height: 9)
+                    Text("Vercel deployment")
+                        .font(.system(size: 12, weight: .semibold))
+                }
+                Spacer(minLength: 8)
+                Text(status.isOutOfDate ? "Out of date" : "Up to date")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(status.isOutOfDate ? Color.orange : Color.green)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(
+                        (status.isOutOfDate ? Color.orange : Color.green).opacity(0.14),
+                        in: Capsule()
+                    )
+            }
+
+            if status.isOutOfDate {
+                if let latestTimestamp = status.latestTimestamp {
+                    Ago(latestTimestamp, phrase: true) { phrase in
+                        Text("Newer deployment ready \(phrase).")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
+                    }
+                } else {
+                    Text("A newer deployment is available.")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            HStack(spacing: 8) {
+                if let target = openTargetURL {
+                    Button {
+                        dismissPopover()
+                        onOpenInNewTab(target)
+                    } label: {
+                        Label("Open deployment in new tab", systemImage: "plus.square.on.square")
+                            .font(.system(size: 11.5, weight: .medium))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+                if status.isOutOfDate {
+                    Spacer(minLength: 0)
+                    Button {
+                        dismissPopover()
+                        onHardReload()
+                    } label: {
+                        Label("Hard refresh", systemImage: "arrow.clockwise")
+                            .font(.system(size: 11.5, weight: .medium))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .tint(.orange)
+                }
+            }
+        }
+        .padding(10)
+        .fixedSize()
+    }
+
+    private func updateHoverPopover() {
+        hoverTask?.cancel()
+        if hoveringBadge || hoveringPopover {
+            guard !showPopover else { return }
+            hoverTask = Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(120))
+                guard !Task.isCancelled, hoveringBadge || hoveringPopover else { return }
+                showPopover = true
+            }
+        } else {
+            guard showPopover else { return }
+            hoverTask = Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(220))
+                guard !Task.isCancelled, !hoveringBadge, !hoveringPopover else { return }
+                showPopover = false
+            }
+        }
+    }
+
+    private func dismissPopover() {
+        hoverTask?.cancel()
+        hoverTask = nil
+        hoveringBadge = false
+        hoveringPopover = false
+        showPopover = false
+    }
+}
+
 /// The pull request's deployments in web views, one per tab, with an address bar and the pages worth visiting.
 struct PreviewView: View {
     let tabs: PreviewTabs
@@ -831,14 +1130,32 @@ struct PreviewView: View {
         .background {
             PreviewContainerAnchor { tabs.containerView = $0 }
         }
-        .onAppear { address = browser.url?.absoluteString ?? "" }
+        .onAppear {
+            address = browser.url?.absoluteString ?? ""
+            browser.recordKnownDeployments(from: pages)
+        }
+        .onChange(of: pages) { _, updated in
+            for tab in tabs.browsers {
+                tab.recordKnownDeployments(from: updated)
+            }
+        }
         .onChange(of: browser.url) { _, url in
             if !addressFocused { address = url?.absoluteString ?? "" }
         }
-        .onChange(of: ObjectIdentifier(browser)) { address = browser.url?.absoluteString ?? "" }
+        .onChange(of: ObjectIdentifier(browser)) {
+            address = browser.url?.absoluteString ?? ""
+            browser.recordKnownDeployments(from: pages)
+        }
         .onChange(of: tabs.added) {
             address = browser.url?.absoluteString ?? ""
             addressFocused = true
+        }
+        .task(id: ObjectIdentifier(browser)) {
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(60))
+                guard !Task.isCancelled else { return }
+                await browser.checkForNewDeployment()
+            }
         }
     }
 
@@ -876,23 +1193,34 @@ struct PreviewView: View {
                 }
             }
 
-            TextField("Address", text: $address)
-                .textFieldStyle(.plain)
-                .font(.system(size: 12, design: .monospaced))
-                .focused($addressFocused)
-                .onSubmit {
-                    guard let url = addressURL(address, base: browser.url) else { return NSSound.beep() }
-                    addressFocused = false
-                    browser.load(url)
+            HStack(spacing: 4) {
+                TextField("Address", text: $address)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 12, design: .monospaced))
+                    .focused($addressFocused)
+                    .onSubmit {
+                        guard let url = addressURL(address, base: browser.url) else { return NSSound.beep() }
+                        addressFocused = false
+                        browser.load(url)
+                    }
+                    .onExitCommand {
+                        address = browser.url?.absoluteString ?? ""
+                        addressFocused = false
+                    }
+                if let deployment = browser.deploymentStatus(matching: pages) {
+                    VercelDeploymentBadge(
+                        status: deployment,
+                        currentURL: browser.url,
+                        onOpenInNewTab: { url in tabs.open(url) },
+                        onHardReload: { browser.hardReload() }
+                    )
                 }
-                .onExitCommand {
-                    address = browser.url?.absoluteString ?? ""
-                    addressFocused = false
-                }
-                .padding(.horizontal, 7)
-                .frame(height: 24)
-                .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 5))
-                .overlay { RoundedRectangle(cornerRadius: 5).strokeBorder(Color(nsColor: .separatorColor)) }
+            }
+            .padding(.leading, 7)
+            .padding(.trailing, browser.vercelInfo != nil ? 3 : 7)
+            .frame(height: 24)
+            .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 5))
+            .overlay { RoundedRectangle(cornerRadius: 5).strokeBorder(Color(nsColor: .separatorColor)) }
 
             HStack(spacing: 2) {
                 Button {

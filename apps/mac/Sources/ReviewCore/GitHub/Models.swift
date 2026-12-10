@@ -615,10 +615,29 @@ public struct Preview: Hashable, Sendable {
     /// The project's name, which starts the domains of its deployments.
     public var name: String
     public var url: URL
+    /// Normalized Vercel deployment ID (e.g. `dpl_...`), when available from the bot's inspector URL.
+    public var deploymentID: String?
+    /// Timestamp of this deployment, when reported by the deploy bot.
+    public var deployedAt: Date?
+    /// Whether this deployment is ready (vs still building or failed).
+    public var deploymentReady: Bool?
+    /// Vercel deployment dashboard URL (e.g. `https://vercel.com/<team>/<project>/<id>`), when available.
+    public var inspectorURL: URL?
 
-    public init(name: String, url: URL) {
+    public init(
+        name: String,
+        url: URL,
+        deploymentID: String? = nil,
+        deployedAt: Date? = nil,
+        deploymentReady: Bool? = nil,
+        inspectorURL: URL? = nil
+    ) {
         self.name = name
         self.url = url
+        self.deploymentID = deploymentID
+        self.deployedAt = deployedAt
+        self.deploymentReady = deploymentReady
+        self.inspectorURL = inspectorURL
     }
 }
 
@@ -626,6 +645,26 @@ public struct Preview: Hashable, Sendable {
 public struct PreviewPage: Hashable, Sendable {
     public var label: String
     public var url: URL
+    public var deploymentID: String?
+    public var deployedAt: Date?
+    public var deploymentReady: Bool?
+    public var inspectorURL: URL?
+
+    public init(
+        label: String,
+        url: URL,
+        deploymentID: String? = nil,
+        deployedAt: Date? = nil,
+        deploymentReady: Bool? = nil,
+        inspectorURL: URL? = nil
+    ) {
+        self.label = label
+        self.url = url
+        self.deploymentID = deploymentID
+        self.deployedAt = deployedAt
+        self.deploymentReady = deploymentReady
+        self.inspectorURL = inspectorURL
+    }
 }
 
 public struct CheckItem: Hashable, Sendable {

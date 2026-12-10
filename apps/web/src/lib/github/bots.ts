@@ -1,4 +1,5 @@
 import type { BotLink, BotStatus, BotSummary, Preview } from "./types";
+import { deploymentIdFromInspectorUrl } from "../vercel-deployment";
 
 /** A comment or review, with the Markdown source the services hide their data in. */
 export interface BotPost {
@@ -105,7 +106,17 @@ function readVercel(body: string): Reading | null {
         : `https://${project.previewUrl}`
       : null;
     // A deployment still building shows Vercel's progress page, and then the deployment, in the Preview tab.
-    if (url) previews.push({ name: project.name, url });
+    if (url) {
+      const deploymentId = deploymentIdFromInspectorUrl(project.inspectorUrl);
+      const preview: Preview = { name: project.name, url };
+      if (deploymentId) {
+        preview.deploymentId = deploymentId;
+        if (project.inspectorUrl) preview.inspectorUrl = project.inspectorUrl;
+      }
+      if (at) preview.deployedAt = at;
+      if (deploymentId || at) preview.deploymentReady = status === "success";
+      previews.push(preview);
+    }
     if (status === "success" && url) {
       links.push(link(named ? project.name : "Preview", url));
     } else if (status === "failure" && project.inspectorUrl) {

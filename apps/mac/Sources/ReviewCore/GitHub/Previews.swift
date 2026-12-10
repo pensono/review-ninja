@@ -57,15 +57,33 @@ private func place(_ url: URL) -> String {
 /// The pages to offer in the Preview tab: each deployment, then the pages of
 /// them the description links to, labelled with their link text.
 public func previewPages(_ previews: [Preview], description: String) -> [PreviewPage] {
-    var pages = previews.map { PreviewPage(label: $0.name, url: $0.url) }
+    var pages = previews.map {
+        PreviewPage(
+            label: $0.name,
+            url: $0.url,
+            deploymentID: $0.deploymentID,
+            deployedAt: $0.deployedAt,
+            deploymentReady: $0.deploymentReady,
+            inspectorURL: $0.inspectorURL
+        )
+    }
     var seen = Set(pages.compactMap { normalized($0.url.absoluteString) })
     for (text, label) in links(in: description) {
-        guard let url = normalized(text), !seen.contains(url), previews.contains(where: { onPreview(url, $0) })
+        guard let url = normalized(text), !seen.contains(url),
+              let preview = previews.first(where: { onPreview(url, $0) })
         else { continue }
         seen.insert(url)
         // Link text that is just the URL again says less than the path does.
         let host = url.host() ?? ""
-        pages.append(PreviewPage(label: label.flatMap { $0.contains(host) ? nil : $0 } ?? place(url), url: url))
+        pages.append(
+            PreviewPage(
+                label: label.flatMap { $0.contains(host) ? nil : $0 } ?? place(url),
+                url: url,
+                deploymentID: preview.deploymentID,
+                deployedAt: preview.deployedAt,
+                deploymentReady: preview.deploymentReady,
+                inspectorURL: preview.inspectorURL
+            ))
     }
     return pages
 }
