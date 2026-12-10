@@ -10,6 +10,7 @@ struct HeaderActionButton: View {
     var body: some View {
         let detail = model.detail
         let action = detail?.headerAction ?? .review(update: false)
+        let showsMerge = detail?.showsMergeInPopover == true
         let button = mergeButton(options: model.mergeOptions, isDraft: detail?.summary.isDraft == true)
         styled(
             Button {
@@ -20,8 +21,8 @@ struct HeaderActionButton: View {
             action: action, merge: button
         )
         .disabled(detail == nil)
-        .task(id: "\(action == .merge):\(detail?.headOid ?? "")") {
-            if action == .merge { await model.loadMergeOptions() }
+        .task(id: "\(showsMerge):\(detail?.headOid ?? "")") {
+            if showsMerge { await model.loadMergeOptions() }
         }
         .popover(
             isPresented: Binding(get: { app.showReview && detail != nil }, set: { app.showReview = $0 }),
@@ -30,6 +31,13 @@ struct HeaderActionButton: View {
             if let detail {
                 if action == .merge {
                     MergePopover(model: model, detail: detail) { app.showReview = false }
+                } else if detail.showsMergeInPopover {
+                    VStack(alignment: .leading, spacing: 0) {
+                        MergePopover(model: model, detail: detail, embedded: true) { app.showReview = false }
+                        Divider()
+                        ReviewPopover(model: model, detail: detail, embedded: true) { app.showReview = false }
+                    }
+                    .frame(width: 480)
                 } else {
                     ReviewPopover(model: model, detail: detail) { app.showReview = false }
                 }
@@ -49,7 +57,7 @@ struct HeaderActionButton: View {
                 Image(systemName: "checkmark").foregroundStyle(Color.diffAdd)
             }
             .labelStyle(.titleAndIcon)
-            .help("You approved this. Review it again (R)")
+            .help("You approved this. Merge or change your review (R)")
         case .merge:
             switch merge {
             case .conflicts:
@@ -124,6 +132,7 @@ struct PullStateButtons: View {
 struct MergePopover: View {
     let model: PullModel
     let detail: PullDetail
+    var embedded = false
     let onClose: () -> Void
     @State private var method: MergeMethod?
     @State private var bypass = false
@@ -148,7 +157,8 @@ struct MergePopover: View {
         }
         .font(.system(size: 13))
         .padding(14)
-        .frame(width: 380)
+        .frame(width: embedded ? nil : 380)
+        .frame(maxWidth: embedded ? .infinity : nil, alignment: .leading)
         .task { await model.loadMergeOptions() }
     }
 
@@ -228,7 +238,7 @@ struct MergePopover: View {
         HStack(spacing: 8) {
             Spacer()
             if busy || model.isSlow(.draft(false)) { ProgressView().controlSize(.small) }
-            Button("Cancel", action: onClose)
+            if !embedded { Button("Cancel", action: onClose) }
             let allowed =
                 switch readiness {
                 case .ready: true

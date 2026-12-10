@@ -29,7 +29,7 @@ import {
   Spinner,
   useAnchoredMenu,
 } from "@/components/ui";
-import { headerAction, MERGE_METHOD_ACTION, type MergeButton } from "@/lib/github/merge";
+import { headerAction, MERGE_METHOD_ACTION, showsMergeInPopover, type MergeButton } from "@/lib/github/merge";
 import type { PullDetail } from "@/lib/github/types";
 import { setPrefs, type Prefs } from "@/lib/prefs";
 import { pendingCommentCount } from "@/lib/pull-hooks";
@@ -528,7 +528,7 @@ export function PullHeader({
             aria-expanded={reviewOpen}
             aria-haspopup="dialog"
             onClick={() => onReviewOpenChange(!reviewOpen)}
-            title="You approved this. Review it again (R)"
+            title="You approved this. Merge or change your review (R)"
           >
             <Check size={13} className="text-add" />
             Approved
@@ -590,9 +590,11 @@ export function PullHeader({
             aria-label={
               action.type === "merge"
                 ? "Merge pull request"
-                : pull.viewerHasReviewed
-                  ? "Update review"
-                  : "Submit review"
+                : showsMergeInPopover(pull)
+                  ? "Merge or change review"
+                  : pull.viewerHasReviewed
+                    ? "Update review"
+                    : "Submit review"
             }
             className="absolute top-full right-0 z-30 mt-1.5 overflow-hidden rounded-xl bg-raised text-[13px] shadow-popover"
           >

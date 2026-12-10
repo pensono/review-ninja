@@ -45,6 +45,18 @@ export function headerAction(pull: PullDetail): HeaderAction {
 }
 
 /**
+ * Whether the top-right popover should offer merge / auto-merge controls:
+ * always for the author's open PR, and also for open PRs that are already approved
+ * when no pending review is waiting to be submitted.
+ */
+export function showsMergeInPopover(pull: PullDetail): boolean {
+  if (pull.state !== "OPEN") return false;
+  const action = headerAction(pull);
+  if (action.type === "merge" || action.type === "approved") return true;
+  return pull.pendingReviewId === null && pull.reviewDecision === "APPROVED";
+}
+
+/**
  * What the viewer can turn the pull request into: a draft or not, and closed or not. Null where they can't,
  * because they may not change it or because it has merged.
  */

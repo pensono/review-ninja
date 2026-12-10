@@ -19,6 +19,7 @@ interface ReviewPopoverProps {
   order: readonly string[];
   /** The summary being written, kept while the popover is closed. */
   summary: string;
+  embedded?: boolean;
   onSummaryChange: (summary: string) => void;
   onOpenThread: (thread: ReviewThread) => void;
   onSubmitted: () => void;
@@ -30,6 +31,7 @@ export function ReviewPopover({
   actions,
   order,
   summary,
+  embedded = false,
   onSummaryChange,
   onOpenThread,
   onSubmitted,
@@ -44,8 +46,8 @@ export function ReviewPopover({
   const canComment = summary.trim() !== "" || items.length > 0;
 
   useEffect(() => {
-    textarea.current?.focus();
-  }, []);
+    if (!embedded) textarea.current?.focus();
+  }, [embedded]);
 
   const submit = async (event: ReviewEvent) => {
     if ((event === "COMMENT" && !canComment) || busy) return;
@@ -69,16 +71,22 @@ export function ReviewPopover({
   };
 
   return (
-    <div className="flex w-[480px] flex-col">
-      <div className="px-3 pt-2.5 pb-1 text-[12px] text-fg-2">
-        {items.length === 0 ? (
-          <>
-            No pending comments. Select lines and press <Kbd>C</Kbd> to add one.
-          </>
-        ) : (
-          `${items.length} pending ${items.length === 1 ? "comment" : "comments"} will be posted`
-        )}
-      </div>
+    <div className={cn("flex flex-col", embedded ? "w-full" : "w-[480px]")}>
+      {embedded ? (
+        <div className="px-3.5 pt-3 pb-1 text-[12px] font-semibold text-fg-2">
+          {pull.viewerHasReviewed ? "Change your review" : "Leave a review"}
+        </div>
+      ) : (
+        <div className="px-3 pt-2.5 pb-1 text-[12px] text-fg-2">
+          {items.length === 0 ? (
+            <>
+              No pending comments. Select lines and press <Kbd>C</Kbd> to add one.
+            </>
+          ) : (
+            `${items.length} pending ${items.length === 1 ? "comment" : "comments"} will be posted`
+          )}
+        </div>
+      )}
       {items.length > 0 && (
         <ul className="max-h-[216px] overflow-y-auto px-1.5 pb-1.5">
           {items.map((item) => (
@@ -92,7 +100,7 @@ export function ReviewPopover({
         </ul>
       )}
 
-      <div className="flex flex-col gap-2 border-t border-line-soft p-3">
+      <div className={cn("flex flex-col gap-2", embedded ? "px-3.5 pt-1 pb-3.5" : "border-t border-line-soft p-3")}>
         <MentionTextarea
           ref={textarea}
           value={summary}
@@ -104,7 +112,7 @@ export function ReviewPopover({
             }
           }}
           placeholder="Leave a summary (optional)"
-          rows={3}
+          rows={embedded ? 2 : 3}
           className="selectable w-full resize-none rounded-md border border-line bg-bg px-2.5 py-2 leading-snug outline-none placeholder:text-fg-3 focus:border-accent"
         />
 
@@ -152,7 +160,7 @@ export function ReviewPopover({
               </Button>
               {!pull.viewerDidAuthor && (
                 <Button
-                  variant="primary"
+                  variant={embedded ? "default" : "primary"}
                   disabled={busy !== null}
                   busy={busy === "APPROVE"}
                   title="Submit, approving these changes"

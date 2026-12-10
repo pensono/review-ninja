@@ -727,7 +727,7 @@ final class PullModel {
             guard let previous, next.differ(from: previous) else { return }
             Logger.pull.info("\(self.ref) changed on GitHub")
             reload()
-            if detail?.headerAction == .merge { await loadMergeOptions() }
+            if detail?.showsMergeInPopover == true { await loadMergeOptions() }
         } catch {
             Logger.pull.debug("Could not ask whether \(self.ref) changed: \(error)")
         }
@@ -738,7 +738,7 @@ final class PullModel {
         reload()
         guard !isSession else { return }
         reloadAsked = true
-        if detail?.headerAction == .merge { Task { await loadMergeOptions() } }
+        if detail?.showsMergeInPopover == true { Task { await loadMergeOptions() } }
         if selection == .preview { app.cachedPreviewTabs(for: ref)?.current.reload() }
         if selection == .agent { app.cachedAgentTabs(for: ref)?.current.reload() }
     }
@@ -3029,7 +3029,7 @@ final class PullModel {
     /// Loads again the pull request and how it can merge, as far as `records` asks.
     func loadAgain(_ records: Set<Record>) async {
         if records.contains(.pull) { await load() }
-        if records.contains(.mergeOptions), detail?.headerAction == .merge { await loadMergeOptions() }
+        if records.contains(.mergeOptions), detail?.showsMergeInPopover == true { await loadMergeOptions() }
     }
 
     /// Marks the current file viewed (or staged for uncommitted changes) and, with `advance`, moves on to the next one still to review.

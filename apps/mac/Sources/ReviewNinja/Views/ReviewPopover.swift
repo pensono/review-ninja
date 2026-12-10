@@ -5,6 +5,7 @@ import SwiftUI
 struct ReviewPopover: View {
     let model: PullModel
     let detail: PullDetail
+    var embedded = false
     let onClose: () -> Void
     @State private var confirmDiscard = false
 
@@ -15,16 +16,25 @@ struct ReviewPopover: View {
         let items = pendingComments(detail.threads, order: model.orderedFiles.map(\.path))
         let changed = Set(model.orderedFiles.map(\.path))
         VStack(alignment: .leading, spacing: 0) {
-            Text(
-                items.isEmpty
-                    ? "No pending comments. Select lines and press C to add one."
-                    : "\(items.count) pending \(items.count == 1 ? "comment" : "comments") will be posted"
-            )
-            .font(.system(size: 12))
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 14)
-            .padding(.top, 12)
-            .padding(.bottom, items.isEmpty ? 12 : 4)
+            if embedded {
+                Text(detail.viewerHasReviewed ? "Change your review" : "Leave a review")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 14)
+                    .padding(.top, 12)
+                    .padding(.bottom, items.isEmpty ? 0 : 4)
+            } else {
+                Text(
+                    items.isEmpty
+                        ? "No pending comments. Select lines and press C to add one."
+                        : "\(items.count) pending \(items.count == 1 ? "comment" : "comments") will be posted"
+                )
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 14)
+                .padding(.top, 12)
+                .padding(.bottom, items.isEmpty ? 12 : 4)
+            }
 
             if !items.isEmpty {
                 ScrollView {
@@ -41,11 +51,15 @@ struct ReviewPopover: View {
                 }
                 .frame(height: min(CGFloat(items.count) * 28 + 6, 222))
             }
-            Divider()
-            footer(pending: items.count).padding(14)
+            if !embedded { Divider() }
+            footer(pending: items.count)
+                .padding(.horizontal, 14)
+                .padding(.top, embedded ? 8 : 14)
+                .padding(.bottom, 14)
         }
         .font(.system(size: 13))
-        .frame(width: 480)
+        .frame(width: embedded ? nil : 480)
+        .frame(maxWidth: embedded ? .infinity : nil, alignment: .leading)
     }
 
     private func footer(pending: Int) -> some View {
@@ -57,9 +71,9 @@ struct ReviewPopover: View {
                 text: Binding(get: { summary }, set: { model.drafts[draftKey] = $0 }),
                 model: model,
                 placeholder: "Leave a summary (optional)",
-                height: 60,
+                height: embedded ? 48 : 60,
                 disabled: busy,
-                autoFocus: true,
+                autoFocus: !embedded,
                 showFocusRing: false
             )
 
@@ -91,28 +105,42 @@ struct ReviewPopover: View {
                         }
                         .help("Submit, asking for changes before this can merge")
                     }
-                    Button {
-                        submit(.comment)
-                    } label: {
-                        Label("Comment", systemImage: "bubble.left")
-                    }
-                    .keyboardShortcut(.return, modifiers: .command)
-                    .disabled(!canComment)
-                    .help(canComment ? "Submit without a verdict (⌘↩)" : "Write a summary or add a comment first")
-                    .modifier(Prominent(isOn: detail.viewerDidAuthor))
+                    commentButton(canComment: canComment)
                     if !detail.viewerDidAuthor {
                         Button {
                             submit(.approve)
                         } label: {
                             Label("Approve", systemImage: "checkmark")
                         }
-                        .buttonStyle(.borderedProminent)
+                        .modifier(Prominent(isOn: !embedded))
                         .help("Submit, approving these changes")
                     }
                 }
             }
             .labelStyle(.titleAndIcon)
             .disabled(busy)
+        }
+    }
+
+    @ViewBuilder
+    private func commentButton(canComment: Bool) -> some View {
+        let button = Button {
+            submit(.comment)
+        } label: {
+            Label("Comment", systemImage: "bubble.left")
+        }
+        .disabled(!canComment)
+        .help(
+            canComment
+                ? (embedded ? "Submit without a verdict" : "Submit without a verdict (⌘↩)")
+                : "Write a summary or add a comment first"
+        )
+        .modifier(Prominent(isOn: detail.viewerDidAuthor))
+
+        if embedded {
+            button
+        } else {
+            button.keyboardShortcut(.return, modifiers: .command)
         }
     }
 

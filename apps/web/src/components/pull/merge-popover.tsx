@@ -26,20 +26,21 @@ interface MergePopoverProps {
   pullRef: PullRef;
   pull: PullDetail;
   actions: PullActions;
+  embedded?: boolean;
   onClose: () => void;
 }
 
 /**
- * Merging the viewer's own pull request: whether GitHub would merge it now, how, and, for those allowed,
+ * Merging a pull request: whether GitHub would merge it now, how, and, for those allowed,
  * merging past the base branch's rules.
  */
-export function MergePopover({ pullRef, pull, actions, onClose }: MergePopoverProps) {
+export function MergePopover({ pullRef, pull, actions, embedded = false, onClose }: MergePopoverProps) {
   const options = useMergeOptions(pullRef, true);
 
   return (
-    <div className="flex w-[420px] flex-col gap-3 p-3.5">
+    <div className={cn("flex flex-col gap-3 p-3.5", embedded ? "w-full" : "w-[420px]")}>
       {options.data ? (
-        <MergeForm pull={pull} options={options.data} actions={actions} onClose={onClose} />
+        <MergeForm pull={pull} options={options.data} actions={actions} embedded={embedded} onClose={onClose} />
       ) : options.isError ? (
         <>
           <Status
@@ -65,11 +66,13 @@ function MergeForm({
   pull,
   options,
   actions,
+  embedded,
   onClose,
 }: {
   pull: PullDetail;
   options: MergeOptions;
   actions: PullActions;
+  embedded: boolean;
   onClose: () => void;
 }) {
   const [picked, setPicked] = useState<MergeMethod | null>(null);
@@ -211,9 +214,11 @@ function MergeForm({
         method && <span className="pl-[26px] text-[11px] text-fg-3">{ONLY_METHOD[method]}</span>}
 
       <div className="flex items-center justify-end gap-2">
-        <Button variant="ghost" onClick={onClose} disabled={busy}>
-          Cancel
-        </Button>
+        {!embedded && (
+          <Button variant="ghost" onClick={onClose} disabled={busy}>
+            Cancel
+          </Button>
+        )}
         {autoMerge && !bypassing ? (
           options.canDisableAutoMerge && (
             <Button busy={busy} onClick={() => void disableAutoMerge()}>

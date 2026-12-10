@@ -21,7 +21,7 @@ import {
   type CommitRange,
 } from "@/lib/commits";
 import { runLines, type RunLines } from "@/lib/diff/line-map";
-import { headerAction, mergeButton, stateActions } from "@/lib/github/merge";
+import { headerAction, mergeButton, showsMergeInPopover, stateActions } from "@/lib/github/merge";
 import type { ChangedFile, PullCommit, PullDetail, PullRef, ReviewThread } from "@/lib/github/types";
 import { useProvidePaletteFiles } from "@/lib/palette";
 import { setPrefs, usePrefs } from "@/lib/prefs";
@@ -210,7 +210,7 @@ function PullWorkspace({
   const client = useQueryClient();
   const actions = usePullActions(pullRef);
   const pinned = usePinned(pull.id);
-  const mergeOptions = useMergeOptions(pullRef, headerAction(pull).type === "merge");
+  const mergeOptions = useMergeOptions(pullRef, showsMergeInPopover(pull));
   useWatchPull(pullRef, pull.headRefOid);
 
   const [initial] = useState(() => initialPlace(pullRef, pull));
@@ -1025,21 +1025,44 @@ function PullWorkspace({
         reviewOpen={reviewing}
         onReviewOpenChange={setReviewing}
         review={
-          <ReviewPopover
-            pull={pull}
-            actions={actions}
-            order={orderedPaths}
-            summary={reviewSummary}
-            onSummaryChange={setReviewSummary}
-            onOpenThread={(thread) => {
-              setReviewing(false);
-              openThread(thread);
-            }}
-            onSubmitted={() => {
-              setReviewing(false);
-              setReviewSummary("");
-            }}
-          />
+          showsMergeInPopover(pull) ? (
+            <div className="flex w-[480px] flex-col">
+              <MergePopover pullRef={pullRef} pull={pull} actions={actions} embedded onClose={() => setReviewing(false)} />
+              <div className="border-t border-line" />
+              <ReviewPopover
+                pull={pull}
+                actions={actions}
+                order={orderedPaths}
+                summary={reviewSummary}
+                embedded
+                onSummaryChange={setReviewSummary}
+                onOpenThread={(thread) => {
+                  setReviewing(false);
+                  openThread(thread);
+                }}
+                onSubmitted={() => {
+                  setReviewing(false);
+                  setReviewSummary("");
+                }}
+              />
+            </div>
+          ) : (
+            <ReviewPopover
+              pull={pull}
+              actions={actions}
+              order={orderedPaths}
+              summary={reviewSummary}
+              onSummaryChange={setReviewSummary}
+              onOpenThread={(thread) => {
+                setReviewing(false);
+                openThread(thread);
+              }}
+              onSubmitted={() => {
+                setReviewing(false);
+                setReviewSummary("");
+              }}
+            />
+          )
         }
         mergeState={mergeButton(mergeOptions.data, pull.isDraft)}
         more={stateMenu}

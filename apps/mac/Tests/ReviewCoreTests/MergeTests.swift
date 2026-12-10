@@ -4,12 +4,13 @@ import Testing
 @testable import ReviewCore
 
 private func detail(
-    author: Bool = false, state: PullState = .open, latest: ReviewState? = nil, pending: Bool = false
+    author: Bool = false, state: PullState = .open, latest: ReviewState? = nil, pending: Bool = false,
+    decision: ReviewDecision? = nil
 ) -> PullDetail {
     PullDetail(
         summary: PullSummary(
             id: "p", ref: PullRef(owner: "o", repo: "r", number: 1), title: "t", url: nil, state: state,
-            isDraft: false, author: nil, createdAt: .distantPast, updatedAt: .distantPast, reviewDecision: nil,
+            isDraft: false, author: nil, createdAt: .distantPast, updatedAt: .distantPast, reviewDecision: decision,
             checkState: nil),
         additions: 0, deletions: 0, changedFiles: 0, body: "", baseRefName: "main", baseOid: "b", headLabel: "h",
         headOid: "h", commitCount: 0, commits: [], viewerDidAuthor: author, pendingReviewID: pending ? "r" : nil,
@@ -42,6 +43,18 @@ private func rule(_ type: String, methods: [String]? = nil, ruleset: Int? = nil)
         #expect(detail(latest: .approved, pending: true).headerAction == .review(update: true))
         #expect(detail(author: true, pending: true).headerAction == .review(update: false))
         #expect(detail(state: .merged, pending: true).headerAction == .review(update: false))
+    }
+
+    @Test func offersMergeControlsInPopoverForApprovedOpenPullRequests() {
+        #expect(detail(latest: .approved).showsMergeInPopover)
+        #expect(detail(decision: .approved).showsMergeInPopover)
+        #expect(detail(author: true).showsMergeInPopover)
+        #expect(!detail().showsMergeInPopover)
+        #expect(!detail(latest: .commented).showsMergeInPopover)
+        #expect(!detail(latest: .approved, pending: true).showsMergeInPopover)
+        #expect(!detail(pending: true, decision: .approved).showsMergeInPopover)
+        #expect(!detail(state: .closed, latest: .approved).showsMergeInPopover)
+        #expect(!detail(state: .merged, latest: .approved).showsMergeInPopover)
     }
 
     @Test func offersTheStateChangesTheViewerMayMake() {

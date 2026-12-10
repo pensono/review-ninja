@@ -71,6 +71,15 @@ extension PullDetail {
         if viewerLatestReview == .approved { return .approved }
         return .review(update: viewerHasReviewed)
     }
+
+    /// Whether the top-right popover should offer merge / auto-merge controls:
+    /// always for the author's open PR, and also for open PRs that are already approved
+    /// when no pending review is waiting to be submitted.
+    public var showsMergeInPopover: Bool {
+        guard summary.state == .open else { return false }
+        if headerAction == .merge || headerAction == .approved { return true }
+        return pendingReviewID == nil && summary.reviewDecision == .approved
+    }
 }
 
 extension PullSummary {

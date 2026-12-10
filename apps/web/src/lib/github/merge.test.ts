@@ -6,6 +6,7 @@ import {
   initialMergeMethod,
   mergeButton,
   mergeReadiness,
+  showsMergeInPopover,
   stateChanges,
 } from "./merge";
 import type { MergeMethod, MergeOptions, PullDetail } from "./types";
@@ -52,6 +53,23 @@ describe("headerAction", () => {
     expect(headerAction(pull({ ...pending, viewerDidAuthor: true }))).toEqual({ type: "review", update: true });
     expect(headerAction(pull({ ...pending, viewerLatestReview: "APPROVED" }))).toEqual({ type: "review", update: true });
     expect(headerAction(pull({ ...pending, state: "MERGED" }))).toEqual({ type: "review", update: true });
+  });
+});
+
+describe("showsMergeInPopover", () => {
+  it("shows merge controls for author PRs and open approved PRs", () => {
+    expect(showsMergeInPopover(pull({ viewerDidAuthor: true }))).toBe(true);
+    expect(showsMergeInPopover(pull({ viewerLatestReview: "APPROVED" }))).toBe(true);
+    expect(showsMergeInPopover(pull({ reviewDecision: "APPROVED" }))).toBe(true);
+  });
+
+  it("hides merge controls when unapproved, pending review, closed, or merged", () => {
+    expect(showsMergeInPopover(pull())).toBe(false);
+    expect(showsMergeInPopover(pull({ viewerLatestReview: "COMMENTED" }))).toBe(false);
+    expect(showsMergeInPopover(pull({ viewerLatestReview: "APPROVED", pendingReviewId: "PRR_1" }))).toBe(false);
+    expect(showsMergeInPopover(pull({ reviewDecision: "APPROVED", pendingReviewId: "PRR_1" }))).toBe(false);
+    expect(showsMergeInPopover(pull({ state: "CLOSED", viewerLatestReview: "APPROVED" }))).toBe(false);
+    expect(showsMergeInPopover(pull({ state: "MERGED", viewerLatestReview: "APPROVED" }))).toBe(false);
   });
 });
 
