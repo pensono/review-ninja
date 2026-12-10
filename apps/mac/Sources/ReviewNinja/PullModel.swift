@@ -2797,11 +2797,14 @@ final class PullModel {
         threadExpanded[thread.id] = !resolved
         let current = detail?.threads.first { $0.id == thread.id }?.isResolved ?? thread.isResolved
         send(.resolved(threadID: thread.id, resolved), current: current) { [weak self] on in
-            guard let self, let index = detail?.threads.firstIndex(where: { $0.id == thread.id }) else { return }
-            detail?.threads[index].isResolved = on
-            detail?.threads[index].viewerCanResolve = !on
-            detail?.threads[index].viewerCanUnresolve = on
-            detail?.summary.openThreadCount = detail?.threads.filter { !$0.isResolved }.count
+            guard let self, var currentDetail = self.detail,
+                let index = currentDetail.threads.firstIndex(where: { $0.id == thread.id })
+            else { return }
+            currentDetail.threads[index].isResolved = on
+            currentDetail.threads[index].viewerCanResolve = !on
+            currentDetail.threads[index].viewerCanUnresolve = on
+            currentDetail.summary.openThreadCount = currentDetail.threads.filter { !$0.isResolved }.count
+            self.detail = currentDetail
         }
     }
 
