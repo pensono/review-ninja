@@ -299,13 +299,15 @@ private struct SidebarSection: Identifiable {
 
 /// Rows a section lists until asked for more.
 private let sectionRows = 7
+/// Additional rows revealed each time "Show More" is pressed.
+private let sectionPageSize = 20
 
 /// Pinned and recently opened pull requests, the viewer's own sections, and the inbox:
 /// those waiting on the viewer, written by them, or reviewed by them. In the order the
 /// viewer arranged them.
 struct Sidebar: View {
     @Bindable var app: AppModel
-    @State private var expanded: Set<String> = []
+    @State private var visibleLimits: [String: Int] = [:]
     @State private var hoveredHeader: String?
     @State private var hoveredRow: SidebarRowKey?
     @State private var pinDrag: PinDrag?
@@ -582,7 +584,8 @@ struct Sidebar: View {
         let items = filtered(section.items ?? [])
         // Filtering already narrows the list, so every match shows.
         let limited = !alone && filter.isEmpty && items.count > sectionRows
-        let shown = limited && !expanded.contains(section.id) ? Array(items.prefix(sectionRows)) : items
+        let limit = visibleLimits[section.id] ?? sectionRows
+        let shown = limited && limit < items.count ? Array(items.prefix(limit)) : items
         return (shown, limited, items.count)
     }
 
@@ -590,7 +593,8 @@ struct Sidebar: View {
         _ section: SidebarSection, alone: Bool, listed: Set<String>, isTop: Bool
     ) -> some View {
         let (shownItems, limited, total) = displayedItems(of: section)
-        let isExpanded = expanded.contains(section.id)
+        let remaining = max(0, total - shownItems.count)
+        let isExpanded = shownItems.count > sectionRows
         return VStack(alignment: .leading, spacing: Self.rowSpacing) {
             HStack {
                 Text(section.title)
@@ -635,12 +639,25 @@ struct Sidebar: View {
             }
 
             if limited {
-                Button(isExpanded ? "Show Fewer" : "Show \(total - sectionRows) More") {
-                    withAnimation(reduceMotion ? nil : AppModel.sidebarAnimation) {
-                        if isExpanded { expanded.remove(section.id) } else { expanded.insert(section.id) }
+                HStack(spacing: 10) {
+                    if remaining > 0 {
+                        let nextBatch = min(sectionPageSize, remaining)
+                        Button("Show \(remaining) More") {
+                            withAnimation(reduceMotion ? nil : AppModel.sidebarAnimation) {
+                                visibleLimits[section.id] = shownItems.count + nextBatch
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    if isExpanded {
+                        Button("Show Fewer") {
+                            withAnimation(reduceMotion ? nil : AppModel.sidebarAnimation) {
+                                visibleLimits[section.id] = nil
+                            }
+                        }
+                        .buttonStyle(.plain)
                     }
                 }
-                .buttonStyle(.plain)
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 8)

@@ -356,6 +356,7 @@ function AnimatedRows({
 
 /** Rows a section lists until asked for more. */
 const SECTION_ROWS = 7;
+const SECTION_PAGE_SIZE = 20;
 
 interface SectionData {
   id: string;
@@ -388,7 +389,7 @@ function Section({
   filter: string;
 }) {
   const [open, setOpen] = useState(true);
-  const [expanded, setExpanded] = useState(false);
+  const [visibleCount, setVisibleCount] = useState(SECTION_ROWS);
   const [menuAt, setMenuAt] = useState<{ x: number; y: number } | null>(null);
   const closeMenu = useCallback(() => setMenuAt(null), []);
   const rows = useMemo(
@@ -402,7 +403,9 @@ function Section({
 
   // Filtering already narrows the list, so every match shows.
   const limited = !alone && !filter && rows.length > SECTION_ROWS;
-  const shown = limited && !expanded ? rows.slice(0, SECTION_ROWS) : rows;
+  const shown = limited && visibleCount < rows.length ? rows.slice(0, visibleCount) : rows;
+  const remaining = Math.max(0, rows.length - shown.length);
+  const isExpanded = shown.length > SECTION_ROWS;
 
   const menu: MenuItem[] = [
     { label: open ? "Collapse" : "Expand", onSelect: () => setOpen(!open) },
@@ -455,13 +458,26 @@ function Section({
           {/* While filtering, the rows' places are not the section's own. */}
           {all && <AnimatedRows rows={shown} filter={filter} onMove={filter ? undefined : onMove} />}
           {limited && (
-            <button
-              type="button"
-              onClick={() => setExpanded((value) => !value)}
-              className="self-start rounded px-2 py-1 text-[11px] text-fg-3 hover:text-fg-2"
-            >
-              {expanded ? "Show fewer" : `Show ${rows.length - SECTION_ROWS} more`}
-            </button>
+            <div className="flex items-center gap-2">
+              {remaining > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setVisibleCount(shown.length + Math.min(SECTION_PAGE_SIZE, remaining))}
+                  className="self-start rounded px-2 py-1 text-[11px] text-fg-3 hover:text-fg-2"
+                >
+                  Show {remaining} more
+                </button>
+              )}
+              {isExpanded && (
+                <button
+                  type="button"
+                  onClick={() => setVisibleCount(SECTION_ROWS)}
+                  className="self-start rounded px-2 py-1 text-[11px] text-fg-3 hover:text-fg-2"
+                >
+                  Show fewer
+                </button>
+              )}
+            </div>
           )}
           {!all && !error && (
             <div className="px-2 py-1.5">
@@ -470,7 +486,7 @@ function Section({
           )}
           {!all && error && <div className="px-2 py-1 text-fg-2">Could not load: {error.message}</div>}
           {all && rows.length === 0 && <div className="px-2 py-1 text-fg-3">Nothing here</div>}
-          {!filter && (alone || expanded) && all && total !== undefined && total > all.length && (
+          {!filter && (alone || remaining === 0) && all && total !== undefined && total > all.length && (
             <div className="px-2 py-1 text-[11px] text-fg-3">Showing the {all.length} most recently updated</div>
           )}
         </div>
