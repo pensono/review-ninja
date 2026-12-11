@@ -16,6 +16,8 @@ export interface Command {
   title: string;
   group: string;
   shortcut?: Shortcut;
+  /** Additional shortcuts that also trigger this command. */
+  extraShortcuts?: Shortcut[];
   /** Hidden from the palette; reachable only by its shortcut. */
   hidden?: boolean;
   run: () => void;
@@ -121,8 +123,13 @@ export function dispatchShortcut(event: KeyboardEvent): boolean {
   if (event.defaultPrevented || pressesControl(event)) return false;
   const typing = isTyping(event);
   for (const command of registry.values()) {
-    if (!command.shortcut || !matches(event, command.shortcut)) continue;
-    if (typing && !command.shortcut.mod) continue;
+    const shortcuts = [
+      ...(command.shortcut ? [command.shortcut] : []),
+      ...(command.extraShortcuts ?? []),
+    ];
+    const matched = shortcuts.find((shortcut) => matches(event, shortcut));
+    if (!matched) continue;
+    if (typing && !matched.mod) continue;
     event.preventDefault();
     command.run();
     return true;

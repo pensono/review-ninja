@@ -501,7 +501,14 @@ function SessionWorkspace({ session, folder }: { session: CursorSession; folder:
       },
       { id: "file.next", title: "Next file", group: "Navigate", shortcut: key("j"), run: () => stepFile(1) },
       { id: "file.previous", title: "Previous file", group: "Navigate", shortcut: key("k"), run: () => stepFile(-1) },
-      { id: "change.next", title: "Next change", group: "Navigate", shortcut: key("z"), run: () => stepChange(1) },
+      {
+        id: "change.next",
+        title: "Next change",
+        group: "Navigate",
+        shortcut: key("z"),
+        extraShortcuts: [key(",")],
+        run: () => stepChange(1),
+      },
       {
         id: "change.previous",
         title: "Previous change",
@@ -528,6 +535,7 @@ function SessionWorkspace({ session, folder }: { session: CursorSession; folder:
         title: "Toggle staged, then go to the next unstaged file",
         group: "Review",
         shortcut: key("v"),
+        extraShortcuts: [key(".")],
         run: () => selectedFile && toggleStaged(selectedFile),
       },
       {
@@ -662,7 +670,7 @@ function SessionWorkspace({ session, folder }: { session: CursorSession; folder:
         initialPosition={target.position}
         scrollMemory={scrollMemory}
         doneLabel="Staged"
-        doneTitle="Stage (V)"
+        doneTitle="Stage (V / .)"
         onToggleDone={() => toggleStaged(selectedFile)}
         slow={slowStaging(selectedFile)}
         onNavigateChange={stepChange}

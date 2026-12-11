@@ -100,6 +100,21 @@ enum KeyCommand: String, CaseIterable {
         case .togglePin: "Pin or Unpin"
         }
     }
+
+    static func from(characters: String, shift: Bool) -> KeyCommand? {
+        if let command = KeyCommand(rawValue: characters),
+            // Caps Lock alone also types upper case.
+            shift == (characters != characters.lowercased())
+        {
+            return command
+        }
+        guard !shift else { return nil }
+        switch characters {
+        case ".": return .toggleViewed
+        case ",": return .nextChange
+        default: return nil
+        }
+    }
 }
 
 @MainActor
@@ -242,7 +257,7 @@ final class KeyCommands {
             case .toggleTab:
                 pull.choosePreset(pull.preset == .all ? .unreviewed : .all)
                 return
-            case .review, .openOnGitHub, .toggleStatus, .toggleComments, .togglePreview, .toggleAgent: return
+            case .review, .openOnGitHub, .toggleStatus, .toggleComments, .toggleAgent: return
             default: break
             }
         }
@@ -373,9 +388,8 @@ final class KeyCommands {
         }
         // Space presses the focused button, which keyboard users rely on.
         if code == space, window.firstResponder is NSButton { return false }
-        guard let characters = event.charactersIgnoringModifiers, let command = KeyCommand(rawValue: characters),
-            // Caps Lock alone also types upper case.
-            modifiers.contains(.shift) == (characters != characters.lowercased())
+        guard let characters = event.charactersIgnoringModifiers,
+            let command = KeyCommand.from(characters: characters, shift: modifiers.contains(.shift))
         else {
             return false
         }

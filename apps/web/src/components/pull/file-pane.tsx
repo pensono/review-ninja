@@ -145,7 +145,7 @@ export function FilePane({
       file={file}
       state={state}
       doneLabel="Viewed"
-      doneTitle="Mark as viewed (V)"
+      doneTitle="Mark as viewed (V / .)"
       onToggleDone={onToggleViewed}
       slow={actions.isSlow({ type: "viewed", path: file.path, viewed: true })}
       commits={commits && { ...commits, note: "Comments go on the latest code." }}
@@ -263,7 +263,7 @@ export function FileFrame({
               <IconButton label="Previous change (⇧Z)" onClick={() => onNavigateChange(-1)}>
                 <ArrowUp size={14} />
               </IconButton>
-              <IconButton label="Next change (Z)" onClick={() => onNavigateChange(1)}>
+              <IconButton label="Next change (Z / ,)" onClick={() => onNavigateChange(1)}>
                 <ArrowDown size={14} />
               </IconButton>
             </>

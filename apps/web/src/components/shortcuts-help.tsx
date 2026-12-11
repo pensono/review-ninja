@@ -31,9 +31,14 @@ export function ShortcutsHelp({ onClose }: { onClose: () => void }) {
               {list.map((command) => (
                 <div key={command.id} className="flex min-h-7 items-center gap-3 py-0.5">
                   <span className="min-w-0 flex-1 text-fg-2">{command.title}</span>
-                  <span className="flex shrink-0 gap-1">
-                    {shortcutKeys(command.shortcut!).map((keyLabel) => (
-                      <Kbd key={keyLabel}>{keyLabel}</Kbd>
+                  <span className="flex shrink-0 items-center gap-1">
+                    {[command.shortcut!, ...(command.extraShortcuts ?? [])].map((shortcut, index) => (
+                      <span key={shortcutKeys(shortcut).join("+")} className="flex items-center gap-1">
+                        {index > 0 && <span className="text-[11px] text-fg-3">/</span>}
+                        {shortcutKeys(shortcut).map((keyLabel) => (
+                          <Kbd key={keyLabel}>{keyLabel}</Kbd>
+                        ))}
+                      </span>
                     ))}
                   </span>
                 </div>

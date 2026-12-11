@@ -136,7 +136,7 @@ struct FilePane: View {
                         Text(label).onTapGesture { viewed.wrappedValue.toggle() }.accessibilityHidden(true)
                     }
                     .controlSize(.small)
-                    .help(model.stagesFiles ? "Stage this file once reviewed (V)" : "Mark this file as viewed (V)")
+                    .help(model.stagesFiles ? "Stage this file once reviewed (V / .)" : "Mark this file as viewed (V / .)")
                 }
             }
         }

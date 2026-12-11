@@ -879,7 +879,14 @@ function PullWorkspace({
         shortcut: key("k"),
         run: () => (tab === "comments" ? commentsView.current?.step(-1) : stepFile(-1)),
       },
-      { id: "change.next", title: "Next change", group: "Navigate", shortcut: key("z"), run: () => stepChange(1) },
+      {
+        id: "change.next",
+        title: "Next change",
+        group: "Navigate",
+        shortcut: key("z"),
+        extraShortcuts: [key(",")],
+        run: () => stepChange(1),
+      },
       {
         id: "change.previous",
         title: "Previous change",
@@ -947,6 +954,7 @@ function PullWorkspace({
           : "Toggle viewed, then go to the next unviewed file",
         group: "Review",
         shortcut: key("v"),
+        extraShortcuts: [key(".")],
         run: () =>
           showsUncommitted
             ? pendingSelected && toggleStaged(pendingSelected)
@@ -1316,7 +1324,7 @@ function PullWorkspace({
               initialPosition={target.position}
               scrollMemory={scrollMemory}
               doneLabel={showsUncommitted ? "Staged" : "Viewed"}
-              doneTitle={showsUncommitted ? "Stage (V)" : "Mark as viewed (V)"}
+              doneTitle={showsUncommitted ? "Stage (V / .)" : "Mark as viewed (V / .)"}
               onToggleDone={
                 showsUncommitted
                   ? () => toggleStaged(pendingSelected)
