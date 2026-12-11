@@ -305,10 +305,33 @@ private struct PullView: View {
             } else if let detail = model.detail {
                 BottomPane(isOpen: model.searchOpen) {
                     if model.isSession {
-                        SidePane {
-                            FileTreeView(model: model)
-                        } main: {
-                            changes
+                        if model.hasPreview {
+                            PullTabPager(
+                                tabs: [.changes, .preview],
+                                selection: model.tab,
+                                enabled: !app.showQuickOpen && app.lightboxImage == nil,
+                                transition: tabTransition,
+                                onSelect: { model.showTab($0) }
+                            ) { tab in
+                                switch tab {
+                                case .preview:
+                                    if let tabs = model.previewTabs {
+                                        PreviewView(tabs: tabs, pages: model.previewPages)
+                                    }
+                                default:
+                                    SidePane {
+                                        FileTreeView(model: model)
+                                    } main: {
+                                        changes
+                                    }
+                                }
+                            }
+                        } else {
+                            SidePane {
+                                FileTreeView(model: model)
+                            } main: {
+                                changes
+                            }
                         }
                     } else {
                         PullTabPager(
@@ -335,7 +358,7 @@ private struct PullView: View {
                                 CommentsView(model: model, detail: detail)
                             case .preview:
                                 if let tabs = model.previewTabs {
-                                    PreviewView(tabs: tabs, pages: detail.previewPages)
+                                    PreviewView(tabs: tabs, pages: model.previewPages)
                                 }
                             }
                         }
@@ -372,12 +395,14 @@ private struct PullView: View {
             }
         }
         // A session's agent may still be writing, so its changes are read again while the app is in front, as is
-        // the checkout of one on a pull request's branch.
+        // the checkout of one on a pull request's branch. Also check for running local `portless` dev servers.
         .task(id: model.ref) {
             guard !model.isSession || model.session?.folder != nil else { return }
+            model.refreshPortlessPages()
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(4))
                 guard NSApp.isActive else { continue }
+                model.refreshPortlessPages()
                 if model.isSession { model.reload() } else { model.reloadCheckout() }
             }
         }
@@ -467,12 +492,30 @@ private struct PullView: View {
             ToolbarItem(placement: .navigation) { titleView }
         }
         if model.isSession {
+            if model.hasPreview {
+                let tabBar = PullTabBar(
+                    tabs: [.changes, .preview],
+                    selection: model.tab,
+                    disabled: false,
+                    transition: tabTransition,
+                    onSelect: { model.showTab($0) }
+                )
+                .help("Changes or local portless preview (B)")
+                if #available(macOS 26, *) {
+                    ToolbarItem(placement: .principal) { tabBar }
+                        .sharedBackgroundVisibility(.hidden)
+                } else {
+                    ToolbarItem(placement: .principal) { tabBar }
+                }
+            }
             if #available(macOS 26, *) {
                 ToolbarSpacer(.flexible)
             }
-            DiffToolbarItems(app: app, placement: .primaryAction)
-            if #available(macOS 26, *) {
-                ToolbarSpacer(.fixed, placement: .primaryAction)
+            if model.tab == .changes {
+                DiffToolbarItems(app: app, placement: .primaryAction)
+                if #available(macOS 26, *) {
+                    ToolbarSpacer(.fixed, placement: .primaryAction)
+                }
             }
             ToolbarItem(placement: .primaryAction) {
                 let pinned = model.session.map { app.saved.isSessionPinned($0.id) } ?? false

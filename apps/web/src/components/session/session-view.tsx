@@ -1,6 +1,6 @@
 "use client";
 
-import { useQueries, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Bot, Copy, FileText, MessageSquarePlus, Pin } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
 
@@ -10,12 +10,14 @@ import { DefinitionPopover } from "@/components/pull/definition-popover";
 import { DiffView, type DiffViewHandle, type InitialPosition, type RevealTarget } from "@/components/pull/diff-view";
 import { FileFrame, Placeholder, type ShownCommits } from "@/components/pull/file-pane";
 import { FileTree, type TreeWords } from "@/components/pull/file-tree";
+import { PreviewSlot } from "@/components/pull/preview-pool";
 import { DiffControls, PageHeader } from "@/components/pull/pull-header";
 import { SearchPanel, type SearchHit } from "@/components/pull/search-panel";
 import { useGoToDefinition } from "@/components/pull/use-go-to-definition";
 import { EMPTY_QUERY } from "@/components/query-input";
 import { Resizer } from "@/components/resizer";
 import { Button, IconButton, Spinner } from "@/components/ui";
+import { api } from "@/lib/api";
 import type { ViewMode } from "@/lib/diff/layout";
 import { key, mod, useCommands, type Command } from "@/lib/commands";
 import { narrowed, rangeLabel, type CommitRange } from "@/lib/commits";
@@ -427,6 +429,37 @@ function SessionWorkspace({ session, folder }: { session: CursorSession; folder:
     [stage, target.path, ordered, selectedIndex, open],
   );
 
+  const [sessionTabState, setSessionTabState] = useState<{ id: string; tab: "changes" | "preview" }>({
+    id: session.id,
+    tab: "changes",
+  });
+  const sessionTab = sessionTabState.id === session.id ? sessionTabState.tab : "changes";
+  const setSessionTab = useCallback(
+    (tab: "changes" | "preview") => setSessionTabState({ id: session.id, tab }),
+    [session.id],
+  );
+  const effectiveFolder = data?.folder ?? folder;
+  const effectiveBranch = data?.branch ?? session.branch ?? null;
+  const effectiveRepos = useMemo(() => session.repos ?? [], [session.repos]);
+  const portlessQuery = useQuery({
+    queryKey: ["portless", "session", session.id, effectiveFolder, ...effectiveRepos, effectiveBranch],
+    queryFn: () =>
+      api.portlessPages({
+        folder: effectiveFolder,
+        repos: effectiveRepos,
+        branch: effectiveBranch,
+      }),
+    enabled: Boolean(effectiveFolder || (effectiveRepos.length > 0 && effectiveBranch)),
+    placeholderData: keepPreviousData,
+    refetchInterval: 5000,
+    refetchIntervalInBackground: false,
+    staleTime: 2000,
+    retry: false,
+  });
+  const portlessPages = portlessQuery.data?.pages ?? [];
+  const hasPreview = portlessPages.length > 0;
+  const showingPreview = hasPreview && sessionTab === "preview";
+
   const commands = useMemo<Command[]>(
     () => [
       {
@@ -538,6 +571,17 @@ function SessionWorkspace({ session, folder }: { session: CursorSession; folder:
         shortcut: key("w"),
         run: () => setPrefs({ wrapLines: !prefs.wrapLines }),
       },
+      ...(hasPreview
+        ? [
+            {
+              id: "session.preview",
+              title: showingPreview ? "Show changes" : "Show preview",
+              group: "Navigate" as const,
+              shortcut: key("b"),
+              run: () => setSessionTab(showingPreview ? "changes" : "preview"),
+            },
+          ]
+        : []),
       {
         id: "session.pin",
         title: pinned ? "Unpin session" : "Pin session",
@@ -566,6 +610,9 @@ function SessionWorkspace({ session, folder }: { session: CursorSession; folder:
       session,
       openSearch,
       searchOpen,
+      hasPreview,
+      showingPreview,
+      setSessionTab,
     ],
   );
   useCommands(commands);
@@ -648,73 +695,115 @@ function SessionWorkspace({ session, folder }: { session: CursorSession; folder:
   return (
     <div className="flex h-full min-w-0 flex-col">
       <SessionHeader session={session} prefs={prefs} refreshing={changes.isFetching} folder={data?.folder ?? folder}>
-        <DiffControls prefs={prefs} />
+        {hasPreview && (
+          <>
+            <div className="flex rounded-md bg-active p-0.5" role="group" aria-label="Show">
+              {(
+                [
+                  { id: "changes", label: "Changes" },
+                  { id: "preview", label: "Preview" },
+                ] as const
+              ).map(({ id, label }) => (
+                <button
+                  key={id}
+                  type="button"
+                  aria-pressed={(showingPreview ? "preview" : "changes") === id}
+                  onClick={() => setSessionTab(id)}
+                  className={cn(
+                    "flex h-6 items-center gap-1.5 rounded px-2.5 text-xs font-medium",
+                    (showingPreview ? "preview" : "changes") === id
+                      ? "bg-raised text-fg shadow-[0_1px_2px_rgb(0_0_0/0.12)]"
+                      : "text-fg-2 hover:text-fg",
+                  )}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <div className="mx-1.5 h-4 w-px bg-line" />
+          </>
+        )}
+        {!showingPreview && <DiffControls prefs={prefs} />}
       </SessionHeader>
       <div className="flex min-h-0 flex-1">
-        <div style={{ width: prefs.treeWidth }} className="shrink-0">
-          <FileTree
-            files={files}
-            words={STAGED_WORDS}
-            note={note}
-            header={
-              <CommitPicker
-                presets={sessionPresets(data ?? null)}
-                preset={preset === "all" ? "all" : null}
-                onPreset={choosePreset}
-                commits={commits}
-                total={data?.commitCount ?? 0}
-                range={range}
-                onChange={showRange}
-                unpushedFrom={data?.unpushedFrom ?? null}
-                pushedLabel="Pushed"
-                uncommittedCounts={
-                  data
-                    ? {
-                        total: data.uncommittedCount,
-                        staged: data.stagedCount,
-                        unstaged: data.unstagedCount,
-                      }
-                    : null
+        {!showingPreview && (
+          <>
+            <div style={{ width: prefs.treeWidth }} className="shrink-0">
+              <FileTree
+                files={files}
+                words={STAGED_WORDS}
+                note={note}
+                header={
+                  <CommitPicker
+                    presets={sessionPresets(data ?? null)}
+                    preset={preset === "all" ? "all" : null}
+                    onPreset={choosePreset}
+                    commits={commits}
+                    total={data?.commitCount ?? 0}
+                    range={range}
+                    onChange={showRange}
+                    unpushedFrom={data?.unpushedFrom ?? null}
+                    pushedLabel="Pushed"
+                    uncommittedCounts={
+                      data
+                        ? {
+                            total: data.uncommittedCount,
+                            staged: data.stagedCount,
+                            unstaged: data.unstagedCount,
+                          }
+                        : null
+                    }
+                    uncommittedSelected={preset === "uncommitted"}
+                    onSelectUncommitted={() => choosePreset("uncommitted")}
+                    turns={turns}
+                    unpushedTurnsFrom={data?.unpushedTurnsFrom}
+                    turnRange={turnRange}
+                    onTurnRange={showTurnRange}
+                  />
                 }
-                uncommittedSelected={preset === "uncommitted"}
-                onSelectUncommitted={() => choosePreset("uncommitted")}
-                turns={turns}
-                unpushedTurnsFrom={data?.unpushedTurnsFrom}
-                turnRange={turnRange}
-                onTurnRange={showTurnRange}
+                tree={displayTree}
+                selected={target.path ?? ""}
+                openThreads={NO_COUNTS}
+                localChanges={localChangeMap}
+                filterRef={filter}
+                unchangedDirs={unchangedDirs}
+                loadingDirs={loadingDirs}
+                onToggleUnchangedDir={toggleUnchangedDir}
+                onExpandUnchangedDir={expandUnchangedDir}
+                onSelect={(path) => open(path, null, !byPath.has(path))}
+                onToggleViewed={(file: ChangedFile) => {
+                  const found = byPath.get(file.path);
+                  if (found) toggleStaged(found, false);
+                }}
+                isSlow={(file: ChangedFile) => {
+                  const found = byPath.get(file.path);
+                  return found ? slowStaging(found) : false;
+                }}
+                onHover={(file: ChangedFile) => {
+                  if (!data) return;
+                  if (file.status === "unchanged") {
+                    prefetchSessionUnchangedFile(client, session.id, file.path, data.head);
+                    return;
+                  }
+                  const found = byPath.get(file.path);
+                  if (found) prefetchSessionFile(client, session.id, data, found);
+                }}
               />
-            }
-            tree={displayTree}
-            selected={target.path ?? ""}
-            openThreads={NO_COUNTS}
-            localChanges={localChangeMap}
-            filterRef={filter}
-            unchangedDirs={unchangedDirs}
-            loadingDirs={loadingDirs}
-            onToggleUnchangedDir={toggleUnchangedDir}
-            onExpandUnchangedDir={expandUnchangedDir}
-            onSelect={(path) => open(path, null, !byPath.has(path))}
-            onToggleViewed={(file: ChangedFile) => {
-              const found = byPath.get(file.path);
-              if (found) toggleStaged(found, false);
-            }}
-            isSlow={(file: ChangedFile) => {
-              const found = byPath.get(file.path);
-              return found ? slowStaging(found) : false;
-            }}
-            onHover={(file: ChangedFile) => {
-              if (!data) return;
-              if (file.status === "unchanged") {
-                prefetchSessionUnchangedFile(client, session.id, file.path, data.head);
-                return;
-              }
-              const found = byPath.get(file.path);
-              if (found) prefetchSessionFile(client, session.id, data, found);
-            }}
-          />
+            </div>
+            <Resizer width={prefs.treeWidth} min={180} max={520} onResize={(treeWidth) => setPrefs({ treeWidth })} />
+          </>
+        )}
+        <div className="relative min-w-0 flex-1">
+          {hasPreview && (
+            <PreviewSlot
+              slotKey={`session:${session.id}`}
+              pages={portlessPages}
+              initial={null}
+              visible={showingPreview}
+            />
+          )}
+          {showingPreview ? null : pane}
         </div>
-        <Resizer width={prefs.treeWidth} min={180} max={520} onResize={(treeWidth) => setPrefs({ treeWidth })} />
-        <div className="relative min-w-0 flex-1">{pane}</div>
       </div>
       {searchOpen && (
         <>

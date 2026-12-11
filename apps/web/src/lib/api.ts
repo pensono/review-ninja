@@ -5,6 +5,7 @@ import type {
   InboxSection,
   InboxSectionId,
   MergeOptions,
+  PreviewPage,
   PullAction,
   PullDetail,
   PullRef,
@@ -168,6 +169,20 @@ export const api = {
     const params = new URLSearchParams([["q", text], ...repos.map((repo) => ["repo", repo])]);
     if (current) params.set("current", current);
     return request<PullSummary[]>(`/api/goto?${params}`);
+  },
+  /** Live `portless` dev servers running locally for a branch or checkout folder. */
+  portlessPages: (query: {
+    folder?: string | null;
+    repo?: string | null;
+    repos?: readonly string[];
+    branch?: string | null;
+  }) => {
+    const params = new URLSearchParams();
+    if (query.folder) params.set("folder", query.folder);
+    const allRepos = [...(query.repos ?? []), ...(query.repo ? [query.repo] : [])];
+    for (const r of new Set(allRepos.filter(Boolean))) params.append("repo", r);
+    if (query.branch) params.set("branch", query.branch);
+    return request<{ pages: PreviewPage[] }>(`/api/portless?${params}`);
   },
   /** The sessions pinned in Cursor on this computer. */
   sessions: () => request<CursorSession[]>("/api/sessions"),

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { previewPages } from "./previews";
+import { combinePreviewPages, previewPages } from "./previews";
 
 const web = { name: "web", url: "https://web-git-feature-acme.vercel.app" };
 const docs = { name: "docs", url: "https://docs-git-feature-acme.vercel.app" };
@@ -47,5 +47,30 @@ describe("previewPages", () => {
 
   it("offers nothing without a deployment", () => {
     expect(previewPages([], "https://web-git-feature-acme.vercel.app/x")).toEqual([]);
+  });
+});
+
+describe("combinePreviewPages", () => {
+  it("combines PR preview pages with portless pages and description links into portless hosts", () => {
+    const description =
+      'See <a href="https://web-git-feature-acme.vercel.app/results">Results</a> and <a href="https://6075da.web.localhost/results">Local results</a>.';
+    const prPages = previewPages([web], description);
+    const portless = [
+      { label: "Local · web", url: "https://6075da.web.localhost/" },
+      { label: "Local · admin", url: "https://6075da.admin.localhost/" },
+    ];
+    expect(combinePreviewPages(prPages, portless, description)).toEqual([
+      { label: "web", url: web.url },
+      { label: "Results", url: "https://web-git-feature-acme.vercel.app/results" },
+      { label: "Local · web", url: "https://6075da.web.localhost/" },
+      { label: "Local · admin", url: "https://6075da.admin.localhost/" },
+      { label: "Local results", url: "https://6075da.web.localhost/results" },
+    ]);
+  });
+
+  it("deduplicates combined pages across trailing slashes and host casing", () => {
+    const prPages = [{ label: "Local", url: "https://6075da.web.localhost" }];
+    const portless = [{ label: "Local · web", url: "https://6075DA.WEB.LOCALHOST/" }];
+    expect(combinePreviewPages(prPages, portless)).toEqual(prPages);
   });
 });

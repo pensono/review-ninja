@@ -50,4 +50,33 @@ private func page(_ label: String, _ url: String) -> PreviewPage { PreviewPage(l
     @Test func offersNothingWithoutADeployment() {
         #expect(previewPages([], description: "https://web-git-feature-acme.vercel.app/x").isEmpty)
     }
+
+    @Test func combinesPRPreviewPagesWithPortlessPages() {
+        let prPages = previewPages(
+            [web],
+            description: "See [Results](https://web-git-feature-acme.vercel.app/results) and [Local results](https://6075da.web.localhost/results)."
+        )
+        let portless = [
+            page("Local · web", "https://6075da.web.localhost/"),
+            page("Local · admin", "https://6075da.admin.localhost/"),
+        ]
+        let combined = combinePreviewPages(
+            prPages,
+            with: portless,
+            description: "See [Results](https://web-git-feature-acme.vercel.app/results) and [Local results](https://6075da.web.localhost/results)."
+        )
+        #expect(combined == [
+            page("web", "https://web-git-feature-acme.vercel.app"),
+            page("Results", "https://web-git-feature-acme.vercel.app/results"),
+            page("Local · web", "https://6075da.web.localhost/"),
+            page("Local · admin", "https://6075da.admin.localhost/"),
+            page("Local results", "https://6075da.web.localhost/results"),
+        ])
+    }
+
+    @Test func deduplicatesCombinedPagesAcrossTrailingSlashesAndHostCase() {
+        let prPages = [page("Local", "https://6075da.web.localhost")]
+        let portless = [page("Local · web", "https://6075DA.WEB.LOCALHOST/")]
+        #expect(combinePreviewPages(prPages, with: portless) == prPages)
+    }
 }

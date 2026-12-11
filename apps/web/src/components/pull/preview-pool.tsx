@@ -162,18 +162,20 @@ function PooledPreviewPane({
  */
 export function PreviewSlot({
   pullRef,
+  slotKey,
   pages,
   initial,
   visible,
 }: {
-  pullRef: PullRef;
+  pullRef?: PullRef;
+  slotKey?: string;
   pages: PreviewPage[];
   initial: PreviewTabs | null;
   visible: boolean;
 }) {
   const ctx = useContext(PreviewHostContext);
   const slotRef = useRef<HTMLDivElement>(null);
-  const key = previewKey(pullRef);
+  const key = slotKey ?? (pullRef ? previewKey(pullRef) : "preview");
 
   // Open or refresh the cached preview entry whenever this pull request's Preview tab is active.
   useEffect(() => {

@@ -1,12 +1,12 @@
 "use client";
 
-import { useQueries, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { EMPTY_QUERY } from "@/components/query-input";
 import { Resizer } from "@/components/resizer";
 import { Button, Spinner } from "@/components/ui";
-import { ApiFailure } from "@/lib/api";
+import { api, ApiFailure } from "@/lib/api";
 import { key, mod, useCommands, type Command } from "@/lib/commands";
 import {
   narrowed,
@@ -22,6 +22,7 @@ import {
 } from "@/lib/commits";
 import { runLines, type RunLines } from "@/lib/diff/line-map";
 import { headerAction, mergeButton, showsMergeInPopover, stateActions } from "@/lib/github/merge";
+import { combinePreviewPages } from "@/lib/github/previews";
 import type { ChangedFile, PullCommit, PullDetail, PullRef, ReviewThread } from "@/lib/github/types";
 import { useProvidePaletteFiles } from "@/lib/palette";
 import { setPrefs, usePrefs } from "@/lib/prefs";
@@ -176,7 +177,13 @@ interface Target {
 function initialPlace(
   pullRef: PullRef,
   pull: PullDetail,
-): { path: string; lastFile: string | null; commits: string | null; turns: { turnFrom: string; turnTo: string } | null } {
+): {
+  path: string;
+  lastFile: string | null;
+  commits: string | null;
+  turns: { turnFrom: string; turnTo: string } | null;
+  wantsPreview: boolean;
+} {
   const params = new URLSearchParams(window.location.search);
   const hasPreview = pull.previewPages.length > 0;
   const turnFrom = params.get("turnFrom");
@@ -186,16 +193,28 @@ function initialPlace(
     const file = params.get("file") || null;
     const view = params.get("view");
     const path = view === "preview" && hasPreview ? PREVIEW : view === "comments" ? COMMENTS : (file ?? OVERVIEW);
-    return { path, lastFile: file, commits: turns ? null : params.get("commits"), turns };
+    return {
+      path,
+      lastFile: file,
+      commits: turns ? null : params.get("commits"),
+      turns,
+      wantsPreview: view === "preview" && !hasPreview,
+    };
   }
   const place = pullPlace(pullRef);
-  if (!place) return { path: OVERVIEW, lastFile: null, commits: null, turns: null };
+  if (!place) return { path: OVERVIEW, lastFile: null, commits: null, turns: null, wantsPreview: false };
   const file = place.file && (place.commits || pull.files.some((f) => f.path === place.file)) ? place.file : null;
   let path = OVERVIEW;
   if (place.tab === "preview" && hasPreview) path = PREVIEW;
   else if (place.tab === "comments") path = COMMENTS;
   else if (place.tab === "changes" && file) path = file;
-  return { path, lastFile: file, commits: place.commits, turns: null };
+  return {
+    path,
+    lastFile: file,
+    commits: place.commits,
+    turns: null,
+    wantsPreview: place.tab === "preview" && !hasPreview,
+  };
 }
 
 function PullWorkspace({
@@ -552,9 +571,49 @@ function PullWorkspace({
     setTarget({ path: ordered[Math.min(lastUncommittedIndex, ordered.length - 1)].path, position: null });
   }
 
+  const headRepos = useMemo(() => {
+    const base = `${owner}/${repo}`;
+    const fork = pull.headLabel.includes(":") ? pull.headLabel.split(":")[0] : null;
+    return fork ? [base, `${fork}/${repo}`] : [base];
+  }, [owner, repo, pull.headLabel]);
+  const matchedSessionFolder = useMemo(() => {
+    if (!sessions.data) return null;
+    const match =
+      (sessionId ? sessions.data.find((other) => other.id === sessionId) : undefined) ??
+      sessionForPull(pull, sessions.data);
+    return match?.folder ?? null;
+  }, [pull, sessionId, sessions.data]);
+
+  const portlessQuery = useQuery({
+    queryKey: ["portless", matchedSessionFolder, ...headRepos, pull.headRefName],
+    queryFn: () =>
+      api.portlessPages({
+        folder: matchedSessionFolder,
+        repos: headRepos,
+        branch: pull.headRefName,
+      }),
+    placeholderData: keepPreviousData,
+    refetchInterval: 5000,
+    refetchIntervalInBackground: false,
+    staleTime: 2000,
+    retry: false,
+  });
+
+  const allPreviewPages = useMemo(
+    () => combinePreviewPages(pull.previewPages, portlessQuery.data?.pages ?? [], pull.bodyHTML),
+    [portlessQuery.data?.pages, pull.previewPages, pull.bodyHTML],
+  );
+
   const tab = tabOf(target.path);
   const [previewOpened, setPreviewOpened] = useState(false);
-  const hasPreview = pull.previewPages.length > 0 || previewOpened;
+  const hasPreview = allPreviewPages.length > 0 || previewOpened;
+  const [deferredPreviewHandled, setDeferredPreviewHandled] = useState(!initial.wantsPreview);
+  if (!deferredPreviewHandled && !portlessQuery.isLoading) {
+    setDeferredPreviewHandled(true);
+    if (hasPreview && target.path === OVERVIEW) {
+      setTarget({ path: PREVIEW, position: null });
+    }
+  }
   const showTab = useCallback(
     (next: PullTab) => {
       if (next === "overview") open(OVERVIEW);
@@ -574,10 +633,10 @@ function PullWorkspace({
     (url: string) => {
       setStatusOpen(null);
       setPreviewOpened(true);
-      previewPool.requestOpenUrl(previewKey({ owner, repo, number }), pull.previewPages, rememberedPreview, url);
+      previewPool.requestOpenUrl(previewKey({ owner, repo, number }), allPreviewPages, rememberedPreview, url);
       open(PREVIEW);
     },
-    [owner, repo, number, pull.previewPages, rememberedPreview, open],
+    [owner, repo, number, allPreviewPages, rememberedPreview, open],
   );
 
   // Load all files' contents, diffs, sticky scopes, and syntax highlights once the Changes tab is open.
@@ -858,7 +917,7 @@ function PullWorkspace({
               shortcut: mod("t"),
               run: () => {
                 showTab("preview");
-                previewPool.requestNewTab(previewKey({ owner, repo, number }), pull.previewPages, rememberedPreview);
+                previewPool.requestNewTab(previewKey({ owner, repo, number }), allPreviewPages, rememberedPreview);
               },
             },
           ]
@@ -991,6 +1050,7 @@ function PullWorkspace({
       showingFile,
       statusOpen,
       hasPreview,
+      allPreviewPages,
       owner,
       repo,
       number,
@@ -1202,7 +1262,7 @@ function PullWorkspace({
           {hasPreview && (
             <PreviewSlot
               pullRef={pullRef}
-              pages={pull.previewPages}
+              pages={allPreviewPages}
               initial={rememberedPreview}
               visible={tab === "preview"}
             />

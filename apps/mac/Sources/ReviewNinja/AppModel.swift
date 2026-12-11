@@ -302,7 +302,7 @@ final class AppModel {
     /// Preview deployment hosts known from the active PR and cached preview tabs.
     var knownPreviewDomains: Set<String> {
         var hosts: Set<String> = []
-        if let pages = pull?.detail?.previewPages {
+        if let pages = pull?.previewPages {
             for page in pages {
                 if let host = page.url.host() { hosts.insert(host.lowercased()) }
             }

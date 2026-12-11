@@ -73,3 +73,47 @@ export function previewPages(previews: Preview[], description: string): PreviewP
   }
   return pages;
 }
+
+/**
+ * Combines preview pages detected from a pull request with additional live preview pages
+ * (such as local `portless` dev servers), deduplicating by normalized URL and surfacing any
+ * links in `description` that point to the additional hosts.
+ */
+export function combinePreviewPages(
+  detected: readonly PreviewPage[],
+  additional: readonly PreviewPage[],
+  description = "",
+): PreviewPage[] {
+  const pages: PreviewPage[] = [];
+  const seen = new Set<string>();
+
+  const appendUnique = (page: PreviewPage) => {
+    const key = parse(page.url)?.href ?? page.url;
+    if (seen.has(key)) return;
+    seen.add(key);
+    pages.push(page);
+  };
+
+  for (const page of detected) appendUnique(page);
+  for (const page of additional) appendUnique(page);
+
+  if (additional.length === 0 || !description) return pages;
+
+  const additionalHosts = new Set<string>();
+  for (const page of additional) {
+    const parsed = parse(page.url);
+    if (parsed) additionalHosts.add(parsed.host.toLowerCase());
+  }
+  if (additionalHosts.size === 0) return pages;
+
+  for (const { url, text } of linksIn(description)) {
+    const parsed = parse(url);
+    if (!parsed || seen.has(parsed.href)) continue;
+    if (!additionalHosts.has(parsed.host.toLowerCase())) continue;
+    seen.add(parsed.href);
+    const named = text && !text.includes(parsed.host);
+    pages.push({ label: named ? text : place(parsed), url: parsed.href });
+  }
+
+  return pages;
+}

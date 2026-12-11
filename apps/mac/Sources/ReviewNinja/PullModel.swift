@@ -440,7 +440,9 @@ final class PullModel {
         }
         versions = Dictionary(changes.files.map { ($0.file.path, $0.version) }, uniquingKeysWith: { $1 })
         apply(.session(session, changes: changes, files: changes.files.map(\.file)))
-        if case .file(let path) = selection, let index = orderedFiles.firstIndex(where: { $0.path == path }) {
+        if selection == .preview {
+            // Keep the Preview tab open across periodic session reloads.
+        } else if case .file(let path) = selection, let index = orderedFiles.firstIndex(where: { $0.path == path }) {
             lastIndex = index
             if openedUnchangedPath == path { openedUnchangedPath = nil }
         } else if case .file(let path) = selection, openedUnchangedPath == path {
@@ -622,6 +624,7 @@ final class PullModel {
             localStagedPaths = []
             localChangeByPath = [:]
             versions = [:]
+            refreshPortlessPages()
         }
         guard let folder = found?.folder else {
             if pendingShown != nil { showCommits(nil) }
@@ -738,10 +741,10 @@ final class PullModel {
     /// Loads everything on show again: the pull request, how it can merge, and the preview's page.
     func refresh() {
         reload()
+        if selection == .preview { app.cachedPreviewTabs(for: ref)?.current.reload() }
         guard !isSession else { return }
         reloadAsked = true
         if detail?.showsMergeInPopover == true { Task { await loadMergeOptions() } }
-        if selection == .preview { app.cachedPreviewTabs(for: ref)?.current.reload() }
         if selection == .agent { app.cachedAgentTabs(for: ref)?.current.reload() }
     }
 
@@ -837,6 +840,7 @@ final class PullModel {
         loadLaterFiles()
         if let summary = detail?.summary, !isSession { app.visit(summary) }
         listFiles()
+        refreshPortlessPages()
         restorePlace()
         rememberPlace()
     }
@@ -844,6 +848,8 @@ final class PullModel {
     /// Whether the place from an earlier visit has been returned to. Until then the place is the
     /// default one, which must not replace it.
     @ObservationIgnored private var restoredPlace = false
+    /// Set when the saved place wanted `.preview` before async `portless` discovery finished.
+    @ObservationIgnored private var pendingRestorePreview = false
 
     private func restorePlace() {
         guard !isSession, !restoredPlace, let detail else { return }
@@ -863,7 +869,12 @@ final class PullModel {
         case .agent: showTab(.agent)
         case .changes: if let path = lastFile { select(.file(path)) }
         case .comments: select(.comments)
-        case .preview: showTab(.preview)
+        case .preview:
+            if previewTabs != nil {
+                showTab(.preview)
+            } else {
+                pendingRestorePreview = true
+            }
         }
     }
 
@@ -1440,7 +1451,7 @@ final class PullModel {
 
     var tab: PullTab {
         switch selection {
-        case .overview: .overview
+        case .overview: isSession ? .changes : .overview
         case .agent: .agent
         case .file: .changes
         case .comments: .comments
@@ -1450,16 +1461,21 @@ final class PullModel {
 
     /// Shows the overview, the agent session, the comments, the preview, or the changes at the file last open there.
     func showTab(_ new: PullTab) {
-        // A session has only its changes.
-        if isSession, new != .changes { return }
+        if isSession, new != .changes && new != .preview { return }
         switch new {
         case .overview: select(.overview)
         case .agent: if agentTabs != nil { select(.agent) }
         case .comments: select(.comments)
         case .preview: if previewTabs != nil { select(.preview) }
         case .changes:
-            guard tab != .changes, let path = lastFile ?? orderedFiles.first?.path else { return }
-            select(.file(path))
+            guard tab != .changes else { return }
+            if let path = lastFile, file(at: path) != nil || openedUnchangedPath == path {
+                select(.file(path))
+            } else if let path = orderedFiles.first?.path {
+                select(.file(path))
+            } else if isSession {
+                select(.overview)
+            }
         }
     }
 
@@ -1475,25 +1491,58 @@ final class PullModel {
         return app.agentTabs(for: ref, home: home)
     }
 
+    /// Live `portless` dev servers discovered for this branch or local checkout.
+    private(set) var portlessPages: [PreviewPage] = []
+
+    /// All preview pages for this branch: pages detected from the PR combined with live local `portless` dev servers.
+    var previewPages: [PreviewPage] {
+        combinePreviewPages(detail?.previewPages ?? [], with: portlessPages, description: detail?.body ?? "")
+    }
+
+    /// Checks `~/.portless/routes.json` for live dev servers running on this branch/checkout.
+    func refreshPortlessPages() {
+        let folder = isSession ? session?.folder : branchSession?.folder
+        let repos: [String] = isSession ? (session?.repos ?? []) : (detail?.headRepos ?? ["\(ref.owner)/\(ref.repo)"])
+        let branch: String? = isSession ? (sessionChanges?.branch ?? session?.branch) : detail?.headBranch
+        guard folder != nil || (!repos.isEmpty && branch != nil) else {
+            if !portlessPages.isEmpty { portlessPages = [] }
+            return
+        }
+        Task { [weak self] in
+            let found = await Task.detached(priority: .utility) {
+                PortlessStore.previewPages(folder: folder, repos: repos, branch: branch)
+            }.value
+            guard let self else { return }
+            if self.portlessPages != found {
+                self.portlessPages = found
+            }
+            if self.pendingRestorePreview {
+                self.pendingRestorePreview = false
+                if self.selection == .overview, self.previewTabs != nil {
+                    self.showTab(.preview)
+                }
+            }
+        }
+    }
+
     /// Whether this pull request has opened a preview tab (even without a Vercel deployment).
     private(set) var openedPreview = false
 
-    /// Whether the Preview tab can be shown for this pull request.
+    /// Whether the Preview tab can be shown for this pull request or local session.
     var hasPreview: Bool {
-        !isSession && (detail?.previewPages.isEmpty == false || openedPreview || app.cachedPreviewTabs(for: ref) != nil)
+        !previewPages.isEmpty || openedPreview || app.cachedPreviewTabs(for: ref) != nil
     }
 
     /// The Preview tab's browsers, made on first need, at the pages they showed last time, and retained in the app's
     /// in-memory preview cache so switching pull requests keeps them alive until they age out or hit the memory cap.
     var previewTabs: PreviewTabs? {
         if let cached = app.cachedPreviewTabs(for: ref) { return cached }
-        guard let home = detail?.previewPages.first?.url else { return nil }
+        guard let home = previewPages.first?.url else { return nil }
         return app.previewTabs(for: ref, home: home)
     }
 
     func openInPreview(_ url: URL) {
-        guard !isSession else { return }
-        let home = detail?.previewPages.first?.url ?? url
+        let home = previewPages.first?.url ?? url
         let tabs = app.previewTabs(for: ref, home: home)
         tabs.open(url)
         openedPreview = true

@@ -87,3 +87,42 @@ public func previewPages(_ previews: [Preview], description: String) -> [Preview
     }
     return pages
 }
+
+/// Combines preview pages detected from a pull request with additional live preview pages (such as
+/// local `portless` dev servers), deduplicating by normalized URL and also surfacing any links in
+/// `description` that point to the additional hosts.
+public func combinePreviewPages(
+    _ detected: [PreviewPage],
+    with additional: [PreviewPage],
+    description: String = ""
+) -> [PreviewPage] {
+    var pages: [PreviewPage] = []
+    var seen: Set<URL> = []
+
+    func appendUnique(_ page: PreviewPage) {
+        let key = normalized(page.url.absoluteString) ?? page.url
+        guard seen.insert(key).inserted else { return }
+        pages.append(page)
+    }
+
+    for page in detected { appendUnique(page) }
+    for page in additional { appendUnique(page) }
+
+    guard !additional.isEmpty, !description.isEmpty else { return pages }
+    let additionalHosts = Set(additional.compactMap { $0.url.host()?.lowercased() })
+    guard !additionalHosts.isEmpty else { return pages }
+
+    for (text, label) in links(in: description) {
+        guard let url = normalized(text), !seen.contains(url),
+              let host = url.host()?.lowercased(), additionalHosts.contains(host)
+        else { continue }
+        seen.insert(url)
+        pages.append(
+            PreviewPage(
+                label: label.flatMap { $0.contains(host) ? nil : $0 } ?? place(url),
+                url: url
+            ))
+    }
+
+    return pages
+}
