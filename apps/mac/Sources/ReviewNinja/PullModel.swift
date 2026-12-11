@@ -2747,6 +2747,18 @@ final class PullModel {
         let key = "comment"
         let body = (drafts[key] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !body.isEmpty else { return }
+        drafts[key] = nil
+        let ok = await postComment(body)
+        if !ok, (drafts[key] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            drafts[key] = body
+        }
+    }
+
+    /// Posts a comment body directly on the pull request with optimistic activity insertion.
+    @discardableResult
+    func postComment(_ rawBody: String) async -> Bool {
+        let body = rawBody.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !body.isEmpty else { return false }
         let optimisticID = "optimistic-\(UUID().uuidString)"
         let entry = ActivityEntry(
             id: optimisticID,
@@ -2756,9 +2768,7 @@ final class PullModel {
             body: body,
             isSending: true
         )
-        drafts[key] = nil
-
-        let ok = await sendOptimistic(
+        return await sendOptimistic(
             .comment(body: body),
             id: optimisticID,
             apply: { detail in
@@ -2769,9 +2779,6 @@ final class PullModel {
                 detail.activity.removeAll { $0.id == optimisticID }
             }
         )
-        if !ok, (drafts[key] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            drafts[key] = body
-        }
     }
 
     func reply(to thread: ReviewThread, publish: Bool) async {

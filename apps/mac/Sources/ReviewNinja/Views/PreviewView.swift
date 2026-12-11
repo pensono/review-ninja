@@ -678,6 +678,18 @@ final class PreviewTabs {
         }
     }
 
+    /// Screenshot-comment flow driven from the Preview tab's top-bar toolbar button.
+    var showCommentPopover = false
+    var isSelectingScreenshotRegion = false
+    var isCapturingScreenshot = false
+    var pendingScreenshot: PreviewScreenshot?
+    var screenshotError: String?
+
+    var viewportLabel: String? {
+        guard viewport == .mobile else { return nil }
+        return landscape ? "\(device.name) Landscape" : device.name
+    }
+
     var mobileSize: CGSize {
         landscape
             ? CGSize(width: device.height, height: device.width)
@@ -1111,6 +1123,25 @@ struct PreviewView: View {
                 }
                 WebViewHost(webView: browser.webView)
                     .overlay { if let failure = browser.failure { failed(failure.message) } }
+                    .overlay {
+                        if tabs.isSelectingScreenshotRegion {
+                            PreviewScreenshotRegionOverlay(
+                                onSelect: { rect in
+                                    tabs.isSelectingScreenshotRegion = false
+                                    Task {
+                                        await tabs.captureScreenshot(rect: rect)
+                                        tabs.showCommentPopover = true
+                                    }
+                                },
+                                onCancel: {
+                                    tabs.isSelectingScreenshotRegion = false
+                                    if tabs.pendingScreenshot != nil {
+                                        tabs.showCommentPopover = true
+                                    }
+                                }
+                            )
+                        }
+                    }
                     .clipShape(RoundedRectangle(cornerRadius: tabs.viewport == .mobile ? 12 : 0))
                     .overlay {
                         if tabs.viewport == .mobile {
@@ -2550,3 +2581,445 @@ private struct TimeZoneOptionRow: View {
         .onHover { hovering = $0 }
     }
 }
+
+// MARK: - Preview Screenshot & Comment
+
+/// A screenshot captured directly from the live `PreviewView` web view.
+struct PreviewScreenshot: Identifiable {
+    let id = UUID()
+    let image: NSImage
+    let pngData: Data
+    let filename: String
+    let pageURL: URL?
+    let viewportLabel: String?
+}
+
+extension PreviewTabs {
+    /// Captures the visible preview page (or a cropped sub-rect in view coordinates) as PNG data.
+    @discardableResult
+    func captureScreenshot(rect: CGRect? = nil) async -> Bool {
+        guard !isCapturingScreenshot else { return false }
+        isCapturingScreenshot = true
+        screenshotError = nil
+        defer { isCapturingScreenshot = false }
+
+        let webView = current.webView
+        let config = WKSnapshotConfiguration()
+        if let rect, rect.width >= 12, rect.height >= 12 {
+            config.rect = rect
+        }
+
+        do {
+            let image = try await webView.takeSnapshot(configuration: config)
+            guard let pngData = Self.encodePNGUnderLimit(image) else {
+                screenshotError = "Could not encode the preview screenshot as PNG."
+                return false
+            }
+            let filename = Self.screenshotFilename(for: current.url)
+            pendingScreenshot = PreviewScreenshot(
+                image: image,
+                pngData: pngData,
+                filename: filename,
+                pageURL: current.url,
+                viewportLabel: viewportLabel
+            )
+            return true
+        } catch {
+            screenshotError = error.localizedDescription
+            return false
+        }
+    }
+
+    func startScreenshotComment() {
+        showCommentPopover = false
+        pendingScreenshot = nil
+        screenshotError = nil
+        isSelectingScreenshotRegion = true
+    }
+
+    func beginRegionCrop() {
+        showCommentPopover = false
+        screenshotError = nil
+        isSelectingScreenshotRegion = true
+    }
+
+    private static func screenshotFilename(for url: URL?) -> String {
+        let slug = (url?.path ?? "")
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            .replacingOccurrences(of: "/", with: "-")
+            .filter { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }
+        if slug.isEmpty { return "preview-screenshot.png" }
+        return "preview-\(slug.prefix(32)).png"
+    }
+
+    private static func encodePNGUnderLimit(_ image: NSImage) -> Data? {
+        guard let tiff = image.tiffRepresentation,
+              let rep = NSBitmapImageRep(data: tiff),
+              let fullPNG = rep.representation(using: .png, properties: [:])
+        else {
+            return nil
+        }
+        if fullPNG.count <= CommentAttachment.maxImageBytes {
+            return fullPNG
+        }
+        // Downscale if a very large Retina display snapshot exceeds GitHub's 10 MB limit.
+        let scale = sqrt(Double(CommentAttachment.maxImageBytes) / Double(fullPNG.count)) * 0.85
+        let targetW = max(1, Int(Double(rep.pixelsWide) * scale))
+        let targetH = max(1, Int(Double(rep.pixelsHigh) * scale))
+        guard let resized = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: targetW,
+            pixelsHigh: targetH,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ) else {
+            return nil
+        }
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: resized)
+        NSGraphicsContext.current?.imageInterpolation = .high
+        image.draw(in: NSRect(x: 0, y: 0, width: targetW, height: targetH))
+        NSGraphicsContext.restoreGraphicsState()
+        return resized.representation(using: .png, properties: [:])
+    }
+}
+
+/// Top-bar toolbar item shown in its own group on the Preview tab to screenshot an area of the page and post a comment.
+struct PreviewCommentToolbarItem: ToolbarContent {
+    let app: AppModel
+    let model: PullModel
+    let tabs: PreviewTabs
+
+    var body: some ToolbarContent {
+        let active = tabs.isSelectingScreenshotRegion || tabs.showCommentPopover
+        ToolbarItem {
+            Button {
+                if tabs.isSelectingScreenshotRegion {
+                    tabs.isSelectingScreenshotRegion = false
+                } else if tabs.showCommentPopover {
+                    tabs.showCommentPopover = false
+                } else {
+                    tabs.startScreenshotComment()
+                }
+            } label: {
+                Image(systemName: "text.bubble")
+                    .font(.system(size: 13, weight: active ? .medium : .regular))
+                    .foregroundStyle(active ? Color.accentColor : Color.primary)
+                    .frame(width: 16, height: 16)
+            }
+            .disabled(model.detail == nil || tabs.isCapturingScreenshot)
+            .accessibilityLabel("Comment on Preview")
+            .help(tabs.isSelectingScreenshotRegion ? "Cancel screenshot selection (Esc)" : "Screenshot an area and comment")
+            .popover(
+                isPresented: Binding(
+                    get: { tabs.showCommentPopover },
+                    set: { tabs.showCommentPopover = $0 }
+                ),
+                arrowEdge: .bottom
+            ) {
+                PreviewCommentPopover(app: app, model: model, tabs: tabs)
+            }
+        }
+    }
+}
+
+/// Popover anchored to the Preview toolbar button: shows the captured screenshot, crop/retake controls, and comment box.
+private struct PreviewCommentPopover: View {
+    let app: AppModel
+    let model: PullModel
+    let tabs: PreviewTabs
+
+    @State private var includePageURL = true
+    @State private var isPosting = false
+    @State private var postError: String?
+    @State private var focused = false
+
+    private let draftKey = "preview-comment"
+    private var text: String { model.drafts[draftKey] ?? "" }
+    private var canPost: Bool {
+        tabs.pendingScreenshot != nil || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Image(systemName: "text.bubble")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Color.accentColor)
+                Text("Comment on Preview")
+                    .font(.system(size: 12.5, weight: .semibold))
+                Spacer(minLength: 4)
+                if let url = tabs.pendingScreenshot?.pageURL ?? tabs.current.url {
+                    Text(CommentAttachment.shortPageLabel(for: url))
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .frame(maxWidth: 180, alignment: .trailing)
+                }
+                if let viewport = tabs.pendingScreenshot?.viewportLabel ?? tabs.viewportLabel {
+                    Text(viewport)
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1.5)
+                        .background(Color.primary.opacity(0.07), in: Capsule())
+                }
+            }
+
+            screenshotPreview
+
+            MentionTextEditor(
+                text: Binding(
+                    get: { text },
+                    set: { model.drafts[draftKey] = $0 }
+                ),
+                model: model,
+                placeholder: "Write a comment about this page…",
+                height: 82,
+                disabled: isPosting,
+                autoFocus: true,
+                onCancel: { tabs.showCommentPopover = false },
+                onFocusChange: { focused = $0 }
+            )
+
+            if let error = postError ?? tabs.screenshotError {
+                HStack(spacing: 5) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 10.5))
+                    Text(error)
+                        .font(.system(size: 11))
+                        .lineLimit(2)
+                    Spacer(minLength: 0)
+                }
+                .foregroundStyle(.red)
+            }
+
+            HStack(spacing: 8) {
+                if (tabs.pendingScreenshot?.pageURL ?? tabs.current.url) != nil {
+                    Toggle("Link page", isOn: $includePageURL)
+                        .toggleStyle(.checkbox)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 4)
+                if isPosting {
+                    ProgressView().controlSize(.small)
+                }
+                Button("Cancel") {
+                    tabs.showCommentPopover = false
+                }
+                .disabled(isPosting)
+                Button("Comment") {
+                    Task { await post() }
+                }
+                .keyboardShortcut(focused ? KeyboardShortcut(.return, modifiers: .command) : nil)
+                .buttonStyle(.borderedProminent)
+                .disabled(!canPost || isPosting || tabs.isCapturingScreenshot)
+            }
+            .controlSize(.small)
+        }
+        .padding(14)
+        .frame(width: 420)
+    }
+
+    @ViewBuilder
+    private var screenshotPreview: some View {
+        ZStack(alignment: .topTrailing) {
+            Group {
+                if let shot = tabs.pendingScreenshot {
+                    Image(nsImage: shot.image)
+                        .resizable()
+                        .aspectRatio(contentMode: .fit)
+                        .frame(maxWidth: .infinity, maxHeight: 190)
+                        .background(Color(nsColor: .underPageBackgroundColor))
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                } else {
+                    HStack(spacing: 8) {
+                        if tabs.isCapturingScreenshot {
+                            ProgressView().controlSize(.small)
+                            Text("Capturing preview…")
+                        } else {
+                            Image(systemName: "photo")
+                            Text("No screenshot captured")
+                        }
+                    }
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 110)
+                    .background(Color(nsColor: .underPageBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
+                }
+            }
+            .overlay {
+                RoundedRectangle(cornerRadius: 6)
+                    .strokeBorder(Color(nsColor: .separatorColor))
+            }
+
+            Button {
+                postError = nil
+                tabs.beginRegionCrop()
+            } label: {
+                Label("Retake", systemImage: "crop")
+                    .font(.system(size: 11, weight: .medium))
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3.5)
+                    .background(.regularMaterial, in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .disabled(isPosting || tabs.isCapturingScreenshot)
+            .help("Select a new area on the preview")
+            .padding(6)
+        }
+    }
+
+    private func post() async {
+        guard canPost, !isPosting else { return }
+        isPosting = true
+        postError = nil
+        defer { isPosting = false }
+
+        do {
+            let body: String
+            if let shot = tabs.pendingScreenshot {
+                let uploadedURL = try await model.uploadCommentImage(
+                    filename: shot.filename,
+                    contentType: "image/png",
+                    data: shot.pngData
+                )
+                body = CommentAttachment.formatPreviewComment(
+                    text: text,
+                    imageURL: uploadedURL,
+                    filename: shot.filename,
+                    pageURL: shot.pageURL,
+                    viewportLabel: shot.viewportLabel,
+                    includePageURL: includePageURL
+                )
+            } else {
+                body = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+
+            let ok = await model.postComment(body)
+            if ok {
+                model.drafts[draftKey] = nil
+                tabs.pendingScreenshot = nil
+                tabs.showCommentPopover = false
+                app.showToast("Preview comment posted")
+            } else {
+                postError = "Could not post comment to GitHub."
+            }
+        } catch {
+            postError = error.localizedDescription
+        }
+    }
+}
+
+/// Interactive drag-to-crop overlay shown directly over the preview `WKWebView`.
+private struct PreviewScreenshotRegionOverlay: View {
+    let onSelect: (CGRect?) -> Void
+    let onCancel: () -> Void
+
+    @State private var dragStart: CGPoint?
+    @State private var dragCurrent: CGPoint?
+    @State private var keyMonitor: Any?
+
+    private var selectionRect: CGRect? {
+        guard let start = dragStart, let current = dragCurrent else { return nil }
+        return CGRect(
+            x: min(start.x, current.x),
+            y: min(start.y, current.y),
+            width: abs(current.x - start.x),
+            height: abs(current.y - start.y)
+        )
+    }
+
+    var body: some View {
+        GeometryReader { geometry in
+            ZStack(alignment: .top) {
+                Canvas { context, size in
+                    context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(.black.opacity(0.32)))
+                    if let rect = selectionRect, rect.width >= 4, rect.height >= 4 {
+                        context.blendMode = .destinationOut
+                        context.fill(Path(rect), with: .color(.white))
+                        context.blendMode = .normal
+                        context.stroke(Path(rect), with: .color(.white), lineWidth: 1.5)
+                    }
+                }
+                .compositingGroup()
+
+                if let rect = selectionRect, rect.width >= 12, rect.height >= 12 {
+                    Text("\(Int(rect.width)) × \(Int(rect.height))")
+                        .font(.system(size: 11, weight: .medium, design: .monospaced))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(.black.opacity(0.72), in: Capsule())
+                        .position(
+                            x: min(max(rect.midX, 46), max(46, geometry.size.width - 46)),
+                            y: max(20, rect.minY - 14)
+                        )
+                        .allowsHitTesting(false)
+                }
+
+                HStack(spacing: 8) {
+                    Image(systemName: "crop")
+                        .font(.system(size: 11, weight: .semibold))
+                    Text("Drag to capture an area · Click for full page · Esc to cancel")
+                        .font(.system(size: 11.5, weight: .medium))
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(.black.opacity(0.75), in: Capsule())
+                .padding(.top, 12)
+                .allowsHitTesting(false)
+            }
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0, coordinateSpace: .local)
+                    .onChanged { value in
+                        let clamped = CGPoint(
+                            x: min(max(value.location.x, 0), geometry.size.width),
+                            y: min(max(value.location.y, 0), geometry.size.height)
+                        )
+                        if dragStart == nil { dragStart = clamped }
+                        dragCurrent = clamped
+                    }
+                    .onEnded { _ in
+                        let rect = selectionRect
+                        dragStart = nil
+                        dragCurrent = nil
+                        if let rect, rect.width >= 12, rect.height >= 12 {
+                            onSelect(rect)
+                        } else {
+                            onSelect(nil)
+                        }
+                    }
+            )
+            .onHover { hovering in
+                if hovering { NSCursor.crosshair.push() } else { NSCursor.pop() }
+            }
+            .onAppear {
+                keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+                    if event.keyCode == 53 { // Escape
+                        onCancel()
+                        return nil
+                    }
+                    return event
+                }
+            }
+            .onDisappear {
+                if let keyMonitor {
+                    NSEvent.removeMonitor(keyMonitor)
+                    self.keyMonitor = nil
+                }
+            }
+        }
+    }
+}
+

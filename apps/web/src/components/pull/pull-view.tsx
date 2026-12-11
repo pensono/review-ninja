@@ -80,6 +80,7 @@ import { FileTree, type TreeWords } from "./file-tree";
 import { MentionProvider } from "./mention-textarea";
 import { MergePopover } from "./merge-popover";
 import { Overview } from "./overview";
+import { PreviewCommentControl } from "./preview-comment";
 import { PreviewSlot, previewKey } from "./preview-pool";
 import { PullHeader, type PullTab } from "./pull-header";
 import { ReviewPopover } from "./review-popover";
@@ -1030,6 +1031,9 @@ function PullWorkspace({
         pinned={pinned}
         tab={tab}
         hasPreview={hasPreview}
+        previewActions={
+          <PreviewCommentControl pullRef={pullRef} onComment={(body) => actions.comment(body)} />
+        }
         onShowTab={showTab}
         onOpenInPreview={openInPreview}
         statusOpen={statusOpen}

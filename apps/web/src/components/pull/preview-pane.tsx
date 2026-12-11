@@ -424,6 +424,9 @@ function TabFrame({
           key={`${url}#${tab.reloads}`}
           src={url}
           title="Preview"
+          data-preview-frame={paneVisible && !hidden ? "active" : "hidden"}
+          data-preview-url={url}
+          data-preview-viewport={mobile ? (landscape ? `${device.name} Landscape` : device.name) : ""}
           style={mobile ? { maxWidth, maxHeight } : undefined}
           className={cn(
             "min-h-0 bg-white",

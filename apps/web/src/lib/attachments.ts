@@ -214,3 +214,38 @@ export function composeCommentWithAttachments(
   if (prose.length === 0) return tail;
   return `${prose}\n${tail}`;
 }
+
+/** Short display label for a preview URL: its path + query when non-root, otherwise host. */
+export function shortPreviewPageLabel(url: string): string {
+  try {
+    const parsed = new URL(url);
+    const combined = `${parsed.pathname}${parsed.search}`;
+    if (combined && combined !== "/") return combined;
+    return parsed.host || url;
+  } catch {
+    return url;
+  }
+}
+
+/** Formats a preview screenshot comment body with optional page URL and viewport attribution. */
+export function formatPreviewComment(options: {
+  text: string;
+  imageUrl: string | null;
+  filename?: string;
+  pageUrl?: string | null;
+  viewportLabel?: string | null;
+  includePageUrl?: boolean;
+}): string {
+  const result: string[] = [];
+  const trimmed = options.text.trim();
+  if (trimmed) result.push(trimmed);
+  if (options.imageUrl) {
+    result.push(attachmentMarkdown(options.filename ?? "preview-screenshot.png", options.imageUrl));
+  }
+  if (options.includePageUrl !== false && options.pageUrl) {
+    const label = shortPreviewPageLabel(options.pageUrl);
+    const suffix = options.viewportLabel ? ` (${options.viewportLabel})` : "";
+    result.push(`<sub>Preview: [${label}](${options.pageUrl})${suffix}</sub>`);
+  }
+  return result.join("\n\n");
+}

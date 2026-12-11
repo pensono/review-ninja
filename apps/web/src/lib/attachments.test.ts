@@ -7,6 +7,7 @@ import {
   buildAttachmentUploadUrl,
   composeCommentWithAttachments,
   detectImageMime,
+  formatPreviewComment,
   insertAttachmentSnippet,
   isSupportedImageFile,
   removeAttachmentPlaceholder,
@@ -88,5 +89,29 @@ describe("attachments helpers", () => {
     expect(composeCommentWithAttachments("Updated note", attachments)).toBe(
       "Updated note\n![shot](https://github.com/user-attachments/assets/1234)\n![Uploading demo.png…](#uploading-abcd)",
     );
+  });
+
+  it("formats preview screenshot comments with optional page link and viewport", () => {
+    expect(
+      formatPreviewComment({
+        text: "Button alignment looks off here",
+        imageUrl: "https://github.com/user-attachments/assets/abc-123",
+        filename: "preview-settings.png",
+        pageUrl: "https://preview.example.com/settings/billing?tab=usage",
+        viewportLabel: "iPhone 16",
+        includePageUrl: true,
+      }),
+    ).toBe(
+      "Button alignment looks off here\n\n![preview-settings](https://github.com/user-attachments/assets/abc-123)\n\n<sub>Preview: [/settings/billing?tab=usage](https://preview.example.com/settings/billing?tab=usage) (iPhone 16)</sub>",
+    );
+
+    expect(
+      formatPreviewComment({
+        text: "",
+        imageUrl: "https://github.com/user-attachments/assets/abc-123",
+        pageUrl: "https://preview.example.com/",
+        includePageUrl: false,
+      }),
+    ).toBe("![preview-screenshot](https://github.com/user-attachments/assets/abc-123)");
   });
 });

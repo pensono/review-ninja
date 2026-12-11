@@ -243,6 +243,40 @@ public enum CommentAttachment {
         }
         return segments
     }
+
+    /// Formats a preview screenshot comment body with optional page URL and viewport attribution.
+    public static func formatPreviewComment(
+        text: String,
+        imageURL: URL,
+        filename: String = "preview-screenshot.png",
+        pageURL: URL? = nil,
+        viewportLabel: String? = nil,
+        includePageURL: Bool = true
+    ) -> String {
+        var parts: [String] = []
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            parts.append(trimmed)
+        }
+        parts.append(markdown(filename: filename, url: imageURL))
+        if includePageURL, let pageURL {
+            let label = shortPageLabel(for: pageURL)
+            let suffix = viewportLabel.map { " (\($0))" } ?? ""
+            parts.append("<sub>Preview: [\(label)](\(pageURL.absoluteString))\(suffix)</sub>")
+        }
+        return parts.joined(separator: "\n\n")
+    }
+
+    /// Short display label for a preview URL: its path + query if non-root, otherwise host.
+    public static func shortPageLabel(for url: URL) -> String {
+        let path = url.path
+        let query = url.query.map { "?\($0)" } ?? ""
+        let combined = path + query
+        if !combined.isEmpty && combined != "/" {
+            return combined
+        }
+        return url.host ?? url.absoluteString
+    }
 }
 
 private struct RepositoryIDResponse: Decodable {

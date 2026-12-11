@@ -51,6 +51,8 @@ interface PullHeaderProps {
   pinned: boolean;
   tab: PullTab;
   hasPreview?: boolean;
+  /** Preview-specific toolbar group shown in the header when `tab === "preview"`. */
+  previewActions?: React.ReactNode;
   onShowTab: (tab: PullTab) => void;
   onOpenInPreview?: (url: string) => void;
   /** The status item whose popover is showing: `"checks"` or a bot's name. */
@@ -384,6 +386,7 @@ export function PullHeader({
   pinned,
   tab,
   hasPreview,
+  previewActions,
   onShowTab,
   onOpenInPreview,
   statusOpen,
@@ -479,6 +482,13 @@ export function PullHeader({
       {tab === "changes" && (
         <div className="flex items-center gap-1 transition-opacity duration-150 starting:opacity-0">
           <DiffControls prefs={prefs} />
+          <div className="mx-1.5 h-4 w-px bg-line" />
+        </div>
+      )}
+
+      {tab === "preview" && previewActions && (
+        <div className="flex items-center gap-1 transition-opacity duration-150 starting:opacity-0">
+          {previewActions}
           <div className="mx-1.5 h-4 w-px bg-line" />
         </div>
       )}

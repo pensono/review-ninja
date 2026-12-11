@@ -280,9 +280,11 @@ private struct PullView: View {
     let model: PullModel
     /// Follows the tab in its own animated change, so the toolbar animates without the page it shows.
     @State private var changeControlsShown: Bool?
+    @State private var previewControlsShown: Bool?
     @State private var tabTransition = PullTabTransition()
 
     private var showsChangeControls: Bool { changeControlsShown ?? (model.tab == .changes) }
+    private var showsPreviewControls: Bool { previewControlsShown ?? (model.tab == .preview) }
 
     private var availableTabs: [PullTab] {
         var tabs: [PullTab] = [.overview]
@@ -360,7 +362,14 @@ private struct PullView: View {
             tabTransition.reset()
         }
         .onChange(of: model.tab) { _, tab in
-            withAnimation(.snappy(duration: 0.2)) { changeControlsShown = tab == .changes }
+            withAnimation(.snappy(duration: 0.2)) {
+                changeControlsShown = tab == .changes
+                previewControlsShown = tab == .preview
+            }
+            if tab != .preview {
+                model.previewTabs?.isSelectingScreenshotRegion = false
+                model.previewTabs?.showCommentPopover = false
+            }
         }
         // A session's agent may still be writing, so its changes are read again while the app is in front, as is
         // the checkout of one on a pull request's branch.
@@ -499,6 +508,12 @@ private struct PullView: View {
         }
         if showsChangeControls {
             DiffToolbarItems(app: app)
+            if #available(macOS 26, *) {
+                ToolbarSpacer(.fixed)
+            }
+        }
+        if showsPreviewControls, let tabs = model.previewTabs {
+            PreviewCommentToolbarItem(app: app, model: model, tabs: tabs)
             if #available(macOS 26, *) {
                 ToolbarSpacer(.fixed)
             }

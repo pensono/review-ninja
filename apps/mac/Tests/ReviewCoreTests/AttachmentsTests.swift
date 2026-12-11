@@ -86,6 +86,39 @@ struct AttachmentsTests {
         ])
     }
 
+    @Test("formats preview screenshot comments with optional page link and viewport")
+    func formatsPreviewComment() {
+        let imageURL = URL(string: "https://github.com/user-attachments/assets/abc-123")!
+        let pageURL = URL(string: "https://preview.example.com/settings/billing?tab=usage")!
+
+        let withLink = CommentAttachment.formatPreviewComment(
+            text: "Button alignment looks off here",
+            imageURL: imageURL,
+            filename: "preview-settings.png",
+            pageURL: pageURL,
+            viewportLabel: "iPhone 16",
+            includePageURL: true
+        )
+        #expect(
+            withLink
+                == """
+                Button alignment looks off here
+
+                ![preview-settings](https://github.com/user-attachments/assets/abc-123)
+
+                <sub>Preview: [/settings/billing?tab=usage](https://preview.example.com/settings/billing?tab=usage) (iPhone 16)</sub>
+                """
+        )
+
+        let withoutLink = CommentAttachment.formatPreviewComment(
+            text: "",
+            imageURL: imageURL,
+            pageURL: pageURL,
+            includePageURL: false
+        )
+        #expect(withoutLink == "![preview-screenshot](https://github.com/user-attachments/assets/abc-123)")
+    }
+
     @Test("rejects empty and oversized images before hitting the network")
     func validatesImageSize() async {
         let client = GitHubClient(token: "gho_test")
