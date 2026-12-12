@@ -50,6 +50,7 @@ import { botDisplayName, CODEX_LOGIN } from "@/lib/github/bots";
 import type {
   ActivityEntry,
   ActivityKind,
+  CommentKind,
   PullDetail,
   ReactionContent,
   ReviewerState,
@@ -65,10 +66,11 @@ import {
 } from "@/lib/review";
 import { cn, parsePullLink, pullHref } from "@/lib/util";
 
+import { CommentActions } from "./comment-actions";
 import { MergeCommentsCallout } from "./merge-popover";
 
 import { useDismiss } from "./pull-header";
-import { AddReactionButton, ReactionsBar } from "./reactions";
+import { ReactionsBar } from "./reactions";
 import {
   AddReviewerPicker,
   BotFace,
@@ -79,7 +81,7 @@ import {
   reviewerMenuItems,
   reviewText,
 } from "./status";
-import { CommentBox, excerpt, Markdown } from "./thread";
+import { CommentBox, CommentEditForm, excerpt, Markdown } from "./thread";
 
 const REVIEW_VERB: Record<ReviewState, string> = {
   APPROVED: "approved",
@@ -225,6 +227,9 @@ function ActivityItem({
   onOpenComments,
   onOpenCommits,
   onReact,
+  onEdit,
+  onDelete,
+  isDeletingComment,
 }: {
   entry: ActivityEntry;
   isFirst: boolean;
@@ -233,17 +238,32 @@ function ActivityItem({
   onOpenComments: (threadIds: string[]) => void;
   onOpenCommits: (oids: string[]) => void;
   onReact?: (subjectId: string, content: ReactionContent, reacted: boolean) => void;
+  onEdit?: (commentId: string, kind: CommentKind, body: string) => Promise<void>;
+  onDelete?: (commentId: string, kind?: CommentKind) => Promise<void>;
+  isDeletingComment: (commentId: string) => boolean;
 }) {
-  const [open, setOpen] = useState(() => !collapsedByDefault(entry));
+  const [expanded, setOpen] = useState(() => !collapsedByDefault(entry));
+  const deleting = isDeletingComment(entry.id);
+  const open = expanded && !deleting;
   const [showBoilerplate, setShowBoilerplate] = useState(false);
+  const [editingEntry, setEditingEntry] = useState(false);
+  const [editingInlineId, setEditingInlineId] = useState<string | null>(null);
   const { kind } = entry;
   const reactions = entry.reactions ?? [];
-  const canReact = Boolean(entry.viewerCanReact && !entry.isSending && onReact);
+  const canReact = Boolean(entry.viewerCanReact && !entry.isSending && !deleting && onReact);
+  const editableEntryKind: CommentKind | null =
+    entry.viewerCanUpdate && entry.body !== undefined && !entry.isSending && onEdit
+      ? kind.type === "comment"
+        ? "issue-comment"
+        : kind.type === "review" && entry.bodyHTML
+          ? "review"
+          : null
+      : null;
   const inline = kind.type === "review" ? kind.inline : [];
   const reviewInlineCount = kind.type === "review" ? kind.inlineComments : 0;
   const reviewState = kind.type === "review" ? kind.state : null;
   const cardCapable = !!entry.bodyHTML || inline.length > 0;
-  const expandable = cardCapable || kind.type === "push";
+  const expandable = !deleting && (cardCapable || kind.type === "push");
   const isCard = open && cardCapable;
   const hidesBodyAsBoilerplate = entry.automated && !!entry.bodyHTML && inline.length > 0;
   const replyOnly =
@@ -425,7 +445,7 @@ function ActivityItem({
           <span className="min-w-0 flex-1 truncate text-fg-3">{collapsedText}</span>
         </>
       )}
-      {!isCard && reactions.length > 0 && (
+      {!isCard && !deleting && reactions.length > 0 && (
         <ReactionsBar
           reactions={reactions}
           canReact={canReact}
@@ -492,7 +512,7 @@ function ActivityItem({
         >
           <div
             className={cn(
-              "group/entry flex h-8 w-full items-center text-fg-2 transition-colors duration-200 ease-out motion-reduce:transition-none",
+              "group/comment flex h-8 w-full items-center text-fg-2 transition-colors duration-200 ease-out motion-reduce:transition-none",
               isCard
                 ? reviewState === "APPROVED"
                   ? "bg-add-bg/45"
@@ -537,12 +557,22 @@ function ActivityItem({
                 </button>
               )
             )}
-            {reactions.length === 0 && canReact && onReact && (isCard || !expandable) && (
-              <AddReactionButton
-                reactions={reactions}
-                borderless
-                onToggle={(content, reacted) => onReact(entry.id, content, reacted)}
-                className="mr-1 opacity-0 group-hover/entry:opacity-100 focus-visible:opacity-100 data-[open]:opacity-100"
+            {(!editingEntry || deleting) && (
+              <CommentActions
+                className="mr-1"
+                comment={entry}
+                deleting={deleting}
+                collapsed={!expanded || !cardCapable}
+                onEdit={
+                  editableEntryKind
+                    ? () => {
+                        setOpen(true);
+                        setEditingEntry(true);
+                      }
+                    : undefined
+                }
+                onDelete={kind.type === "comment" && onDelete ? () => onDelete(entry.id, "issue-comment") : undefined}
+                onReact={onReact ? (content, reacted) => onReact(entry.id, content, reacted) : undefined}
               />
             )}
             {expandable ? (
@@ -560,8 +590,8 @@ function ActivityItem({
           </div>
           {cardCapable && (
             <Collapsible open={isCard}>
-              {entry.bodyHTML &&
-                (hidesBodyAsBoilerplate ? (
+              {(entry.bodyHTML || editingEntry) &&
+                (hidesBodyAsBoilerplate && !editingEntry ? (
                   <div className="border-t border-line-soft">
                     <button
                       type="button"
@@ -584,7 +614,15 @@ function ActivityItem({
                   </div>
                 ) : (
                   <div className={cn("border-t border-line-soft px-2.5 py-3", entry.isSending && "opacity-75")}>
-                    <Markdown html={entry.bodyHTML} />
+                    {editingEntry && editableEntryKind && onEdit ? (
+                      <CommentEditForm
+                        initialBody={entry.body ?? ""}
+                        onSave={(body) => onEdit(entry.id, editableEntryKind, body)}
+                        onCancel={() => setEditingEntry(false)}
+                      />
+                    ) : (
+                      <Markdown html={entry.bodyHTML} />
+                    )}
                     {reactions.length > 0 && (
                       <ReactionsBar
                         reactions={reactions}
@@ -595,7 +633,7 @@ function ActivityItem({
                     )}
                   </div>
                 ))}
-              {!entry.bodyHTML && reactions.length > 0 && (
+              {!entry.bodyHTML && !editingEntry && reactions.length > 0 && (
                 <div className="border-t border-line-soft px-2.5 py-2">
                   <ReactionsBar
                     reactions={reactions}
@@ -610,37 +648,59 @@ function ActivityItem({
                     const { dir, file } = splitPath(path);
                     const commentReactions = comment.reactions ?? [];
                     const commentCanReact = Boolean(comment.viewerCanReact && !comment.isSending && onReact);
+                    const isEditingInline = editingInlineId === comment.id;
+                    const deletingInline = isDeletingComment(comment.id);
                     return (
-                      <div key={comment.id} className="px-2.5 py-2.5">
-                        <button
-                          type="button"
-                          onClick={() => onOpenThread(threadId)}
-                          title={`Open ${path}`}
-                          className="mb-1.5 flex w-full items-center gap-2 text-left text-[11.5px] hover:text-fg"
-                        >
-                          <span className="flex min-w-0 items-baseline font-mono">
-                            {dir && <span className="truncate text-fg-3">{dir}</span>}
-                            <span className="shrink-0 font-medium text-fg-2">
-                              {file}
-                              {line !== null && `:${line}`}
+                      <div key={comment.id} className="group/comment px-2.5 py-2.5">
+                        <div className={cn("flex items-center gap-2", !deletingInline && "mb-1.5")}>
+                          <button
+                            type="button"
+                            disabled={deletingInline}
+                            onClick={() => onOpenThread(threadId)}
+                            title={`Open ${path}`}
+                            className="flex min-w-0 flex-1 items-center gap-2 text-left text-[11.5px] hover:text-fg"
+                          >
+                            <span className="flex min-w-0 items-baseline font-mono">
+                              {dir && <span className="truncate text-fg-3">{dir}</span>}
+                              <span className="shrink-0 font-medium text-fg-2">
+                                {file}
+                                {line !== null && `:${line}`}
+                              </span>
                             </span>
-                          </span>
-                          {replyTo && (
-                            <span className="shrink-0 text-[11px] text-fg-3">
-                              replying to {botDisplayName(replyTo) ?? replyTo}
-                            </span>
+                            {replyTo && (
+                              <span className="shrink-0 text-[11px] text-fg-3">
+                                replying to {botDisplayName(replyTo) ?? replyTo}
+                              </span>
+                            )}
+                            <span className="min-w-0 flex-1" />
+                            {isResolved && (
+                              <span className="flex shrink-0 items-center gap-1 text-[11px] text-fg-3">
+                                <Check size={11} className="text-add" />
+                                Resolved
+                              </span>
+                            )}
+                            {isOutdated && <Badge>Outdated</Badge>}
+                          </button>
+                          {(!isEditingInline || deletingInline) && (
+                            <CommentActions
+                              comment={comment}
+                              deleting={deletingInline}
+                              onEdit={onEdit ? () => setEditingInlineId(comment.id) : undefined}
+                              onDelete={onDelete ? () => onDelete(comment.id, "review-comment") : undefined}
+                              onReact={onReact ? (content, reacted) => onReact(comment.id, content, reacted) : undefined}
+                            />
                           )}
-                          <span className="min-w-0 flex-1" />
-                          {isResolved && (
-                            <span className="flex shrink-0 items-center gap-1 text-[11px] text-fg-3">
-                              <Check size={11} className="text-add" />
-                              Resolved
-                            </span>
-                          )}
-                          {isOutdated && <Badge>Outdated</Badge>}
-                        </button>
-                        <Markdown html={comment.bodyHTML} />
-                        {commentReactions.length > 0 && (
+                        </div>
+                        {deletingInline ? null : isEditingInline && onEdit ? (
+                          <CommentEditForm
+                            initialBody={comment.body ?? ""}
+                            onSave={(body) => onEdit(comment.id, "review-comment", body)}
+                            onCancel={() => setEditingInlineId(null)}
+                          />
+                        ) : (
+                          <Markdown html={comment.bodyHTML} />
+                        )}
+                        {!deletingInline && commentReactions.length > 0 && (
                           <ReactionsBar
                             reactions={commentReactions}
                             canReact={commentCanReact}
@@ -711,6 +771,9 @@ interface OverviewProps {
   onRequestReviewer?: (login: string, isTeam?: boolean) => Promise<void>;
   onRemoveReviewer?: (login: string, isTeam?: boolean) => Promise<void>;
   onReact?: (subjectId: string, content: ReactionContent, reacted: boolean) => Promise<void>;
+  onEditComment?: (commentId: string, kind: CommentKind, body: string) => Promise<void>;
+  onDeleteComment?: (commentId: string, kind?: CommentKind) => Promise<void>;
+  isDeletingComment: (commentId: string) => boolean;
 }
 
 /** The pull request's state, which opens what can change it. */
@@ -759,6 +822,9 @@ export function Overview({
   onRequestReviewer,
   onRemoveReviewer,
   onReact,
+  onEditComment,
+  onDeleteComment,
+  isDeletingComment,
 }: OverviewProps) {
   const [addingReviewer, setAddingReviewer] = useState(false);
   const [openReviewerComments, setOpenReviewerComments] = useState<string | null>(null);
@@ -1050,6 +1116,9 @@ export function Overview({
                     onOpenComments={onOpenComments}
                     onOpenCommits={onOpenCommits}
                     onReact={onReact ? (id, content, reacted) => void onReact(id, content, reacted) : undefined}
+                    onEdit={onEditComment}
+                    onDelete={onDeleteComment}
+                    isDeletingComment={isDeletingComment}
                     onOpenThread={(threadId) => {
                       const thread = pull.threads.find((t) => t.id === threadId);
                       if (thread) onOpenThread(thread);

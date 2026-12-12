@@ -1,16 +1,17 @@
 "use client";
 
 import DOMPurify from "dompurify";
-import { AlertTriangle, Check, ChevronRight, MessageSquare, Trash2 } from "lucide-react";
+import { AlertTriangle, Check, ChevronRight, MessageSquare } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { memo, type MouseEvent, type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
+import { CommentActions } from "@/components/pull/comment-actions";
 import { ImageLightbox, type LightboxImage } from "@/components/pull/image-lightbox";
 import { MentionTextarea } from "@/components/pull/mention-textarea";
 import { MermaidDiagram } from "@/components/pull/mermaid";
-import { AddReactionButton, ReactionsBar } from "@/components/pull/reactions";
-import { Ago, Avatar, Badge, Button, IconButton, Kbd, SlowSwap, Spinner } from "@/components/ui";
+import { ReactionsBar } from "@/components/pull/reactions";
+import { Ago, Avatar, Badge, Button, Kbd, SlowSwap, Spinner } from "@/components/ui";
 import { CODEX_LOGIN } from "@/lib/github/bots";
 import { rewriteGitHubImageUrl } from "@/lib/github/repo-image";
 import type { ReactionContent, ReviewComment, ReviewThread } from "@/lib/github/types";
@@ -666,16 +667,101 @@ export function CommentBox({ draftKey, onSubmit }: { draftKey: string; onSubmit:
   );
 }
 
+/** Inline editor for modifying an existing comment authored by the viewer. */
+export function CommentEditForm({
+  initialBody,
+  onSave,
+  onCancel,
+}: {
+  initialBody: string;
+  onSave: (body: string) => Promise<void>;
+  onCancel: () => void;
+}) {
+  const [body, setBody] = useState(initialBody);
+  const [saving, setSaving] = useState(false);
+  const textarea = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    const el = textarea.current;
+    if (!el) return;
+    el.focus();
+    el.setSelectionRange(el.value.length, el.value.length);
+  }, []);
+
+  useLayoutEffect(() => {
+    const el = textarea.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.max(64, el.scrollHeight + 2)}px`;
+  }, [body]);
+
+  const canSave = body.trim() !== "" && body !== initialBody && !saving;
+
+  const submit = () => {
+    if (!canSave) return;
+    setSaving(true);
+    void onSave(body).then(
+      () => {
+        setSaving(false);
+        onCancel();
+      },
+      () => {
+        setSaving(false);
+      },
+    );
+  };
+
+  return (
+    <div className="mt-1.5 flex flex-col gap-2 font-sans">
+      <MentionTextarea
+        ref={textarea}
+        value={body}
+        placeholder="Edit comment"
+        aria-label="Edit comment"
+        disabled={saving}
+        onValueChange={setBody}
+        onKeyDown={(event) => {
+          if (event.key === "Escape") {
+            event.preventDefault();
+            if (!saving) onCancel();
+          } else if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+            event.preventDefault();
+            submit();
+          }
+        }}
+        className="selectable w-full resize-none rounded-md border border-line bg-bg px-2.5 py-2 text-[13px] leading-snug outline-none placeholder:text-fg-3 focus:border-accent"
+      />
+      <div className="flex items-center gap-2">
+        <span className="mr-auto flex items-center gap-1 text-[11px] text-fg-3">
+          <Kbd>⌘</Kbd>
+          <Kbd>↵</Kbd>
+          <span className="ml-0.5">to save</span>
+        </span>
+        <Button size="sm" disabled={saving} onClick={onCancel}>
+          Cancel
+        </Button>
+        <Button variant="primary" size="sm" disabled={!canSave} onClick={submit}>
+          {saving ? "Saving…" : "Save"}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 function CommentView({
   comment,
+  deleting,
+  onEdit,
   onDelete,
   onReact,
 }: {
   comment: ReviewComment;
+  deleting: boolean;
+  onEdit: ((body: string) => Promise<void>) | null;
   onDelete: (() => Promise<void>) | null;
   onReact: ((content: ReactionContent, reacted: boolean) => void) | null;
 }) {
-  const [deleting, setDeleting] = useState(false);
+  const [editing, setEditing] = useState(false);
   const login = comment.author?.login ?? "ghost";
   const reactions = comment.reactions ?? [];
   const canReact = Boolean(comment.viewerCanReact && !comment.isSending && onReact);
@@ -696,32 +782,23 @@ function CommentView({
             </span>
           )}
           {comment.isPending && <Badge tone="warn">Pending</Badge>}
-          <div className="ml-auto flex items-center gap-0.5">
-            {reactions.length === 0 && canReact && onReact && (
-              <AddReactionButton
-                reactions={reactions}
-                borderless
-                onToggle={onReact}
-                className="opacity-0 group-hover/comment:opacity-100 focus-visible:opacity-100 data-[open]:opacity-100"
-              />
-            )}
-            {onDelete && (
-              <IconButton
-                label="Delete comment"
-                className="size-5 opacity-0 group-hover/comment:opacity-100 focus-visible:opacity-100"
-                disabled={deleting}
-                onClick={() => {
-                  setDeleting(true);
-                  onDelete().catch(() => setDeleting(false));
-                }}
-              >
-                <Trash2 size={12} />
-              </IconButton>
-            )}
-          </div>
+          {(!editing || deleting) && (
+            <CommentActions
+              className="ml-auto"
+              comment={comment}
+              deleting={deleting}
+              onEdit={onEdit ? () => setEditing(true) : undefined}
+              onDelete={onDelete}
+              onReact={onReact}
+            />
+          )}
         </div>
-        <Markdown html={comment.bodyHTML} className={cn("mt-0.5", comment.isSending && "opacity-75")} />
-        {reactions.length > 0 && (
+        {deleting ? null : editing && onEdit ? (
+          <CommentEditForm initialBody={comment.body ?? ""} onSave={onEdit} onCancel={() => setEditing(false)} />
+        ) : (
+          <Markdown html={comment.bodyHTML} className={cn("mt-0.5", comment.isSending && "opacity-75")} />
+        )}
+        {!deleting && reactions.length > 0 && (
           <ReactionsBar
             reactions={reactions}
             canReact={canReact}
@@ -876,6 +953,12 @@ export const ThreadCard = memo(function ThreadCard({
           <CommentView
             key={comment.id}
             comment={comment}
+            deleting={actions.isDeletingComment(comment.id)}
+            onEdit={
+              comment.viewerCanUpdate
+                ? (body) => actions.updateComment(comment.id, "review-comment", body)
+                : null
+            }
             onDelete={comment.viewerCanDelete ? () => actions.deleteComment(comment.id) : null}
             onReact={
               comment.viewerCanReact

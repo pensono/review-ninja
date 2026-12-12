@@ -1,14 +1,15 @@
 "use client";
 
-import { Check, CornerDownRight, MessageSquare, Trash2, X } from "lucide-react";
+import { Check, CornerDownRight, MessageSquare, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
-import { Button, IconButton, Kbd } from "@/components/ui";
+import { Button, Kbd } from "@/components/ui";
 import type { PullDetail, ReviewEvent, ReviewThread } from "@/lib/github/types";
 import type { PullActions } from "@/lib/pull-hooks";
 import { pendingComments, threadPlace, type PendingComment } from "@/lib/review";
 import { cn } from "@/lib/util";
 
+import { CommentActions } from "./comment-actions";
 import { MentionTextarea } from "./mention-textarea";
 import { excerpt } from "./thread";
 
@@ -93,6 +94,7 @@ export function ReviewPopover({
             <PendingRow
               key={item.comment.id}
               item={item}
+              deleting={actions.isDeletingComment(item.comment.id)}
               onOpen={changed.has(item.thread.path) ? () => onOpenThread(item.thread) : null}
               onDelete={() => actions.deleteComment(item.comment.id)}
             />
@@ -190,22 +192,23 @@ function placeSuffix(item: PendingComment, inDiff: boolean): string {
 
 function PendingRow({
   item,
+  deleting,
   onOpen,
   onDelete,
 }: {
   item: PendingComment;
+  deleting: boolean;
   /** Null when the file is no longer part of the pull request. */
   onOpen: (() => void) | null;
   onDelete: () => Promise<void>;
 }) {
-  const [deleting, setDeleting] = useState(false);
   const where = `${item.thread.path} · ${onOpen ? threadPlace(item.thread) : "no longer changed"}`;
   const Icon = item.replyTo ? CornerDownRight : MessageSquare;
   return (
-    <li className={cn("group/row relative flex items-center rounded-md", onOpen && "hover:bg-hover", deleting && "opacity-50")}>
+    <li className={cn("group/comment relative flex items-center rounded-md", onOpen && !deleting && "hover:bg-hover")}>
       <button
         type="button"
-        disabled={!onOpen}
+        disabled={!onOpen || deleting}
         title={item.replyTo ? `${where}\nReply to ${item.replyTo}` : where}
         onClick={() => onOpen?.()}
         className="flex h-7 min-w-0 flex-1 items-center gap-2 rounded-md pr-8 pl-1.5 text-left outline-none focus-visible:bg-hover disabled:cursor-default"
@@ -217,19 +220,7 @@ function PendingRow({
           <span className="shrink-0 whitespace-pre">{placeSuffix(item, onOpen !== null)}</span>
         </span>
       </button>
-      {item.comment.viewerCanDelete && (
-        <IconButton
-          label="Delete comment"
-          className="absolute right-1 size-6 opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100"
-          disabled={deleting}
-          onClick={() => {
-            setDeleting(true);
-            onDelete().catch(() => setDeleting(false));
-          }}
-        >
-          <Trash2 size={12} />
-        </IconButton>
-      )}
+      <CommentActions className="absolute right-1" comment={item.comment} deleting={deleting} onDelete={onDelete} />
     </li>
   );
 }

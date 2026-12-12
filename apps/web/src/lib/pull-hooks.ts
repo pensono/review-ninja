@@ -1,4 +1,6 @@
 import {
+  useMutation,
+  useMutationState,
   useQuery,
   useQueryClient,
   type QueryClient,
@@ -26,6 +28,7 @@ import type {
   ActivityEntry,
   Actor,
   ChangedFile,
+  CommentKind,
   DiffSide,
   FileContent,
   MergeMethod,
@@ -472,7 +475,9 @@ export interface PullActions {
   disableAutoMerge(): Promise<void>;
   setClosed(closed: boolean): Promise<void>;
   setDraft(draft: boolean): Promise<void>;
-  deleteComment(commentId: string): Promise<void>;
+  updateComment(commentId: string, kind: CommentKind, body: string): Promise<void>;
+  deleteComment(commentId: string, kind?: CommentKind): Promise<void>;
+  isDeletingComment(commentId: string): boolean;
   setResolved(threadId: string, resolved: boolean): Promise<void>;
   setViewed(path: string, viewed: boolean): Promise<void>;
   setReaction(subjectId: string, content: ReactionContent, reacted: boolean): Promise<void>;
@@ -631,6 +636,18 @@ export function usePullStateChange(): (ref: PullRef, action: PullStateAction) =>
 export function usePullActions(ref: PullRef): PullActions {
   const client = useQueryClient();
   const slow = useSlow(keys.pull(ref));
+  // A comment can appear in the timeline, a thread, and the pending review at the same time.
+  type DeleteComment = Extract<PullAction, { type: "delete-comment" }>;
+  const deletionKey = [...keys.pull(ref), "delete-comment"];
+  const { mutateAsync: remove } = useMutation({
+    mutationKey: deletionKey,
+    mutationFn: (action: DeleteComment) => sendOnce(client, ref, action),
+    networkMode: "always",
+  });
+  const deleting = useMutationState({
+    filters: { mutationKey: deletionKey, status: "pending" },
+    select: (mutation) => (mutation.state.variables as DeleteComment).commentId,
+  });
 
   return useMemo(() => {
     const once = (action: PullAction) => sendOnce(client, ref, action);
@@ -749,7 +766,79 @@ export function usePullActions(ref: PullRef): PullActions {
       disableAutoMerge: () => once({ type: "disable-auto-merge" }),
       setClosed: (closed) => turn({ type: "closed", closed }),
       setDraft: (draft) => turn({ type: "draft", draft }),
-      deleteComment: (commentId) => once({ type: "delete-comment", commentId }),
+      updateComment: (commentId, kind, body) => {
+        const id = makeOptimisticId();
+        const nextHTML = optimisticBodyHTML(body);
+        const current = client.getQueryData<PullDetail>(keys.pull(ref));
+        let prevBody: string | undefined;
+        let prevHTML: string | undefined;
+        if (current) {
+          if (kind === "review-comment") {
+            for (const thread of current.threads) {
+              const found = thread.comments.find((c) => c.id === commentId);
+              if (found) {
+                prevBody = found.body;
+                prevHTML = found.bodyHTML;
+                break;
+              }
+            }
+          } else {
+            const found = current.activity.find((entry) => entry.id === commentId);
+            if (found) {
+              prevBody = found.body;
+              prevHTML = found.bodyHTML;
+            }
+          }
+        }
+        const applyBody = (pull: PullDetail, nextRaw: string | undefined, html: string): PullDetail => {
+          if (kind === "review-comment") {
+            return {
+              ...pull,
+              threads: pull.threads.map((thread) =>
+                thread.comments.some((c) => c.id === commentId)
+                  ? {
+                      ...thread,
+                      comments: thread.comments.map((c) =>
+                        c.id === commentId ? { ...c, body: nextRaw, bodyHTML: html } : c,
+                      ),
+                    }
+                  : thread,
+              ),
+              activity: pull.activity.map((entry) =>
+                entry.kind.type === "review" && entry.kind.inline.some((item) => item.comment.id === commentId)
+                  ? {
+                      ...entry,
+                      kind: {
+                        ...entry.kind,
+                        inline: entry.kind.inline.map((item) =>
+                          item.comment.id === commentId
+                            ? { ...item, comment: { ...item.comment, body: nextRaw, bodyHTML: html } }
+                            : item,
+                        ),
+                      },
+                    }
+                  : entry,
+              ),
+            };
+          }
+          return {
+            ...pull,
+            activity: pull.activity.map((entry) =>
+              entry.id === commentId ? { ...entry, body: nextRaw, bodyHTML: html } : entry,
+            ),
+          };
+        };
+        return sendCommentOptimistic(
+          client,
+          ref,
+          { type: "update-comment", commentId, kind, body },
+          id,
+          (pull) => applyBody(pull, body, nextHTML),
+          (pull) => (prevHTML !== undefined ? applyBody(pull, prevBody, prevHTML) : pull),
+        );
+      },
+      deleteComment: (commentId, kind) => remove({ type: "delete-comment", commentId, kind }),
+      isDeletingComment: (commentId) => deleting.includes(commentId),
       setResolved: (threadId, resolved) => turn({ type: "resolve", threadId, resolved }),
       setViewed: (path, viewed) => turn({ type: "viewed", path, viewed }),
       setReaction: (subjectId, content, reacted) => turn({ type: "react", subjectId, content, reacted }),
@@ -759,7 +848,7 @@ export function usePullActions(ref: PullRef): PullActions {
       removeReviewer: (login, isTeam) => once({ type: "remove-reviewer", login, ...(isTeam ? { isTeam: true } : {}) }),
       isSlow: (toggle) => slow(toggleKey(toggle)),
     };
-  }, [client, ref, slow]);
+  }, [client, ref, slow, remove, deleting]);
 }
 
 /** Comments the viewer has written but not yet submitted. */

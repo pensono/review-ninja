@@ -20,6 +20,7 @@ import {
   useRef,
   useState,
   type ButtonHTMLAttributes,
+  type ComponentPropsWithRef,
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
@@ -173,22 +174,26 @@ export function Button({
   );
 }
 
-interface IconButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
+interface IconButtonProps extends ComponentPropsWithRef<"button"> {
   label: string;
   active?: boolean;
+  compact?: boolean;
 }
 
 /** A square, icon-only button. `label` is its accessible name and tooltip. */
-export function IconButton({ label, active, className, children, ...rest }: IconButtonProps) {
+export function IconButton({ label, active, compact, className, children, ...rest }: IconButtonProps) {
   return (
     <button
       type="button"
       aria-label={label}
       title={label}
       className={cn(
-        "inline-flex size-7 shrink-0 items-center justify-center rounded-md text-fg-2 transition-colors",
-        "enabled:hover:bg-hover enabled:hover:text-fg enabled:active:bg-active disabled:opacity-40",
-        active && "bg-active text-fg",
+        "inline-flex shrink-0 items-center justify-center transition-colors enabled:hover:text-fg disabled:opacity-40",
+        compact
+          ? "size-5 rounded focus-visible:text-fg"
+          : "size-7 rounded-md enabled:hover:bg-hover enabled:active:bg-active",
+        active ? "text-fg" : compact ? "text-fg-3" : "text-fg-2",
+        active && !compact && "bg-active",
         className,
       )}
       {...rest}

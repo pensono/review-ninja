@@ -152,12 +152,133 @@ struct PullCommentBox: View {
     }
 }
 
+/// Inline editor for modifying an existing comment authored by the viewer.
+struct CommentEditBox: View {
+    let model: PullModel
+    let initialBody: String
+    let onSave: (String) async -> Bool
+    let onCancel: () -> Void
+
+    @State private var text: String
+    @State private var saving = false
+    @State private var focused = false
+
+    init(
+        model: PullModel,
+        initialBody: String,
+        onSave: @escaping (String) async -> Bool,
+        onCancel: @escaping () -> Void
+    ) {
+        self.model = model
+        self.initialBody = initialBody
+        self.onSave = onSave
+        self.onCancel = onCancel
+        _text = State(initialValue: initialBody)
+    }
+
+    private var trimmed: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var canSave: Bool { !trimmed.isEmpty && text != initialBody && !saving }
+
+    private func submit() {
+        guard canSave else { return }
+        saving = true
+        let next = text
+        Task {
+            let ok = await onSave(next)
+            saving = false
+            if ok { onCancel() }
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            MentionTextEditor(
+                text: $text,
+                model: model,
+                placeholder: "Edit comment",
+                height: 84,
+                disabled: saving,
+                autoFocus: true,
+                onCancel: { if !saving { onCancel() } },
+                onFocusChange: { focused = $0 }
+            )
+            HStack(spacing: 8) {
+                Text("⌘↩ to save").font(.caption).foregroundStyle(.tertiary)
+                Spacer()
+                if saving { ProgressView().controlSize(.small) }
+                Button("Cancel", action: onCancel)
+                    .keyboardShortcut(.cancelAction)
+                    .disabled(saving)
+                Button("Save", action: submit)
+                    .keyboardShortcut(focused ? KeyboardShortcut(.return, modifiers: .command) : nil)
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!canSave)
+            }
+            .controlSize(.small)
+        }
+        .padding(.top, 4)
+    }
+}
+
+/// Shared by thread cards and the timeline.
+struct CommentActions: View {
+    let model: PullModel
+    let id: String
+    let visible: Bool
+    let onEdit: (() -> Void)?
+    let deleteKind: CommentKind?
+    /// Nil when reactions are unavailable or the expanded reaction bar already has a picker.
+    let pickerReactions: [ReactionGroup]?
+
+    var body: some View {
+        if !model.isSession && (onEdit != nil || deleteKind != nil || pickerReactions != nil) {
+            let deleting = model.isDeletingComment(id)
+            HStack(spacing: 2) {
+                if let onEdit {
+                    CommentActionButton(symbol: "pencil", label: "Edit comment", action: onEdit)
+                        .opacity(visible && !deleting ? 1 : 0)
+                }
+                if deleting {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .frame(width: 20, height: 20)
+                        .accessibilityLabel("Deleting comment")
+                } else if let deleteKind {
+                    CommentActionButton(symbol: "trash", label: "Delete comment") {
+                        Task { await model.deleteComment(id: id, kind: deleteKind) }
+                    }
+                    .opacity(visible ? 1 : 0)
+                }
+                if let pickerReactions {
+                    AddReactionButton(reactions: pickerReactions, borderless: true, visible: visible && !deleting) {
+                        content, reacted in
+                        model.setReaction(subjectID: id, content: content, reacted)
+                    }
+                }
+            }
+            .allowsHitTesting(!deleting)
+        }
+    }
+}
+
+extension CommentActions {
+    init(model: PullModel, comment: ReviewComment, visible: Bool, onEdit: @escaping () -> Void) {
+        self.init(
+            model: model, id: comment.id, visible: visible,
+            onEdit: comment.viewerCanUpdate && !comment.isSending ? onEdit : nil,
+            deleteKind: comment.viewerCanDelete && !comment.isSending ? .reviewComment : nil,
+            pickerReactions: comment.viewerCanReact && !comment.isSending && comment.reactions.isEmpty ? [] : nil)
+    }
+}
+
 private struct CommentView: View {
     let comment: ReviewComment
     let model: PullModel
     @State private var hovering = false
+    @State private var editing = false
 
     var body: some View {
+        let deleting = model.isDeletingComment(comment.id)
         HStack(alignment: .top, spacing: 10) {
             Avatar(actor: comment.author, invertsInDark: comment.author?.login == codexLogin)
             VStack(alignment: .leading, spacing: 3) {
@@ -177,29 +298,27 @@ private struct CommentView: View {
                     }
                     if comment.isPending { Badge(text: "Pending", color: .warning) }
                     Spacer()
-                    if comment.reactions.isEmpty && comment.viewerCanReact && !comment.isSending && !model.isSession {
-                        AddReactionButton(reactions: comment.reactions, borderless: true, visible: hovering) {
-                            content, reacted in
-                            model.setReaction(subjectID: comment.id, content: content, reacted)
+                    if !editing || deleting {
+                        CommentActions(model: model, comment: comment, visible: hovering) {
+                            editing = true
                         }
-                    }
-                    if comment.viewerCanDelete {
-                        Button {
-                            Task { await model.delete(comment) }
-                        } label: {
-                            Image(systemName: "trash")
-                        }
-                        .buttonStyle(.borderless)
-                        .controlSize(.small)
-                        .help("Delete comment")
-                        .opacity(hovering ? 1 : 0)
-                        .disabled(model.isBusy("delete:\(comment.id)"))
                     }
                 }
                 .frame(height: 20)
-                MarkdownView(source: comment.body)
-                    .opacity(comment.isSending ? 0.72 : 1)
-                if !comment.reactions.isEmpty {
+                if editing && !deleting {
+                    CommentEditBox(
+                        model: model,
+                        initialBody: comment.body,
+                        onSave: { body in
+                            await model.updateComment(id: comment.id, kind: .reviewComment, body: body)
+                        },
+                        onCancel: { editing = false }
+                    )
+                } else if !deleting {
+                    MarkdownView(source: comment.body)
+                        .opacity(comment.isSending ? 0.72 : 1)
+                }
+                if !deleting && !comment.reactions.isEmpty {
                     ReactionsBar(
                         reactions: comment.reactions,
                         canReact: comment.viewerCanReact && !comment.isSending && !model.isSession,

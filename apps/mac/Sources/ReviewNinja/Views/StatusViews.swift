@@ -537,6 +537,31 @@ private struct ReactionPill: View {
     }
 }
 
+struct CommentActionButton: View {
+    let symbol: String
+    let label: String
+    var active = false
+    let action: () -> Void
+    @Environment(\.isEnabled) private var enabled
+    @State private var hovering = false
+
+    var body: some View {
+        let highlighted = enabled && (hovering || active)
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 12))
+                .foregroundStyle(highlighted ? .primary : .secondary)
+                .frame(width: 20, height: 20)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .handCursor()
+        .accessibilityLabel(label)
+        .help(label)
+    }
+}
+
 /// Small smiley button that opens the 8-emoji GitHub reaction picker popover.
 struct AddReactionButton: View {
     let reactions: [ReactionGroup]
@@ -547,17 +572,15 @@ struct AddReactionButton: View {
     @State private var picking = false
     @State private var hovering = false
 
-    var body: some View {
-        Button {
-            picking.toggle()
-        } label: {
-            if borderless {
-                Image(systemName: "face.smiling")
-                    .font(.system(size: 12))
-                    .foregroundStyle(hovering || picking ? .primary : .secondary)
-                    .frame(width: 20, height: 20)
-                    .contentShape(Rectangle())
-            } else {
+    @ViewBuilder private var trigger: some View {
+        if borderless {
+            CommentActionButton(symbol: "face.smiling", label: "Add reaction", active: picking) {
+                picking.toggle()
+            }
+        } else {
+            Button {
+                picking.toggle()
+            } label: {
                 Image(systemName: "face.smiling")
                     .font(.system(size: compact ? 10.5 : 11.5))
                     .foregroundStyle(hovering || picking ? .primary : .secondary)
@@ -570,18 +593,22 @@ struct AddReactionButton: View {
                     }
                     .contentShape(Capsule())
             }
+            .buttonStyle(.plain)
+            .onHover { hovering = $0 }
+            .handCursor()
+            .help("Add reaction")
         }
-        .buttonStyle(.plain)
-        .opacity(visible || picking ? 1 : 0)
-        .onHover { hovering = $0 }
-        .handCursor()
-        .help("Add reaction")
-        .popover(isPresented: $picking, arrowEdge: .bottom) {
-            ReactionPickerPopover(reactions: reactions) { content, reacted in
-                picking = false
-                onToggle(content, reacted)
+    }
+
+    var body: some View {
+        trigger
+            .opacity(visible || picking ? 1 : 0)
+            .popover(isPresented: $picking, arrowEdge: .bottom) {
+                ReactionPickerPopover(reactions: reactions) { content, reacted in
+                    picking = false
+                    onToggle(content, reacted)
+                }
             }
-        }
     }
 }
 

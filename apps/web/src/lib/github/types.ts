@@ -117,14 +117,19 @@ export interface ReactionGroup {
   viewerHasReacted: boolean;
 }
 
+export type CommentKind = "review-comment" | "issue-comment" | "review";
+
 export interface ReviewComment {
   id: string;
   author: Actor | null;
+  /** Raw Markdown source, when available for editing. */
+  body?: string;
   bodyHTML: string;
   createdAt: string;
   /** True while the comment belongs to the viewer's unsubmitted review. */
   isPending: boolean;
   viewerCanDelete: boolean;
+  viewerCanUpdate?: boolean;
   url: string;
   /** True while the comment is shown optimistically before GitHub confirms it. */
   isSending?: boolean;
@@ -236,6 +241,8 @@ export interface ActivityEntry {
   author: ActivityAuthor | null;
   at: string;
   kind: ActivityKind;
+  /** Raw Markdown source, when available for editing. */
+  body?: string;
   /** Empty for pushes, and for reviews that only left inline comments. */
   bodyHTML: string;
   /** Posted by an app rather than a person. */
@@ -246,6 +253,8 @@ export interface ActivityEntry {
   isSending?: boolean;
   reactions?: ReactionGroup[];
   viewerCanReact?: boolean;
+  viewerCanUpdate?: boolean;
+  viewerCanDelete?: boolean;
 }
 
 export interface CheckItem {
@@ -432,6 +441,7 @@ export type PullAction =
   | { type: "reply"; threadId: string; body: string; publish: boolean }
   /** A comment on the whole pull request, outside any review. */
   | { type: "comment"; body: string }
+  | { type: "update-comment"; commentId: string; kind: CommentKind; body: string }
   /** Refused by GitHub if the head has moved on from `headOid`, which the viewer has not seen. */
   | { type: "merge"; method: MergeMethod; headOid: string }
   /** Turns auto-merge on; refused by GitHub if the head has moved on from `headOid`. */
@@ -439,7 +449,7 @@ export type PullAction =
   | { type: "disable-auto-merge" }
   | { type: "closed"; closed: boolean }
   | { type: "draft"; draft: boolean }
-  | { type: "delete-comment"; commentId: string }
+  | { type: "delete-comment"; commentId: string; kind?: CommentKind }
   | { type: "resolve"; threadId: string; resolved: boolean }
   | { type: "viewed"; path: string; viewed: boolean }
   | { type: "react"; subjectId: string; content: ReactionContent; reacted: boolean }

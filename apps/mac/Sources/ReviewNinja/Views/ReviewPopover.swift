@@ -188,6 +188,7 @@ private struct PendingRow: View {
     }
 
     var body: some View {
+        let canOpen = inDiff && !model.isDeletingComment(item.comment.id)
         HStack(spacing: 8) {
             Image(systemName: item.replyTo == nil ? "bubble.left" : "arrow.turn.down.right")
                 .font(.system(size: 10))
@@ -205,26 +206,21 @@ private struct PendingRow: View {
             .foregroundStyle(.tertiary)
             .frame(width: min(200, ceil(CGFloat(name.count + suffix.count) * Self.placeCharWidth) + 2), alignment: .trailing)
             ZStack {
-                if item.comment.viewerCanDelete && hovering {
-                    Button {
-                        Task { await model.delete(item.comment) }
-                    } label: {
-                        Image(systemName: "trash").font(.system(size: 11))
-                    }
-                    .buttonStyle(.borderless)
-                    .help("Delete comment")
-                    .disabled(model.isBusy("delete:\(item.comment.id)"))
+                if item.comment.viewerCanDelete && !item.comment.isSending {
+                    CommentActions(
+                        model: model, id: item.comment.id, visible: hovering,
+                        onEdit: nil, deleteKind: .reviewComment, pickerReactions: nil)
                 }
             }
-            .frame(width: 16)
+            .frame(width: 20)
         }
         .padding(.horizontal, 6)
         .frame(height: 28)
         .background(
-            hovering && inDiff ? Color.primary.opacity(0.07) : .clear, in: RoundedRectangle(cornerRadius: 6)
+            hovering && canOpen ? Color.primary.opacity(0.07) : .clear, in: RoundedRectangle(cornerRadius: 6)
         )
         .contentShape(Rectangle())
-        .onTapGesture { if inDiff { open() } }
+        .onTapGesture { if canOpen { open() } }
         .onHover { hovering = $0 }
         .help(help)
     }

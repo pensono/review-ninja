@@ -302,6 +302,7 @@ struct OverviewView: View {
                             let items = Array(detail.activity.enumerated())
                             ForEach(items, id: \.element.id) { index, entry in
                                 ActivityRow(
+                                    model: model,
                                     entry: entry,
                                     isFirst: index == 0,
                                     isLast: index == items.count - 1,
@@ -475,6 +476,7 @@ private struct OverviewReviewerPill: View {
 /// A post, push or force push on the vertical timeline rail. Compact events sit lightly beside the rail;
 /// open comments and reviews with content render as cards.
 struct ActivityRow: View {
+    let model: PullModel
     let entry: ActivityEntry
     let isFirst: Bool
     let isLast: Bool
@@ -482,9 +484,14 @@ struct ActivityRow: View {
     let onOpenComments: ([InlineComment]) -> Void
     let onOpenCommits: ([String]) -> Void
     var onReact: ((String, ReactionContent, Bool) -> Void)? = nil
-    @State private var open: Bool
+    @State private var expanded: Bool
+    private var deleting: Bool { model.isDeletingComment(entry.id) }
+    private var open: Bool { expanded && !deleting }
     @State private var showBoilerplate = false
     @State private var hovered = false
+    @State private var editingEntry = false
+    @State private var editingInlineID: String?
+    @State private var hoveredInlineID: String?
     @Environment(\.openPull) private var openPull
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -492,7 +499,7 @@ struct ActivityRow: View {
 
     private func toggleOpen() {
         withAnimation(reduceMotion ? nil : Self.disclosureAnimation) {
-            open.toggle()
+            expanded.toggle()
         }
     }
 
@@ -503,12 +510,14 @@ struct ActivityRow: View {
     }
 
     init(
+        model: PullModel,
         entry: ActivityEntry, isFirst: Bool, isLast: Bool,
         onOpenThread: @escaping (InlineComment) -> Void,
         onOpenComments: @escaping ([InlineComment]) -> Void,
         onOpenCommits: @escaping ([String]) -> Void,
         onReact: ((String, ReactionContent, Bool) -> Void)? = nil
     ) {
+        self.model = model
         self.entry = entry
         self.isFirst = isFirst
         self.isLast = isLast
@@ -516,7 +525,21 @@ struct ActivityRow: View {
         self.onOpenComments = onOpenComments
         self.onOpenCommits = onOpenCommits
         self.onReact = onReact
-        _open = State(initialValue: !entry.collapsedByDefault)
+        _expanded = State(initialValue: !entry.collapsedByDefault)
+    }
+
+    private var editableCommentKind: CommentKind? {
+        guard entry.viewerCanUpdate, !entry.isSending else { return nil }
+        switch entry.kind {
+        case .comment: return .issueComment
+        case .review where hasBody: return .review
+        default: return nil
+        }
+    }
+
+    private func editEntry() {
+        expanded = true
+        editingEntry = true
     }
 
     private var hasBody: Bool { !entry.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
@@ -542,8 +565,9 @@ struct ActivityRow: View {
         entry.author.flatMap { botDisplayName($0.login) ?? $0.login } ?? "ghost"
     }
 
-    private var expandable: Bool { hasBody || !commits.isEmpty || !inline.isEmpty }
-    private var isCard: Bool { open && (hasBody || !inline.isEmpty) }
+    private var cardCapable: Bool { hasBody || !inline.isEmpty }
+    private var expandable: Bool { !deleting && (cardCapable || !commits.isEmpty) }
+    private var isCard: Bool { open && cardCapable }
     private var hidesBodyAsBoilerplate: Bool { entry.isAutomated && hasBody && !inline.isEmpty }
 
     private var isReplyOnly: Bool {
@@ -669,6 +693,7 @@ struct ActivityRow: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.bottom, isLast ? 0 : (isCard ? 10 : 2))
+        .animation(reduceMotion ? nil : Self.disclosureAnimation, value: deleting)
         .background(alignment: .topLeading) {
             VStack(spacing: 0) {
                 Rectangle()
@@ -783,10 +808,14 @@ struct ActivityRow: View {
                 }
                 .padding(.trailing, 8)
             }
-            if entry.reactions.isEmpty, entry.viewerCanReact, !entry.isSending, let onReact, isCard || !expandable {
-                AddReactionButton(reactions: entry.reactions, borderless: true, visible: hovered) { content, reacted in
-                    onReact(entry.id, content, reacted)
-                }
+            if !editingEntry && !entry.isSending {
+                // Keep the action slots in place while the body collapses for deletion.
+                let pickerInBody = expanded && cardCapable && !entry.reactions.isEmpty
+                CommentActions(
+                    model: model, id: entry.id, visible: hovered,
+                    onEdit: editableCommentKind != nil ? editEntry : nil,
+                    deleteKind: entry.kind == .comment && entry.viewerCanDelete ? .issueComment : nil,
+                    pickerReactions: entry.viewerCanReact && !pickerInBody ? entry.reactions : nil)
                 .padding(.trailing, 4)
             }
             if expandable {
@@ -800,14 +829,23 @@ struct ActivityRow: View {
     }
 
     @ViewBuilder private var cardBody: some View {
-        if hasBody {
+        if hasBody || editingEntry {
             Divider()
-            if hidesBodyAsBoilerplate {
+            if hidesBodyAsBoilerplate && !editingEntry {
                 boilerplateSection
             } else {
                 VStack(alignment: .leading, spacing: 10) {
-                    MarkdownView(source: entry.body)
-                        .opacity(entry.isSending ? 0.72 : 1)
+                    if editingEntry, let kind = editableCommentKind {
+                        CommentEditBox(
+                            model: model,
+                            initialBody: entry.body,
+                            onSave: { body in await model.updateComment(id: entry.id, kind: kind, body: body) },
+                            onCancel: { editingEntry = false }
+                        )
+                    } else {
+                        MarkdownView(source: entry.body)
+                            .opacity(entry.isSending ? 0.72 : 1)
+                    }
                     if !entry.reactions.isEmpty {
                         ReactionsBar(
                             reactions: entry.reactions,
@@ -965,7 +1003,7 @@ struct ActivityRow: View {
                 Text("·").foregroundStyle(.quaternary)
                 Text(summary).foregroundStyle(.tertiary).lineLimit(1)
             }
-            if !isCard && !entry.reactions.isEmpty {
+            if !isCard && !deleting && !entry.reactions.isEmpty {
                 ReactionsBar(
                     reactions: entry.reactions,
                     canReact: entry.viewerCanReact && !entry.isSending,
@@ -994,48 +1032,68 @@ struct ActivityRow: View {
 
     private func inlineComment(_ item: InlineComment) -> some View {
         let parts = splitPath(item.path)
+        let deleting = model.isDeletingComment(item.comment.id)
+        let isEditing = editingInlineID == item.comment.id
+        let isHovered = hoveredInlineID == item.comment.id
         return VStack(alignment: .leading, spacing: 6) {
-            Button { onOpenThread(item) } label: {
-                HStack(spacing: 6) {
-                    HStack(spacing: 0) {
-                        if !parts.dir.isEmpty {
-                            Text(parts.dir)
+            HStack(spacing: 6) {
+                Button { onOpenThread(item) } label: {
+                    HStack(spacing: 6) {
+                        HStack(spacing: 0) {
+                            if !parts.dir.isEmpty {
+                                Text(parts.dir)
+                                    .foregroundStyle(.tertiary)
+                                    .lineLimit(1)
+                                    .truncationMode(.head)
+                            }
+                            Text(parts.file + (item.line.map { ":\($0)" } ?? ""))
+                                .fontWeight(.medium)
+                                .foregroundStyle(.secondary)
+                                .fixedSize()
+                        }
+                        .font(.system(size: 11.5, design: .monospaced))
+                        if let replyTo = item.replyTo {
+                            Text("replying to \(botDisplayName(replyTo) ?? replyTo)")
+                                .font(.system(size: 11))
                                 .foregroundStyle(.tertiary)
-                                .lineLimit(1)
-                                .truncationMode(.head)
+                                .fixedSize()
                         }
-                        Text(parts.file + (item.line.map { ":\($0)" } ?? ""))
-                            .fontWeight(.medium)
-                            .foregroundStyle(.secondary)
-                            .fixedSize()
-                    }
-                    .font(.system(size: 11.5, design: .monospaced))
-                    if let replyTo = item.replyTo {
-                        Text("replying to \(botDisplayName(replyTo) ?? replyTo)")
+                        Spacer(minLength: 8)
+                        if item.isResolved {
+                            Label {
+                                Text("Resolved").foregroundStyle(.tertiary)
+                            } icon: {
+                                Image(systemName: "checkmark").font(.system(size: 9, weight: .bold))
+                                    .foregroundStyle(Color.diffAdd)
+                            }
+                            .labelStyle(.titleAndIcon)
                             .font(.system(size: 11))
-                            .foregroundStyle(.tertiary)
                             .fixedSize()
-                    }
-                    Spacer(minLength: 8)
-                    if item.isResolved {
-                        Label {
-                            Text("Resolved").foregroundStyle(.tertiary)
-                        } icon: {
-                            Image(systemName: "checkmark").font(.system(size: 9, weight: .bold))
-                                .foregroundStyle(Color.diffAdd)
                         }
-                        .labelStyle(.titleAndIcon)
-                        .font(.system(size: 11))
-                        .fixedSize()
+                        if item.isOutdated { Badge(text: "Outdated").fixedSize() }
                     }
-                    if item.isOutdated { Badge(text: "Outdated").fixedSize() }
+                    .contentShape(Rectangle())
                 }
-                .contentShape(Rectangle())
+                .buttonStyle(.plain)
+                .help("Open \(item.path)")
+                .disabled(deleting)
+                if !isEditing || deleting {
+                    CommentActions(model: model, comment: item.comment, visible: isHovered) {
+                        editingInlineID = item.comment.id
+                    }
+                }
             }
-            .buttonStyle(.plain)
-            .help("Open \(item.path)")
-            MarkdownView(source: item.comment.body)
-            if !item.comment.reactions.isEmpty {
+            if isEditing && !deleting {
+                CommentEditBox(
+                    model: model,
+                    initialBody: item.comment.body,
+                    onSave: { body in await model.updateComment(id: item.comment.id, kind: .reviewComment, body: body) },
+                    onCancel: { editingInlineID = nil }
+                )
+            } else if !deleting {
+                MarkdownView(source: item.comment.body)
+            }
+            if !deleting && !item.comment.reactions.isEmpty {
                 ReactionsBar(
                     reactions: item.comment.reactions,
                     canReact: item.comment.viewerCanReact && !item.comment.isSending,
@@ -1046,6 +1104,13 @@ struct ActivityRow: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 10)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .onHover { over in
+            if over {
+                hoveredInlineID = item.comment.id
+            } else if hoveredInlineID == item.comment.id {
+                hoveredInlineID = nil
+            }
+        }
     }
 }
 

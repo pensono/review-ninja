@@ -20,7 +20,8 @@ public enum PullChange: Sendable, Equatable {
     case addThread(path: String, target: CommentTarget, body: String, publish: Bool)
     case reply(threadID: String, body: String, publish: Bool)
     case comment(body: String)
-    case deleteComment(id: String)
+    case updateComment(id: String, kind: CommentKind, body: String)
+    case deleteComment(id: String, kind: CommentKind = .reviewComment)
     case submitReview(ReviewEvent, body: String)
     case discardReview
     case requestReviewer(login: String, isTeam: Bool = false)
@@ -61,7 +62,7 @@ public enum PullChange: Sendable, Equatable {
         case .viewed, .react: []
         // A pull request may need every conversation resolved before it merges.
         case .resolved, .enableAutoMerge, .disableAutoMerge: [.mergeOptions]
-        case .addThread, .reply, .comment, .deleteComment, .discardReview: [.pull]
+        case .addThread, .reply, .comment, .updateComment, .deleteComment, .discardReview: [.pull]
         case .closed, .draft, .submitReview, .requestReviewer, .removeReviewer, .merge:
             [.pull, .mergeOptions, .inbox, .saved]
         }
@@ -80,7 +81,8 @@ extension GitHubClient {
             try await addThread(ref, path: path, target: target, body: body, publish: publish)
         case .reply(let id, let body, let publish): try await reply(ref, threadID: id, body: body, publish: publish)
         case .comment(let body): try await comment(ref, body: body)
-        case .deleteComment(let id): try await deleteComment(id: id)
+        case .updateComment(let id, let kind, let body): try await updateComment(id: id, kind: kind, body: body)
+        case .deleteComment(let id, let kind): try await deleteComment(id: id, kind: kind)
         case .submitReview(let event, let body): try await submitReview(ref, event: event, body: body)
         case .discardReview: try await discardReview(ref)
         case .requestReviewer(let login, let isTeam): try await requestReviewer(ref, login: login, isTeam: isTeam)

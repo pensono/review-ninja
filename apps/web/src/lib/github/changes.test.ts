@@ -169,4 +169,50 @@ describe("reactions", () => {
     expect(parseAction({ type: "react", subjectId: "  ", content: "ROCKET", reacted: true })).toBeNull();
     expect(affects({ type: "react", subjectId: "PR_1", content: "ROCKET", reacted: true })).toEqual([]);
   });
+
+  it("parses valid update-comment actions and rejects invalid kinds or empty bodies", () => {
+    expect(
+      parseAction({ type: "update-comment", commentId: "PRRC_1", kind: "review-comment", body: "Updated" }),
+    ).toEqual({
+      type: "update-comment",
+      commentId: "PRRC_1",
+      kind: "review-comment",
+      body: "Updated",
+    });
+    expect(
+      parseAction({ type: "update-comment", commentId: "IC_1", kind: "issue-comment", body: "Updated" }),
+    ).toEqual({
+      type: "update-comment",
+      commentId: "IC_1",
+      kind: "issue-comment",
+      body: "Updated",
+    });
+    expect(parseAction({ type: "update-comment", commentId: "PRR_1", kind: "review", body: "Updated" })).toEqual({
+      type: "update-comment",
+      commentId: "PRR_1",
+      kind: "review",
+      body: "Updated",
+    });
+    expect(parseAction({ type: "update-comment", commentId: "PRRC_1", kind: "unknown", body: "Updated" })).toBeNull();
+    expect(parseAction({ type: "update-comment", commentId: "PRRC_1", kind: "review-comment", body: "   " })).toBeNull();
+    expect(parseAction({ type: "update-comment", commentId: "  ", kind: "review-comment", body: "Updated" })).toBeNull();
+    expect(affects({ type: "update-comment", commentId: "PRRC_1", kind: "review-comment", body: "Updated" })).toEqual([
+      "pull",
+    ]);
+  });
+
+  it("parses valid delete-comment actions with optional kind", () => {
+    expect(parseAction({ type: "delete-comment", commentId: "PRRC_1" })).toEqual({
+      type: "delete-comment",
+      commentId: "PRRC_1",
+    });
+    expect(parseAction({ type: "delete-comment", commentId: "IC_1", kind: "issue-comment" })).toEqual({
+      type: "delete-comment",
+      commentId: "IC_1",
+      kind: "issue-comment",
+    });
+    expect(parseAction({ type: "delete-comment", commentId: "  " })).toBeNull();
+    expect(parseAction({ type: "delete-comment", commentId: "IC_1", kind: "unknown" })).toBeNull();
+    expect(affects({ type: "delete-comment", commentId: "IC_1", kind: "issue-comment" })).toEqual(["pull"]);
+  });
 });

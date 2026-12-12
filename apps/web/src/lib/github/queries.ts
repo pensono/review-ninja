@@ -126,11 +126,14 @@ const THREAD = /* GraphQL */ `
     comments(first: 100) {
       nodes {
         id
+        body
         bodyHTML
         createdAt
         state
         url
         viewerCanDelete
+        viewerCanUpdate
+        viewerDidAuthor
         viewerCanReact
         reactionGroups {
           ...ReactionGroupFields
@@ -501,6 +504,7 @@ export const PULL_QUERY = /* GraphQL */ `
             url
             isMinimized
             minimizedReason
+            viewerCanUpdate
             viewerCanReact
             reactionGroups {
               ...ReactionGroupFields
@@ -554,6 +558,9 @@ export const PULL_QUERY = /* GraphQL */ `
             url
             isMinimized
             minimizedReason
+            viewerCanDelete
+            viewerCanUpdate
+            viewerDidAuthor
             viewerCanReact
             reactionGroups {
               ...ReactionGroupFields
@@ -835,6 +842,44 @@ export const DELETE_REVIEW = /* GraphQL */ `
 export const DELETE_COMMENT = /* GraphQL */ `
   mutation DeleteComment($input: DeletePullRequestReviewCommentInput!) {
     deletePullRequestReviewComment(input: $input) {
+      pullRequestReview {
+        id
+      }
+    }
+  }
+`;
+
+export const DELETE_ISSUE_COMMENT = /* GraphQL */ `
+  mutation DeleteIssueComment($input: DeleteIssueCommentInput!) {
+    deleteIssueComment(input: $input) {
+      clientMutationId
+    }
+  }
+`;
+
+export const UPDATE_REVIEW_COMMENT = /* GraphQL */ `
+  mutation UpdateReviewComment($input: UpdatePullRequestReviewCommentInput!) {
+    updatePullRequestReviewComment(input: $input) {
+      pullRequestReviewComment {
+        id
+      }
+    }
+  }
+`;
+
+export const UPDATE_ISSUE_COMMENT = /* GraphQL */ `
+  mutation UpdateIssueComment($input: UpdateIssueCommentInput!) {
+    updateIssueComment(input: $input) {
+      issueComment {
+        id
+      }
+    }
+  }
+`;
+
+export const UPDATE_REVIEW = /* GraphQL */ `
+  mutation UpdateReview($input: UpdatePullRequestReviewInput!) {
+    updatePullRequestReview(input: $input) {
       pullRequestReview {
         id
       }

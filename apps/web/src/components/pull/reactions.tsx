@@ -1,9 +1,10 @@
 "use client";
 
 import { SmilePlus } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent } from "react";
 import { createPortal } from "react-dom";
 
+import { IconButton } from "@/components/ui";
 import {
   REACTION_CONTENTS,
   REACTION_META,
@@ -93,7 +94,6 @@ interface AddReactionButtonProps {
   compact?: boolean;
   borderless?: boolean;
   onToggle: (content: ReactionContent, reacted: boolean) => void;
-  className?: string;
 }
 
 const POPOVER_WIDTH = 248;
@@ -106,7 +106,6 @@ export function AddReactionButton({
   compact = false,
   borderless = false,
   onToggle,
-  className,
 }: AddReactionButtonProps) {
   const [open, setOpen] = useState(false);
   const [coords, setCoords] = useState<{ top: number; left: number } | null>(null);
@@ -150,34 +149,37 @@ export function AddReactionButton({
     };
   }, [open]);
 
+  const trigger = {
+    ref: triggerRef,
+    "aria-expanded": open,
+    "aria-haspopup": "dialog" as const,
+    onClick(event: MouseEvent<HTMLButtonElement>) {
+      event.stopPropagation();
+      setOpen((prev) => !prev);
+    },
+  };
+
   return (
     <>
-      <button
-        ref={triggerRef}
-        type="button"
-        title="Add reaction"
-        aria-label="Add reaction"
-        aria-expanded={open}
-        aria-haspopup="dialog"
-        data-open={open || undefined}
-        onClick={(event) => {
-          event.stopPropagation();
-          setOpen((prev) => !prev);
-        }}
-        className={cn(
-          "inline-flex shrink-0 items-center justify-center text-fg-3 transition-colors hover:text-fg",
-          borderless
-            ? "size-5 rounded hover:bg-hover"
-            : cn(
-                "rounded-full border border-line bg-bg hover:bg-hover",
-                compact ? "h-5 w-6" : "h-6 w-7",
-              ),
-          open && "bg-hover text-fg",
-          className,
-        )}
-      >
-        <SmilePlus size={compact ? 11 : 13} />
-      </button>
+      {borderless ? (
+        <IconButton {...trigger} label="Add reaction" compact active={open}>
+          <SmilePlus size={13} />
+        </IconButton>
+      ) : (
+        <button
+          {...trigger}
+          type="button"
+          title="Add reaction"
+          aria-label="Add reaction"
+          className={cn(
+            "inline-flex shrink-0 items-center justify-center rounded-full border border-line transition-colors hover:bg-hover hover:text-fg",
+            compact ? "h-5 w-6" : "h-6 w-7",
+            open ? "bg-hover text-fg" : "bg-bg text-fg-3",
+          )}
+        >
+          <SmilePlus size={compact ? 11 : 13} />
+        </button>
+      )}
       {open &&
         coords &&
         typeof document !== "undefined" &&

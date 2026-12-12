@@ -2869,8 +2869,80 @@ final class PullModel {
         }
     }
 
-    func delete(_ comment: ReviewComment) async {
-        _ = await send(.deleteComment(id: comment.id), id: "delete:\(comment.id)")
+    func isDeletingComment(_ id: String) -> Bool {
+        isBusy("delete:\(id)")
+    }
+
+    func deleteComment(id: String, kind: CommentKind) async {
+        _ = await send(.deleteComment(id: id, kind: kind), id: "delete:\(id)")
+    }
+
+    /// Updates the body of a comment authored by the viewer, showing the new text immediately and rolling back on failure.
+    @discardableResult
+    func updateComment(id: String, kind: CommentKind, body: String) async -> Bool {
+        let trimmed = body.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        let previousBody = currentCommentBody(id: id, kind: kind)
+        let optimisticID = "edit:\(id):\(UUID().uuidString)"
+        return await sendOptimistic(
+            .updateComment(id: id, kind: kind, body: body),
+            id: optimisticID,
+            apply: { detail in
+                Self.setCommentBody(in: &detail, id: id, kind: kind, body: body)
+            },
+            remove: { detail in
+                if let previousBody {
+                    Self.setCommentBody(in: &detail, id: id, kind: kind, body: previousBody)
+                }
+            }
+        )
+    }
+
+    private func currentCommentBody(id: String, kind: CommentKind) -> String? {
+        guard let detail else { return nil }
+        switch kind {
+        case .reviewComment:
+            for thread in detail.threads {
+                if let comment = thread.comments.first(where: { $0.id == id }) { return comment.body }
+            }
+            for entry in detail.activity {
+                if case .review(_, _, let inline) = entry.kind,
+                    let item = inline.first(where: { $0.comment.id == id })
+                {
+                    return item.comment.body
+                }
+            }
+            return nil
+        case .issueComment, .review:
+            return detail.activity.first(where: { $0.id == id })?.body
+        }
+    }
+
+    private static func setCommentBody(in detail: inout PullDetail, id: String, kind: CommentKind, body: String) {
+        switch kind {
+        case .reviewComment:
+            for i in detail.threads.indices {
+                for j in detail.threads[i].comments.indices where detail.threads[i].comments[j].id == id {
+                    detail.threads[i].comments[j].body = body
+                }
+            }
+            for i in detail.activity.indices {
+                if case .review(let state, let count, var inline) = detail.activity[i].kind {
+                    var changed = false
+                    for j in inline.indices where inline[j].comment.id == id {
+                        inline[j].comment.body = body
+                        changed = true
+                    }
+                    if changed {
+                        detail.activity[i].kind = .review(state, inlineComments: count, inline: inline)
+                    }
+                }
+            }
+        case .issueComment, .review:
+            for i in detail.activity.indices where detail.activity[i].id == id {
+                detail.activity[i].body = body
+            }
+        }
     }
 
     func setResolved(_ thread: ReviewThread, _ resolved: Bool) {

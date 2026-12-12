@@ -9,6 +9,7 @@ import {
   CONVERT_TO_DRAFT,
   CREATE_REVIEW,
   DELETE_COMMENT,
+  DELETE_ISSUE_COMMENT,
   DELETE_REVIEW,
   DISABLE_AUTO_MERGE,
   ENABLE_AUTO_MERGE,
@@ -27,10 +28,14 @@ import {
   SUBMIT_REVIEW,
   UNMARK_VIEWED,
   UNRESOLVE_THREAD,
+  UPDATE_ISSUE_COMMENT,
+  UPDATE_REVIEW,
+  UPDATE_REVIEW_COMMENT,
 } from "./queries";
 import { MERGE_METHODS } from "./merge";
 import {
   REACTION_CONTENTS,
+  type CommentKind,
   type MergeMethod,
   type PullAction,
   type PullRef,
@@ -200,7 +205,29 @@ export async function performAction(
     }
 
     case "delete-comment":
-      await graphql(token, DELETE_COMMENT, { input: { id: action.commentId } });
+      if (action.kind === "issue-comment") {
+        await graphql(token, DELETE_ISSUE_COMMENT, { input: { id: action.commentId } });
+      } else if (action.kind === "review") {
+        await graphql(token, DELETE_REVIEW, { input: { pullRequestReviewId: action.commentId } });
+      } else {
+        await graphql(token, DELETE_COMMENT, { input: { id: action.commentId } });
+      }
+      return;
+
+    case "update-comment":
+      if (action.kind === "review-comment") {
+        await graphql(token, UPDATE_REVIEW_COMMENT, {
+          input: { pullRequestReviewCommentId: action.commentId, body: action.body },
+        });
+      } else if (action.kind === "issue-comment") {
+        await graphql(token, UPDATE_ISSUE_COMMENT, {
+          input: { id: action.commentId, body: action.body },
+        });
+      } else {
+        await graphql(token, UPDATE_REVIEW, {
+          input: { pullRequestReviewId: action.commentId, body: action.body },
+        });
+      }
       return;
 
     case "resolve":
@@ -469,8 +496,20 @@ export function parseAction(input: unknown): PullAction | null {
         : null;
     case "comment":
       return isString(a.body) && a.body.trim() !== "" ? { type: "comment", body: a.body } : null;
+    case "update-comment":
+      return isString(a.commentId) &&
+        a.commentId.trim() !== "" &&
+        (a.kind === "review-comment" || a.kind === "issue-comment" || a.kind === "review") &&
+        isString(a.body) &&
+        a.body.trim() !== ""
+        ? { type: "update-comment", commentId: a.commentId, kind: a.kind as CommentKind, body: a.body }
+        : null;
     case "delete-comment":
-      return isString(a.commentId) ? { type: "delete-comment", commentId: a.commentId } : null;
+      return isString(a.commentId) &&
+        a.commentId.trim() !== "" &&
+        (a.kind === undefined || a.kind === "review-comment" || a.kind === "issue-comment" || a.kind === "review")
+        ? { type: "delete-comment", commentId: a.commentId, ...(a.kind ? { kind: a.kind as CommentKind } : {}) }
+        : null;
     case "resolve":
       return isString(a.threadId) && typeof a.resolved === "boolean"
         ? { type: "resolve", threadId: a.threadId, resolved: a.resolved }

@@ -247,11 +247,14 @@ interface GqlThread {
   comments: {
     nodes: {
       id: string;
+      body?: string;
       bodyHTML: string;
       createdAt: string;
       state: "PENDING" | "SUBMITTED";
       url: string;
       viewerCanDelete: boolean;
+      viewerCanUpdate?: boolean;
+      viewerDidAuthor?: boolean;
       viewerCanReact?: boolean;
       reactionGroups?: GqlReactionGroup[];
       author: GqlActor | null;
@@ -310,6 +313,7 @@ interface GqlPull extends GqlPullSummary {
       url: string;
       isMinimized: boolean;
       minimizedReason: string | null;
+      viewerCanUpdate?: boolean;
       viewerCanReact?: boolean;
       reactionGroups?: GqlReactionGroup[];
       comments: { totalCount: number; nodes: { id: string }[] };
@@ -335,6 +339,9 @@ interface GqlPull extends GqlPullSummary {
       url: string;
       isMinimized: boolean;
       minimizedReason: string | null;
+      viewerCanDelete?: boolean;
+      viewerCanUpdate?: boolean;
+      viewerDidAuthor?: boolean;
       viewerCanReact?: boolean;
       reactionGroups?: GqlReactionGroup[];
       author: GqlAuthor | null;
@@ -403,10 +410,12 @@ function thread(t: GqlThread): ReviewThread {
     comments: t.comments.nodes.map((c) => ({
       id: c.id,
       author: actor(c.author),
+      body: c.body,
       bodyHTML: c.bodyHTML,
       createdAt: c.createdAt,
       isPending: c.state === "PENDING",
       viewerCanDelete: c.viewerCanDelete,
+      viewerCanUpdate: Boolean(c.viewerCanUpdate && c.viewerDidAuthor),
       url: c.url,
       reactions: reactionsOf(c.reactionGroups),
       viewerCanReact: c.viewerCanReact ?? false,
@@ -507,11 +516,14 @@ function activity(
       author: actor(c.author),
       at: c.createdAt,
       kind: { type: "comment" },
+      body: c.body,
       bodyHTML: c.bodyHTML,
       automated: isAutomated(c.id, c.author),
       hiddenReason: hiddenReason(c.isMinimized, c.minimizedReason),
       reactions: reactionsOf(c.reactionGroups),
       viewerCanReact: c.viewerCanReact ?? false,
+      viewerCanUpdate: Boolean(c.viewerCanUpdate && c.viewerDidAuthor),
+      viewerCanDelete: c.viewerCanDelete ?? false,
     })),
   ];
   for (const r of p.reviews.nodes) {
@@ -527,11 +539,13 @@ function activity(
         inlineComments,
         inline: r.comments.nodes.flatMap((c) => inlineById.get(c.id) ?? []),
       },
+      body: r.body,
       bodyHTML: r.bodyHTML,
       automated: isAutomated(r.id, r.author),
       hiddenReason: hiddenReason(r.isMinimized, r.minimizedReason),
       reactions: reactionsOf(r.reactionGroups),
       viewerCanReact: r.viewerCanReact ?? false,
+      viewerCanUpdate: Boolean(r.viewerCanUpdate && r.viewerDidAuthor),
     });
   }
   const mergedTimestamps = timeline

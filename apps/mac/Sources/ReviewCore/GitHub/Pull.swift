@@ -118,6 +118,8 @@ private struct WireThread: Decodable, Sendable {
         var state: String
         var url: URL?
         var viewerCanDelete: Bool
+        var viewerCanUpdate: Bool?
+        var viewerDidAuthor: Bool?
         var viewerCanReact: Bool?
         var reactionGroups: [WireReactionGroup]?
         var author: WireActor?
@@ -175,7 +177,8 @@ private struct WireThread: Decodable, Sendable {
                 MarkdownReferenceMap.shared.register(bodyHTML: $0.bodyHTML)
                 return ReviewComment(
                     id: $0.id, author: $0.author?.actor, body: $0.body, createdAt: $0.createdAt,
-                    isPending: $0.state == "PENDING", viewerCanDelete: $0.viewerCanDelete, url: $0.url,
+                    isPending: $0.state == "PENDING", viewerCanDelete: $0.viewerCanDelete,
+                    viewerCanUpdate: ($0.viewerCanUpdate ?? false) && ($0.viewerDidAuthor ?? false), url: $0.url,
                     reactions: ($0.reactionGroups ?? []).compactMap(\.group),
                     viewerCanReact: $0.viewerCanReact ?? false)
             },
@@ -260,6 +263,7 @@ private struct WirePull: Decodable, Sendable {
         var url: URL?
         var isMinimized: Bool
         var minimizedReason: String?
+        var viewerCanUpdate: Bool?
         var viewerCanReact: Bool?
         var reactionGroups: [WireReactionGroup]?
         var comments: Comments
@@ -297,6 +301,9 @@ private struct WirePull: Decodable, Sendable {
         var url: URL?
         var isMinimized: Bool
         var minimizedReason: String?
+        var viewerCanDelete: Bool?
+        var viewerCanUpdate: Bool?
+        var viewerDidAuthor: Bool?
         var viewerCanReact: Bool?
         var reactionGroups: [WireReactionGroup]?
         var author: Author?
@@ -449,7 +456,9 @@ private struct WirePull: Decodable, Sendable {
                 isAutomated: isAutomated($0.id, $0.author),
                 hiddenReason: hiddenReason(isMinimized: $0.isMinimized, reason: $0.minimizedReason),
                 reactions: ($0.reactionGroups ?? []).compactMap(\.group),
-                viewerCanReact: $0.viewerCanReact ?? false)
+                viewerCanReact: $0.viewerCanReact ?? false,
+                viewerCanUpdate: ($0.viewerCanUpdate ?? false) && ($0.viewerDidAuthor ?? false),
+                viewerCanDelete: $0.viewerCanDelete ?? false)
         }
         for review in reviews.nodes {
             MarkdownImageMap.shared.register(body: review.body, bodyHTML: review.bodyHTML)
@@ -465,7 +474,8 @@ private struct WirePull: Decodable, Sendable {
                     body: review.body, isAutomated: isAutomated(review.id, review.author),
                     hiddenReason: hiddenReason(isMinimized: review.isMinimized, reason: review.minimizedReason),
                     reactions: (review.reactionGroups ?? []).compactMap(\.group),
-                    viewerCanReact: review.viewerCanReact ?? false))
+                    viewerCanReact: review.viewerCanReact ?? false,
+                    viewerCanUpdate: (review.viewerCanUpdate ?? false) && (review.viewerDidAuthor ?? false)))
         }
         let mergedDates = timeline.compactMap { $0.__typename == "MergedEvent" ? $0.createdAt : nil }
         var commits: [TimelineCommit] = []

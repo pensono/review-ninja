@@ -181,8 +181,28 @@ extension GitHubClient {
         try await mutate(Queries.submitReview, input)
     }
 
-    public func deleteComment(id: String) async throws {
-        try await mutate(Queries.deleteComment, ["id": .string(id)])
+    public func deleteComment(id: String, kind: CommentKind = .reviewComment) async throws {
+        switch kind {
+        case .reviewComment:
+            try await mutate(Queries.deleteComment, ["id": .string(id)])
+        case .issueComment:
+            try await mutate(Queries.deleteIssueComment, ["id": .string(id)])
+        case .review:
+            try await mutate(Queries.deleteReview, ["pullRequestReviewId": .string(id)])
+        }
+    }
+
+    public func updateComment(id: String, kind: CommentKind, body: String) async throws {
+        switch kind {
+        case .reviewComment:
+            try await mutate(
+                Queries.updateReviewComment,
+                ["pullRequestReviewCommentId": .string(id), "body": .string(body)])
+        case .issueComment:
+            try await mutate(Queries.updateIssueComment, ["id": .string(id), "body": .string(body)])
+        case .review:
+            try await mutate(Queries.updateReview, ["pullRequestReviewId": .string(id), "body": .string(body)])
+        }
     }
 
     public func setResolved(threadID: String, _ resolved: Bool) async throws {

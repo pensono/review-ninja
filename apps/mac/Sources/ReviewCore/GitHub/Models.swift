@@ -280,6 +280,12 @@ public struct ChangedFile: Identifiable, Hashable, Sendable {
     }
 }
 
+public enum CommentKind: String, Sendable, Equatable {
+    case reviewComment
+    case issueComment
+    case review
+}
+
 public struct ReviewComment: Identifiable, Hashable, Sendable {
     public var id: String
     public var author: Actor?
@@ -289,6 +295,7 @@ public struct ReviewComment: Identifiable, Hashable, Sendable {
     /// True while the comment belongs to the viewer's unsubmitted review.
     public var isPending: Bool
     public var viewerCanDelete: Bool
+    public var viewerCanUpdate: Bool
     public var url: URL?
     /// True while the comment is shown optimistically before GitHub confirms it.
     public var isSending: Bool
@@ -297,7 +304,7 @@ public struct ReviewComment: Identifiable, Hashable, Sendable {
 
     public init(
         id: String, author: Actor? = nil, body: String, createdAt: Date = .now, isPending: Bool = false,
-        viewerCanDelete: Bool = false, url: URL? = nil, isSending: Bool = false,
+        viewerCanDelete: Bool = false, viewerCanUpdate: Bool = false, url: URL? = nil, isSending: Bool = false,
         reactions: [ReactionGroup] = [], viewerCanReact: Bool = false
     ) {
         self.id = id
@@ -306,6 +313,7 @@ public struct ReviewComment: Identifiable, Hashable, Sendable {
         self.createdAt = createdAt
         self.isPending = isPending
         self.viewerCanDelete = viewerCanDelete
+        self.viewerCanUpdate = viewerCanUpdate
         self.url = url
         self.isSending = isSending
         self.reactions = reactions
@@ -432,11 +440,14 @@ public struct ActivityEntry: Identifiable, Hashable, Sendable {
     public var isSending: Bool
     public var reactions: [ReactionGroup]
     public var viewerCanReact: Bool
+    public var viewerCanUpdate: Bool
+    public var viewerCanDelete: Bool
 
     public init(
         id: String, author: Actor? = nil, date: Date, kind: Kind, body: String = "", isAutomated: Bool = false,
         hiddenReason: String? = nil, isSending: Bool = false,
-        reactions: [ReactionGroup] = [], viewerCanReact: Bool = false
+        reactions: [ReactionGroup] = [], viewerCanReact: Bool = false, viewerCanUpdate: Bool = false,
+        viewerCanDelete: Bool = false
     ) {
         self.id = id
         self.author = author
@@ -448,6 +459,8 @@ public struct ActivityEntry: Identifiable, Hashable, Sendable {
         self.isSending = isSending
         self.reactions = reactions
         self.viewerCanReact = viewerCanReact
+        self.viewerCanUpdate = viewerCanUpdate
+        self.viewerCanDelete = viewerCanDelete
     }
 
     /// Pushes, lifecycle events, automated posts and hidden posts start collapsed; people's posts start open.

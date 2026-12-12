@@ -71,6 +71,8 @@ enum Queries {
               state
               url
               viewerCanDelete
+              viewerCanUpdate
+              viewerDidAuthor
               viewerCanReact
               reactionGroups { ...ReactionGroupFields }
               author { ...ActorFields }
@@ -358,6 +360,7 @@ enum Queries {
                   url
                   isMinimized
                   minimizedReason
+                  viewerCanUpdate
                   viewerCanReact
                   reactionGroups { ...ReactionGroupFields }
                   comments(first: 100) { totalCount nodes { id } }
@@ -390,6 +393,9 @@ enum Queries {
                   url
                   isMinimized
                   minimizedReason
+                  viewerCanDelete
+                  viewerCanUpdate
+                  viewerDidAuthor
                   viewerCanReact
                   reactionGroups { ...ReactionGroupFields }
                   author { __typename ...ActorFields }
@@ -589,6 +595,30 @@ enum Queries {
     static let deleteComment = """
         mutation DeleteComment($input: DeletePullRequestReviewCommentInput!) {
           deletePullRequestReviewComment(input: $input) { pullRequestReview { id } }
+        }
+        """
+
+    static let deleteIssueComment = """
+        mutation DeleteIssueComment($input: DeleteIssueCommentInput!) {
+          deleteIssueComment(input: $input) { clientMutationId }
+        }
+        """
+
+    static let updateReviewComment = """
+        mutation UpdateReviewComment($input: UpdatePullRequestReviewCommentInput!) {
+          updatePullRequestReviewComment(input: $input) { pullRequestReviewComment { id } }
+        }
+        """
+
+    static let updateIssueComment = """
+        mutation UpdateIssueComment($input: UpdateIssueCommentInput!) {
+          updateIssueComment(input: $input) { issueComment { id } }
+        }
+        """
+
+    static let updateReview = """
+        mutation UpdateReview($input: UpdatePullRequestReviewInput!) {
+          updatePullRequestReview(input: $input) { pullRequestReview { id } }
         }
         """
 

@@ -1422,6 +1422,9 @@ function PullWorkspace({
               onRequestReviewer={actions.requestReviewer}
               onRemoveReviewer={actions.removeReviewer}
               onReact={actions.setReaction}
+              onEditComment={actions.updateComment}
+              onDeleteComment={actions.deleteComment}
+              isDeletingComment={actions.isDeletingComment}
             />
           )}
         </div>
