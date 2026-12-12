@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { botReviewStatus } from "../review";
 import { botDisplayName, CODEX_LOGIN, summarizeBots, type BotPost } from "./bots";
 
 const post = (login: string, body: string, extra: Partial<BotPost> = {}): BotPost => ({
@@ -284,6 +285,52 @@ describe("Codex", () => {
     const { bots, handled } = summarizeBots([statePost, receiptPost], 1);
     expect(bots.map((b) => b.text)).toEqual(["Code review: 1 open finding"]);
     expect([...handled]).toEqual([statePost.id]);
+  });
+
+  const head = "35552481ce762d3b34231c029e77d1700e50cd6c";
+  const cleanReceipt = post(
+    CODEX_LOGIN,
+    "<!-- codex-review-receipt:v1 -->\n\nCodex Review: Didn't find any major issues. Nice work!\n\n**Reviewed commit:** `35552481ce`",
+    { at: "2026-12-12T01:00:32Z" },
+  );
+  const resolvedCode = { ...done(true, false), commit_sha: head };
+
+  it("recognizes a clean re-review when the newer summary retains resolved findings", () => {
+    const state = post(CODEX_LOGIN, summary(resolvedCode), { at: "2026-12-12T01:00:35Z" });
+    const old = post(CODEX_LOGIN, "<!-- codex-review-receipt:v1 -->\n### 💡 Codex Review", {
+      commitOid: "149c39e8a2",
+    });
+    const { bots, handled } = summarizeBots([state, cleanReceipt, old], 0);
+    expect(bots[0]).toMatchObject({
+      id: state.id,
+      status: "success",
+      text: "Code review: no major issues",
+      reviewedOids: [head],
+    });
+    expect(botReviewStatus(bots[0], head)).toBe("success");
+    expect(botReviewStatus(bots[0], "149c39e8a2")).toBe("neutral");
+    expect([...handled]).toEqual([state.id]);
+    expect(botReviewStatus(summarizeBots([cleanReceipt], 0).bots[0], head)).toBe("success");
+  });
+
+  it("only uses a matching clean receipt for completed code reviews without open findings", () => {
+    const status = (code: object, security?: object, open = 0) =>
+      one([cleanReceipt, post(CODEX_LOGIN, summary(code, security))], open).status;
+    expect(status(done(true, false))).toBe("neutral");
+    expect(status(resolvedCode, undefined, 1)).toBe("neutral");
+    expect(one([cleanReceipt], 1).status).toBe("warning");
+    const noSha = { ...cleanReceipt, body: cleanReceipt.body.split("**Reviewed commit:**")[0] };
+    expect(one([noSha, post(CODEX_LOGIN, summary(resolvedCode))]).status).toBe("neutral");
+    expect(status({ ...resolvedCode, has_unresolved_findings: true })).toBe("warning");
+    expect(status({ ...resolvedCode, status: "in_progress" })).toBe("pending");
+    expect(status({ ...resolvedCode, status: "failed" })).toBe("failure");
+    expect(status(resolvedCode, resolvedCode)).toBe("neutral");
+    expect(status(resolvedCode, { status: "in_progress" })).toBe("pending");
+    const newer = post(CODEX_LOGIN, "<!-- codex-review-receipt:v1 -->\n### 💡 Codex Review", {
+      commitOid: head,
+      at: "2026-12-12T01:01:00Z",
+    });
+    expect(one([newer, cleanReceipt, post(CODEX_LOGIN, summary(resolvedCode))]).status).toBe("neutral");
   });
 
   it("reads receipts on their own, latest first, without hiding them", () => {

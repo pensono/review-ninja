@@ -45,11 +45,16 @@ private struct Reading {
     var reviewedOids: [String]? = nil
 }
 
+private struct BotContext: Sendable {
+    let openCodexFindings: Int
+    let cleanCodeOid: String?
+}
+
 private struct Bot: Sendable {
     let login: String
     let name: String
     /// Nil for posts that aren't status reports, which are shown as written.
-    let read: @Sendable (_ body: String, _ openCodexFindings: Int) -> Reading?
+    let read: @Sendable (_ body: String, _ context: BotContext) -> Reading?
 }
 
 private func plural(_ count: Int, _ word: String) -> String { "\(count) \(word)\(count == 1 ? "" : "s")" }
@@ -85,7 +90,7 @@ private func parseVercelDate(_ text: String) -> Date? {
 }
 
 /// Vercel keeps one comment up to date, with its deployments as base64 JSON in a hidden link definition.
-private func readVercel(_ body: String, _: Int) -> Reading? {
+private func readVercel(_ body: String, _: BotContext) -> Reading? {
     struct Payload: Decodable { var projects: [VercelProject]? }
     guard let encoded = body.firstMatch(of: #/^\[vc\]: #[^:\s]*:(\S+)/#.anchorsMatchLineEndings())?.output.1,
         let data = decodeBase64(encoded),
@@ -158,7 +163,7 @@ private func readVercel(_ body: String, _: Int) -> Reading? {
 // MARK: Supabase
 
 /// Supabase reports on the preview database it makes for the branch, in status tables of emoji.
-private func readSupabase(_ body: String, _: Int) -> Reading? {
+private func readSupabase(_ body: String, _: BotContext) -> Reading? {
     guard body.contains(#/^\[supa\]:/#.anchorsMatchLineEndings()) else { return nil }
     if body.contains("has been ignored") {
         if body.contains("no changes detected") {
@@ -206,7 +211,7 @@ private func readSupabase(_ body: String, _: Int) -> Reading? {
 // MARK: TesterArmy
 
 /// TesterArmy keeps one comment up to date, with the run's verdict leading its results table.
-private func readTesterArmy(_ body: String, _: Int) -> Reading? {
+private func readTesterArmy(_ body: String, _: BotContext) -> Reading? {
     guard body.contains(#/<!-- ta:\S+ -->/#) else { return nil }
     if body.contains("run out of test runs") {
         return Reading(status: .warning, text: "Skipped: out of test runs this month")
@@ -249,15 +254,36 @@ private struct CodexReview: Decodable {
     var has_unresolved_findings: Bool?
 }
 
-private func codexReview(_ label: String, _ review: CodexReview?, open: Int?) -> Reading? {
+/// Clean reviews often arrive as issue comments, without GitHub's review commit field.
+private func reviewedOid(_ post: BotPost) -> String? {
+    if let oid = post.commitOid { return oid }
+    guard post.login == codexLogin, post.body.contains("codex-review-receipt") else { return nil }
+    let pattern = #/^\*\*Reviewed commit:\*\*[ \t]*`([a-f0-9]{7,40})`/#.anchorsMatchLineEndings().ignoresCase()
+    return post.body.firstMatch(of: pattern).map { String($0.output.1) }
+}
+
+private func latestCleanCodeOid(_ posts: [BotPost]) -> String? {
+    let latest = posts.lazy
+        .filter { $0.login == codexLogin && $0.body.contains("codex-review-receipt") }
+        .max { $0.date < $1.date }
+    guard let latest, latest.body.contains("Codex Review: Didn't find any major issues") else { return nil }
+    return reviewedOid(latest)
+}
+
+private func codexReview(_ label: String, _ review: CodexReview?, open: Int?, cleanCodeOid: String? = nil) -> Reading? {
     guard let review, let status = review.status else { return nil }
     if status == "completed" {
         if review.has_unresolved_findings == true {
             let count = open.flatMap { $0 > 0 ? plural($0, "open finding") : nil } ?? "open findings"
             return Reading(status: .warning, text: "\(label): \(count)")
         }
+        // The summary can retain earlier findings even after a clean re-review of this commit.
+        let cleanRereview = open == 0 && review.has_any_findings == true && review.has_unresolved_findings == false
+            && commitOidMatches(review.commit_sha, cleanCodeOid)
+        if review.has_any_findings == false || cleanRereview {
+            return Reading(status: .success, text: "\(label): no major issues")
+        }
         if review.has_any_findings == true { return Reading(status: .neutral, text: "\(label): findings resolved") }
-        if review.has_any_findings == false { return Reading(status: .success, text: "\(label): no major issues") }
         return Reading(status: .neutral, text: "\(label): completed")
     }
     if status.contains("fail") || status.contains("error") { return Reading(status: .failure, text: "\(label) failed") }
@@ -275,7 +301,8 @@ private func codexStatus(_ statuses: [BotStatus]) -> BotStatus {
 /// Codex keeps a summary comment with its state as hidden JSON, and posts a
 /// receipt for each review. Its findings are review threads, listed with the
 /// other conversations.
-private func readCodex(_ body: String, _ openFindings: Int) -> Reading? {
+private func readCodex(_ body: String, _ context: BotContext) -> Reading? {
+    let openFindings = context.openCodexFindings
     struct State: Decodable {
         var code_review: CodexReview?
         var security_review: CodexReview?
@@ -287,7 +314,7 @@ private func readCodex(_ body: String, _ openFindings: Int) -> Reading? {
             return review
         }
         let readings = [
-            codexReview("Code review", state.code_review, open: openFindings),
+            codexReview("Code review", state.code_review, open: openFindings, cleanCodeOid: context.cleanCodeOid),
             codexReview("Security review", state.security_review, open: nil),
         ].compactMap { $0 }
         if readings.isEmpty {
@@ -306,11 +333,11 @@ private func readCodex(_ body: String, _ openFindings: Int) -> Reading? {
     }
     guard body.contains("codex-review-receipt") else { return nil }
     // Individual review receipts stay in the timeline; only the live summary comment above is replaced by UI.
-    if body.contains("Didn't find any major issues") {
-        return Reading(status: .success, text: "Code review: no major issues", handled: false)
-    }
     if openFindings > 0 {
         return Reading(status: .warning, text: "Code review: \(plural(openFindings, "open finding"))", handled: false)
+    }
+    if body.contains("Didn't find any major issues") {
+        return Reading(status: .success, text: "Code review: no major issues", handled: false)
     }
     return Reading(status: .neutral, text: "Code review: findings resolved", handled: false)
 }
@@ -340,9 +367,10 @@ public func summarizeBots(_ posts: [BotPost], openCodexFindings: Int) -> (
 ) {
     var handled: Set<String> = []
     var best: [String: (reading: Reading, post: BotPost)] = [:]
+    let context = BotContext(openCodexFindings: openCodexFindings, cleanCodeOid: latestCleanCodeOid(posts))
     for post in posts {
         guard let bot = bots.first(where: { $0.login == post.login }),
-            let reading = bot.read(post.body, openCodexFindings)
+            let reading = bot.read(post.body, context)
         else { continue }
         if reading.handled { handled.insert(post.id) }
         let rank = { (r: Reading) in r.authoritative ? 1 : 0 }
@@ -356,7 +384,7 @@ public func summarizeBots(_ posts: [BotPost], openCodexFindings: Int) -> (
     }
     let summaries = bots.compactMap { bot -> BotSummary? in
         guard let (reading, post) = best[bot.login] else { return nil }
-        let reviewedOids = reading.reviewedOids ?? (post.commitOid.map { [$0] } ?? [])
+        let reviewedOids = reading.reviewedOids ?? (reviewedOid(post).map { [$0] } ?? [])
         return BotSummary(
             id: post.id, name: bot.name, avatarURL: post.avatarURL, status: reading.status, text: reading.text,
             links: reading.links, url: post.url, date: post.date, reviewedOids: reviewedOids)

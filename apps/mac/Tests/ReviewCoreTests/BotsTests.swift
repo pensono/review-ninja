@@ -217,8 +217,8 @@ private func one(_ posts: [BotPost], openFindings: Int = 0) throws -> BotSummary
         <details>
         """
     }
-    private func done(_ any: Bool, _ unresolved: Bool) -> String {
-        #"{"commit_sha":"665d4b0","status":"completed","has_any_findings":\#(any),"has_unresolved_findings":\#(unresolved)}"#
+    private func done(_ any: Bool, _ unresolved: Bool, oid: String = "665d4b0") -> String {
+        #"{"commit_sha":"\#(oid)","status":"completed","has_any_findings":\#(any),"has_unresolved_findings":\#(unresolved)}"#
     }
     private let receipt = "<!-- codex-review-receipt:v1 -->\n\nCodex Review: Didn't find any major issues. :rocket:"
     private let suggestions =
@@ -257,6 +257,48 @@ private func one(_ posts: [BotPost], openFindings: Int = 0) throws -> BotSummary
         let result = summarizeBots([statePost, receiptPost], openCodexFindings: 1)
         #expect(result.bots.map(\.text) == ["Code review: 1 open finding"])
         #expect(result.handled == [statePost.id])
+    }
+
+    private let head = "35552481ce762d3b34231c029e77d1700e50cd6c"
+    private let cleanReceipt = post(codexLogin, """
+        <!-- codex-review-receipt:v1 -->
+
+        Codex Review: Didn't find any major issues. Nice work!
+
+        **Reviewed commit:** `35552481ce`
+        """, at: 32)
+    private var resolvedCode: String { done(true, false, oid: head) }
+
+    @Test func recognizesCleanRereviewWhenNewerSummaryRetainsResolvedFindings() throws {
+        let state = post(codexLogin, summary(resolvedCode), at: 35)
+        let old = post(codexLogin, suggestions, at: 0)
+        let result = summarizeBots([state, cleanReceipt, old], openCodexFindings: 0)
+        let bot = try #require(result.bots.first)
+        #expect(bot.id == state.id)
+        #expect(bot.status == .success)
+        #expect(bot.text == "Code review: no major issues")
+        #expect(bot.reviewedOids == [head])
+        #expect(botReviewStatus(bot, headOid: head) == .success)
+        #expect(botReviewStatus(bot, headOid: "149c39e8a2") == .neutral)
+        #expect(result.handled == [state.id])
+        #expect(try botReviewStatus(one([cleanReceipt]), headOid: head) == .success)
+    }
+
+    @Test func cleanReceiptOnlyConfirmsMatchingCompletedCodeReviewWithoutOpenFindings() throws {
+        func status(_ code: String, security: String = #"{"status":null}"#, open: Int = 0) throws -> BotStatus {
+            try one([cleanReceipt, post(codexLogin, summary(code, security: security))], openFindings: open).status
+        }
+        #expect(try status(done(true, false)) == .neutral)
+        #expect(try status(resolvedCode, open: 1) == .neutral)
+        #expect(try one([cleanReceipt], openFindings: 1).status == .warning)
+        #expect(try one([post(codexLogin, receipt), post(codexLogin, summary(resolvedCode))]).status == .neutral)
+        #expect(try status(done(true, true, oid: head)) == .warning)
+        #expect(try status(resolvedCode.replacing("completed", with: "in_progress")) == .pending)
+        #expect(try status(resolvedCode.replacing("completed", with: "failed")) == .failure)
+        #expect(try status(resolvedCode, security: resolvedCode) == .neutral)
+        #expect(try status(resolvedCode, security: #"{"status":"in_progress"}"#) == .pending)
+        let newer = post(codexLogin, suggestions, at: 60)
+        #expect(try one([newer, cleanReceipt, post(codexLogin, summary(resolvedCode))]).status == .neutral)
     }
 
     @Test func readsReceiptsOnTheirOwnLatestFirstWithoutHidingThem() throws {

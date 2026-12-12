@@ -1,4 +1,5 @@
 import type { BotLink, BotStatus, BotSummary, Preview } from "./types";
+import { commitOidMatches } from "../review";
 import { deploymentIdFromInspectorUrl } from "../vercel-deployment";
 
 /** A comment or review, with the Markdown source the services hide their data in. */
@@ -26,11 +27,16 @@ interface Reading {
   reviewedOids?: string[];
 }
 
+interface BotContext {
+  openCodexFindings: number;
+  cleanCodeOid?: string;
+}
+
 interface Bot {
   login: string;
   name: string;
   /** Null for posts that aren't status reports, which are shown as written. */
-  read: (body: string, context: { openCodexFindings: number }) => Reading | null;
+  read: (body: string, context: BotContext) => Reading | null;
 }
 
 export const CODEX_LOGIN = "chatgpt-codex-connector";
@@ -198,14 +204,44 @@ interface CodexReview {
   has_unresolved_findings: boolean | null;
 }
 
-function codexReview(label: string, review: CodexReview | undefined, open: number | null): Reading | null {
+/** Clean reviews often arrive as issue comments, without GitHub's review commit field. */
+function reviewedOid(post: BotPost): string | undefined {
+  if (post.commitOid) return post.commitOid;
+  if (post.login !== CODEX_LOGIN || !post.body.includes("codex-review-receipt")) return;
+  return post.body.match(/^\*\*Reviewed commit:\*\*[ \t]*`([a-f0-9]{7,40})`/im)?.[1];
+}
+
+function latestCleanCodeOid(posts: BotPost[]): string | undefined {
+  let latest: BotPost | undefined;
+  for (const post of posts) {
+    if (post.login !== CODEX_LOGIN || !post.body.includes("codex-review-receipt")) continue;
+    if (!latest || post.at > latest.at) latest = post;
+  }
+  if (latest?.body.includes("Codex Review: Didn't find any major issues")) return reviewedOid(latest);
+}
+
+function codexReview(
+  label: string,
+  review: CodexReview | undefined,
+  open: number | null,
+  cleanCodeOid?: string,
+): Reading | null {
   if (!review?.status) return null;
   if (review.status === "completed") {
     if (review.has_unresolved_findings) {
       return { status: "warning", text: `${label}: ${open ? plural(open, "open finding") : "open findings"}` };
     }
+    // The summary can retain earlier findings even after a clean re-review of this commit.
+    const cleanRereview =
+      open === 0 &&
+      review.has_any_findings === true &&
+      review.has_unresolved_findings === false &&
+      typeof review.commit_sha === "string" &&
+      commitOidMatches(review.commit_sha, cleanCodeOid);
+    if (review.has_any_findings === false || cleanRereview) {
+      return { status: "success", text: `${label}: no major issues` };
+    }
     if (review.has_any_findings === true) return { status: "neutral", text: `${label}: findings resolved` };
-    if (review.has_any_findings === false) return { status: "success", text: `${label}: no major issues` };
     return { status: "neutral", text: `${label}: completed` };
   }
   if (/fail|error/.test(review.status)) return { status: "failure", text: `${label} failed` };
@@ -225,7 +261,7 @@ function codexStatus(statuses: BotStatus[]): BotStatus {
  * receipt for each review. Its findings are review threads, listed with the
  * other conversations.
  */
-function readCodex(body: string, { openCodexFindings }: { openCodexFindings: number }): Reading | null {
+function readCodex(body: string, { openCodexFindings, cleanCodeOid }: BotContext): Reading | null {
   const state = body.match(/<!-- codex-review-state:v1 (\{.*?\}) -->/)?.[1];
   if (state) {
     let parsed: { code_review?: CodexReview; security_review?: CodexReview };
@@ -238,7 +274,7 @@ function readCodex(body: string, { openCodexFindings }: { openCodexFindings: num
       (r): r is CodexReview => Boolean(r?.status),
     );
     const readings = [
-      codexReview("Code review", parsed.code_review, openCodexFindings),
+      codexReview("Code review", parsed.code_review, openCodexFindings, cleanCodeOid),
       codexReview("Security review", parsed.security_review, null),
     ].filter((r): r is Reading => r !== null);
     if (readings.length === 0) {
@@ -256,11 +292,11 @@ function readCodex(body: string, { openCodexFindings }: { openCodexFindings: num
   }
   if (!body.includes("codex-review-receipt")) return null;
   // Individual review receipts stay in the timeline; only the live summary comment above is replaced by UI.
-  if (/Didn't find any major issues/.test(body)) {
-    return { status: "success", text: "Code review: no major issues", handled: false };
-  }
   if (openCodexFindings > 0) {
     return { status: "warning", text: `Code review: ${plural(openCodexFindings, "open finding")}`, handled: false };
+  }
+  if (/Didn't find any major issues/.test(body)) {
+    return { status: "success", text: "Code review: no major issues", handled: false };
   }
   return { status: "neutral", text: "Code review: findings resolved", handled: false };
 }
@@ -289,9 +325,10 @@ export function summarizeBots(
 ): { bots: BotSummary[]; handled: Set<string>; previews: Preview[] } {
   const handled = new Set<string>();
   const best = new Map<Bot, { reading: Reading; post: BotPost }>();
+  const context = { openCodexFindings, cleanCodeOid: latestCleanCodeOid(posts) };
   for (const post of posts) {
     const bot = BOTS.find((b) => b.login === post.login);
-    const reading = bot?.read(post.body, { openCodexFindings });
+    const reading = bot?.read(post.body, context);
     if (!bot || !reading) continue;
     if (reading.handled !== false) handled.add(post.id);
     const current = best.get(bot);
@@ -306,7 +343,8 @@ export function summarizeBots(
     const found = best.get(bot);
     if (!found) return [];
     const { reading, post } = found;
-    const reviewedOids = reading.reviewedOids ?? (post.commitOid ? [post.commitOid] : []);
+    const oid = reviewedOid(post);
+    const reviewedOids = reading.reviewedOids ?? (oid ? [oid] : []);
     return [
       {
         id: post.id,

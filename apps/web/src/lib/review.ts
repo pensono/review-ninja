@@ -48,7 +48,7 @@ export function isReviewReadyRule(value: unknown): value is ReviewReadyRule {
 }
 
 /** Matches two commit SHAs when either is an abbreviated prefix (at least 7 chars) of the other. */
-function commitOidMatches(a: string | null | undefined, b: string | null | undefined): boolean {
+export function commitOidMatches(a: string | null | undefined, b: string | null | undefined): boolean {
   if (!a || !b || a.length < 7 || b.length < 7) return false;
   const la = a.toLowerCase();
   const lb = b.toLowerCase();
