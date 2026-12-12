@@ -109,7 +109,7 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
     private var parent: DiffTable
     let container = DiffContainerView()
     private let scrollView = DiffScrollView()
-    private let tableView = NSTableView()
+    private let tableView = DiffRowsTableView()
     private let stickyView = StickyHeaderView()
     private let floatingOverlay = FloatingCommentsOverlayView()
     private let scrollBar = HorizontalScrollBar()
@@ -1775,6 +1775,23 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
 }
 
 // MARK: - Views
+
+final class DiffRowsTableView: NSTableView {
+    override func layout() {
+        super.layout()
+
+        // Looking up a distant row can refine AppKit's estimated heights above the viewport.
+        // Newly created rows use the new positions, but retained views can keep their old Y
+        // until recycled. Reconcile just the live views, without reloading comment editors.
+        let count = numberOfRows
+        enumerateAvailableRowViews { view, row in
+            guard (0..<count).contains(row) else { return }
+            let y = self.rect(ofRow: row).minY
+            guard abs(view.frame.minY - y) >= 0.5 else { return }
+            view.setFrameOrigin(NSPoint(x: view.frame.minX, y: y))
+        }
+    }
+}
 
 /// Holds the scrolling diff and the bar for scrolling it sideways.
 ///

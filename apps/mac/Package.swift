@@ -30,5 +30,6 @@ let package = Package(
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
         .testTarget(name: "ReviewCoreTests", dependencies: ["ReviewCore", "Highlightr"]),
+        .testTarget(name: "ReviewNinjaTests", dependencies: ["ReviewNinja"]),
     ]
 )
