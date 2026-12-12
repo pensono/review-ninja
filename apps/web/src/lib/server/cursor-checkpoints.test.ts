@@ -1,12 +1,13 @@
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { turnRangeLabel, type CursorTurn } from "@/lib/sessions";
+import { selectedTurnRange, sessionShownFromParams, shownParams, turnRangeLabel, type CursorTurn } from "@/lib/sessions";
 
 import {
   checkpointFileContent,
@@ -15,6 +16,9 @@ import {
   loadCursorTurns,
   parseCheckpointTurnIndex,
 } from "./cursor-checkpoints";
+import { sessionChanges } from "./git";
+
+vi.mock("server-only", () => ({}));
 
 const tempDirs: string[] = [];
 
@@ -102,7 +106,7 @@ describe("cleanTurnHeadline & turnRangeLabel", () => {
     expect(cleaned.endsWith("…")).toBe(true);
   });
 
-  it("formats single turns and multi-turn ranges", () => {
+  it("resolves and labels fixed ranges and the latest agent turn", () => {
     const turns: CursorTurn[] = [
       {
         id: "t1",
@@ -135,12 +139,18 @@ describe("cleanTurnHeadline & turnRangeLabel", () => {
     expect(turnRangeLabel(turns, { from: 0, to: 0 })).toBe("Add parser");
     expect(turnRangeLabel(turns, { from: 0, to: 1 })).toBe("2 turns");
     expect(turnRangeLabel(turns, { from: 1, to: 2 })).toBe("Last 2 turns");
+
+    const latest = sessionShownFromParams(new URLSearchParams(shownParams({ preset: "last-agent-turn" })));
+    expect(selectedTurnRange(latest, [])).toBeNull();
+    expect(selectedTurnRange(latest, turns.slice(0, 2))).toEqual({ from: 1, to: 1 });
+    expect(selectedTurnRange(latest, turns)).toEqual({ from: 2, to: 2 });
+    expect(selectedTurnRange({ turnFrom: "t2", turnTo: "t2" }, turns)).toEqual({ from: 1, to: 1 });
   });
 });
 
 describe("loadCursorTurns, checkpointFileContent, diffCheckpointFiles", () => {
-  it("reconstructs files across Grok Build turns, skips no-op turns, and diffs ranges", () => {
-    const tmp = mkdtempSync(path.join(os.tmpdir(), "grok-cp-test-"));
+  it("reconstructs files across Grok Build turns, skips no-op turns, and diffs ranges", async () => {
+    const tmp = realpathSync(mkdtempSync(path.join(os.tmpdir(), "grok-cp-test-")));
     tempDirs.push(tmp);
 
     const repoDir = path.join(tmp, "repo");
@@ -148,6 +158,7 @@ describe("loadCursorTurns, checkpointFileContent, diffCheckpointFiles", () => {
     const sessionId = "sess-1";
     const sessionDir = path.join(grokDir, "sessions", sessionId);
     mkdirSync(repoDir, { recursive: true });
+    execFileSync("git", ["init", "--quiet", "--initial-branch=main"], { cwd: repoDir });
     mkdirSync(sessionDir, { recursive: true });
 
     const aPath = path.join(repoDir, "a.txt");
@@ -162,6 +173,10 @@ describe("loadCursorTurns, checkpointFileContent, diffCheckpointFiles", () => {
     writeFileSync(newPath, "created in turn 0\nupdated in turn 2\n");
     writeFileSync(bPath, "keep me\n");
     unlinkSync(bPath);
+
+    // Without checkpoints, the preset must not show unrelated worktree changes.
+    const empty = await sessionChanges(repoDir, { preset: "last-agent-turn" }, null, sessionId, grokDir);
+    expect(empty.files).toEqual([]);
 
     const db = new DatabaseSync(path.join(sessionDir, "session.sqlite"));
     db.exec(`
@@ -245,6 +260,10 @@ describe("loadCursorTurns, checkpointFileContent, diffCheckpointFiles", () => {
       ["b.txt", "removed"],
       ["new.txt", "modified"],
     ]);
+    const latest = await sessionChanges(repoDir, { preset: "last-agent-turn" }, null, sessionId, grokDir);
+    expect(latest.base).toEqual({ checkpoint: "2" });
+    expect(latest.head).toBe("worktree");
+    expect(latest.files.map((file) => file.path)).toEqual(["b.txt", "new.txt"]);
 
     // 4. Multi-turn range (0 -> live worktree)
     const rangeDiff = diffCheckpointFiles(sessionId, repoDir, "0", null, new Map(), grokDir);

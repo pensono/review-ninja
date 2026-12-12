@@ -26,13 +26,20 @@ export interface ChangePreset<Id extends string> {
   unavailable?: string;
 }
 
-export type PullPreset = "all" | "pr-commits" | "unreviewed" | "since-review";
+export const lastAgentTurnPreset: ChangePreset<"last-agent-turn"> = {
+  id: "last-agent-turn",
+  label: "Last agent turn",
+  title: "Latest agent turn that changed files",
+};
+
+export type PullPreset = "all" | "pr-commits" | "unreviewed" | "since-review" | "last-agent-turn";
 
 /** `sinceReview` is what `rangeSince` found for the viewer's last review. */
 export function pullPresets(
   pull: PullDetail,
   sinceReview: CommitRange | "current" | null,
   hasLocalCheckout = false,
+  hasTurns = false,
 ): ChangePreset<PullPreset>[] {
   let unavailable: string | undefined;
   if (!pull.viewerReviewedOid) unavailable = "You haven't reviewed this pull request yet";
@@ -47,6 +54,7 @@ export function pullPresets(
     { id: "pr-commits", label: "Pushed Commits", title: "Only commits pushed to GitHub" },
     { id: "unreviewed", label: "Unreviewed", title: "Files you haven't marked as viewed" },
     { id: "since-review", label: "Since my last review", title: "Commits pushed since your last review", unavailable },
+    ...(hasTurns ? [lastAgentTurnPreset] : []),
   ];
 }
 
@@ -175,7 +183,7 @@ export function CommitPicker<Preset extends string>({
   const isDefaultAll = preset === presets[0]?.id && !allUncommittedSelected && !turnRange;
 
   let buttonText = shown?.label ?? presets[0]?.label ?? "All Changes";
-  if (turnRange && turns.length > 0) {
+  if (!shown && turnRange && turns.length > 0) {
     buttonText = turnRangeLabel(turns, turnRange);
   } else if (allUncommittedSelected) {
     buttonText = "Uncommitted";
@@ -347,7 +355,7 @@ export function CommitPicker<Preset extends string>({
                 }}
                 className={cn(
                   "flex h-8 w-full items-center gap-2 rounded-md px-2 text-left",
-                  preset === option.id && !allUncommittedSelected && !turnRange
+                  preset === option.id && !allUncommittedSelected
                     ? "bg-accent-soft"
                     : "hover:not-aria-disabled:bg-hover",
                   "aria-disabled:cursor-default",

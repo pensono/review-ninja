@@ -11,6 +11,22 @@ public enum SessionShown: Hashable, Sendable {
     case commits(from: String, to: String)
     /// A run of a Cursor session's turns, `from` and `to` included (turn bubble IDs).
     case turns(from: String, to: String)
+    /// Follow the newest turn with file changes as the session refreshes.
+    case lastAgentTurn
+
+    public func turnRange(in turns: [CursorTurn]) -> TurnRange? {
+        switch self {
+        case .lastAgentTurn:
+            guard let last = turns.indices.last else { return nil }
+            return TurnRange(from: last, to: last)
+        case .turns(let from, let to):
+            guard let start = turns.firstIndex(where: { $0.id == from }),
+                let end = turns.firstIndex(where: { $0.id == to })
+            else { return nil }
+            return TurnRange(from: start, to: end)
+        case .all, .uncommitted, .commits: return nil
+        }
+    }
 }
 
 extension PullCommit {
@@ -382,7 +398,7 @@ public enum Checkout {
             case PullCommit.staged: to = .index
             default: to = .commit(end)
             }
-        case .turns:
+        case .turns, .lastAgentTurn:
             throw GitError(message: "Turn diffs use Grok Build checkpoints rather than git.")
         }
         let arguments: [String]
@@ -442,28 +458,23 @@ public enum Checkout {
             root, turns: turns, upstream: upstream,
             hasUnpushedCommits: unpushed != nil, uncommittedCount: uncommittedCount)
 
-        if case .turns(let fromID, let toID) = shown {
+        switch shown {
+        case .turns, .lastAgentTurn:
             guard let sessionID else {
                 throw GitError(message: "Turn diffs are only available for a local Grok Build session.")
             }
-            guard let fromIndex = turns.firstIndex(where: { $0.id == fromID }),
-                let toIndex = turns.firstIndex(where: { $0.id == toID })
-            else {
+            let range = shown.turnRange(in: turns)
+            if range == nil, shown != .lastAgentTurn {
                 throw GitError(message: "Those turns are no longer available in this Grok Build session.")
             }
-            let low = min(fromIndex, toIndex)
-            let high = max(fromIndex, toIndex)
-            let startCP = turns[low].startCheckpointID
-            let endCP = turns[high].endCheckpointID
-            let diffResult = CursorCheckpoints.diffFiles(
-                sessionID: sessionID,
-                root: root,
-                startCheckpointID: startCP,
-                endCheckpointID: endCP,
-                statusByPath: byPath,
-                in: cursorDirectory
-            )
-            let baseSide = FileSide.checkpoint(sessionID: sessionID, id: startCP)
+            let startCP = range.map { turns[$0.from].startCheckpointID }
+            let endCP = range.flatMap { turns[$0.to].endCheckpointID }
+            let diffResult = startCP.map {
+                CursorCheckpoints.diffFiles(
+                    sessionID: sessionID, root: root, startCheckpointID: $0, endCheckpointID: endCP,
+                    statusByPath: byPath, in: cursorDirectory)
+            } ?? (files: [], truncated: false)
+            let baseSide: FileSide = startCP.map { .checkpoint(sessionID: sessionID, id: $0) } ?? .worktree
             let headSide: FileSide = endCP.map { .checkpoint(sessionID: sessionID, id: $0) } ?? .worktree
             return SessionChanges(
                 folder: root, branch: branch, baseName: base.name, baseOid: base.oid,
@@ -472,6 +483,7 @@ public enum Checkout {
                 stagedCount: stagedCount, unstagedCount: unstagedCount,
                 base: baseSide, head: headSide, files: diffResult.files,
                 truncated: diffResult.truncated, turns: turns, unpushedTurnsFrom: unpushedTurnsFrom)
+        case .all, .uncommitted, .commits: break
         }
 
         let compared = try sides(root, shown, branchStart: base.oid, head: head)

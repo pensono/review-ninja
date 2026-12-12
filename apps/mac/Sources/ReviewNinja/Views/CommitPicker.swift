@@ -69,9 +69,9 @@ struct CommitPicker: View {
     }
 
     private func buttonLabel(range: CommitRange?, turnRange: TurnRange?, preset: ChangePreset?) -> String {
-        if let turnRange { return turnRangeLabel(turns, turnRange) }
         if model.isUncommittedSelected { return "Uncommitted" }
         if let preset { return model.label(for: preset) }
+        if let turnRange { return turnRangeLabel(turns, turnRange) }
         guard let range else { return ChangePreset.all.label }
         if range.count == 1, range.from == stagedIndex { return "Staged" }
         if range.count == 1, range.from == unstagedIndex { return "Unstaged" }

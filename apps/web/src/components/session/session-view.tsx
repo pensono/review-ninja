@@ -4,7 +4,7 @@ import { keepPreviousData, useQueries, useQuery, useQueryClient } from "@tanstac
 import { Bot, Copy, FileText, MessageSquarePlus, Pin } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
 
-import { CommitPicker, type ChangePreset } from "@/components/pull/commit-picker";
+import { CommitPicker, lastAgentTurnPreset, type ChangePreset } from "@/components/pull/commit-picker";
 import type { DefinitionClickRequest } from "@/components/pull/definition-link";
 import { DefinitionPopover } from "@/components/pull/definition-popover";
 import { DiffView, type DiffViewHandle, type InitialPosition, type RevealTarget } from "@/components/pull/diff-view";
@@ -41,6 +41,9 @@ import {
 import {
   STAGED,
   UNSTAGED,
+  selectedTurnRange,
+  sessionShownFromParams,
+  shownParams,
   turnRangeLabel,
   type CursorSession,
   type FileSide,
@@ -182,14 +185,7 @@ interface Target {
 }
 
 function shownFromUrl(): SessionShown {
-  const params = new URLSearchParams(window.location.search);
-  const turnFrom = params.get("turnFrom");
-  const turnTo = params.get("turnTo");
-  if (turnFrom && turnTo) return { turnFrom, turnTo };
-  const from = params.get("from");
-  const to = params.get("to");
-  if (from && to) return { from, to };
-  return { preset: params.get("preset") === "all" ? "all" : "uncommitted" };
+  return sessionShownFromParams(new URLSearchParams(window.location.search));
 }
 
 function SessionWorkspace({ session, folder }: { session: CursorSession; folder: string }) {
@@ -214,13 +210,7 @@ function SessionWorkspace({ session, folder }: { session: CursorSession; folder:
     const to = at(shown.to);
     return from === -1 || to === -1 ? null : { from, to };
   }, [shown, commits]);
-  const turnRange = useMemo<TurnRange | null>(() => {
-    if (!("turnFrom" in shown)) return null;
-    const at = (id: string) => turns.findIndex((turn) => turn.id === id);
-    const from = at(shown.turnFrom);
-    const to = at(shown.turnTo);
-    return from === -1 || to === -1 ? null : { from, to };
-  }, [shown, turns]);
+  const turnRange = useMemo(() => selectedTurnRange(shown, turns), [shown, turns]);
   const diffView = useRef<DiffViewHandle>(null);
   const filter = useRef<HTMLInputElement>(null);
   const [scrollMemory] = useState(() => new Map<string, number>());
@@ -361,13 +351,9 @@ function SessionWorkspace({ session, folder }: { session: CursorSession; folder:
   useEffect(() => {
     const url = new URL(window.location.href);
     for (const name of ["file", "preset", "from", "to", "turnFrom", "turnTo"]) url.searchParams.delete(name);
-    if ("turnFrom" in shown) {
-      url.searchParams.set("turnFrom", shown.turnFrom);
-      url.searchParams.set("turnTo", shown.turnTo);
-    } else if ("from" in shown) {
-      url.searchParams.set("from", shown.from);
-      url.searchParams.set("to", shown.to);
-    } else if (shown.preset === "all") url.searchParams.set("preset", "all");
+    for (const [key, value] of Object.entries(shownParams(shown))) {
+      if (key !== "preset" || value !== "uncommitted") url.searchParams.set(key, value);
+    }
     if (target.path) url.searchParams.set("file", target.path);
     window.history.replaceState(null, "", url);
   }, [shown, target.path]);
@@ -650,10 +636,9 @@ function SessionWorkspace({ session, folder }: { session: CursorSession; folder:
       : range
         ? { label: rangeLabel(commits, range), onShowAll: () => choosePreset("all") }
         : null;
-    const paneKey =
-      "turnFrom" in shown
-        ? `turn:${shown.turnFrom}..${shown.turnTo}`
-        : (preset ?? `${range?.from}..${range?.to}`);
+    const paneKey = turnRange
+      ? `turn:${turns[turnRange.from].id}..${turns[turnRange.to].id}`
+      : (preset ?? `${range?.from}..${range?.to}`);
     pane = (
       <LocalFilePane
         // Each file gets a fresh pane: selection and scroll must not leak between files.
@@ -743,8 +728,8 @@ function SessionWorkspace({ session, folder }: { session: CursorSession; folder:
                 note={note}
                 header={
                   <CommitPicker
-                    presets={sessionPresets(data ?? null)}
-                    preset={preset === "all" ? "all" : null}
+                    presets={sessionPresets(data ?? null, turns.length > 0 || preset === "last-agent-turn")}
+                    preset={preset === "uncommitted" ? null : preset}
                     onPreset={choosePreset}
                     commits={commits}
                     total={data?.commitCount ?? 0}
@@ -851,6 +836,7 @@ function SessionWorkspace({ session, folder }: { session: CursorSession; folder:
 function nothingShown(shown: SessionShown, changes: SessionChanges): string {
   if ("preset" in shown) {
     if (shown.preset === "uncommitted") return "Nothing is uncommitted.";
+    if (shown.preset === "last-agent-turn") return "No agent turn with file changes.";
     return `Nothing has changed${changes.baseName ? ` since this branch left ${changes.baseName}` : ""}.`;
   }
   if ("turnFrom" in shown) {
@@ -861,9 +847,12 @@ function nothingShown(shown: SessionShown, changes: SessionChanges): string {
   return "Nothing changed in these commits.";
 }
 
-function sessionPresets(changes: SessionChanges | null): ChangePreset<SessionPreset>[] {
+function sessionPresets(changes: SessionChanges | null, hasTurns: boolean): ChangePreset<SessionPreset>[] {
   const since = changes?.baseName ? `since it left ${changes.baseName}` : "since its first commit";
-  return [{ id: "all", label: "All Changes", title: `Everything on the branch ${since}` }];
+  return [
+    { id: "all", label: "All Changes", title: `Everything on the branch ${since}` },
+    ...(hasTurns ? [lastAgentTurnPreset] : []),
+  ];
 }
 
 /** A file of a session's changes, read from its checkout. Replies go to Cursor when a session is provided. */

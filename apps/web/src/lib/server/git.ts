@@ -29,7 +29,9 @@ import {
   STAGED,
   UNSTAGED,
   isLocalChange,
+  isTurnSelection,
   localCommits,
+  selectedTurnRange,
   type CursorTurn,
   type FileSide,
   type LocalChangeKind,
@@ -305,7 +307,7 @@ async function sides(
 ): Promise<{ base: FileSide; head: FileSide; args: string[] }> {
   let from: FileSide;
   let to: FileSide;
-  if ("turnFrom" in shown) {
+  if (isTurnSelection(shown)) {
     throw new GitError("Turn diffs use Grok Build checkpoints rather than git.");
   }
   if ("preset" in shown) {
@@ -366,18 +368,17 @@ export async function sessionChanges(
     uncommittedCount,
   );
 
-  if ("turnFrom" in shown) {
+  if (isTurnSelection(shown)) {
     if (!sessionId) throw new GitError("Turn diffs are only available for a local Grok Build session.");
-    const fromIndex = turns.findIndex((turn) => turn.id === shown.turnFrom);
-    const toIndex = turns.findIndex((turn) => turn.id === shown.turnTo);
-    if (fromIndex === -1 || toIndex === -1) {
+    const range = selectedTurnRange(shown, turns);
+    if (!range && "turnFrom" in shown) {
       throw new GitError("Those turns are no longer available in this Grok Build session.");
     }
-    const low = Math.min(fromIndex, toIndex);
-    const high = Math.max(fromIndex, toIndex);
-    const startCp = turns[low].startCheckpointId;
-    const endCp = turns[high].endCheckpointId;
-    const diffResult = diffCheckpointFiles(sessionId, root, startCp, endCp, byPath, cursorDir);
+    const startCp = range ? turns[range.from].startCheckpointId : null;
+    const endCp = range ? turns[range.to].endCheckpointId : null;
+    const diffResult = startCp
+      ? diffCheckpointFiles(sessionId, root, startCp, endCp, byPath, cursorDir)
+      : { files: [], truncated: false };
     return {
       folder: root,
       branch,
@@ -389,7 +390,7 @@ export async function sessionChanges(
       uncommittedCount,
       stagedCount,
       unstagedCount,
-      base: { checkpoint: startCp },
+      base: startCp ? { checkpoint: startCp } : "worktree",
       head: endCp ? { checkpoint: endCp } : "worktree",
       files: diffResult.files,
       truncated: diffResult.truncated,

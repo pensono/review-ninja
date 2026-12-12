@@ -27,7 +27,7 @@ import Testing
         #expect(cleaned.hasSuffix("…"))
     }
 
-    @Test func formatsTurnRangeLabels() {
+    @Test func resolvesAndLabelsTurnSelections() {
         let now = Date()
         let turns = [
             CursorTurn(
@@ -43,6 +43,10 @@ import Testing
         #expect(turnRangeLabel(turns, TurnRange(from: 0, to: 0)) == "Add parser")
         #expect(turnRangeLabel(turns, TurnRange(from: 0, to: 1)) == "2 turns")
         #expect(turnRangeLabel(turns, TurnRange(from: 1, to: 2)) == "Last 2 turns")
+        #expect(SessionShown.lastAgentTurn.turnRange(in: []) == nil)
+        #expect(SessionShown.lastAgentTurn.turnRange(in: Array(turns.prefix(2))) == TurnRange(from: 1, to: 1))
+        #expect(SessionShown.lastAgentTurn.turnRange(in: turns) == TurnRange(from: 2, to: 2))
+        #expect(SessionShown.turns(from: "t2", to: "t2").turnRange(in: turns) == TurnRange(from: 1, to: 1))
     }
 
     @Test func loadsTurnsReconstructsCheckpointsAndDiffsRanges() async throws {
@@ -79,6 +83,11 @@ import Testing
         try "alpha\nBETA\ngamma\n".write(to: aURL, atomically: true, encoding: .utf8)
         try "created in turn 0\nupdated in turn 2\n".write(to: newURL, atomically: true, encoding: .utf8)
         try FileManager.default.removeItem(at: bURL)
+
+        // Without checkpoints, the preset must not show unrelated worktree changes.
+        let empty = try await Checkout.changes(
+            in: repoURL.path, shown: .lastAgentTurn, sessionID: sessionID, cursorDirectory: grokDir)
+        #expect(empty.files.isEmpty)
 
         let dbPath = sessionDir.appendingPathComponent("session.sqlite").path
         var db: OpaquePointer?
@@ -203,6 +212,12 @@ import Testing
         #expect(turn2Changes.files.map(\.file.path) == ["b.txt", "new.txt"])
         #expect(turn2Changes.files[0].file.status == "removed")
         #expect(turn2Changes.files[1].file.status == "modified")
+
+        let latest = try await Checkout.changes(
+            in: rootPath, shown: .lastAgentTurn, sessionID: sessionID, cursorDirectory: grokDir)
+        #expect(latest.base == turn2Changes.base)
+        #expect(latest.head == turn2Changes.head)
+        #expect(latest.files == turn2Changes.files)
 
         // 4. Diff full range Turn 0..Turn 2 (0 -> live worktree)
         let rangeChanges = try await Checkout.changes(

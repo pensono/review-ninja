@@ -50,8 +50,10 @@ export function turnRangeLabel(turns: readonly CursorTurn[], range: TurnRange): 
   return `${count} turns`;
 }
 
-/** Everything on the session's branch, or only what is not staged yet. Staging a file marks it reviewed. */
-export type SessionPreset = "all" | "uncommitted";
+export type SessionPreset = "all" | "uncommitted" | "last-agent-turn";
+
+/** A fixed range of turns or a preset that follows the latest turn with file changes. */
+export type TurnSelection = { turnFrom: string; turnTo: string } | { preset: "last-agent-turn" };
 
 /** Stand-ins, in a session's list of commits, for what is staged and what is not, which come after its commits. */
 export const STAGED = "index";
@@ -62,6 +64,32 @@ export type SessionShown =
   | { preset: SessionPreset }
   | { from: string; to: string }
   | { turnFrom: string; turnTo: string };
+
+export function isTurnSelection(shown: SessionShown): shown is TurnSelection {
+  return "turnFrom" in shown || ("preset" in shown && shown.preset === "last-agent-turn");
+}
+
+export function selectedTurnRange(shown: SessionShown | null, turns: readonly CursorTurn[]): TurnRange | null {
+  if (!shown || !isTurnSelection(shown)) return null;
+  if ("preset" in shown) {
+    const last = turns.length - 1;
+    return last < 0 ? null : { from: last, to: last };
+  }
+  const from = turns.findIndex((turn) => turn.id === shown.turnFrom);
+  const to = turns.findIndex((turn) => turn.id === shown.turnTo);
+  return from < 0 || to < 0 ? null : { from: Math.min(from, to), to: Math.max(from, to) };
+}
+
+export function sessionShownFromParams(params: URLSearchParams): SessionShown {
+  const turnFrom = params.get("turnFrom");
+  const turnTo = params.get("turnTo");
+  if (turnFrom && turnTo) return { turnFrom, turnTo };
+  const from = params.get("from");
+  const to = params.get("to");
+  if (from && to) return { from, to };
+  const preset = params.get("preset");
+  return { preset: preset === "all" || preset === "last-agent-turn" ? preset : "uncommitted" };
+}
 
 /** What kind of local (unpushed) change a file has in the checkout. */
 export type LocalChangeKind = "uncommitted" | "unpushed";

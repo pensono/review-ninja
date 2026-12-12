@@ -44,9 +44,9 @@ enum CommentsFilter: CaseIterable, Hashable {
     }
 }
 
-/// Which changes are listed. A Cursor session has no review, so only the first.
-enum ChangePreset: CaseIterable, Hashable {
-    case all, prCommits, unreviewed, sinceReview
+/// Which changes are listed in the commit picker.
+enum ChangePreset: Hashable {
+    case all, prCommits, unreviewed, sinceReview, lastAgentTurn
 
     var label: String {
         switch self {
@@ -54,6 +54,7 @@ enum ChangePreset: CaseIterable, Hashable {
         case .prCommits: "Pushed Commits"
         case .unreviewed: "Unreviewed"
         case .sinceReview: "Since my last review"
+        case .lastAgentTurn: "Last agent turn"
         }
     }
 }
@@ -559,7 +560,7 @@ final class PullModel {
         switch pendingShown {
         case .uncommitted: return true
         case .commits(_, let to): return to == PullCommit.staged || to == PullCommit.unstaged
-        case .all, .turns: return false
+        case .all, .turns, .lastAgentTurn: return false
         }
     }
 
@@ -571,7 +572,7 @@ final class PullModel {
         switch checkoutShown {
         case .uncommitted: return true
         case .commits(let from, _): return from == PullCommit.staged || from == PullCommit.unstaged
-        case .all, .turns, nil: return false
+        case .all, .turns, .lastAgentTurn, nil: return false
         }
     }
 
@@ -1208,10 +1209,12 @@ final class PullModel {
             switch sessionShown {
             case .all: return .all
             case .uncommitted: return .unreviewed
+            case .lastAgentTurn: return .lastAgentTurn
             case .commits, .turns: return nil
             }
         }
         if pendingShown == .all { return .all }
+        if pendingShown == .lastAgentTurn { return .lastAgentTurn }
         if pendingShown != nil { return nil }
         guard let commitRange else {
             if unreviewedPaths != nil { return .unreviewed }
@@ -1221,7 +1224,11 @@ final class PullModel {
         return nil
     }
 
-    var presets: [ChangePreset] { isSession ? [.all] : ChangePreset.allCases }
+    var presets: [ChangePreset] {
+        var options: [ChangePreset] = isSession ? [.all] : [.all, .prCommits, .unreviewed, .sinceReview]
+        if !pickableTurns.isEmpty || preset == .lastAgentTurn { options.append(.lastAgentTurn) }
+        return options
+    }
 
     /// A session's changes are reviewed by staging them, so what is left to review is what is not committed.
     func label(for preset: ChangePreset) -> String {
@@ -1240,6 +1247,7 @@ final class PullModel {
         case (.prCommits, _): return "Only commits pushed to GitHub"
         case (.unreviewed, false): return "Files you haven't marked as viewed"
         case (.sinceReview, _): return "Commits pushed since your last review"
+        case (.lastAgentTurn, _): return "Latest agent turn that changed files"
         }
     }
 
@@ -1256,7 +1264,12 @@ final class PullModel {
 
     func choosePreset(_ preset: ChangePreset) {
         if isSession {
-            setSessionShown(preset == .all ? .all : .uncommitted)
+            switch preset {
+            case .all: setSessionShown(.all)
+            case .lastAgentTurn: setSessionShown(.lastAgentTurn)
+            case .unreviewed: setSessionShown(.uncommitted)
+            case .prCommits, .sinceReview: break
+            }
             return
         }
         if let reason = unavailability(of: preset) {
@@ -1282,6 +1295,8 @@ final class PullModel {
         case .sinceReview:
             prCommitsOnly = false
             if case .commits(let range) = pushedSinceReview { showCommits(range) }
+        case .lastAgentTurn:
+            return showPending(.lastAgentTurn)
         }
         listFiles()
     }
@@ -1298,14 +1313,9 @@ final class PullModel {
         return min(max(raw, 0), turns.count)
     }
 
-    /// The run of Cursor turns currently on show, as indices into `pickableTurns`; nil when viewing commits or a preset.
+    /// The turns on show, including the current match for Last agent turn.
     var pickedTurnRange: TurnRange? {
-        guard case .turns(let from, let to) = checkoutShown else { return nil }
-        let turns = pickableTurns
-        guard let start = turns.firstIndex(where: { $0.id == from }),
-            let end = turns.firstIndex(where: { $0.id == to })
-        else { return nil }
-        return TurnRange(from: start, to: end)
+        checkoutShown?.turnRange(in: pickableTurns)
     }
 
     /// Shows the changes of a run of Cursor turns, inclusive.
