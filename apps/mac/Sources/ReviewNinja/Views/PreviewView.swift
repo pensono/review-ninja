@@ -613,6 +613,35 @@ final class PreviewBrowser: NSObject, WKNavigationDelegate, WKUIDelegate {
         webView.load(navigationAction.request)
         return nil
     }
+
+    static func makeOpenPanel(allowsMultipleSelection: Bool, allowsDirectories: Bool) -> NSOpenPanel {
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = allowsMultipleSelection
+        panel.canChooseDirectories = allowsDirectories
+        panel.canChooseFiles = !allowsDirectories
+        return panel
+    }
+
+    /// Presents a native file browser for `<input type="file">` controls inside the preview.
+    func webView(
+        _ webView: WKWebView,
+        runOpenPanelWith parameters: WKOpenPanelParameters,
+        initiatedByFrame frame: WKFrameInfo,
+        completionHandler: @escaping @MainActor ([URL]?) -> Void
+    ) {
+        let panel = Self.makeOpenPanel(
+            allowsMultipleSelection: parameters.allowsMultipleSelection,
+            allowsDirectories: parameters.allowsDirectories
+        )
+        let finish: (NSApplication.ModalResponse) -> Void = { response in
+            completionHandler(response == .OK ? panel.urls : nil)
+        }
+        if let window = webView.window {
+            panel.beginSheetModal(for: window, completionHandler: finish)
+        } else {
+            panel.begin(completionHandler: finish)
+        }
+    }
 }
 
 enum PreviewViewport: String, CaseIterable {

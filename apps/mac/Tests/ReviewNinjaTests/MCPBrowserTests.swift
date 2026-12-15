@@ -88,4 +88,30 @@ import WebKit
         ) as? String
         #expect(rejected?.contains("Forbidden") == true)
     }
+
+    @Test("PreviewBrowser implements WKUIDelegate file open panel and configures NSOpenPanel")
+    func fileOpenPanelSupport() {
+        _ = NSApplication.shared
+        let browser = PreviewBrowser(url: URL(string: "https://example.invalid/")!, downloads: PreviewDownloads())
+        defer { browser.tearDown() }
+        let openPanelSelector = #selector(
+            WKUIDelegate.webView(_:runOpenPanelWith:initiatedByFrame:completionHandler:)
+        )
+        #expect(browser.responds(to: openPanelSelector))
+
+        let singleFile = PreviewBrowser.makeOpenPanel(allowsMultipleSelection: false, allowsDirectories: false)
+        #expect(!singleFile.allowsMultipleSelection)
+        #expect(singleFile.canChooseFiles)
+        #expect(!singleFile.canChooseDirectories)
+
+        let multiFile = PreviewBrowser.makeOpenPanel(allowsMultipleSelection: true, allowsDirectories: false)
+        #expect(multiFile.allowsMultipleSelection)
+        #expect(multiFile.canChooseFiles)
+        #expect(!multiFile.canChooseDirectories)
+
+        let directory = PreviewBrowser.makeOpenPanel(allowsMultipleSelection: false, allowsDirectories: true)
+        #expect(!directory.allowsMultipleSelection)
+        #expect(!directory.canChooseFiles)
+        #expect(directory.canChooseDirectories)
+    }
 }
