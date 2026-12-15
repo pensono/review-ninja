@@ -391,7 +391,7 @@ export function Dialog({
   );
 }
 
-export type MenuItem = { label: string; onSelect: () => void; danger?: boolean } | "separator";
+export type MenuItem = { label: string; onSelect: () => void; danger?: boolean; disabled?: boolean } | "separator";
 
 /** Where a `ContextMenu` opened from a button goes: under it, lined up with its `edge`. */
 export function useAnchoredMenu(edge: "left" | "right") {
@@ -470,7 +470,8 @@ export function ContextMenu({
   }, [onClose]);
 
   const step = (by: number) => {
-    const all = [...(menu.current?.querySelectorAll<HTMLElement>("[role=menuitem]") ?? [])];
+    const all = [...(menu.current?.querySelectorAll<HTMLElement>("[role=menuitem]:not(:disabled)") ?? [])];
+    if (all.length === 0) return;
     const index = all.indexOf(document.activeElement as HTMLElement);
     all[(index + by + all.length) % all.length]?.focus();
   };
@@ -499,13 +500,15 @@ export function ContextMenu({
             key={item.label}
             type="button"
             role="menuitem"
+            disabled={item.disabled}
             onClick={() => {
+              if (item.disabled) return;
               onClose();
               item.onSelect();
             }}
             className={cn(
-              "flex h-7 w-full items-center rounded-md px-2.5 text-left outline-none hover:bg-accent hover:text-accent-fg focus:bg-accent focus:text-accent-fg",
-              item.danger && "text-del",
+              "flex h-7 w-full items-center rounded-md px-2.5 text-left outline-none hover:bg-accent hover:text-accent-fg focus:bg-accent focus:text-accent-fg disabled:cursor-default disabled:text-fg-3 disabled:hover:bg-transparent disabled:hover:text-fg-3",
+              item.danger && !item.disabled && "text-del",
             )}
           >
             {item.label}

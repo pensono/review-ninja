@@ -114,4 +114,65 @@ import WebKit
         #expect(!directory.canChooseFiles)
         #expect(directory.canChooseDirectories)
     }
+
+    @Test("PreviewTabs closes others, tabs to the left, and tabs to the right while preserving active tab")
+    func closeTabRanges() {
+        _ = NSApplication.shared
+        let urls = (0..<5).map { URL(string: "https://example.invalid/\($0)")! }
+        let makeTabs = { (active: Int) in
+            PreviewTabs(urls: urls, active: active, home: urls[0], downloads: PreviewDownloads())
+        }
+
+        // Close tabs to the left when active tab survives
+        let leftSurviving = makeTabs(3)
+        defer { leftSurviving.tearDown() }
+        leftSurviving.closeToLeft(2)
+        #expect(leftSurviving.browsers.compactMap(\.url) == Array(urls[2...]))
+        #expect(leftSurviving.active == 1)
+        #expect(leftSurviving.current.url == urls[3])
+
+        // Close tabs to the left when active tab was closed
+        let leftClosedActive = makeTabs(0)
+        defer { leftClosedActive.tearDown() }
+        leftClosedActive.closeToLeft(2)
+        #expect(leftClosedActive.browsers.compactMap(\.url) == Array(urls[2...]))
+        #expect(leftClosedActive.active == 0)
+        #expect(leftClosedActive.current.url == urls[2])
+
+        // Boundary no-op: closeToLeft(0)
+        leftClosedActive.closeToLeft(0)
+        #expect(leftClosedActive.browsers.count == 3)
+
+        // Close tabs to the right when active tab survives
+        let rightSurviving = makeTabs(1)
+        defer { rightSurviving.tearDown() }
+        rightSurviving.closeToRight(2)
+        #expect(rightSurviving.browsers.compactMap(\.url) == Array(urls[...2]))
+        #expect(rightSurviving.active == 1)
+        #expect(rightSurviving.current.url == urls[1])
+
+        // Close tabs to the right when active tab was closed
+        let rightClosedActive = makeTabs(4)
+        defer { rightClosedActive.tearDown() }
+        rightClosedActive.closeToRight(2)
+        #expect(rightClosedActive.browsers.compactMap(\.url) == Array(urls[...2]))
+        #expect(rightClosedActive.active == 2)
+        #expect(rightClosedActive.current.url == urls[2])
+
+        // Boundary no-op: closeToRight(last)
+        rightClosedActive.closeToRight(2)
+        #expect(rightClosedActive.browsers.count == 3)
+
+        // Close other tabs
+        let others = makeTabs(0)
+        defer { others.tearDown() }
+        others.closeOthers(3)
+        #expect(others.browsers.compactMap(\.url) == [urls[3]])
+        #expect(others.active == 0)
+        #expect(others.current.url == urls[3])
+
+        // Boundary no-op when only 1 tab remains
+        others.closeOthers(0)
+        #expect(others.browsers.count == 1)
+    }
 }

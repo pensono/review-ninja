@@ -827,6 +827,40 @@ final class PreviewTabs {
         changed()
     }
 
+    func closeOthers(_ index: Int) {
+        guard browsers.count > 1, browsers.indices.contains(index) else { return }
+        let kept = browsers[index]
+        for (i, browser) in browsers.enumerated() where i != index {
+            browser.tearDown()
+        }
+        browsers = [kept]
+        active = 0
+        current.start()
+        changed()
+    }
+
+    func closeToLeft(_ index: Int) {
+        guard index > 0, browsers.indices.contains(index) else { return }
+        for browser in browsers[..<index] {
+            browser.tearDown()
+        }
+        browsers.removeSubrange(..<index)
+        active = active < index ? 0 : active - index
+        current.start()
+        changed()
+    }
+
+    func closeToRight(_ index: Int) {
+        guard browsers.indices.contains(index), index < browsers.count - 1 else { return }
+        for browser in browsers[(index + 1)...] {
+            browser.tearDown()
+        }
+        browsers.removeSubrange((index + 1)...)
+        if active > index { active = index }
+        current.start()
+        changed()
+    }
+
     func tearDown() {
         onChange = nil
         for browser in browsers { browser.tearDown() }
@@ -924,6 +958,9 @@ private struct PreviewTabButton: View {
     let active: Bool
     let select: () -> Void
     var close: (() -> Void)?
+    var closeOthers: (() -> Void)?
+    var closeToLeft: (() -> Void)?
+    var closeToRight: (() -> Void)?
     @State private var hovering = false
 
     var body: some View {
@@ -953,6 +990,17 @@ private struct PreviewTabButton: View {
         .contentShape(Rectangle())
         .onTapGesture(perform: select)
         .onHover { hovering = $0 }
+        .contextMenu {
+            Button("Close Tab") { close?() }
+                .disabled(close == nil)
+            Divider()
+            Button("Close Other Tabs") { closeOthers?() }
+                .disabled(closeOthers == nil)
+            Button("Close Tabs to the Left") { closeToLeft?() }
+                .disabled(closeToLeft == nil)
+            Button("Close Tabs to the Right") { closeToRight?() }
+                .disabled(closeToRight == nil)
+        }
         .help(help)
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(active ? [.isButton, .isSelected] : .isButton)
@@ -1188,7 +1236,10 @@ struct PreviewView: View {
                                 title: tabTitle(tab), help: tab.url?.absoluteString ?? "",
                                 active: index == tabs.active,
                                 select: { tabs.select(index) },
-                                close: tabs.browsers.count > 1 ? { tabs.close(index) } : nil)
+                                close: tabs.browsers.count > 1 ? { tabs.close(index) } : nil,
+                                closeOthers: tabs.browsers.count > 1 ? { tabs.closeOthers(index) } : nil,
+                                closeToLeft: index > 0 ? { tabs.closeToLeft(index) } : nil,
+                                closeToRight: index < tabs.browsers.count - 1 ? { tabs.closeToRight(index) } : nil)
                         }
                         Button {
                             tabs.add()

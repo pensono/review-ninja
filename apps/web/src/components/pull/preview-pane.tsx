@@ -4,7 +4,7 @@ import { AlertTriangle, ArrowLeft, ArrowRight, Check, ChevronDown, ExternalLink,
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
-import { Ago, Button, IconButton } from "@/components/ui";
+import { Ago, Button, ContextMenu, IconButton, type MenuItem } from "@/components/ui";
 import { useDismiss } from "./pull-header";
 import { mod, shortcutLabel, useCommands } from "@/lib/commands";
 import type { PreviewPage } from "@/lib/github/types";
@@ -688,11 +688,46 @@ export function PreviewPane({
       setState((s) => {
         if (s.tabs.length === 1) return s;
         const index = s.tabs.findIndex((t) => t.id === id);
+        if (index < 0) return s;
         const tabs = s.tabs.filter((t) => t.id !== id);
         return { ...s, tabs, active: s.active === id ? tabs[Math.min(index, tabs.length - 1)].id : s.active };
       }),
     [],
   );
+  const closeOtherTabs = useCallback(
+    (id: number) =>
+      setState((s) => {
+        if (s.tabs.length <= 1) return s;
+        const kept = s.tabs.find((t) => t.id === id);
+        if (!kept) return s;
+        return { ...s, tabs: [kept], active: kept.id };
+      }),
+    [],
+  );
+  const closeTabsToLeft = useCallback(
+    (id: number) =>
+      setState((s) => {
+        const index = s.tabs.findIndex((t) => t.id === id);
+        if (index <= 0) return s;
+        const tabs = s.tabs.slice(index);
+        const activeSurvived = tabs.some((t) => t.id === s.active);
+        return { ...s, tabs, active: activeSurvived ? s.active : tabs[0].id };
+      }),
+    [],
+  );
+  const closeTabsToRight = useCallback(
+    (id: number) =>
+      setState((s) => {
+        const index = s.tabs.findIndex((t) => t.id === id);
+        if (index < 0 || index >= s.tabs.length - 1) return s;
+        const tabs = s.tabs.slice(0, index + 1);
+        const activeSurvived = tabs.some((t) => t.id === s.active);
+        return { ...s, tabs, active: activeSurvived ? s.active : tabs[tabs.length - 1].id };
+      }),
+    [],
+  );
+  const [tabMenu, setTabMenu] = useState<{ tabId: number; at: { x: number; y: number } } | null>(null);
+  const closeTabMenu = useCallback(() => setTabMenu(null), []);
   const select = (id: number) => setState((s) => ({ ...s, active: id }));
 
   const tab = state.tabs.find((t) => t.id === state.active) ?? state.tabs[0];
@@ -779,6 +814,24 @@ export function PreviewPane({
   const saved = JSON.stringify({ urls: state.tabs.map(tabURL), active: state.tabs.indexOf(tab) });
   useEffect(() => onChange(JSON.parse(saved) as PreviewTabs), [saved, onChange]);
 
+  const tabMenuItems = useMemo<MenuItem[]>(() => {
+    if (!tabMenu) return [];
+    const index = state.tabs.findIndex((t) => t.id === tabMenu.tabId);
+    if (index < 0) return [];
+    const multiple = state.tabs.length > 1;
+    return [
+      { label: "Close Tab", onSelect: () => closeTab(tabMenu.tabId), disabled: !multiple },
+      "separator",
+      { label: "Close Other Tabs", onSelect: () => closeOtherTabs(tabMenu.tabId), disabled: !multiple },
+      { label: "Close Tabs to the Left", onSelect: () => closeTabsToLeft(tabMenu.tabId), disabled: index === 0 },
+      {
+        label: "Close Tabs to the Right",
+        onSelect: () => closeTabsToRight(tabMenu.tabId),
+        disabled: index === state.tabs.length - 1,
+      },
+    ];
+  }, [tabMenu, state.tabs, closeTab, closeOtherTabs, closeTabsToLeft, closeTabsToRight]);
+
   return (
     <div className="flex h-full flex-col bg-bg">
       <div className="flex shrink-0 items-center gap-1.5 bg-panel px-2 pt-1.5 pb-1">
@@ -786,6 +839,10 @@ export function PreviewPane({
           {state.tabs.map((t) => (
             <div
               key={t.id}
+              onContextMenu={(event) => {
+                event.preventDefault();
+                setTabMenu({ tabId: t.id, at: { x: event.clientX, y: event.clientY } });
+              }}
               className={cn(
                 "group flex h-6 w-36 shrink-0 items-center rounded-md text-xs",
                 t.id === tab.id ? "bg-active text-fg" : "text-fg-2 hover:bg-hover hover:text-fg",
@@ -815,6 +872,9 @@ export function PreviewPane({
               </button>}
             </div>
           ))}
+          {tabMenu && tabMenuItems.length > 0 && (
+            <ContextMenu at={tabMenu.at} items={tabMenuItems} label="Tab actions" onClose={closeTabMenu} />
+          )}
           <button
             type="button"
             aria-label="New tab"
