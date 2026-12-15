@@ -510,9 +510,9 @@ struct AppCommands: Commands {
             Button("Close Tab") { _ = app.pull?.closePreviewTab() }
                 .disabled(app.pull?.tab != .preview || (tabs?.browsers.count ?? 0) <= 1)
             Button("Open in Default Browser") {
-                if let url = browser?.url { NSWorkspace.shared.open(url) }
+                if let url = browser?.url, !MCPURL.isMCP(url) { NSWorkspace.shared.open(url) }
             }
-            .disabled(browser?.url == nil)
+            .disabled(browser?.url == nil || MCPURL.isMCP(browser?.url))
             Divider()
             Button("View Sign-ins…") {
                 openWindow(id: "browser-sign-ins")

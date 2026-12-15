@@ -51,6 +51,9 @@ cp "$build/ReviewNinja" "$staging/Contents/MacOS/$name"
 cp Resources/Info.plist "$staging/Contents/Info.plist"
 cp Resources/AppIcon.icns "$staging/Contents/Resources/AppIcon.icns"
 cp Resources/mermaid.min.js "$staging/Contents/Resources/mermaid.min.js"
+cp ../web/src/lib/browser-mcp.js "$staging/Contents/Resources/browser-mcp.js"
+cp ../web/src/lib/mcp-page.html "$staging/Contents/Resources/mcp-page.html"
+cp ../web/src/lib/mcp-streamdown.bundle.js "$staging/Contents/Resources/mcp-streamdown.bundle.js"
 cp -R "$build/Highlightr_Highlightr.bundle" "$staging/Contents/Resources/Highlightr_Highlightr.bundle"
 
 if [[ "$is_appstore" == "true" ]]; then

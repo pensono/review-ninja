@@ -1,0 +1,91 @@
+import AppKit
+import Testing
+import WebKit
+
+@testable import ReviewNinja
+
+@MainActor
+@Suite struct MCPBrowserTests {
+    @Test("WebKit can reconnect after a 401 and return a tool result in the isolated client world")
+    func reconnect() async throws {
+        _ = NSApplication.shared
+        let root = URL(string: "https://fixture.invalid/")!
+        let endpoint = root.appendingPathComponent("mcp")
+        let site = MCPBrowser(endpoint: endpoint, discover: false, downloads: PreviewDownloads())
+        defer { site.browser.tearDown() }
+        let webView = site.browser.webView
+        webView.loadHTMLString("<title>MCP fixture</title>", baseURL: root)
+        let deadline = ContinuousClock.now + .seconds(8)
+        while webView.isLoading && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        try #require(site.canReconnect)
+        _ = try await webView.callAsyncJavaScript("""
+            window.fetch = async (url, options) => {
+                if (options.credentials !== "same-origin") throw new Error("Expected first-party request");
+                if (!window.signedIn) return new Response(null, { status: 401 });
+                const {id, method, params} = JSON.parse(options.body);
+                if (!id) return new Response(null, { status: 202 });
+                const result = method === "initialize" ? {protocolVersion: "2025-06-18", capabilities: {tools: {}}}
+                    : method === "tools/list" ? {tools: [{name: "echo"}]} : {content: [params.arguments]};
+                return Response.json({jsonrpc: "2.0", id, result});
+            };
+            """, in: nil, contentWorld: .defaultClient)
+        do {
+            _ = try await site.inspect()
+            Issue.record("Expected a sign-in challenge")
+        } catch let error as MCPBrowser.BrowserError {
+            try #require(error.needsLogin, "\(error.message)")
+        }
+        _ = try await webView.callAsyncJavaScript("window.signedIn = true;", in: nil, contentWorld: .defaultClient)
+        let inspection = try await site.inspect()
+        #expect(inspection.usesBrowser && inspection.tools.first?.name == "echo")
+        let answer = try await site.call(endpoint: endpoint, tool: "echo", arguments: #"{"text":"hello"}"#)
+        #expect(answer.calls.first?.name == "echo")
+        #expect(answer.text.contains("hello"))
+    }
+
+    @Test("mcp:// scheme loads the embedded MCP page and rejects external origins from calling the bridge")
+    func mcpSchemeAndBridgeOriginGuard() async throws {
+        _ = NSApplication.shared
+        let mcpURL = URL(string: "mcp://4cae4d.research.localhost/api/mcp")!
+        let browser = PreviewBrowser(url: mcpURL, downloads: PreviewDownloads())
+        defer { browser.tearDown() }
+        browser.start()
+        let deadline = ContinuousClock.now + .seconds(8)
+        while (browser.isLoading || browser.webView.url == nil) && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(browser.webView.url?.absoluteString == mcpURL.absoluteString)
+        let initReply = try await browser.webView.callAsyncJavaScript(
+            "return await window.webkit.messageHandlers.reviewNinjaMcp.postMessage({ action: 'init' });",
+            arguments: [:],
+            in: nil,
+            contentWorld: .page
+        ) as? [String: Any]
+        #expect((initReply?["url"] as? String) == mcpURL.absoluteString)
+
+        // An https:// page must never be allowed to call the native fx bridge.
+        let external = PreviewBrowser(url: URL(string: "https://untrusted.invalid/")!, downloads: PreviewDownloads())
+        defer { external.tearDown() }
+        external.webView.loadHTMLString("<title>External</title>", baseURL: URL(string: "https://untrusted.invalid/")!)
+        let extDeadline = ContinuousClock.now + .seconds(8)
+        while external.webView.isLoading && ContinuousClock.now < extDeadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let rejected = try await external.webView.callAsyncJavaScript(
+            """
+            try {
+              await window.webkit.messageHandlers.reviewNinjaMcp.postMessage({ action: 'list' });
+              return 'allowed';
+            } catch (err) {
+              return String(err);
+            }
+            """,
+            arguments: [:],
+            in: nil,
+            contentWorld: .page
+        ) as? String
+        #expect(rejected?.contains("Forbidden") == true)
+    }
+}

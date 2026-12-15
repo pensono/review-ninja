@@ -230,6 +230,7 @@ final class PreviewBrowser: NSObject, WKNavigationDelegate, WKUIDelegate {
     @ObservationIgnored var onNavigate: (() -> Void)?
     @ObservationIgnored private let downloads: PreviewDownloads
     @ObservationIgnored private var localization: PreviewLocalization
+    @ObservationIgnored let mcpBridge: MCPPageBridge
 
     /// Loads nothing until `start`, so that tabs in the background cost nothing until they are shown.
     init(
@@ -241,11 +242,18 @@ final class PreviewBrowser: NSObject, WKNavigationDelegate, WKUIDelegate {
         self.url = url
         self.localization = localization
         self.downloads = downloads
+        let bridge = MCPPageBridge()
+        self.mcpBridge = bridge
         let configuration = WKWebViewConfiguration()
         // Persistent, so that signing in to Vercel once lasts.
         configuration.websiteDataStore = .default()
         // Enables WebKit's built-in Web Inspector (DevTools) and right-click Inspect Element.
         configuration.preferences.setValue(true, forKey: "developerExtrasEnabled")
+        // Serve the embedded MCP console for any `mcp://<url>` tab and bridge it to local fx.
+        configuration.setURLSchemeHandler(MCPURLSchemeHandler(), forURLScheme: "mcp")
+        configuration.userContentController.addScriptMessageHandler(
+            bridge, contentWorld: .page, name: MCPPageBridge.handlerName
+        )
         if let source = localization.userScriptSource() {
             configuration.userContentController.addUserScript(
                 WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: false)
@@ -253,6 +261,7 @@ final class PreviewBrowser: NSObject, WKNavigationDelegate, WKUIDelegate {
         }
         webView = WKWebView(frame: .zero, configuration: configuration)
         super.init()
+        bridge.ownerBrowser = self
         webView.appearance = appearance.nsAppearance
         webView.navigationDelegate = self
         webView.uiDelegate = self
@@ -462,6 +471,8 @@ final class PreviewBrowser: NSObject, WKNavigationDelegate, WKUIDelegate {
     }
 
     func tearDown() {
+        mcpBridge.tearDown()
+        webView.configuration.userContentController.removeScriptMessageHandler(forName: MCPPageBridge.handlerName)
         inspectorPollTask?.cancel()
         inspectorPollTask = nil
         if isInspectorConnected, let inspector {
@@ -703,6 +714,9 @@ final class PreviewTabs {
     @ObservationIgnored weak var containerView: NSView?
     /// Called with what to restore next time, whenever a tab is opened, closed, chosen, or moves to another page.
     @ObservationIgnored var onChange: ((AppModel.PullPlace.Preview) -> Void)?
+    /// Live checkout folder and preview pages exposed to `mcp://` tabs.
+    @ObservationIgnored var mcpFolderProvider: (() -> String?)?
+    @ObservationIgnored var mcpPagesProvider: (() -> [PreviewPage])?
 
     init(urls: [URL], active: Int, home: URL, downloads: PreviewDownloads) {
         self.home = home
@@ -736,6 +750,39 @@ final class PreviewTabs {
         select(browsers.count - 1)
     }
 
+    /// Always opens and selects a new preview tab for `url`.
+    func openNew(_ url: URL) {
+        browsers.append(makeBrowser(url))
+        select(browsers.count - 1)
+    }
+
+    /// Opens a fresh browser tab (for OAuth or site sign-in) and returns it so the caller can close it when done.
+    func openTemporaryTab(_ url: URL) -> PreviewBrowser {
+        let browser = makeBrowser(url)
+        browsers.append(browser)
+        select(browsers.count - 1)
+        return browser
+    }
+
+    func selectBrowser(_ browser: PreviewBrowser) {
+        guard let index = browsers.firstIndex(where: { $0 === browser }) else { return }
+        select(index)
+    }
+
+    func closeBrowser(_ browser: PreviewBrowser) {
+        guard let index = browsers.firstIndex(where: { $0 === browser }) else { return }
+        close(index)
+    }
+
+    func findBrowser(matchingOrigin origin: URL) -> PreviewBrowser? {
+        browsers.first { tab in
+            guard let url = tab.url, !MCPURL.isMCP(url) else { return false }
+            return url.scheme?.lowercased() == origin.scheme?.lowercased()
+                && url.host?.lowercased() == origin.host?.lowercased()
+                && url.port == origin.port
+        }
+    }
+
     func select(_ index: Int) {
         active = index
         current.start()
@@ -764,6 +811,7 @@ final class PreviewTabs {
             localization: localization,
             downloads: downloads
         )
+        browser.mcpBridge.tabs = self
         browser.onNavigate = { [weak self] in self?.changed() }
         return browser
     }
@@ -778,7 +826,10 @@ final class PreviewTabs {
 private func addressURL(_ text: String, base: URL?) -> URL? {
     let trimmed = text.trimmingCharacters(in: .whitespaces)
     guard !trimmed.isEmpty else { return nil }
-    if trimmed.hasPrefix("/"), let base { return URL(string: trimmed, relativeTo: base)?.absoluteURL }
+    if let mcp = MCPURL.normalizeAddress(trimmed) { return mcp }
+    if trimmed.hasPrefix("/"), let base, !MCPURL.isMCP(base) {
+        return URL(string: trimmed, relativeTo: base)?.absoluteURL
+    }
     guard let url = URL(string: trimmed.contains("://") ? trimmed : "https://\(trimmed)"), url.host() != nil else {
         return nil
     }
@@ -829,6 +880,9 @@ struct PreviewContainerAnchor: NSViewRepresentable {
 /// A tab's title: the page's own, or its path, or its host at the root.
 @MainActor
 private func tabTitle(_ browser: PreviewBrowser) -> String {
+    if let url = browser.url, MCPURL.isMCP(url) {
+        return browser.title ?? MCPURL.title(for: url)
+    }
     if let title = browser.title { return title }
     guard let url = browser.url else { return "New Tab" }
     let path = url.path(percentEncoded: false)
@@ -836,38 +890,41 @@ private func tabTitle(_ browser: PreviewBrowser) -> String {
 }
 
 private struct PreviewTabButton: View {
-    let browser: PreviewBrowser
+    let title: String
+    let help: String
     let active: Bool
     let select: () -> Void
-    let close: () -> Void
+    var close: (() -> Void)?
     @State private var hovering = false
 
     var body: some View {
         HStack(spacing: 4) {
-            Text(tabTitle(browser))
+            Text(title)
                 .lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            Button(action: close) {
-                Image(systemName: "xmark").font(.system(size: 8, weight: .bold)).frame(width: 14, height: 14)
+            if let close {
+                Button(action: close) {
+                    Image(systemName: "xmark").font(.system(size: 8, weight: .bold)).frame(width: 14, height: 14)
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                .opacity(active || hovering ? 1 : 0)
+                .help("Close Tab (⌘W)")
+                .accessibilityLabel("Close Tab")
             }
-            .buttonStyle(.plain)
-            .foregroundStyle(.secondary)
-            .opacity(active || hovering ? 1 : 0)
-            .help("Close Tab (⌘W)")
-            .accessibilityLabel("Close Tab")
         }
         .font(.system(size: 11.5))
         .foregroundStyle(active ? .primary : .secondary)
         .padding(.leading, 9)
-        .padding(.trailing, 4)
-        .frame(minWidth: 60, maxWidth: 200)
+        .padding(.trailing, close == nil ? 9 : 4)
+        .frame(width: 140)
         .frame(height: 22)
         .background(
             Color.primary.opacity(active ? 0.1 : hovering ? 0.05 : 0), in: RoundedRectangle(cornerRadius: 5))
         .contentShape(Rectangle())
         .onTapGesture(perform: select)
         .onHover { hovering = $0 }
-        .help(browser.url?.absoluteString ?? "")
+        .help(help)
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(active ? [.isButton, .isSelected] : .isButton)
         .accessibilityAction(.default, select)
@@ -1073,6 +1130,7 @@ private struct VercelDeploymentBadge: View {
 struct PreviewView: View {
     let tabs: PreviewTabs
     let pages: [PreviewPage]
+    let model: PullModel
     @Environment(\.colorScheme) private var systemColorScheme
     @State private var address = ""
     @State private var showDownloads = false
@@ -1093,75 +1151,57 @@ struct PreviewView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if tabs.browsers.count > 1 {
-                HStack(spacing: 4) {
-                    ForEach(Array(tabs.browsers.enumerated()), id: \.element) { index, tab in
-                        PreviewTabButton(
-                            browser: tab, active: index == tabs.active, select: { tabs.select(index) },
-                            close: { tabs.close(index) })
+            HStack(spacing: 6) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 4) {
+                        ForEach(Array(tabs.browsers.enumerated()), id: \.element) { index, tab in
+                            PreviewTabButton(
+                                title: tabTitle(tab), help: tab.url?.absoluteString ?? "",
+                                active: index == tabs.active,
+                                select: { tabs.select(index) },
+                                close: tabs.browsers.count > 1 ? { tabs.close(index) } : nil)
+                        }
+                        Button {
+                            tabs.add()
+                        } label: {
+                            Image(systemName: "plus")
+                                .font(.system(size: 11, weight: .medium))
+                                .frame(width: 22, height: 22)
+                                .foregroundStyle(.secondary)
+                                .contentShape(RoundedRectangle(cornerRadius: 5))
+                        }
+                        .buttonStyle(.plain)
+                        .help("New Tab (⌘T)")
+                        .accessibilityLabel("New Tab")
+                        .handCursor()
                     }
-                    Spacer(minLength: 0)
+                    .padding(.vertical, 1)
                 }
-                .padding(.horizontal, 10)
-                .padding(.top, 6)
+
+                mcpButton
             }
+            .padding(.horizontal, 10)
+            .padding(.top, 6)
             toolbar
-            Divider()
-            if pages.count > 1 {
+            if !pages.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
                         ForEach(pages, id: \.url) { chip($0) }
                     }
                     .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
+                    .padding(.top, 0)
+                    .padding(.bottom, 6)
                 }
-                Divider()
             }
-            ZStack {
-                if tabs.viewport == .mobile {
-                    Color(nsColor: .underPageBackgroundColor)
-                }
-                WebViewHost(webView: browser.webView)
-                    .overlay { if let failure = browser.failure { failed(failure.message) } }
-                    .overlay {
-                        if tabs.isSelectingScreenshotRegion {
-                            PreviewScreenshotRegionOverlay(
-                                onSelect: { rect in
-                                    tabs.isSelectingScreenshotRegion = false
-                                    Task {
-                                        await tabs.captureScreenshot(rect: rect)
-                                        tabs.showCommentPopover = true
-                                    }
-                                },
-                                onCancel: {
-                                    tabs.isSelectingScreenshotRegion = false
-                                    if tabs.pendingScreenshot != nil {
-                                        tabs.showCommentPopover = true
-                                    }
-                                }
-                            )
-                        }
-                    }
-                    .clipShape(RoundedRectangle(cornerRadius: tabs.viewport == .mobile ? 12 : 0))
-                    .overlay {
-                        if tabs.viewport == .mobile {
-                            RoundedRectangle(cornerRadius: 12)
-                                .strokeBorder(Color(nsColor: .separatorColor))
-                        }
-                    }
-                    .shadow(color: tabs.viewport == .mobile ? .black.opacity(0.14) : .clear, radius: 12, y: 4)
-                    .frame(
-                        maxWidth: tabs.viewport == .mobile ? tabs.mobileSize.width : .infinity,
-                        maxHeight: tabs.viewport == .mobile ? tabs.mobileSize.height : .infinity)
-                    .padding(tabs.viewport == .mobile ? 16 : 0)
-                    .animation(.easeInOut(duration: 0.22), value: tabs.mobileSize)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            Divider()
+            browserContent
         }
         .background {
             PreviewContainerAnchor { tabs.containerView = $0 }
         }
         .onAppear {
+            tabs.mcpFolderProvider = { [weak model] in model?.previewFolder }
+            tabs.mcpPagesProvider = { [weak model] in model?.previewPages ?? [] }
             address = browser.url?.absoluteString ?? ""
             browser.recordKnownDeployments(from: pages)
         }
@@ -1188,6 +1228,49 @@ struct PreviewView: View {
                 await browser.checkForNewDeployment()
             }
         }
+    }
+
+    private var browserContent: some View {
+        ZStack {
+            if tabs.viewport == .mobile {
+                Color(nsColor: .underPageBackgroundColor)
+            }
+            WebViewHost(webView: browser.webView)
+                .overlay { if let failure = browser.failure { failed(failure.message) } }
+                .overlay {
+                    if tabs.isSelectingScreenshotRegion {
+                        PreviewScreenshotRegionOverlay(
+                            onSelect: { rect in
+                                tabs.isSelectingScreenshotRegion = false
+                                Task {
+                                    await tabs.captureScreenshot(rect: rect)
+                                    tabs.showCommentPopover = true
+                                }
+                            },
+                            onCancel: {
+                                tabs.isSelectingScreenshotRegion = false
+                                if tabs.pendingScreenshot != nil {
+                                    tabs.showCommentPopover = true
+                                }
+                            }
+                        )
+                    }
+                }
+                .clipShape(RoundedRectangle(cornerRadius: tabs.viewport == .mobile ? 12 : 0))
+                .overlay {
+                    if tabs.viewport == .mobile {
+                        RoundedRectangle(cornerRadius: 12)
+                            .strokeBorder(Color(nsColor: .separatorColor))
+                    }
+                }
+                .shadow(color: tabs.viewport == .mobile ? .black.opacity(0.14) : .clear, radius: 12, y: 4)
+                .frame(
+                    maxWidth: tabs.viewport == .mobile ? tabs.mobileSize.width : .infinity,
+                    maxHeight: tabs.viewport == .mobile ? tabs.mobileSize.height : .infinity)
+                .padding(tabs.viewport == .mobile ? 16 : 0)
+                .animation(.easeInOut(duration: 0.22), value: tabs.mobileSize)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private var toolbar: some View {
@@ -1372,16 +1455,9 @@ struct PreviewView: View {
                     Image(systemName: "arrow.up.right.square")
                         .frame(width: 24, height: 24)
                 }
+                .disabled(MCPURL.isMCP(browser.url))
                 .help("Open in Browser")
                 .accessibilityLabel("Open in Browser")
-                Button {
-                    tabs.add()
-                } label: {
-                    Image(systemName: "plus")
-                        .frame(width: 24, height: 24)
-                }
-                .help("New Tab (⌘T)")
-                .accessibilityLabel("New Tab")
             }
         }
         .buttonStyle(.borderless)
@@ -1471,10 +1547,73 @@ struct PreviewView: View {
         }
     }
 
+    private var mcpPreviewServers: [FXPreview.Server] {
+        var result: [FXPreview.Server] = []
+        var seen = Set<String>()
+        if let currentURL = browser.url, !MCPURL.isMCP(currentURL),
+           let active = FXPreview.Server.preview(currentURL)
+        {
+            seen.insert(active.name)
+            result.append(active)
+        }
+        for server in FXPreview.Server.previews(pages) where seen.insert(server.name).inserted {
+            result.append(server)
+        }
+        return result
+    }
+
+    private func mcpPreviewLabel(_ server: FXPreview.Server) -> String {
+        guard let url = URL(string: server.name), let host = url.host() else { return server.name }
+        let path = url.path(percentEncoded: false)
+        return (path.isEmpty || path == "/") ? host : "\(host)\(path)"
+    }
+
+    private var mcpButton: some View {
+        Menu {
+            ForEach(mcpPreviewServers, id: \.name) { server in
+                if let httpURL = URL(string: server.name) {
+                    Button(mcpPreviewLabel(server)) {
+                        tabs.openNew(MCPURL.previewURL(for: httpURL))
+                    }
+                }
+            }
+            if !mcpPreviewServers.isEmpty {
+                Divider()
+            }
+            Button("Browse All MCP Servers…") {
+                tabs.openNew(MCPURL.serversURL)
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Text("MCP")
+                    .font(.system(size: 11.5, weight: .medium))
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 8.5, weight: .semibold))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 8)
+            .frame(height: 22)
+            .foregroundStyle(.secondary)
+            .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 5))
+            .contentShape(RoundedRectangle(cornerRadius: 5))
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Open a new MCP tab")
+        .accessibilityLabel("MCP")
+        .handCursor()
+    }
+
     private func chip(_ page: PreviewPage) -> some View {
         let active = samePage(browser.url, page.url)
         return Button {
-            browser.load(page.url)
+            if NSEvent.modifierFlags.contains(.command) {
+                tabs.openNew(page.url)
+            } else {
+                browser.load(page.url)
+            }
         } label: {
             Text(page.label)
                 .font(.system(size: 11.5))
@@ -1487,7 +1626,16 @@ struct PreviewView: View {
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-        .help(page.url.absoluteString)
+        .contextMenu {
+            Button("Open in Current Tab") { browser.load(page.url) }
+            Button("Open in New Tab") { tabs.openNew(page.url) }
+            Divider()
+            Button("Copy URL") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(page.url.absoluteString, forType: .string)
+            }
+        }
+        .help("\(page.url.absoluteString) · ⌘-click to open in new tab")
         .accessibilityAddTraits(active ? .isSelected : [])
         .handCursor()
     }

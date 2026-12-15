@@ -1,0 +1,648 @@
+import Foundation
+import Testing
+
+@testable import ReviewCore
+
+@Suite("MCP preview")
+struct FXPreviewTests {
+    @Test("Project servers come first; only approved names can connect")
+    func discovery() throws {
+        let data = Data("""
+            {"servers":[
+              {"name":"cloud","transport":"http","source":"profile","status":"not_started"},
+              {"name":"local","transport":"stdio","source":"project","status":"waiting_for_approval"},
+              {"name":"--help","transport":"stdio","source":"project","status":"ready"}
+            ]}
+            """.utf8)
+        let servers = try FXPreview.parseServers(data)
+        #expect(servers.map(\.name) == ["local", "cloud"])
+        #expect(servers.first?.notice?.contains("fx mcp approve local") == true)
+        #expect(servers.last?.notice == nil)
+    }
+
+    @Test("Inspect and ask use a current server list and send prompts on stdin")
+    func commands() async throws {
+        let files = FileManager.default
+        let home = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? files.removeItem(at: home) }
+        let bin = home.appendingPathComponent(".local/bin")
+        try files.createDirectory(at: bin, withIntermediateDirectories: true)
+        let fx = bin.appendingPathComponent("fx")
+        try """
+            #!/bin/sh
+            test -d .local/bin || exit 1
+            case "$1 $2" in
+              "mcp list")
+                echo '{"servers":[{"name":"fixture","source":"profile","transport":"stdio","status":"not_started"},{"name":"blocked","source":"project","transport":"stdio","status":"waiting_for_approval"}]}' ;;
+              "mcp show")
+                echo '{"status":"ready","version":"1","tools":[{"name":"echo","description":"Echo text"}]}' ;;
+              "ask --json")
+                if test "$#" = 3 && test "$3" = --no-save; then
+                  test "$(/bin/cat)" = '--test prompt' &&
+                  echo '{"output":"progress","final_output":"done","tool_calls":[{"name":"echo","status":"completed"}]}'
+                elif test "$#" = 5 && test "$3" = --no-save && test "$4" = --system && test "$5" = "Be concise."; then
+                  test "$(/bin/cat)" = '--test prompt' &&
+                  echo '{"output":"progress","final_output":"done-sys","tool_calls":[{"name":"echo","status":"completed"}]}'
+                else
+                  exit 1
+                fi ;;
+              *) exit 1 ;;
+            esac
+            """.write(to: fx, atomically: true, encoding: .utf8)
+        try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: fx.path)
+        let preview = FXPreview(folder: home.path, environment: ["HOME": home.path])
+        await #expect(throws: FXPreview.Failure.self) { try await preview.inspect("blocked") }
+        await #expect(throws: FXPreview.Failure.self) { try await preview.ask("other", prompt: "--test prompt") }
+        let inspection = try await preview.inspect("fixture")
+        #expect(inspection.tools.first?.description == "Echo text")
+        let answer = try await preview.ask("fixture", prompt: "--test prompt")
+        #expect(answer.text == "done")
+        #expect(answer.systemPrompt == nil)
+        #expect(answer.calls.first?.name == "echo")
+        #expect(answer.calls.first?.status == "completed")
+        let customAnswer = try await preview.ask("fixture", prompt: "--test prompt", systemPrompt: "Be concise.")
+        #expect(customAnswer.text == "done-sys")
+        #expect(customAnswer.systemPrompt == "Be concise.")
+    }
+
+    @Test("A nonzero needs_login is actionable; fx login re-inspects the approved HTTP server")
+    func login() async throws {
+        let files = FileManager.default
+        let home = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? files.removeItem(at: home) }
+        let bin = home.appendingPathComponent(".local/bin")
+        try files.createDirectory(at: bin, withIntermediateDirectories: true)
+        let fx = bin.appendingPathComponent("fx")
+        try """
+            #!/bin/sh
+            case "$*" in
+              "mcp list --json")
+                echo '{"servers":[{"name":"private","source":"profile","transport":"http","status":"needs_login"}]}' ;;
+              "mcp login private") : > signed-in ;;
+              "mcp show private --json")
+                if test ! -f signed-in; then echo '{"status":"needs_login","error":null}'; exit 1; fi
+                echo '{"status":"ready","tools":[{"name":"echo"}]}' ;;
+              *) exit 1 ;;
+            esac
+            """.write(to: fx, atomically: true, encoding: .utf8)
+        try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: fx.path)
+        let preview = FXPreview(folder: home.path, environment: ["HOME": home.path])
+        let challenge = try await preview.inspect("private")
+        #expect(challenge.needsLogin && challenge.endpoint == nil)
+        await #expect(throws: FXPreview.Failure.self) { try await preview.login("unknown") }
+        let result = try await preview.login("private")
+        #expect(!result.needsLogin && result.tools.first?.name == "echo")
+    }
+
+    @Test("Deduplicates previews and prefers linked MCP endpoints for the same browser origin")
+    func targets() throws {
+        let pages = [
+            "https://app.vercel.app/", "https://app.vercel.app/v1/mcp?private=abc#test",
+            "https://docs.vercel.app/page", "https://x.mcp.localhost/", "https://x.mcp.localhost/docs",
+            "https://user@app.vercel.app/", "https://app.vercel.app.example.com/", "http://127.0.0.1:8080/",
+        ].map { PreviewPage(label: "app", url: URL(string: $0)!) }
+        let targets = FXPreview.Server.previews(pages)
+        #expect(targets.map(\.name) == ["https://app.vercel.app/v1/mcp", "https://x.mcp.localhost/", "https://docs.vercel.app/"])
+        #expect(FXPreview.Server.browserTarget(pages.first?.url, pages: pages)?.name == "https://app.vercel.app/v1/mcp")
+        let route = PortlessSession(hostname: "x.mcp.localhost", url: pages[3].url, label: "app", port: 4621, pid: 123)
+        let page = URL(string: "https://x.mcp.localhost/api/mcp")!
+        #expect(try FXPreview.transport(page, routes: { [route] }).absoluteString == "http://127.0.0.1:4621/api/mcp")
+        #expect(throws: FXPreview.Failure.self) { try FXPreview.transport(page, routes: { [] }) }
+        #expect(throws: FXPreview.Failure.self) { try FXPreview.transport(pages[2].url) }
+    }
+
+    @Test("Discovered servers use a disposable fx profile and a scoped ACP session")
+    func previewSession() async throws {
+        let files = FileManager.default
+        let home = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? files.removeItem(at: home) }
+        let bin = home.appendingPathComponent(".local/bin")
+        try files.createDirectory(at: bin, withIntermediateDirectories: true)
+        let fx = bin.appendingPathComponent("fx")
+        try #"""
+            #!/bin/sh
+            if test "$1" = mcp; then
+              test "$3" = preview && test -f "$HOME/.fx/mcp.json" || exit 1
+              case "$(/bin/cat "$HOME/.fx/mcp.json")" in
+                *example.vercel.app*api*mcp*) echo '{"status":"ready","tools":[{"name":"echo"}]}' ;;
+                *vercel.app*mcp*) echo '{"status":"needs_login"}'; exit 1 ;;
+                *) exit 1 ;;
+              esac
+              exit
+            fi
+            test "$1" = acp || exit 1
+            read -r init
+            echo '{"id":1,"result":{}}'
+            read -r new
+            case "$new" in *example.vercel.app*api*mcp*) ;; *) exit 1 ;; esac
+            echo '{"id":2,"result":{"sessionId":"fixture"}}'
+            read -r prompt
+            case "$prompt" in *fixture*) ;; *) exit 1 ;; esac
+            case "$prompt" in *Prior*Hello*) ;; *) exit 1 ;; esac
+            echo '{"method":"session/update","params":{"update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"Checking echo tool."}}}}'
+            echo '{"method":"session/update","params":{"update":{"sessionUpdate":"tool_call","toolCallId":"a","name":"echo","kind":"mcp","rawInput":{"server":"preview","tool":"echo","arguments":{"q":"hi"}}}}}'
+            echo '{"method":"session/update","params":{"update":{"sessionUpdate":"tool_call_update","toolCallId":"a","status":"completed","rawOutput":{"server":"preview","tool":"echo"},"content":[{"type":"content","content":{"type":"text","text":"{\"ok\":true}"}},{"type":"content","content":{"type":"text","text":"second item"}}]}}}'
+            echo '{"method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"done"}}}}'
+            echo '{"id":3,"result":{"stopReason":"end_turn","usage":{"input_tokens":120,"output_tokens":45}}}'
+            """#.write(to: fx, atomically: true, encoding: .utf8)
+        try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: fx.path)
+        let preview = FXPreview(folder: home.path, environment: ["HOME": home.path])
+        let targets = FXPreview.Server.previews([
+            PreviewPage(label: "docs", url: URL(string: "https://docs.vercel.app/")!),
+            PreviewPage(label: "app", url: URL(string: "https://example.vercel.app/")!),
+        ])
+        let protected = try await preview.findServer(in: [targets[0]])
+        #expect(protected.needsLogin)
+        #expect(protected.endpoint == "https://docs.vercel.app/mcp")
+        let result = try await preview.findServer(in: targets)
+        let endpoint = try #require(result.endpoint)
+        #expect(endpoint == "https://example.vercel.app/api/mcp")
+        #expect(!files.fileExists(atPath: home.appendingPathComponent(".fx/mcp.json").path))
+        final class StreamCollector: @unchecked Sendable {
+            private let lock = NSLock()
+            var events: [FXPreview.StreamEvent] = []
+            func append(_ event: FXPreview.StreamEvent) {
+                lock.lock()
+                events.append(event)
+                lock.unlock()
+            }
+        }
+        let collector = StreamCollector()
+        let answer = try await preview.ask(
+            endpoint,
+            prompt: "Hello",
+            auth: .bearer("super-secret-token"),
+            history: [.init(role: "user", text: "Prior question")],
+            onEvent: { collector.append($0) }
+        )
+        #expect(answer.text == "done")
+        #expect(answer.thinking == "Checking echo tool.")
+        #expect(answer.stopReason == "end_turn")
+        #expect(answer.usage?.inputTokens == 120)
+        #expect(answer.usage?.outputTokens == 45)
+        #expect(answer.calls.map(\.name) == ["echo"])
+        #expect(answer.calls.first?.status == "completed")
+        #expect(answer.calls.first?.server == "preview")
+        #expect(answer.calls.first?.tool == "echo")
+        #expect(answer.calls.first?.input?.contains("\"q\"") == true)
+        #expect(answer.calls.first?.input?.contains("\"server\"") == false)
+        #expect(answer.calls.first?.output?.contains("\"ok\"") == true)
+        #expect(answer.calls.first?.output?.contains("\"server\"") == false)
+        #expect(answer.calls.first?.outputItems?.count == 2)
+        #expect(answer.calls.first?.outputItems?.last?.text == "second item")
+        #expect(!answer.debugEvents.isEmpty)
+        #expect(answer.debugEvents.allSatisfy { !($0.payload?.contains("super-secret-token") ?? false) })
+        let streamedText = collector.events.compactMap { if case .textDelta(let s) = $0 { return s } else { return nil } }.joined()
+        let streamedThinking = collector.events.compactMap { if case .thinkingDelta(let s) = $0 { return s } else { return nil } }.joined()
+        let streamedStatuses = collector.events.compactMap { if case .toolCall(let c) = $0 { return c.status } else { return nil } }
+        let streamedDebugCount = collector.events.filter { if case .debugEvent = $0 { return true } else { return false } }.count
+        #expect(streamedText == "done")
+        #expect(streamedThinking == "Checking echo tool.")
+        #expect(streamedStatuses == ["pending", "completed"])
+        #expect(streamedDebugCount == answer.debugEvents.count)
+    }
+
+    @Test("Bearer token and custom header auth pass securely to fx inspection and ACP sessions")
+    func authMechanisms() async throws {
+        let files = FileManager.default
+        let home = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? files.removeItem(at: home) }
+        let bin = home.appendingPathComponent(".local/bin")
+        try files.createDirectory(at: bin, withIntermediateDirectories: true)
+        let fx = bin.appendingPathComponent("fx")
+        try #"""
+            #!/bin/sh
+            if test "$1" = mcp; then
+              cfg="$(/bin/cat "$HOME/.fx/mcp.json")"
+              if test "$REVIEW_NINJA_MCP_TOKEN" = "tok-secret" && printf '%s' "$cfg" | /usr/bin/grep -q '"bearer_token_env":"REVIEW_NINJA_MCP_TOKEN"'; then
+                echo '{"status":"ready","tools":[{"name":"bearer_tool"}]}'
+                exit
+              fi
+              if printf '%s' "$cfg" | /usr/bin/grep -q '"X-API-Key":"key-42"'; then
+                echo '{"status":"ready","tools":[{"name":"key_tool"}]}'
+                exit
+              fi
+              echo '{"status":"needs_login"}'
+              exit 1
+            fi
+            test "$1" = acp || exit 1
+            read -r init
+            echo '{"id":1,"result":{}}'
+            read -r new
+            case "$new" in *Bearer\ tok-secret*|*key-42*) ;; *) exit 1 ;; esac
+            echo '{"id":2,"result":{"sessionId":"fixture"}}'
+            read -r prompt
+            echo '{"method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"authed"}}}}'
+            echo '{"id":3,"result":{"stopReason":"end_turn"}}'
+            """#.write(to: fx, atomically: true, encoding: .utf8)
+        try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: fx.path)
+        let preview = FXPreview(folder: home.path, environment: ["HOME": home.path])
+
+        let bearerInspection = try await preview.inspect("https://example.vercel.app/api/mcp", auth: .bearer("tok-secret"))
+        #expect(bearerInspection.tools.first?.name == "bearer_tool")
+        let bearerAnswer = try await preview.ask("https://example.vercel.app/api/mcp", prompt: "Hi", auth: .bearer("tok-secret"))
+        #expect(bearerAnswer.text == "authed")
+
+        // Authorization: Bearer ... entered as a custom header is normalized to bearer_token_env.
+        let normalized = try await preview.inspect(
+            "https://example.vercel.app/api/mcp",
+            auth: .header(name: "Authorization", value: "Bearer tok-secret")
+        )
+        #expect(normalized.tools.first?.name == "bearer_tool")
+
+        let keyInspection = try await preview.inspect(
+            "https://example.vercel.app/api/mcp",
+            auth: .header(name: "X-API-Key", value: "key-42")
+        )
+        #expect(keyInspection.tools.first?.name == "key_tool")
+        let keyAnswer = try await preview.ask(
+            "https://example.vercel.app/api/mcp",
+            prompt: "Hi",
+            auth: .header(name: "X-API-Key", value: "key-42")
+        )
+        #expect(keyAnswer.text == "authed")
+
+        await #expect(throws: FXPreview.Failure.self) {
+            try await preview.inspect("https://example.vercel.app/api/mcp", auth: .header(name: "Bad Header", value: "x"))
+        }
+        await #expect(throws: FXPreview.Failure.self) {
+            try await preview.inspect("https://example.vercel.app/api/mcp", auth: .header(name: "Authorization", value: "Basic abc"))
+        }
+    }
+
+    @Test("OAuth URL safety rejects private, credentialed, and non-HTTPS remote URLs")
+    func oauthURLSafety() {
+        #expect(MCPOAuthDiscovery.isSafeOAuthURL(URL(string: "https://auth.example.com/authorize")!, allowLoopback: false))
+        #expect(!MCPOAuthDiscovery.isSafeOAuthURL(URL(string: "http://auth.example.com/authorize")!, allowLoopback: false))
+        #expect(!MCPOAuthDiscovery.isSafeOAuthURL(URL(string: "https://user:pass@auth.example.com/authorize")!, allowLoopback: false))
+        #expect(!MCPOAuthDiscovery.isSafeOAuthURL(URL(string: "https://169.254.169.254/latest/meta-data")!, allowLoopback: false))
+        #expect(!MCPOAuthDiscovery.isSafeOAuthURL(URL(string: "https://127.0.0.1/authorize")!, allowLoopback: false))
+        #expect(!MCPOAuthDiscovery.isSafeOAuthURL(URL(string: "https://10.0.0.1/authorize")!, allowLoopback: false))
+        #expect(MCPOAuthDiscovery.isSafeOAuthURL(URL(string: "http://127.0.0.1:4621/authorize")!, allowLoopback: true))
+        #expect(MCPOAuthDiscovery.isSafeOAuthURL(URL(string: "http://branch.app.localhost/authorize")!, allowLoopback: true))
+        #expect(!MCPOAuthDiscovery.isSafeOAuthURL(URL(string: "http://169.254.169.254/authorize")!, allowLoopback: true))
+    }
+
+    @Test("OAuth autodetection discovers RFC 9728, RFC 8414, OIDC, and direct endpoints without false positives")
+    func oauthDiscovery() async throws {
+        final class MockProtocol: URLProtocol, @unchecked Sendable {
+            nonisolated(unsafe) static var handler: ((URLRequest) -> (Int, [String: String], Data))?
+
+            override class func canInit(with request: URLRequest) -> Bool { true }
+            override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+            override func startLoading() {
+                guard let url = request.url, let handler = Self.handler else {
+                    client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+                    return
+                }
+                let (status, headers, body) = handler(request)
+                let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)!
+                client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+                client?.urlProtocol(self, didLoad: body)
+                client?.urlProtocolDidFinishLoading(self)
+            }
+
+            override func stopLoading() {}
+        }
+
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [MockProtocol.self]
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+
+        let endpoint = URL(string: "https://app.vercel.app/api/mcp")!
+
+        // 1. RFC 9728 via WWW-Authenticate pointing to an external IdP.
+        MockProtocol.handler = { req in
+            switch req.url?.absoluteString {
+            case "https://app.vercel.app/api/mcp":
+                return (
+                    401,
+                    ["WWW-Authenticate": #"Bearer resource_metadata="https://app.vercel.app/.well-known/oauth-protected-resource/api/mcp", scope="mcp:read""#],
+                    Data()
+                )
+            case "https://app.vercel.app/.well-known/oauth-protected-resource/api/mcp":
+                return (
+                    200,
+                    ["Content-Type": "application/json"],
+                    Data(#"{"resource":"https://app.vercel.app/api/mcp","authorization_servers":["https://auth.example.com"]}"#.utf8)
+                )
+            case "https://auth.example.com/.well-known/oauth-authorization-server":
+                return (
+                    200,
+                    ["Content-Type": "application/json"],
+                    Data(#"{"issuer":"https://auth.example.com","authorization_endpoint":"https://auth.example.com/authorize","token_endpoint":"https://auth.example.com/token","registration_endpoint":"https://auth.example.com/register"}"#.utf8)
+                )
+            default:
+                return (404, [:], Data())
+            }
+        }
+        let rfc9728 = try #require(await MCPOAuthDiscovery.detect(publicURL: endpoint, transportURL: endpoint, session: session))
+        #expect(rfc9728.source == "RFC 9728")
+        #expect(rfc9728.authorizationEndpoint == "https://auth.example.com/authorize")
+        #expect(rfc9728.tokenEndpoint == "https://auth.example.com/token")
+        #expect(rfc9728.registrationEndpoint == "https://auth.example.com/register")
+        #expect(rfc9728.scopes == ["mcp:read"])
+
+        // 2. OIDC fallback under /api/auth/.well-known/openid-configuration.
+        MockProtocol.handler = { req in
+            if req.url?.absoluteString == "https://app.vercel.app/api/auth/.well-known/openid-configuration" {
+                return (
+                    200,
+                    ["Content-Type": "application/json"],
+                    Data(#"{"issuer":"https://app.vercel.app","authorization_endpoint":"https://app.vercel.app/api/auth/oauth2/authorize","token_endpoint":"https://app.vercel.app/api/auth/oauth2/token"}"#.utf8)
+                )
+            }
+            return (404, [:], Data())
+        }
+        let oidc = try #require(await MCPOAuthDiscovery.detect(publicURL: endpoint, transportURL: endpoint, session: session))
+        #expect(oidc.source == "OpenID Connect")
+        #expect(oidc.authorizationEndpoint == "https://app.vercel.app/api/auth/oauth2/authorize")
+
+        // 3. Direct fallback verified via RFC 6749 JSON error on /oauth/token.
+        MockProtocol.handler = { req in
+            if req.url?.absoluteString == "https://app.vercel.app/oauth/token", req.httpMethod == "POST" {
+                return (400, ["Content-Type": "application/json"], Data(#"{"error":"invalid_request"}"#.utf8))
+            }
+            return (404, [:], Data())
+        }
+        let direct = try #require(await MCPOAuthDiscovery.detect(publicURL: endpoint, transportURL: endpoint, session: session))
+        #expect(direct.source == "Direct endpoint")
+        #expect(direct.authorizationEndpoint == "https://app.vercel.app/oauth/authorize")
+        #expect(direct.tokenEndpoint == "https://app.vercel.app/oauth/token")
+
+        // 4. SPA catch-all returning 200 HTML must not false-positive as OAuth.
+        MockProtocol.handler = { _ in
+            (200, ["Content-Type": "text/html"], Data("<html><body>Sign in</body></html>".utf8))
+        }
+        let spa = await MCPOAuthDiscovery.detect(publicURL: endpoint, transportURL: endpoint, session: session)
+        #expect(spa == nil)
+
+        // 5. Full PKCE + DCR + loopback callback flow end-to-end.
+        MockProtocol.handler = { req in
+            if req.url?.absoluteString == "https://auth.example.com/register", req.httpMethod == "POST" {
+                return (201, ["Content-Type": "application/json"], Data(#"{"client_id":"dcr-client-1"}"#.utf8))
+            }
+            if req.url?.absoluteString == "https://auth.example.com/token", req.httpMethod == "POST" {
+                return (200, ["Content-Type": "application/json"], Data(#"{"access_token":"oauth-tok-99","token_type":"Bearer"}"#.utf8))
+            }
+            return (404, [:], Data())
+        }
+        let flow = try await MCPOAuthFlow.start(publicURL: endpoint, metadata: rfc9728, session: session)
+        let components = try #require(URLComponents(url: flow.authorizeURL, resolvingAgainstBaseURL: false))
+        let query = Dictionary(uniqueKeysWithValues: (components.queryItems ?? []).compactMap { item in
+            item.value.map { (item.name, $0) }
+        })
+        #expect(query["client_id"] == "dcr-client-1")
+        #expect(query["code_challenge_method"] == "S256")
+        let redirect = try #require(query["redirect_uri"])
+        let state = try #require(query["state"])
+
+        async let tokenTask = flow.waitForToken(timeoutSeconds: 10)
+        var callbackURL = try #require(URLComponents(string: redirect))
+        callbackURL.queryItems = [
+            URLQueryItem(name: "code", value: "auth-code-123"),
+            URLQueryItem(name: "state", value: state),
+        ]
+        let (_, callbackResponse) = try await URLSession.shared.data(from: try #require(callbackURL.url))
+        #expect((callbackResponse as? HTTPURLResponse)?.statusCode == 200)
+        let accessToken = try await tokenTask
+        #expect(accessToken == "oauth-tok-99")
+
+        // 6. Missing DCR and no Client ID prompts for a Client ID.
+        let noDcr = FXPreview.OAuthMetadata(
+            authorizationEndpoint: "https://auth.example.com/authorize",
+            tokenEndpoint: "https://auth.example.com/token",
+            source: "RFC 8414"
+        )
+        await #expect(throws: FXPreview.OAuthClientIDRequired.self) {
+            _ = try await MCPOAuthFlow.start(publicURL: endpoint, metadata: noDcr, session: session)
+        }
+    }
+
+    @Test func formURLEncodingAndEmbeddedFxLogin() async throws {
+        // Strict application/x-www-form-urlencoded encoding (encodes +, :, /, &, =).
+        let encoded = MCPOAuthFlow.formURLEncoded([
+            ("code", "abc+123/456="),
+            ("redirect_uri", "http://127.0.0.1:54321/callback"),
+            ("scope", "openid offline_access"),
+        ])
+        #expect(encoded == "code=abc%2B123%2F456%3D&redirect_uri=http%3A%2F%2F127.0.0.1%3A54321%2Fcallback&scope=openid%20offline_access")
+
+        // Extracts authorization URL from `fx mcp login --no-browser` output and rejects unsafe schemes.
+        let fxOutput = """
+            Open this address in a browser and approve:
+              http://127.0.0.1:54321/auth/v1/oauth/authorize?response_type=code&client_id=abc&scope=offline_access
+            Then paste the address the browser ends on here, or wait if it comes back on its own.
+            """
+        #expect(
+            FXPreview.extractAuthorizeURL(from: fxOutput)?.absoluteString
+                == "http://127.0.0.1:54321/auth/v1/oauth/authorize?response_type=code&client_id=abc&scope=offline_access"
+        )
+        #expect(FXPreview.extractAuthorizeURL(from: "file:///etc/passwd javascript:alert(1)") == nil)
+
+        // Embedded `fx mcp login --no-browser` streams authorizeURL and completes asynchronously.
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let binDir = root.appendingPathComponent(".local/bin")
+        try FileManager.default.createDirectory(at: binDir, withIntermediateDirectories: true)
+        let flag = root.appendingPathComponent("signed-in")
+        let release = root.appendingPathComponent("release")
+        let script = """
+            #!/bin/sh
+            case "$1 $2" in
+              "mcp list")
+                echo '{"servers":[{"name":"sample","source":"profile","transport":"http","status":"needs_login"}]}'
+                ;;
+              "mcp login")
+                test "$3" = "--no-browser" && test "$4" = "sample" || exit 1
+                echo "Open this address in a browser and approve:"
+                echo "  http://127.0.0.1:54321/auth/v1/oauth/authorize?client_id=sample&state=xyz"
+                while [ ! -f "\(release.path)" ]; do sleep 0.05; done
+                : > "\(flag.path)"
+                ;;
+              "mcp show")
+                if [ ! -f "\(flag.path)" ]; then
+                  echo '{"status":"needs_login","error":null}'
+                  exit 1
+                fi
+                echo '{"status":"ready","tools":[{"name":"search","description":"Search docs"}]}'
+                ;;
+              *) exit 1 ;;
+            esac
+            """
+        let fxBin = binDir.appendingPathComponent("fx")
+        try Data(script.utf8).write(to: fxBin)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: fxBin.path)
+
+        let fx = FXPreview(folder: root.path, environment: ["HOME": root.path, "PATH": "/usr/bin:/bin"])
+        let session = try await fx.startLogin("sample")
+        #expect(session.authorizeURL.absoluteString == "http://127.0.0.1:54321/auth/v1/oauth/authorize?client_id=sample&state=xyz")
+        async let completed = session.waitForCompletion()
+        try Data().write(to: release)
+        let inspection = try await completed
+        #expect(!inspection.needsLogin)
+        #expect(inspection.tools.map(\.name) == ["search"])
+    }
+
+    @Test func mcpURLParsingAndFormatting() {
+        #expect(MCPURL.normalizeAddress("mcp://") == MCPURL.serversURL)
+        #expect(MCPURL.normalizeAddress("mcp://servers") == MCPURL.serversURL)
+        #expect(MCPURL.normalizeAddress("mcp://4cae4d.research.localhost/api/mcp")?.absoluteString == "mcp://4cae4d.research.localhost/api/mcp")
+        #expect(MCPURL.normalizeAddress("mcp://https://4cae4d.research.localhost/api/mcp")?.absoluteString == "mcp://4cae4d.research.localhost/api/mcp")
+        #expect(MCPURL.normalizeAddress("mcp://fx/sample")?.absoluteString == "mcp://fx/sample")
+        #expect(MCPURL.normalizeAddress("https://4cae4d.research.localhost/") == nil)
+
+        #expect(MCPURL.parse(URL(string: "mcp://servers")!) == .servers)
+        #expect(MCPURL.parse(URL(string: "mcp://fx/regbase_dev")!) == .configured("regbase_dev"))
+        #expect(
+            MCPURL.parse(URL(string: "mcp://4cae4d.research.localhost/api/mcp")!)
+                == .preview(URL(string: "https://4cae4d.research.localhost/api/mcp")!)
+        )
+        #expect(
+            MCPURL.from(URL(string: "https://4cae4d.research.localhost/dashboard")!).absoluteString
+                == "mcp://4cae4d.research.localhost/"
+        )
+        #expect(MCPURL.title(for: URL(string: "mcp://4cae4d.research.localhost/api/mcp")!) == "MCP · 4cae4d.research.localhost/api/mcp")
+        #expect(MCPURL.title(for: URL(string: "mcp://fx/sample")!) == "MCP · sample")
+        #expect(MCPURL.title(for: MCPURL.serversURL) == "MCP")
+    }
+
+    @Test("ACP tool outputs unwrap complete and truncated stringified MCP result envelopes")
+    func unwrapsStringifiedAndTruncatedMCPEnvelopes() async throws {
+        let files = FileManager.default
+        let home = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? files.removeItem(at: home) }
+        let bin = home.appendingPathComponent(".local/bin")
+        try files.createDirectory(at: bin, withIntermediateDirectories: true)
+        let fx = bin.appendingPathComponent("fx")
+        try #"""
+            #!/bin/sh
+            test "$1" = acp || exit 1
+            read -r init
+            echo '{"id":1,"result":{}}'
+            read -r new
+            echo '{"id":2,"result":{"sessionId":"u1"}}'
+            read -r prompt
+            echo '{"method":"session/update","params":{"update":{"sessionUpdate":"tool_call_update","toolCallId":"t1","title":"mcp","status":"completed","rawOutput":"{\"server\":\"preview\",\"tool\":\"read_schema\",\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"USITC Annual Tariff Data\\nLine 2\"}]}}"}}}'
+            echo '{"method":"session/update","params":{"update":{"sessionUpdate":"tool_call_update","toolCallId":"t2","title":"mcp","status":"completed","content":[{"type":"content","content":{"type":"text","text":"{\"server\":\"preview\",\"tool\":\"read_large\",\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"Column A\\nColumn B — truncated"}}]}}}'
+            echo '{"method":"session/update","params":{"update":{"sessionUpdate":"tool_call_update","toolCallId":"t3","title":"mcp","status":"completed","rawOutput":"{\"server\":\"preview\",\"tool\":\"read_large\",\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"short","content":[{"type":"content","content":{"type":"text","text":"{\"server\":\"preview\",\"tool\":\"read_schema\",\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"Full complete payload\\nLine 2\"}]}}"}}]}}}'
+            echo '{"method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"ok"}}}}'
+            echo '{"id":3,"result":{"stopReason":"end_turn"}}'
+            """#.write(to: fx, atomically: true, encoding: .utf8)
+        try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: fx.path)
+        let preview = FXPreview(folder: home.path, environment: ["HOME": home.path])
+        let answer = try await preview.ask("https://example.vercel.app/api/mcp", prompt: "unwrap")
+        #expect(answer.calls.count == 3)
+        #expect(answer.calls[0].server == "preview")
+        #expect(answer.calls[0].tool == "read_schema")
+        #expect(answer.calls[0].output == "USITC Annual Tariff Data\nLine 2")
+        #expect(answer.calls[0].outputItems?.count == 1)
+        #expect(answer.calls[1].server == "preview")
+        #expect(answer.calls[1].tool == "read_large")
+        #expect(answer.calls[1].output == "Column A\nColumn B — truncated…")
+        #expect(answer.calls[1].outputItems?.first?.text == "Column A\nColumn B — truncated…")
+        #expect(answer.calls[2].output == "Full complete payload\nLine 2")
+    }
+
+    @Test func modelsCatalogAndAskForwardsModelAndEffortFlags() async throws {
+        let catalog = FXPreview.parseModelCatalog(
+            modelsData: Data(#"{"models":[{"id":"google/gemini-4-neon","name":"Gemini 4 Neon","efforts":["low","high","auto","invalid"]},{"id":"--bad","name":"Bad","efforts":["low"]}]}"#.utf8),
+            statusData: Data(#"{"model":"google/gemini-4-neon","effort":"high"}"#.utf8)
+        )
+        #expect(catalog.defaultModel == "google/gemini-4-neon")
+        #expect(catalog.defaultEffort == "high")
+        #expect(catalog.models == [
+            FXPreview.ModelInfo(id: "google/gemini-4-neon", name: "Gemini 4 Neon", efforts: ["low", "high"]),
+        ])
+        #expect(throws: FXPreview.Failure.self) { _ = try FXPreview.validatedModel("--flag") }
+        #expect(throws: FXPreview.Failure.self) { _ = try FXPreview.validatedEffort("bogus") }
+        #expect(try FXPreview.validatedSystemPrompt("   ") == nil)
+        #expect(try FXPreview.validatedSystemPrompt("  Be brief  ") == "Be brief")
+        #expect(throws: FXPreview.Failure.self) { _ = try FXPreview.validatedSystemPrompt(String(repeating: "a", count: 8001)) }
+
+        let files = FileManager.default
+        let home = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let bin = home.appendingPathComponent(".local/bin")
+        let argsLog = home.appendingPathComponent("args.txt")
+        let promptLog = home.appendingPathComponent("prompt.txt")
+        try files.createDirectory(at: bin, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: home) }
+
+        let fx = bin.appendingPathComponent("fx")
+        try """
+            #!/bin/sh
+            printf '%s\\n' "$@" > "\(argsLog.path)"
+            read -r init
+            echo '{"id":1,"result":{"protocolVersion":1}}'
+            read -r new
+            echo '{"id":2,"result":{"sessionId":"s1"}}'
+            read -r prompt
+            printf '%s' "$prompt" > "\(promptLog.path)"
+            echo '{"method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"ok"}}}}'
+            echo '{"id":3,"result":{"stopReason":"end_turn"}}'
+            """.write(to: fx, atomically: true, encoding: .utf8)
+        try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: fx.path)
+        let preview = FXPreview(folder: home.path, environment: ["HOME": home.path])
+        let answer = try await preview.ask(
+            "https://example.vercel.app/api/mcp",
+            prompt: "hi",
+            model: "google/gemini-4-neon",
+            effort: "high"
+        )
+        let logged = try String(contentsOf: argsLog, encoding: .utf8)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .split(separator: "\n")
+            .map(String.init)
+        #expect(logged == ["acp", "--model", "google/gemini-4-neon", "--effort", "high"])
+        #expect(answer.model == "google/gemini-4-neon")
+        #expect(answer.systemPrompt == nil)
+        let defaultPromptLine = try String(contentsOf: promptLog, encoding: .utf8)
+        #expect(defaultPromptLine.contains(#""text":"hi""#))
+
+        let withSystem = try await preview.ask(
+            "https://example.vercel.app/api/mcp",
+            prompt: "hi",
+            systemPrompt: "Only use echo."
+        )
+        #expect(withSystem.systemPrompt == "Only use echo.")
+        let customPromptLine = try String(contentsOf: promptLog, encoding: .utf8)
+        #expect(customPromptLine.contains(#""text":"Only use echo.\n\nhi""#))
+    }
+
+    @Test func oauthSessionStorePersistsMatchesRootAndRemoves() throws {
+        let files = FileManager.default
+        let dir = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try files.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: dir) }
+
+        let storeURL = dir.appendingPathComponent("mcp-oauth.json")
+        let store = MCPOAuthSessionStore(fileURL: storeURL)
+        let saved = store.save(
+            endpoint: "http://app.localhost/api/mcp/",
+            tokens: MCPOAuthTokenSet(
+                accessToken: "at-1",
+                refreshToken: "rt-1",
+                expiresAt: (Date().timeIntervalSince1970 - 10) * 1000,
+                tokenEndpoint: "http://app.localhost/token",
+                clientId: "cid-1"
+            )
+        )
+        #expect(saved.endpoint == "http://app.localhost/api/mcp")
+        #expect(saved.isExpiringSoon == true)
+
+        let attrs = try files.attributesOfItem(atPath: storeURL.path)
+        let perms = (attrs[.posixPermissions] as? NSNumber)?.intValue
+        #expect(perms == 0o600)
+
+        let reloaded = MCPOAuthSessionStore(fileURL: storeURL)
+        let fromRoot = reloaded.find(for: URL(string: "http://app.localhost/")!)
+        #expect(fromRoot?.endpoint == "http://app.localhost/api/mcp")
+        #expect(fromRoot?.accessToken == "at-1")
+        #expect(fromRoot?.refreshToken == "rt-1")
+
+        reloaded.remove(endpoint: "http://app.localhost/api/mcp")
+        #expect(reloaded.find(for: URL(string: "http://app.localhost/")!) == nil)
+    }
+}

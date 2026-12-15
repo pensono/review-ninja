@@ -8,6 +8,16 @@ import { Ago, Button, IconButton } from "@/components/ui";
 import { useDismiss } from "./pull-header";
 import { mod, shortcutLabel, useCommands } from "@/lib/commands";
 import type { PreviewPage } from "@/lib/github/types";
+import {
+  isMcpUrl,
+  MCP_SERVERS_URL,
+  type McpServer,
+  mcpTabTitle,
+  normalizeMcpAddress,
+  previewServer,
+  previewServers,
+  toMcpUrl,
+} from "@/lib/mcp-preview";
 import type { PreviewTabs } from "@/lib/pull-places";
 import type { FrameRefusal } from "@/lib/server/framing";
 import { cn } from "@/lib/util";
@@ -24,8 +34,10 @@ import {
 function addressURL(text: string, base?: string): string | null {
   const trimmed = text.trim();
   if (!trimmed) return null;
+  const mcp = normalizeMcpAddress(trimmed);
+  if (mcp) return mcp;
   try {
-    if (trimmed.startsWith("/") && base) return new URL(trimmed, base).href;
+    if (trimmed.startsWith("/") && base && !isMcpUrl(base)) return new URL(trimmed, base).href;
     return new URL(/^[a-z][a-z\d+.-]*:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`).href;
   } catch {
     return null;
@@ -36,6 +48,7 @@ const sameURL = (a: string, b: string) => addressURL(a) === addressURL(b);
 
 /** A tab's title: the page's path, or its host at the root. */
 function tabTitle(url: string): string {
+  if (isMcpUrl(url)) return mcpTabTitle(url);
   try {
     const parsed = new URL(url);
     const path = `${parsed.pathname}${parsed.search}${parsed.hash}`;
@@ -43,6 +56,13 @@ function tabTitle(url: string): string {
   } catch {
     return url;
   }
+}
+
+function mcpFrameSrc(url: string, sessionId: string | null | undefined, pages: PreviewPage[]): string {
+  const params = new URLSearchParams({ url });
+  if (sessionId) params.set("sessionId", sessionId);
+  if (pages.length > 0) params.set("pages", JSON.stringify(pages.map((p) => p.url)));
+  return `/preview/mcp?${params.toString()}`;
 }
 
 interface TabVercelState {
@@ -225,6 +245,104 @@ function VercelDeploymentBadge({
   );
 }
 
+function previewOptionLabel(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    return parsed.pathname && parsed.pathname !== "/" ? `${parsed.host}${parsed.pathname}` : parsed.host;
+  } catch {
+    return rawUrl;
+  }
+}
+
+function McpMenuButton({
+  currentUrl,
+  pages,
+  onSelect,
+}: {
+  currentUrl: string;
+  pages: PreviewPage[];
+  onSelect: (mcpUrl: string) => void;
+}) {
+  const menuRef = useRef<HTMLDivElement>(null);
+  const [open, setOpen] = useState(false);
+
+  const close = useCallback(() => setOpen(false), []);
+  useDismiss(open, menuRef, close);
+
+  const previewOptions = useMemo(() => {
+    const seen = new Set<string>();
+    const list: McpServer[] = [];
+    if (!isMcpUrl(currentUrl)) {
+      const active = previewServer(currentUrl);
+      if (active) {
+        seen.add(active.name);
+        list.push(active);
+      }
+    }
+    for (const s of previewServers(pages)) {
+      if (seen.has(s.name)) continue;
+      seen.add(s.name);
+      list.push(s);
+    }
+    return list;
+  }, [currentUrl, pages]);
+
+  const pick = (mcpUrl: string) => {
+    close();
+    onSelect(mcpUrl);
+  };
+
+  return (
+    <div ref={menuRef} className="relative shrink-0">
+      <button
+        type="button"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        title="Open a new MCP tab"
+        onClick={() => setOpen((value) => !value)}
+        className={cn(
+          "inline-flex h-6 shrink-0 items-center gap-1 rounded-md px-2 text-xs font-medium transition-colors",
+          open ? "bg-active text-fg" : "bg-bg/60 text-fg-2 hover:bg-hover hover:text-fg",
+        )}
+      >
+        <span>MCP</span>
+        <ChevronDown size={11} className="shrink-0 text-fg-3" aria-hidden="true" />
+      </button>
+      {open && (
+        <>
+          <div className="fixed inset-0 z-20" onClick={close} aria-hidden />
+          <div
+            role="menu"
+            aria-label="Open MCP tab"
+            className="absolute top-full right-0 z-30 mt-1 min-w-52 rounded-xl bg-raised p-1 text-[13px] shadow-popover"
+          >
+            {previewOptions.map((server) => (
+              <button
+                key={server.name}
+                type="button"
+                role="menuitem"
+                onClick={() => pick(toMcpUrl(server.name))}
+                className="flex h-8 w-full items-center rounded-md px-2 text-left text-fg hover:bg-hover"
+              >
+                <span className="truncate whitespace-nowrap">{previewOptionLabel(server.name)}</span>
+              </button>
+            ))}
+            {previewOptions.length > 0 && <div role="separator" className="mx-2 my-1 h-px bg-line-soft" />}
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => pick(MCP_SERVERS_URL)}
+              className="flex h-8 w-full items-center rounded-md px-2 text-left text-fg hover:bg-hover"
+            >
+              <span className="whitespace-nowrap">Browse all MCP servers…</span>
+            </button>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
 function AddressBar({
   url,
   autoFocus,
@@ -293,6 +411,7 @@ function usePreviewMeta(
   const key = `${url}#${reloads}`;
 
   useEffect(() => {
+    if (isMcpUrl(url)) return;
     let current = true;
     const refresh = reloads > 0 ? "&refresh=1" : "";
     fetch(`/api/preview/framing?url=${encodeURIComponent(url)}${refresh}`, {
@@ -390,6 +509,8 @@ function TabFrame({
   viewport,
   device,
   landscape,
+  sessionId,
+  pages,
   onVercelChange,
 }: {
   tab: Tab;
@@ -398,14 +519,18 @@ function TabFrame({
   viewport: PreviewViewport;
   device: PreviewDevice;
   landscape: boolean;
+  sessionId: string | null | undefined;
+  pages: PreviewPage[];
   onVercelChange: (tabId: number, state: TabVercelState) => void;
 }) {
   const url = tabURL(tab);
+  const mcpTab = isMcpUrl(url);
+  const frameUrl = mcpTab ? mcpFrameSrc(url, sessionId, pages) : url;
   const handleVercel = useCallback(
     (state: TabVercelState) => onVercelChange(tab.id, state),
     [onVercelChange, tab.id],
   );
-  const refusal = usePreviewMeta(url, tab.reloads, paneVisible && !hidden, handleVercel);
+  const refusal = usePreviewMeta(url, tab.reloads, paneVisible && !hidden && !mcpTab, handleVercel);
   const mobile = viewport === "mobile";
   const maxWidth = landscape ? device.height : device.width;
   const maxHeight = landscape ? device.width : device.height;
@@ -421,15 +546,16 @@ function TabFrame({
         <Refused refusal={refusal} onOpen={() => window.open(url, "_blank", "noopener")} />
       ) : (
         <iframe
-          key={`${url}#${tab.reloads}`}
-          src={url}
-          title="Preview"
+          key={`${frameUrl}#${tab.reloads}`}
+          src={frameUrl}
+          title={mcpTab ? "MCP Preview" : "Preview"}
           data-preview-frame={paneVisible && !hidden ? "active" : "hidden"}
           data-preview-url={url}
           data-preview-viewport={mobile ? (landscape ? `${device.name} Landscape` : device.name) : ""}
           style={mobile ? { maxWidth, maxHeight } : undefined}
           className={cn(
-            "min-h-0 bg-white",
+            "min-h-0",
+            mcpTab ? "bg-bg" : "bg-white",
             mobile
               ? "h-full w-full rounded-xl border border-line shadow-md transition-[max-width,max-height] duration-200 ease-in-out"
               : "w-full flex-1 border-0",
@@ -455,7 +581,9 @@ export function PreviewPane({
   newTab,
   openUrl,
   visible,
+  sessionId,
 }: {
+  sessionId: string | null | undefined;
   pages: PreviewPage[];
   /** The tabs open when the pull request was last looked at. */
   initial: PreviewTabs | null;
@@ -467,8 +595,9 @@ export function PreviewPane({
   /** Whether the Preview tab is in front, rather than kept loaded behind the code. */
   visible: boolean;
 }) {
+  const homeUrl = pages[0]?.url ?? MCP_SERVERS_URL;
   const [state, setState] = useState(() => {
-    const urls = initial?.urls.length ? initial.urls : [pages[0].url];
+    const urls = initial?.urls.length ? initial.urls : [homeUrl];
     const tabs = urls.map((url, id): Tab => ({ id, stack: [url], index: 0, reloads: 0 }));
     return { tabs, active: tabs[Math.min(Math.max(initial?.active ?? 0, 0), tabs.length - 1)].id, next: tabs.length };
   });
@@ -508,7 +637,7 @@ export function PreviewPane({
 
   const addTab = () => {
     setState((s) => ({
-      tabs: [...s.tabs, { id: s.next, stack: [pages[0].url], index: 0, reloads: 0 }],
+      tabs: [...s.tabs, { id: s.next, stack: [homeUrl], index: 0, reloads: 0 }],
       active: s.next,
       next: s.next + 1,
     }));
@@ -524,6 +653,14 @@ export function PreviewPane({
         next: s.next + 1,
       };
     });
+    setTypingIn(null);
+  };
+  const openFreshTab = (targetUrl: string) => {
+    setState((s) => ({
+      tabs: [...s.tabs, { id: s.next, stack: [targetUrl], index: 0, reloads: 0 }],
+      active: s.next,
+      next: s.next + 1,
+    }));
     setTypingIn(null);
   };
   const [handledNewTab, setHandledNewTab] = useState(0);
@@ -579,16 +716,38 @@ export function PreviewPane({
     ),
   );
   const url = tabURL(tab);
-  const update = (change: (tab: Tab) => Tab) => {
+  const update = useCallback((change: (tab: Tab) => Tab) => {
     setTypingIn(null);
     setState((s) => ({ ...s, tabs: s.tabs.map((t) => (t.id === s.active ? change(t) : t)) }));
-  };
+  }, []);
   const reload = () => update((t) => ({ ...t, reloads: t.reloads + 1 }));
-  const go = (next: string) => {
-    if (sameURL(next, url)) reload();
-    else update((t) => ({ ...t, stack: [...t.stack.slice(0, t.index + 1), next], index: t.index + 1 }));
-  };
+  const go = useCallback((next: string) => {
+    setTypingIn(null);
+    setState((s) => ({
+      ...s,
+      tabs: s.tabs.map((t) => {
+        if (t.id !== s.active) return t;
+        const current = tabURL(t);
+        if (sameURL(next, current)) return { ...t, reloads: t.reloads + 1 };
+        return { ...t, stack: [...t.stack.slice(0, t.index + 1), next], index: t.index + 1 };
+      }),
+    }));
+  }, []);
   const step = (by: number) => update((t) => ({ ...t, index: t.index + by }));
+
+  // Sync address bar when the embedded `mcp://` iframe switches servers.
+  useEffect(() => {
+    if (!visible) return;
+    const onMessage = (event: MessageEvent) => {
+      if (event.origin !== window.location.origin) return;
+      const data = event.data as { type?: unknown; url?: unknown } | null;
+      if (data?.type !== "review-ninja:mcp-navigate" || typeof data.url !== "string") return;
+      const normalized = normalizeMcpAddress(data.url);
+      if (normalized) go(normalized);
+    };
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, [visible, go]);
 
   const activeDeployment = useMemo(() => {
     const tabMeta = vercelByTab[tab.id];
@@ -622,13 +781,13 @@ export function PreviewPane({
 
   return (
     <div className="flex h-full flex-col bg-bg">
-      {state.tabs.length > 1 && (
-        <div className="flex shrink-0 gap-1 overflow-x-auto bg-panel px-2 pt-1.5" role="tablist">
+      <div className="flex shrink-0 items-center gap-1.5 bg-panel px-2 pt-1.5 pb-1">
+        <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto" role="tablist">
           {state.tabs.map((t) => (
             <div
               key={t.id}
               className={cn(
-                "group flex h-6 max-w-52 min-w-24 flex-1 items-center rounded-md text-xs",
+                "group flex h-6 w-36 shrink-0 items-center rounded-md text-xs",
                 t.id === tab.id ? "bg-active text-fg" : "text-fg-2 hover:bg-hover hover:text-fg",
               )}
             >
@@ -638,11 +797,11 @@ export function PreviewPane({
                 aria-selected={t.id === tab.id}
                 title={tabURL(t)}
                 onClick={() => select(t.id)}
-                className="h-full min-w-0 flex-1 truncate pl-2.5 text-left"
+                className="h-full min-w-0 flex-1 truncate pl-2.5 pr-1 text-left"
               >
                 {tabTitle(tabURL(t))}
               </button>
-              <button
+              {state.tabs.length > 1 && <button
                 type="button"
                 aria-label="Close tab"
                 title={`Close tab (${shortcutLabel(CLOSE_TAB)})`}
@@ -653,12 +812,26 @@ export function PreviewPane({
                 )}
               >
                 <X size={11} />
-              </button>
+              </button>}
             </div>
           ))}
+          <button
+            type="button"
+            aria-label="New tab"
+            title={`New tab (${shortcutLabel(NEW_TAB)})`}
+            onClick={addTab}
+            className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-fg-2 transition-colors hover:bg-hover hover:text-fg"
+          >
+            <Plus size={14} />
+          </button>
         </div>
-      )}
-      <div className="flex h-10 shrink-0 items-center gap-2 border-b border-line bg-panel px-2">
+        <McpMenuButton
+          currentUrl={url}
+          pages={pages}
+          onSelect={openFreshTab}
+        />
+      </div>
+      <div className={cn("flex h-10 shrink-0 items-center gap-2 bg-panel px-2", pages.length === 0 && "border-b border-line")}>
         <div className="flex shrink-0 items-center gap-0.5">
           <IconButton label="Back" disabled={tab.index === 0} onClick={() => step(-1)}>
             <ArrowLeft size={15} />
@@ -778,25 +951,42 @@ export function PreviewPane({
         </div>
         <div className="h-4 w-px shrink-0 bg-line" aria-hidden />
         <div className="flex shrink-0 items-center gap-0.5">
-          <IconButton label="Open in a new tab" onClick={() => window.open(url, "_blank", "noopener")}>
+          <IconButton
+            label="Open in a new tab"
+            disabled={isMcpUrl(url)}
+            onClick={() => { if (!isMcpUrl(url)) window.open(url, "_blank", "noopener"); }}
+          >
             <ExternalLink size={14} />
-          </IconButton>
-          <IconButton label={`New tab (${shortcutLabel(NEW_TAB)})`} onClick={addTab}>
-            <Plus size={15} />
           </IconButton>
         </div>
       </div>
-      {pages.length > 1 && (
-        <div className="flex shrink-0 gap-1.5 overflow-x-auto border-b border-line px-2 py-1.5" role="group" aria-label="Pages">
+      {pages.length > 0 && (
+        <div
+          className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-line bg-panel px-2.5 pt-0 pb-1.5"
+          role="navigation"
+          aria-label="Preview bookmarks"
+        >
           {pages.map((page) => (
             <button
               key={page.url}
               type="button"
-              title={page.url}
-              aria-pressed={sameURL(page.url, url)}
-              onClick={() => go(page.url)}
+              title={`${page.url} · ⌘/Ctrl-click to open in new tab`}
+              aria-current={sameURL(page.url, url) ? "page" : undefined}
+              onClick={(e) => {
+                if (e.metaKey || e.ctrlKey) {
+                  openFreshTab(page.url);
+                } else {
+                  go(page.url);
+                }
+              }}
+              onAuxClick={(e) => {
+                if (e.button === 1) {
+                  e.preventDefault();
+                  openFreshTab(page.url);
+                }
+              }}
               className={cn(
-                "h-6 shrink-0 rounded-full border px-2.5 text-xs whitespace-nowrap",
+                "h-6 shrink-0 rounded-full border px-2.5 text-xs whitespace-nowrap transition-colors",
                 sameURL(page.url, url)
                   ? "border-accent bg-accent/10 text-fg"
                   : "border-line text-fg-2 hover:bg-hover hover:text-fg",
@@ -807,18 +997,24 @@ export function PreviewPane({
           ))}
         </div>
       )}
-      {state.tabs.map((t) => (
-        <TabFrame
-          key={t.id}
-          tab={t}
-          hidden={t.id !== tab.id}
-          paneVisible={visible}
-          viewport={viewport}
-          device={device}
-          landscape={landscape}
-          onVercelChange={handleVercelChange}
-        />
-      ))}
+      <div className="flex min-h-0 flex-1">
+        <div className="flex min-w-0 flex-1 flex-col">
+          {state.tabs.map((t) => (
+            <TabFrame
+              key={t.id}
+              tab={t}
+              hidden={t.id !== tab.id}
+              paneVisible={visible}
+              viewport={viewport}
+              device={device}
+              landscape={landscape}
+              sessionId={sessionId}
+              pages={pages}
+              onVercelChange={handleVercelChange}
+            />
+          ))}
+        </div>
+      </div>
     </div>
   );
 }

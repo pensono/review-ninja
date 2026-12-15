@@ -455,7 +455,7 @@ export function PullHeader({
             { id: "changes", label: "Changes", count: pull.changedFiles, title: "Changes (G)" },
             { id: "comments", label: "Comments", count: null, title: "Comments on the code (M)" },
             ...((hasPreview ?? pull.previewPages.length > 0)
-              ? [{ id: "preview", label: "Preview", count: null, title: "Browse the deployment (B)" } as const]
+              ? [{ id: "preview", label: "Preview", count: null, title: "Preview a deployment or MCP server (B)" } as const]
               : []),
           ] as const
         ).map(({ id, label, count, title }) => (

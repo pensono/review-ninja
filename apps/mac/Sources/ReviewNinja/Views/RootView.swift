@@ -315,9 +315,7 @@ private struct PullView: View {
                             ) { tab in
                                 switch tab {
                                 case .preview:
-                                    if let tabs = model.previewTabs {
-                                        PreviewView(tabs: tabs, pages: model.previewPages)
-                                    }
+                                    preview
                                 default:
                                     SidePane {
                                         FileTreeView(model: model)
@@ -357,9 +355,7 @@ private struct PullView: View {
                             case .comments:
                                 CommentsView(model: model, detail: detail)
                             case .preview:
-                                if let tabs = model.previewTabs {
-                                    PreviewView(tabs: tabs, pages: model.previewPages)
-                                }
+                                preview
                             }
                         }
                     }
@@ -389,10 +385,11 @@ private struct PullView: View {
                 changeControlsShown = tab == .changes
                 previewControlsShown = tab == .preview
             }
-            if tab != .preview {
-                model.previewTabs?.isSelectingScreenshotRegion = false
-                model.previewTabs?.showCommentPopover = false
-            }
+        }
+        .onChange(of: model.tab == .preview) { _, browserVisible in
+            guard !browserVisible else { return }
+            app.cachedPreviewTabs(for: model.ref)?.isSelectingScreenshotRegion = false
+            app.cachedPreviewTabs(for: model.ref)?.showCommentPopover = false
         }
         // A session's agent may still be writing, so its changes are read again while the app is in front, as is
         // the checkout of one on a pull request's branch. Also check for running local `portless` dev servers.
@@ -418,6 +415,12 @@ private struct PullView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             Task { await model.checkForChanges() }
+        }
+    }
+
+    @ViewBuilder private var preview: some View {
+        if let tabs = model.previewTabs {
+            PreviewView(tabs: tabs, pages: model.previewPages, model: model)
         }
     }
 
@@ -501,7 +504,7 @@ private struct PullView: View {
                     transition: tabTransition,
                     onSelect: { model.showTab($0) }
                 )
-                .help("Changes or local portless preview (B)")
+                .help("Changes or local browser and MCP preview (B)")
                 if #available(macOS 26, *) {
                     ToolbarItem(placement: .principal) { tabBar }
                         .sharedBackgroundVisibility(.hidden)
@@ -543,7 +546,7 @@ private struct PullView: View {
             transition: tabTransition,
             onSelect: { model.showTab($0) }
         )
-        .help("Overview, changes, comments on the code, or the deployment (G, M, B)")
+        .help("Overview, changes, comments on the code, or browser and MCP preview (G, M, B)")
         if #available(macOS 26, *) {
             ToolbarItem(placement: .principal) { tabBar }
                 .sharedBackgroundVisibility(.hidden)

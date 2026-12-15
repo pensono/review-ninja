@@ -15,6 +15,7 @@ import type {
   Viewer,
 } from "@/lib/github/types";
 import type { DefinitionResult, SymbolToken } from "@/lib/definition";
+import type { FxAnswer, McpInspection, McpOAuthStartResult, McpRequest, McpServer } from "@/lib/mcp-preview";
 import type { SearchQuery, SearchResults } from "@/lib/search";
 import {
   fileSideParam,
@@ -86,6 +87,13 @@ export interface Session {
 }
 
 export const api = {
+  mcpServers: (sessionId: string | null, signal: AbortSignal) =>
+    request<McpServer[]>("/api/preview/mcp", { ...json("POST", { sessionId, action: "list" }), signal }),
+  mcpPreview: (sessionId: string | null, action: Exclude<McpRequest, { action: "list" }>, signal: AbortSignal) =>
+    request<McpInspection | FxAnswer | McpOAuthStartResult | { ok: true }>("/api/preview/mcp", {
+      ...json("POST", { sessionId, ...action }),
+      signal,
+    }),
   session: (refresh = false) => request<Session>(refresh ? "/api/session?refresh=1" : "/api/session"),
   signIn: (token: string, method?: GitHubLoginMethod) =>
     request<Session>("/api/session", json("POST", method ? { token, method } : { token })),

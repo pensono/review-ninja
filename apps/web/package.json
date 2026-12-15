@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "next dev --hostname 127.0.0.1",
     "build": "next build",
+    "build:mcp-streamdown": "node scripts/build-mcp-streamdown.mjs",
     "start": "next start --hostname 127.0.0.1",
     "lint": "eslint",
     "typecheck": "tsc --noEmit",
@@ -22,7 +23,8 @@
     "react": "19.3.0",
     "react-dom": "19.3.0",
     "server-only": "^0.0.1",
-    "shiki": "^4.6.0"
+    "shiki": "^4.6.0",
+    "streamdown": "^2.8.2"
   },
   "devDependencies": {
     "@tailwindcss/turbopack": "4.3.3",
@@ -31,6 +33,7 @@
     "@types/react-dom": "^19",
     "eslint": "^9",
     "eslint-config-next": "16.4.6",
+    "rolldown": "^1.5.0",
     "tailwindcss": "4.3.3",
     "typescript": "^5",
     "vitest": "^5.1.1"

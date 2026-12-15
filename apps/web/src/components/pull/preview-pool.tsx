@@ -29,6 +29,7 @@ interface SlotRect {
 interface ActiveSlot {
   key: string;
   rect: SlotRect;
+  sessionId: string | null | undefined;
 }
 
 interface PreviewHostContextValue {
@@ -112,6 +113,7 @@ export function PreviewPoolHost() {
               newTab={entry.newTab}
               openUrl={entry.openUrl}
               visible={visible}
+              slot={visible ? ctx.activeSlot : null}
             />
           </div>
         );
@@ -127,6 +129,7 @@ function PooledPreviewPane({
   newTab,
   openUrl,
   visible,
+  slot,
 }: {
   entryKey: string;
   pages: PreviewPage[];
@@ -134,7 +137,12 @@ function PooledPreviewPane({
   newTab: number;
   openUrl: { id: number; url: string } | null;
   visible: boolean;
+  slot: ActiveSlot | null;
 }) {
+  // A hidden pane loses its slot but should retain its MCP tab while the user signs in.
+  const [sessionId, setSessionId] = useState(slot?.sessionId);
+  if (slot && sessionId !== slot.sessionId) setSessionId(slot.sessionId);
+
   const handleChange = useCallback(
     (tabs: PreviewTabs) => {
       const ref = parsePreviewKey(entryKey);
@@ -152,6 +160,7 @@ function PooledPreviewPane({
       newTab={newTab}
       openUrl={openUrl}
       visible={visible}
+      sessionId={sessionId}
     />
   );
 }
@@ -166,20 +175,24 @@ export function PreviewSlot({
   pages,
   initial,
   visible,
+  sessionId,
 }: {
   pullRef?: PullRef;
   slotKey?: string;
   pages: PreviewPage[];
   initial: PreviewTabs | null;
   visible: boolean;
+  sessionId: string | null | undefined;
 }) {
   const ctx = useContext(PreviewHostContext);
+  const containerRef = ctx?.containerRef;
+  const setActiveSlot = ctx?.setActiveSlot;
   const slotRef = useRef<HTMLDivElement>(null);
   const key = slotKey ?? (pullRef ? previewKey(pullRef) : "preview");
 
   // Open or refresh the cached preview entry whenever this pull request's Preview tab is active.
   useEffect(() => {
-    if (!visible || pages.length === 0) return;
+    if (!visible) return;
     previewPool.open(key, pages, initial, key);
   }, [visible, key, pages, initial]);
 
@@ -192,8 +205,7 @@ export function PreviewSlot({
 
   // Keep the mounted pane aligned to this slot's exact bounds inside `<main>`.
   useEffect(() => {
-    if (!ctx) return;
-    const { containerRef, setActiveSlot } = ctx;
+    if (!containerRef || !setActiveSlot) return;
     if (!visible) {
       setActiveSlot(null);
       return;
@@ -207,6 +219,7 @@ export function PreviewSlot({
       const containerRect = container.getBoundingClientRect();
       setActiveSlot({
         key,
+        sessionId,
         rect: {
           top: slotRect.top - containerRect.top,
           left: slotRect.left - containerRect.left,
@@ -226,7 +239,7 @@ export function PreviewSlot({
       window.removeEventListener("resize", measure);
       setActiveSlot(null);
     };
-  }, [ctx, key, visible]);
+  }, [containerRef, setActiveSlot, key, visible, sessionId]);
 
   return <div ref={slotRef} className={cn("absolute inset-0", !visible && "hidden")} />;
 }

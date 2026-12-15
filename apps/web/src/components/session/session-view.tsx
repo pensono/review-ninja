@@ -443,7 +443,7 @@ function SessionWorkspace({ session, folder }: { session: CursorSession; folder:
     retry: false,
   });
   const portlessPages = portlessQuery.data?.pages ?? [];
-  const hasPreview = portlessPages.length > 0;
+  const hasPreview = portlessPages.length > 0 || !!effectiveFolder;
   const showingPreview = hasPreview && sessionTab === "preview";
 
   const commands = useMemo<Command[]>(
@@ -793,6 +793,7 @@ function SessionWorkspace({ session, folder }: { session: CursorSession; folder:
               pages={portlessPages}
               initial={null}
               visible={showingPreview}
+              sessionId={effectiveFolder ? session.id : null}
             />
           )}
           {showingPreview ? null : pane}

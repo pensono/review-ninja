@@ -742,7 +742,9 @@ final class PullModel {
     /// Loads everything on show again: the pull request, how it can merge, and the preview's page.
     func refresh() {
         reload()
-        if selection == .preview { app.cachedPreviewTabs(for: ref)?.current.reload() }
+        if selection == .preview {
+            app.cachedPreviewTabs(for: ref)?.current.reload()
+        }
         guard !isSession else { return }
         reloadAsked = true
         if detail?.showsMergeInPopover == true { Task { await loadMergeOptions() } }
@@ -871,7 +873,7 @@ final class PullModel {
         case .changes: if let path = lastFile { select(.file(path)) }
         case .comments: select(.comments)
         case .preview:
-            if previewTabs != nil {
+            if hasPreview {
                 showTab(.preview)
             } else {
                 pendingRestorePreview = true
@@ -1476,7 +1478,9 @@ final class PullModel {
         case .overview: select(.overview)
         case .agent: if agentTabs != nil { select(.agent) }
         case .comments: select(.comments)
-        case .preview: if previewTabs != nil { select(.preview) }
+        case .preview:
+            guard hasPreview else { return }
+            select(.preview)
         case .changes:
             guard tab != .changes else { return }
             if let path = lastFile, file(at: path) != nil || openedUnchangedPath == path {
@@ -1511,7 +1515,7 @@ final class PullModel {
 
     /// Checks `~/.portless/routes.json` for live dev servers running on this branch/checkout.
     func refreshPortlessPages() {
-        let folder = isSession ? session?.folder : branchSession?.folder
+        let folder = previewFolder
         let repos: [String] = isSession ? (session?.repos ?? []) : (detail?.headRepos ?? ["\(ref.owner)/\(ref.repo)"])
         let branch: String? = isSession ? (sessionChanges?.branch ?? session?.branch) : detail?.headBranch
         guard folder != nil || (!repos.isEmpty && branch != nil) else {
@@ -1526,9 +1530,9 @@ final class PullModel {
             if self.portlessPages != found {
                 self.portlessPages = found
             }
-            if self.pendingRestorePreview {
+            if self.pendingRestorePreview, self.hasPreview {
                 self.pendingRestorePreview = false
-                if self.selection == .overview, self.previewTabs != nil {
+                if self.selection == .overview {
                     self.showTab(.preview)
                 }
             }
@@ -1538,22 +1542,35 @@ final class PullModel {
     /// Whether this pull request has opened a preview tab (even without a Vercel deployment).
     private(set) var openedPreview = false
 
-    /// Whether the Preview tab can be shown for this pull request or local session.
-    var hasPreview: Bool {
+    var previewFolder: String? { isSession ? session?.folder : branchSession?.folder }
+    var hasPreview: Bool { hasBrowserPreview || previewFolder != nil || selection == .preview }
+    var hasBrowserPreview: Bool {
         !previewPages.isEmpty || openedPreview || app.cachedPreviewTabs(for: ref) != nil
     }
 
     /// The Preview tab's browsers, made on first need, at the pages they showed last time, and retained in the app's
     /// in-memory preview cache so switching pull requests keeps them alive until they age out or hit the memory cap.
     var previewTabs: PreviewTabs? {
-        if let cached = app.cachedPreviewTabs(for: ref) { return cached }
-        guard let home = previewPages.first?.url else { return nil }
-        return app.previewTabs(for: ref, home: home)
+        let tabs: PreviewTabs
+        if let cached = app.cachedPreviewTabs(for: ref) {
+            tabs = cached
+        } else if let home = previewPages.first?.url {
+            tabs = app.previewTabs(for: ref, home: home)
+        } else if hasPreview {
+            tabs = app.previewTabs(for: ref, home: MCPURL.serversURL)
+        } else {
+            return nil
+        }
+        tabs.mcpFolderProvider = { [weak self] in self?.previewFolder }
+        tabs.mcpPagesProvider = { [weak self] in self?.previewPages ?? [] }
+        return tabs
     }
 
     func openInPreview(_ url: URL) {
         let home = previewPages.first?.url ?? url
         let tabs = app.previewTabs(for: ref, home: home)
+        tabs.mcpFolderProvider = { [weak self] in self?.previewFolder }
+        tabs.mcpPagesProvider = { [weak self] in self?.previewPages ?? [] }
         tabs.open(url)
         openedPreview = true
         statusOpen = nil
