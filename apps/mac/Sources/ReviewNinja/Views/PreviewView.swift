@@ -1351,6 +1351,18 @@ struct PreviewView: View {
                 .animation(.easeInOut(duration: 0.22), value: tabs.mobileSize)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .overlay(alignment: .top) {
+            if browser.isLoading, browser.progress > 0, browser.progress < 1 {
+                GeometryReader { geometry in
+                    Rectangle()
+                        .fill(Color.accentColor)
+                        .frame(width: geometry.size.width * browser.progress, height: 2)
+                        .animation(.easeOut(duration: 0.15), value: browser.progress)
+                }
+                .frame(height: 2)
+                .allowsHitTesting(false)
+            }
+        }
     }
 
     private var toolbar: some View {
@@ -1543,14 +1555,6 @@ struct PreviewView: View {
         .buttonStyle(.borderless)
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
-        .overlay(alignment: .bottomLeading) {
-            if browser.isLoading {
-                GeometryReader { geometry in
-                    Rectangle().fill(Color.accentColor).frame(width: geometry.size.width * browser.progress)
-                }
-                .frame(height: 2)
-            }
-        }
     }
 
     private var downloadsButton: some View {
