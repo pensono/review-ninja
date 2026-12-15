@@ -287,6 +287,8 @@ function McpMenuButton({
     return list;
   }, [currentUrl, pages]);
 
+  if (previewOptions.length === 0) return null;
+
   const pick = (mcpUrl: string) => {
     close();
     onSelect(mcpUrl);
@@ -327,15 +329,6 @@ function McpMenuButton({
                 <span className="truncate whitespace-nowrap">{previewOptionLabel(server.name)}</span>
               </button>
             ))}
-            {previewOptions.length > 0 && <div role="separator" className="mx-2 my-1 h-px bg-line-soft" />}
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => pick(MCP_SERVERS_URL)}
-              className="flex h-8 w-full items-center rounded-md px-2 text-left text-fg hover:bg-hover"
-            >
-              <span className="whitespace-nowrap">Browse all MCP servers…</span>
-            </button>
           </div>
         </>
       )}
@@ -597,9 +590,15 @@ export function PreviewPane({
 }) {
   const homeUrl = pages[0]?.url ?? MCP_SERVERS_URL;
   const [state, setState] = useState(() => {
-    const urls = initial?.urls.length ? initial.urls : [homeUrl];
+    const saved = (initial?.urls ?? [])
+      .map((url, offset) => ({ url, offset }))
+      .filter(({ url }) => normalizeMcpAddress(url) !== MCP_SERVERS_URL);
+    const urls = saved.length > 0 ? saved.map((entry) => entry.url) : [homeUrl];
+    const savedActive = initial?.active ?? 0;
+    const foundActive = saved.findIndex((entry) => entry.offset >= savedActive);
+    const restoredActive = saved.length > 0 ? (foundActive >= 0 ? foundActive : saved.length - 1) : 0;
     const tabs = urls.map((url, id): Tab => ({ id, stack: [url], index: 0, reloads: 0 }));
-    return { tabs, active: tabs[Math.min(Math.max(initial?.active ?? 0, 0), tabs.length - 1)].id, next: tabs.length };
+    return { tabs, active: tabs[Math.min(restoredActive, tabs.length - 1)].id, next: tabs.length };
   });
   // The new tab's address is selected, ready to type over, until it is first used.
   const [typingIn, setTypingIn] = useState<number | null>(null);

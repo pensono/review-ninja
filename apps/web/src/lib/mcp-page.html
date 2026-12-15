@@ -2100,12 +2100,13 @@
         const init = await callHost("init", { url: rawMcpUrl });
         state.hasFolder = Boolean(init && init.hasFolder);
         if (init && Array.isArray(init.previews)) state.previews = init.previews;
-        try {
-          const listed = await callHost("list");
-          state.configured = Array.isArray(listed) ? listed : [];
-        } catch (err) {
-          state.configured = [];
-          if (!state.previews.length && state.target.kind !== "preview") {
+        state.configured = [];
+        if (state.target.kind === "configured") {
+          try {
+            const listed = await callHost("list");
+            state.configured = Array.isArray(listed) ? listed : [];
+          } catch (err) {
+            state.configured = [];
             state.error = err.message || String(err);
           }
         }
@@ -4293,7 +4294,7 @@
         } else if (!state.error) {
           inner.append(el("div", { class: "centered-state" },
             el("h2", { class: "empty-title", text: "No MCP servers found" }),
-            el("p", { class: "muted", text: "Open a preview deployment with an MCP endpoint, type mcp://<host>/api/mcp in the address bar, or configure a server in .mcp.json." }),
+            el("p", { class: "muted", text: "Open a preview deployment with an MCP endpoint, or type mcp://<host>/api/mcp in the address bar." }),
           ));
         }
       } else if (notice) {

@@ -1648,42 +1648,40 @@ struct PreviewView: View {
         return (path.isEmpty || path == "/") ? host : "\(host)\(path)"
     }
 
+    @ViewBuilder
     private var mcpButton: some View {
-        Menu {
-            ForEach(mcpPreviewServers, id: \.name) { server in
-                if let httpURL = URL(string: server.name) {
-                    Button(mcpPreviewLabel(server)) {
-                        tabs.openNew(MCPURL.previewURL(for: httpURL))
+        let servers = mcpPreviewServers
+        if !servers.isEmpty {
+            Menu {
+                ForEach(servers, id: \.name) { server in
+                    if let httpURL = URL(string: server.name) {
+                        Button(mcpPreviewLabel(server)) {
+                            tabs.openNew(MCPURL.previewURL(for: httpURL))
+                        }
                     }
                 }
+            } label: {
+                HStack(spacing: 4) {
+                    Text("MCP")
+                        .font(.system(size: 11.5, weight: .medium))
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 8.5, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 8)
+                .frame(height: 22)
+                .foregroundStyle(.secondary)
+                .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 5))
+                .contentShape(RoundedRectangle(cornerRadius: 5))
             }
-            if !mcpPreviewServers.isEmpty {
-                Divider()
-            }
-            Button("Browse All MCP Servers…") {
-                tabs.openNew(MCPURL.serversURL)
-            }
-        } label: {
-            HStack(spacing: 4) {
-                Text("MCP")
-                    .font(.system(size: 11.5, weight: .medium))
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 8.5, weight: .semibold))
-                    .foregroundStyle(.secondary)
-            }
-            .padding(.horizontal, 8)
-            .frame(height: 22)
-            .foregroundStyle(.secondary)
-            .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 5))
-            .contentShape(RoundedRectangle(cornerRadius: 5))
+            .menuStyle(.button)
+            .buttonStyle(.plain)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help("Open a new MCP tab")
+            .accessibilityLabel("MCP")
+            .handCursor()
         }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .help("Open a new MCP tab")
-        .accessibilityLabel("MCP")
-        .handCursor()
     }
 
     private func chip(_ page: PreviewPage) -> some View {

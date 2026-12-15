@@ -1543,8 +1543,8 @@ final class PullModel {
     private(set) var openedPreview = false
 
     var previewFolder: String? { isSession ? session?.folder : branchSession?.folder }
-    var hasPreview: Bool { hasBrowserPreview || previewFolder != nil || selection == .preview }
-    var hasBrowserPreview: Bool {
+    /// Whether the Preview tab can be shown for this pull request or local session.
+    var hasPreview: Bool {
         !previewPages.isEmpty || openedPreview || app.cachedPreviewTabs(for: ref) != nil
     }
 
@@ -1556,8 +1556,6 @@ final class PullModel {
             tabs = cached
         } else if let home = previewPages.first?.url {
             tabs = app.previewTabs(for: ref, home: home)
-        } else if hasPreview {
-            tabs = app.previewTabs(for: ref, home: MCPURL.serversURL)
         } else {
             return nil
         }

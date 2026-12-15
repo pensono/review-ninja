@@ -268,8 +268,12 @@ final class AppModel {
             return cached
         }
         let saved = place(for: ref)?.preview
+        let restored = (saved?.urls ?? []).enumerated().filter { $0.element != MCPURL.serversURL }
+        let restoredURLs = restored.map(\.element)
+        let savedActive = saved?.active ?? 0
+        let restoredActive = restored.firstIndex(where: { $0.offset >= savedActive }) ?? max(0, restoredURLs.count - 1)
         let tabs = PreviewTabs(
-            urls: saved?.urls ?? [], active: saved?.active ?? 0, home: home, downloads: previewDownloads)
+            urls: restoredURLs, active: restoredActive, home: home, downloads: previewDownloads)
         tabs.onChange = { [weak self] preview in
             self?.rememberPreview(preview, for: ref)
             self?.previewCache.touch(ref, activeKey: self?.pull?.ref)

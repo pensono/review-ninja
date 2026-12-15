@@ -618,10 +618,9 @@ function PullWorkspace({
 
   const tab = tabOf(target.path);
   const [previewOpened, setPreviewOpened] = useState(false);
-  const hasBrowser = allPreviewPages.length > 0 || previewOpened;
-  const hasPreview = hasBrowser || !!sessionId || tab === "preview";
+  const hasPreview = allPreviewPages.length > 0 || previewOpened;
   const [deferredPreviewHandled, setDeferredPreviewHandled] = useState(!initial.wantsPreview);
-  if (!deferredPreviewHandled && !portlessQuery.isLoading && (hasPreview || sessionId !== undefined)) {
+  if (!deferredPreviewHandled && !portlessQuery.isLoading) {
     setDeferredPreviewHandled(true);
     if (hasPreview && target.path === OVERVIEW) {
       setTarget({ path: PREVIEW, position: null });
@@ -930,10 +929,6 @@ function PullWorkspace({
               shortcut: key("b"),
               run: () => showTab(tab === "preview" ? "changes" : "preview"),
             },
-          ]
-        : []),
-      ...(hasBrowser
-        ? [
             {
               id: "preview.new-tab",
               title: "New preview tab",
@@ -1075,7 +1070,6 @@ function PullWorkspace({
       showingFile,
       statusOpen,
       hasPreview,
-      hasBrowser,
       allPreviewPages,
       owner,
       repo,
@@ -1118,7 +1112,7 @@ function PullWorkspace({
         tab={tab}
         hasPreview={hasPreview}
         previewActions={
-          hasBrowser && <PreviewCommentControl pullRef={pullRef} onComment={(body) => actions.comment(body)} />
+          <PreviewCommentControl pullRef={pullRef} onComment={(body) => actions.comment(body)} />
         }
         onShowTab={showTab}
         onOpenInPreview={openInPreview}
@@ -1285,7 +1279,7 @@ function PullWorkspace({
           </>
         )}
         <div className="relative min-w-0 flex-1">
-          {hasPreview && (hasBrowser || sessionId !== undefined) && (
+          {hasPreview && (
             <PreviewSlot
               pullRef={pullRef}
               pages={allPreviewPages}
@@ -1293,9 +1287,6 @@ function PullWorkspace({
               visible={tab === "preview"}
               sessionId={sessionId}
             />
-          )}
-          {tab === "preview" && !hasBrowser && sessionId === undefined && (
-            <div className="flex h-full items-center justify-center"><Spinner size={18} /></div>
           )}
           {tab === "preview" ? null : tab === "changes" && compare.error ? (
             <div className="flex h-full items-center justify-center p-8 text-center text-fg-2">
