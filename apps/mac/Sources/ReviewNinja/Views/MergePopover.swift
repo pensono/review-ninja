@@ -17,9 +17,11 @@ struct HeaderActionButton: View {
                 app.showReview.toggle()
             } label: {
                 label(action, pending: detail?.pendingCommentCount ?? 0, merge: button)
+                    .padding(.horizontal, 6)
             },
             action: action, merge: button
         )
+        .help(help(action, merge: button))
         .disabled(detail == nil)
         .task(id: "\(showsMerge):\(detail?.headOid ?? "")") {
             if showsMerge { await model.loadMergeOptions() }
@@ -49,32 +51,45 @@ struct HeaderActionButton: View {
         switch action {
         case .review(let update):
             let verb = update ? "Update" : "Submit"
-            Text(pending > 0 ? "\(verb) Review (\(pending))" : "\(verb) Review").help("\(verb) your review (R)")
+            Text(pending > 0 ? "\(verb) Review (\(pending))" : "\(verb) Review")
         case .approved:
-            Label {
+            HStack(spacing: 5) {
+                Image(systemName: "checkmark")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Color.diffAdd)
+                    .accessibilityHidden(true)
                 Text("Approved")
-            } icon: {
-                Image(systemName: "checkmark").foregroundStyle(Color.diffAdd)
             }
-            .labelStyle(.titleAndIcon)
-            .help("You approved this. Merge or change your review (R)")
         case .merge:
             switch merge {
-            case .conflicts:
-                Text("Merge Conflicts").help("This branch has conflicts to resolve first (R)")
-            case .draft:
-                Text("Ready for Review").help("Mark this pull request ready for review (R)")
-            case .autoMerging(let method):
-                Text("Auto-Merge Enabled")
-                    .help("Set to \(method.action.lowercased()) once requirements are met (R)")
-            case .enableAutoMerge:
-                Text("Enable Auto Merge").help("Enable auto-merge for this pull request (R)")
-            case .ready, .merge:
-                Text("Merge").help("Merge this pull request (R)")
+            case .conflicts: Text("Merge Conflicts")
+            case .draft: Text("Ready for Review")
+            case .autoMerging: Text("Auto-Merge Enabled")
+            case .enableAutoMerge: Text("Enable Auto Merge")
+            case .ready, .merge: Text("Merge")
+            }
+        case .merged:
+            Text("Merged")
+        }
+    }
+
+    private func help(_ action: HeaderAction, merge: MergeButton) -> String {
+        switch action {
+        case .review(let update):
+            return "\(update ? "Update" : "Submit") your review (R)"
+        case .approved:
+            return "You approved this. Merge or change your review (R)"
+        case .merge:
+            switch merge {
+            case .conflicts: return "This branch has conflicts to resolve first (R)"
+            case .draft: return "Mark this pull request ready for review (R)"
+            case .autoMerging(let method): return "Set to \(method.action.lowercased()) once requirements are met (R)"
+            case .enableAutoMerge: return "Enable auto-merge for this pull request (R)"
+            case .ready, .merge: return "Merge this pull request (R)"
             }
         case .merged:
             let verb = model.detail?.viewerHasReviewed == true ? "Update" : "Submit"
-            Text("Merged").help("This has merged. \(verb) a review anyway (R)")
+            return "This has merged. \(verb) a review anyway (R)"
         }
     }
 
