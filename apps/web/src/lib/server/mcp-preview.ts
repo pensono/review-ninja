@@ -2,9 +2,8 @@ import "server-only";
 
 import { execFile, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { constants } from "node:fs";
-import { access, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 
 import {
@@ -24,6 +23,7 @@ import {
 } from "@/lib/mcp-preview";
 
 import { askEndpoint, FxError } from "./fx-acp";
+import { resolveFxRuntime, type FxResolvedRuntime } from "./fx-runtime";
 import {
   authToAcpHeaders,
   completeOAuthFlowWithTokens,
@@ -47,18 +47,8 @@ import { activePortlessSessions } from "./portless";
 
 export { FxError };
 
-async function executable(): Promise<string> {
-  const directories = [path.join(homedir(), ".local/bin"), ...(process.env.PATH ?? "").split(path.delimiter)];
-  for (const dir of directories) {
-    if (!path.isAbsolute(dir) || dir.includes("/node_modules/")) continue;
-    const candidate = path.join(dir, "fx");
-    if (await access(candidate, constants.X_OK).then(() => true, () => false)) return candidate;
-  }
-  throw new FxError("Install Vercel’s fx CLI from fx.sh, then refresh.");
-}
-
 function run(
-  bin: string,
+  runtime: FxResolvedRuntime,
   cwd: string,
   args: string[],
   signal: AbortSignal,
@@ -67,9 +57,11 @@ function run(
   extraEnv?: Record<string, string>,
 ): Promise<unknown> {
   return new Promise((resolve, reject) => {
-    const baseEnv = isolated ? { ...process.env, HOME: cwd } : process.env;
+    const baseEnv = isolated
+      ? { ...process.env, ...runtime.env, HOME: cwd, FX_HOME: path.join(cwd, ".fx") }
+      : { ...process.env, ...runtime.env };
     const child = execFile(
-      bin,
+      runtime.bin,
       args,
       {
         cwd,
@@ -96,7 +88,7 @@ function run(
           if (args[1] === "show" && value?.status === "needs_login") {
             resolve({ status: "needs_login" });
           } else if (value?.error === "MissingCredentials") {
-            reject(new FxError("Run fx login in a terminal, then try again."));
+            reject(new FxError("Sign in to fx in Settings → Logins, then try again."));
           } else if (typeof value?.error === "string" && value.error.includes("initialize request")) {
             reject(new FxError("The server refused or did not answer fx’s MCP initialize request. Check the URL and that the server is running."));
           } else if (error || value?.error) {
@@ -127,7 +119,7 @@ export async function transportOrigin(url: URL): Promise<string> {
 }
 
 async function inspectEndpoint(
-  bin: string,
+  runtime: FxResolvedRuntime,
   cwd: string,
   url: URL,
   origin: string,
@@ -157,7 +149,7 @@ async function inspectEndpoint(
     const config = { mcp: { preview: serverConfig } };
     await writeFile(path.join(home, ".fx/mcp.json"), JSON.stringify(config), { mode: 0o600 });
     const result = parseInspection(
-      await run(bin, home, ["mcp", "show", "preview", "--json"], combined, undefined, true, extraEnv),
+      await run(runtime, home, ["mcp", "show", "preview", "--json"], combined, undefined, true, extraEnv),
     );
     if (result.signIn) {
       protectedPaths.add(pathname);
@@ -296,7 +288,7 @@ function pruneFxLogins() {
 }
 
 async function startFxLogin(
-  bin: string,
+  runtime: FxResolvedRuntime,
   folder: string | null,
   serverName: string,
   signal: AbortSignal,
@@ -311,9 +303,9 @@ async function startFxLogin(
   }
   const cwd = folder ?? await mkdtemp(path.join(tmpdir(), "review-ninja-fx-login-"));
   const ownsCwd = !folder;
-  const child = spawn(bin, ["mcp", "login", "--no-browser", serverName], {
+  const child = spawn(runtime.bin, ["mcp", "login", "--no-browser", serverName], {
     cwd,
-    env: process.env,
+    env: { ...process.env, ...runtime.env },
     stdio: ["pipe", "pipe", "ignore"],
   });
   child.stdin?.on("error", () => {});
@@ -486,13 +478,13 @@ export async function previewMcp(
     return { ok: true };
   }
 
-  const bin = await executable();
+  const runtime = await resolveFxRuntime();
   if (request.action === "models") {
     const cwd = folder ?? await mkdtemp(path.join(tmpdir(), "review-ninja-fx-"));
     try {
       const [modelsRes, statusRes] = await Promise.allSettled([
-        run(bin, cwd, ["models", "--json"], signal),
-        run(bin, cwd, ["status", "--json"], signal),
+        run(runtime, cwd, ["models", "--json"], signal),
+        run(runtime, cwd, ["status", "--json"], signal),
       ]);
       if (modelsRes.status === "rejected" && statusRes.status === "rejected") {
         throw modelsRes.reason;
@@ -525,7 +517,7 @@ export async function previewMcp(
       if (request.action === "oauth_complete") {
         const tokens = await completeOAuthFlowWithTokens(request.flowId, url.href, signal);
         const auth: McpAuth = { type: "bearer", token: tokens.accessToken };
-        const result = await inspectEndpoint(bin, cwd, url, origin, signal, auth);
+        const result = await inspectEndpoint(runtime, cwd, url, origin, signal, auth);
         if (result.signIn) throw new FxError("OAuth completed, but the MCP endpoint still returned HTTP 401.");
         const endpoint = result.endpoint ?? url.href;
         const { authId } = savePersistedOAuthSession(endpoint, tokens, "OAuth");
@@ -538,7 +530,7 @@ export async function previewMcp(
             ? { type: "bearer", token: request.token }
             : { type: "header", name: request.headerName, value: request.headerValue };
         const { auth, label } = validateAuth(candidate);
-        const result = await inspectEndpoint(bin, cwd, url, origin, signal, auth);
+        const result = await inspectEndpoint(runtime, cwd, url, origin, signal, auth);
         if (result.signIn) throw new FxError("The MCP server rejected those credentials (HTTP 401).");
         const endpoint = result.endpoint ?? url.href;
         const authId = storeMcpAuth(endpoint, auth, label);
@@ -579,7 +571,7 @@ export async function previewMcp(
             }
           }
           let result = await inspectEndpoint(
-            bin,
+            runtime,
             cwd,
             targetUrl,
             origin,
@@ -592,7 +584,7 @@ export async function previewMcp(
               currentSession = next.session;
               activeAuthId = next.authId;
               result = await inspectEndpoint(
-                bin,
+                runtime,
                 cwd,
                 targetUrl,
                 origin,
@@ -607,9 +599,9 @@ export async function previewMcp(
           // Saved OAuth session was rejected (and refresh failed/unavailable); forget it and fall back to normal discovery.
           deletePersistedOAuthSession(currentSession.endpoint);
           if (request.authId) deleteMcpAuth(request.authId);
-          return await inspectEndpoint(bin, cwd, url, origin, signal);
+          return await inspectEndpoint(runtime, cwd, url, origin, signal);
         }
-        const result = await inspectEndpoint(bin, cwd, url, origin, signal, stored?.auth);
+        const result = await inspectEndpoint(runtime, cwd, url, origin, signal, stored?.auth);
         if (result.signIn && request.authId) deleteMcpAuth(request.authId);
         return stored && !result.signIn ? { ...result, authId: activeAuthId, authLabel: stored.label } : result;
       }
@@ -622,14 +614,14 @@ export async function previewMcp(
         }
       }
       return await askEndpoint(
-        bin,
+        runtime.bin,
         cwd,
         origin + url.pathname,
         composePrompt(request.prompt, request.history),
         signal,
         authToAcpHeaders(askAuth),
         onEvent,
-        { model: request.model, effort: request.effort, systemPrompt: request.systemPrompt },
+        { model: request.model, effort: request.effort, systemPrompt: request.systemPrompt, env: runtime.env },
       );
     } finally {
       await rm(cwd, { recursive: true, force: true });
@@ -642,7 +634,7 @@ export async function previewMcp(
   }
   const cwd = folder ?? await mkdtemp(path.join(tmpdir(), "review-ninja-fx-"));
   try {
-    const servers = parseServers(await run(bin, cwd, ["mcp", "list", "--json"], signal));
+    const servers = parseServers(await run(runtime, cwd, ["mcp", "list", "--json"], signal));
     if (request.action === "list") return servers;
     const server = servers.find((s) => s.name === request.server);
     if (!server) throw new FxError("Server not found. Refresh the server list.");
@@ -650,20 +642,20 @@ export async function previewMcp(
     if (notice) throw new FxError(notice);
     if (request.action === "oauth_start") {
       if (server.transport !== "http") throw new FxError("Only HTTP servers support sign-in.");
-      return await startFxLogin(bin, folder, server.name, signal);
+      return await startFxLogin(runtime, folder, server.name, signal);
     }
     if (request.action === "oauth_complete") {
       if (server.transport !== "http") throw new FxError("Only HTTP servers support sign-in.");
       await completeFxLogin(request.flowId, server.name, folder, signal);
-      const inspected = parseInspection(await run(bin, cwd, ["mcp", "show", server.name, "--json"], signal));
+      const inspected = parseInspection(await run(runtime, cwd, ["mcp", "show", server.name, "--json"], signal));
       return !inspected.signIn ? { ...inspected, authLabel: "OAuth (fx)" } : inspected;
     }
     if (request.action === "login") {
       if (server.transport !== "http") throw new FxError("Only HTTP servers support sign-in.");
-      await run(bin, cwd, ["mcp", "login", server.name], signal);
+      await run(runtime, cwd, ["mcp", "login", server.name], signal);
     }
     if (request.action === "inspect" || request.action === "login") {
-      const inspected = parseInspection(await run(bin, cwd, ["mcp", "show", server.name, "--json"], signal));
+      const inspected = parseInspection(await run(runtime, cwd, ["mcp", "show", server.name, "--json"], signal));
       return request.action === "login" && !inspected.signIn ? { ...inspected, authLabel: "OAuth (fx)" } : inspected;
     }
     const system = request.systemPrompt?.trim() || undefined;
@@ -689,7 +681,7 @@ export async function previewMcp(
     if (request.model) askArgs.push("--model", request.model);
     if (request.effort) askArgs.push("--effort", request.effort);
     if (system) askArgs.push("--system", system);
-    const raw = await run(bin, cwd, askArgs, signal, composed);
+    const raw = await run(runtime, cwd, askArgs, signal, composed);
     const answer = parseAnswer(raw, { durationMs: Math.max(0, Date.now() - startedAt), systemPrompt: system });
     if (!answer.model && request.model) answer.model = request.model;
     for (const call of answer.calls) {

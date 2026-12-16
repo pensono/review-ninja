@@ -13,6 +13,9 @@
 #                          PROVISIONING_PROFILE is set).
 #   SPARKLE_FEED_URL       Overrides SUFeedURL for direct-download builds.
 #   SPARKLE_PUBLIC_ED_KEY  Overrides SUPublicEDKey for direct-download builds.
+#   FX_EMBEDDED_BINARY     Path to an `fx` executable to embed in Contents/Helpers/fx.
+#   FX_VERSION             Pins the `fx` release tag downloaded when embedding (defaults to latest).
+#   SKIP_EMBEDDED_FX       Set to "1" to skip bundling an embedded `fx` executable.
 #
 # The bundle, its executable, and CFBundleName share one name. While an app
 # starts, macOS reports it under its executable's name; a tool that looks the
@@ -55,6 +58,65 @@ cp ../web/src/lib/browser-mcp.js "$staging/Contents/Resources/browser-mcp.js"
 cp ../web/src/lib/mcp-page.html "$staging/Contents/Resources/mcp-page.html"
 cp ../web/src/lib/mcp-streamdown.bundle.js "$staging/Contents/Resources/mcp-streamdown.bundle.js"
 cp -R "$build/Highlightr_Highlightr.bundle" "$staging/Contents/Resources/Highlightr_Highlightr.bundle"
+
+embed_fx() {
+  [[ "${SKIP_EMBEDDED_FX:-0}" == "1" ]] && return 0
+
+  local target="$staging/Contents/Helpers/fx"
+  if [[ -n "${FX_EMBEDDED_BINARY:-}" ]]; then
+    if [[ ! -x "$FX_EMBEDDED_BINARY" ]]; then
+      echo "error: FX_EMBEDDED_BINARY is not executable: $FX_EMBEDDED_BINARY" >&2
+      exit 1
+    fi
+    mkdir -p "$staging/Contents/Helpers"
+    cp "$FX_EMBEDDED_BINARY" "$target"
+    chmod 755 "$target"
+    return 0
+  fi
+
+  local host_arch fx_arch
+  host_arch="$(uname -m)"
+  case "$host_arch" in
+    arm64) fx_arch="aarch64" ;;
+    x86_64) fx_arch="x86_64" ;;
+    *)
+      echo "warning: unsupported arch $host_arch for embedded fx; skipping" >&2
+      return 0
+      ;;
+  esac
+
+  local version="${FX_VERSION:-}"
+  if [[ -z "$version" ]]; then
+    version="$(curl -fsSL --connect-timeout 5 --max-time 15 https://releases.fx.sh/latest.txt 2>/dev/null | tr -d '[:space:]' || true)"
+  fi
+  if [[ -z "$version" || ! "$version" =~ ^v[0-9A-Za-z._-]+$ ]]; then
+    echo "warning: could not resolve latest fx release; continuing without bundled fx" >&2
+    return 0
+  fi
+
+  local cache_dir=".build/fx-cache/${version}-${fx_arch}"
+  local cached_bin="$cache_dir/fx"
+  if [[ ! -x "$cached_bin" ]]; then
+    mkdir -p "$cache_dir"
+    local archive="$cache_dir/fx.tar.gz"
+    if curl -fsSL --connect-timeout 5 --max-time 60 "https://releases.fx.sh/${version}/fx-macos-${fx_arch}.tar.gz" -o "$archive" 2>/dev/null \
+      && tar -xzf "$archive" -C "$cache_dir" 2>/dev/null \
+      && [[ -f "$cached_bin" ]]; then
+      chmod 755 "$cached_bin"
+      rm -f "$archive"
+    else
+      rm -rf "$cache_dir"
+      echo "warning: could not download embedded fx ${version}; continuing without bundled fx" >&2
+      return 0
+    fi
+  fi
+
+  mkdir -p "$staging/Contents/Helpers"
+  cp "$cached_bin" "$target"
+  chmod 755 "$target"
+}
+
+embed_fx
 
 if [[ "$is_appstore" == "true" ]]; then
   if otool -L "$staging/Contents/MacOS/$name" | grep -qi "Sparkle"; then
@@ -124,11 +186,18 @@ sign_sparkle() {
   done
 }
 
+sign_helpers() {
+  local helper="$staging/Contents/Helpers/fx"
+  [[ -x "$helper" ]] || return 0
+  codesign "$@" "$helper"
+}
+
 identity="${CODESIGN_IDENTITY:--}"
 if [[ "$identity" == "-" ]]; then
-  # An ad-hoc signature covering Sparkle and the whole bundle. Without one a
+  # An ad-hoc signature covering Sparkle, helpers, and the whole bundle. Without one a
   # downloaded copy is reported as damaged rather than from an unidentified developer.
   sign_sparkle --force --sign -
+  sign_helpers --force --sign -
   codesign --force --sign - "$staging"
 else
   entitlements="${CODESIGN_ENTITLEMENTS:-Resources/ReviewNinja.entitlements}"
@@ -160,6 +229,7 @@ else
   fi
 
   sign_sparkle --force --options runtime --timestamp --sign "$identity"
+  sign_helpers --force --options runtime --timestamp --sign "$identity"
 
   sign_args=(--force --options runtime --timestamp --sign "$identity")
   if [[ -n "$entitlements" ]]; then

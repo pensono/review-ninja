@@ -19,6 +19,18 @@ import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 
 import { Button, Dialog } from "@/components/ui";
 import { ApiFailure, api, keys, type GitHubLoginMethod } from "@/lib/api";
+import {
+  FX_API_KEY_PROVIDERS,
+  FX_PROVIDERS,
+  getFxProviderMeta,
+  type FxLoginChoice,
+  type FxLoginChoicePrompt,
+  type FxProvider,
+  type FxProviderLoginPollPayload,
+  type FxProviderLoginStartPayload,
+  type FxRuntimeMethod,
+  type FxRuntimeStatusPayload,
+} from "@/lib/fx-runtime";
 import { forgetSection } from "@/lib/inbox";
 import { getPrefs, setPrefs, usePrefs } from "@/lib/prefs";
 import { hasPriorityRules, parseLabels, parsePeople, parseRepos, type PriorityRules } from "@/lib/priority";
@@ -657,6 +669,7 @@ function LoginSettings() {
     <>
       <GitHubLoginSetting />
       <CursorKeySetting />
+      <FxLoginSetting />
     </>
   );
 }
@@ -1058,6 +1071,542 @@ function CursorKeySetting() {
       {method === "env" && !detected?.hasEnvKey && (
         <p className="pb-2 text-xs text-fg-3">CURSOR_API_KEY is not set in the server environment.</p>
       )}
+      {error && (
+        <p role="alert" className="pb-2 text-xs text-del">
+          {error}
+        </p>
+      )}
+    </section>
+  );
+}
+
+function FxLoginSetting() {
+  const [status, setStatus] = useState<FxRuntimeStatusPayload | null>(null);
+  const [editingKey, setEditingKey] = useState(false);
+  const [keyInput, setKeyInput] = useState("");
+  const [manualInput, setManualInput] = useState("");
+  const [copiedCode, setCopiedCode] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [installing, setInstalling] = useState(false);
+  const [loginSession, setLoginSession] = useState<FxProviderLoginStartPayload | null>(null);
+  const [loginPrompt, setLoginPrompt] = useState<FxLoginChoicePrompt | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const loadStatus = async () => {
+    try {
+      const res = await fetch("/api/fx");
+      if (res.ok) {
+        const data = (await res.json()) as FxRuntimeStatusPayload;
+        setStatus(data);
+      }
+    } catch {
+      // ignore transient load failures
+    }
+  };
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch("/api/fx")
+      .then((res) => (res.ok ? (res.json() as Promise<FxRuntimeStatusPayload>) : null))
+      .then((data) => {
+        if (!cancelled && data) setStatus(data);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!loginSession) return;
+    let cancelled = false;
+    const poll = async () => {
+      try {
+        const res = await fetch(`/api/fx/login?id=${encodeURIComponent(loginSession.loginId)}`);
+        const data = (await res.json().catch(() => null)) as FxProviderLoginPollPayload | null;
+        if (cancelled || !data) return;
+        if (data.status === "completed") {
+          setLoginSession(null);
+          setLoginPrompt(null);
+          setManualInput("");
+          setCopiedCode(false);
+          await loadStatus();
+        } else if (data.status === "failed") {
+          setLoginSession(null);
+          setLoginPrompt(null);
+          setManualInput("");
+          setError(data.error ?? "Sign-in did not complete.");
+        } else {
+          setLoginPrompt(data.prompt ?? null);
+        }
+      } catch {
+        // retry on next tick
+      }
+    };
+    const timer = window.setInterval(() => void poll(), 1200);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [loginSession]);
+
+  const method: FxRuntimeMethod = status?.method ?? "auto";
+  const provider: FxProvider = status?.provider ?? "vercel";
+  const effectiveMode: Exclude<FxRuntimeMethod, "auto"> =
+    method === "auto"
+      ? !status || status.localInstalled
+        ? "local"
+        : status.hasSavedApiKey
+          ? "embedded-api-key"
+          : "embedded-oauth"
+      : method;
+  const isEmbeddedMode = effectiveMode === "embedded-oauth" || effectiveMode === "embedded-api-key";
+  const activeApiKeyProvider: FxProvider = getFxProviderMeta(provider).apiKeyEnvName
+    ? provider
+    : (status?.savedApiKeyProvider ?? "vercel");
+  const apiKeyProviderMeta = getFxProviderMeta(activeApiKeyProvider);
+  const hasKeyForSelectedProvider =
+    Boolean(status?.hasSavedApiKey) && status?.savedApiKeyProvider === activeApiKeyProvider;
+  const isOAuthAuthenticated = effectiveMode === "embedded-oauth" && Boolean(status?.status?.authenticated);
+  const needsDownload = isEmbeddedMode && Boolean(status) && !status?.embeddedInstalled;
+
+  const patchSettings = async (body: { method?: FxRuntimeMethod; provider?: FxProvider }) => {
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await fetch("/api/fx", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const data = (await res.json().catch(() => null)) as (FxRuntimeStatusPayload & { error?: string }) | null;
+      if (!res.ok || !data) throw new Error(data?.error ?? "Could not update fx settings");
+      setStatus(data);
+      const nextEffective: Exclude<FxRuntimeMethod, "auto"> =
+        data.method === "auto"
+          ? data.localInstalled
+            ? "local"
+            : data.hasSavedApiKey
+              ? "embedded-api-key"
+              : "embedded-oauth"
+          : data.method;
+      if (nextEffective !== "embedded-oauth" && loginSession) {
+        await cancelLogin();
+      }
+      if (body.method === "embedded-api-key") {
+        setEditingKey(!data.hasSavedApiKey);
+        setKeyInput("");
+      } else if (nextEffective !== "embedded-api-key") {
+        setEditingKey(false);
+        setKeyInput("");
+      } else if (body.provider) {
+        setEditingKey(!data.hasSavedApiKey || data.savedApiKeyProvider !== body.provider);
+        setKeyInput("");
+      }
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : String(failure));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const installEmbedded = async () => {
+    if (installing || busy) return;
+    setInstalling(true);
+    setError(null);
+    try {
+      const res = await fetch("/api/fx", { method: "POST" });
+      const data = (await res.json().catch(() => null)) as (FxRuntimeStatusPayload & { error?: string }) | null;
+      if (!res.ok || !data) throw new Error(data?.error ?? "Could not download embedded fx");
+      setStatus(data);
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : String(failure));
+    } finally {
+      setInstalling(false);
+    }
+  };
+
+  const startLogin = async () => {
+    if (busy || installing) return;
+    setBusy(true);
+    setError(null);
+    setEditingKey(false);
+    setKeyInput("");
+    setCopiedCode(false);
+    try {
+      const res = await fetch("/api/fx/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ provider }),
+      });
+      const data = (await res.json().catch(() => null)) as (FxProviderLoginStartPayload & { error?: string }) | null;
+      if (!res.ok || !data) throw new Error(data?.error ?? "Could not start sign-in");
+      setLoginSession(data);
+      window.open(data.authorizeUrl, "_blank", "noopener,noreferrer");
+      await loadStatus();
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : String(failure));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const cancelLogin = async () => {
+    if (!loginSession) return;
+    const id = loginSession.loginId;
+    setLoginSession(null);
+    setLoginPrompt(null);
+    setManualInput("");
+    setCopiedCode(false);
+    await fetch(`/api/fx/login?id=${encodeURIComponent(id)}`, { method: "DELETE" }).catch(() => {});
+  };
+
+  const selectChoice = async (choice: FxLoginChoice) => {
+    if (!loginSession) return;
+    setLoginPrompt(null);
+    try {
+      const res = await fetch("/api/fx/login", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: loginSession.loginId, input: choice.value }),
+      });
+      if (!res.ok) {
+        const data = (await res.json().catch(() => null)) as { error?: string } | null;
+        setError(data?.error ?? "Could not submit selection");
+      }
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : String(failure));
+    }
+  };
+
+  const submitManual = async () => {
+    if (!loginSession || !manualInput.trim()) return;
+    const value = manualInput.trim();
+    setManualInput("");
+    try {
+      const res = await fetch("/api/fx/login", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: loginSession.loginId, input: value }),
+      });
+      if (!res.ok) {
+        const data = (await res.json().catch(() => null)) as { error?: string } | null;
+        setError(data?.error ?? "Could not submit callback value");
+      }
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : String(failure));
+    }
+  };
+
+  const saveApiKey = async () => {
+    const trimmed = keyInput.trim();
+    if (!trimmed || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await fetch("/api/fx", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ provider: activeApiKeyProvider, apiKey: trimmed }),
+      });
+      const data = (await res.json().catch(() => null)) as (FxRuntimeStatusPayload & { error?: string }) | null;
+      if (!res.ok || !data) throw new Error(data?.error ?? "Could not save API key");
+      setStatus(data);
+      setKeyInput("");
+      setEditingKey(false);
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : String(failure));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const removeApiKey = async () => {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await fetch("/api/fx?scope=api-key", { method: "DELETE" });
+      const data = (await res.json().catch(() => null)) as FxRuntimeStatusPayload | null;
+      if (res.ok && data) setStatus(data);
+      setEditingKey(false);
+      setKeyInput("");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const signOut = async () => {
+    if (busy) return;
+    if (loginSession) await cancelLogin();
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await fetch("/api/fx", { method: "DELETE" });
+      const data = (await res.json().catch(() => null)) as FxRuntimeStatusPayload | null;
+      if (res.ok && data) setStatus(data);
+      setEditingKey(false);
+      setKeyInput("");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const statusText = (() => {
+    if (!status) return "Checking fx runtime…";
+    let runtimeLabel: string;
+    if (status.activeSource === "local") {
+      runtimeLabel = `Local CLI${status.localVersion ? ` ${status.localVersion}` : ""}`;
+    } else if (status.activeSource === "embedded") {
+      const tag = status.embeddedBundled ? "Embedded - bundled" : "Embedded";
+      runtimeLabel = `${tag}${status.embeddedVersion ? ` ${status.embeddedVersion}` : ""}`;
+    } else if (method === "local") {
+      return "Local fx CLI not found. Install from fx.sh or switch to Auto or Embedded.";
+    } else if (method === "embedded-oauth") {
+      return "Embedded fx is not downloaded yet. Click Download… or Sign In… to install it.";
+    } else if (method === "embedded-api-key") {
+      return "Embedded fx is not downloaded yet. Click Download… to install it.";
+    } else {
+      return "No fx runtime detected. Click Download… or Sign In… to use Embedded fx.";
+    }
+
+    if (effectiveMode === "embedded-api-key") {
+      if (status.hasSavedApiKey && status.savedApiKeyProvider) {
+        return `${runtimeLabel} · ${getFxProviderMeta(status.savedApiKeyProvider).label} API key saved`;
+      }
+      return `${runtimeLabel} · No API key saved`;
+    }
+    if (status.status?.authenticated) {
+      const detail = status.status.team ? status.status.team : status.status.auth;
+      return `${runtimeLabel} · Signed in (${detail})`;
+    }
+    return effectiveMode === "local"
+      ? `${runtimeLabel} · Not signed in (run fx login in Terminal)`
+      : `${runtimeLabel} · Not signed in`;
+  })();
+
+  const runtimeDetail =
+    effectiveMode === "embedded-oauth"
+      ? "Uses Review Ninja’s isolated embedded fx runtime with browser sign-in through the app."
+      : effectiveMode === "embedded-api-key"
+        ? "Uses Review Ninja’s isolated embedded fx runtime with a saved provider API key."
+        : "Uses your local fx CLI and its ~/.fx sign-in. Auto prefers Local CLI and falls back to Embedded.";
+
+  return (
+    <section aria-label="fx" className="mt-2 border-t border-line-soft pt-2">
+      <div className="pt-1.5 font-medium">fx</div>
+      <Setting label="Runtime" detail={runtimeDetail}>
+        <div className="flex shrink-0 items-center gap-2">
+          {needsDownload && (
+            <Button size="sm" onClick={() => void installEmbedded()} disabled={installing || busy}>
+              {installing ? "Downloading…" : "Download…"}
+            </Button>
+          )}
+          <select
+            aria-label="fx runtime"
+            value={method}
+            disabled={busy || installing}
+            onChange={(event) => void patchSettings({ method: event.target.value as FxRuntimeMethod })}
+            className="h-7 rounded-md border border-line bg-bg px-2 text-[13px]"
+          >
+            <option value="auto">{status?.autoLabel ?? "Auto"}</option>
+            <option value="local">Local CLI</option>
+            <option value="embedded-oauth">Embedded - Sign In</option>
+            <option value="embedded-api-key">Embedded - API Key</option>
+          </select>
+        </div>
+      </Setting>
+
+      {effectiveMode === "embedded-oauth" && (
+        <>
+          <Setting
+            label="Token Provider"
+            detail="Sign in through Review Ninja to power MCP previews and agent sessions."
+          >
+            <div className="flex shrink-0 items-center gap-2">
+              {loginSession ? (
+                <Button size="sm" onClick={() => void cancelLogin()}>
+                  Cancel
+                </Button>
+              ) : (
+                <Button
+                  size="sm"
+                  onClick={() => void startLogin()}
+                  disabled={busy || installing}
+                >
+                  {busy ? "Starting…" : "Sign In…"}
+                </Button>
+              )}
+              <select
+                aria-label="fx token provider"
+                value={provider}
+                disabled={busy || installing || Boolean(loginSession)}
+                onChange={(event) => void patchSettings({ provider: event.target.value as FxProvider })}
+                className="h-7 rounded-md border border-line bg-bg px-2 text-[13px]"
+              >
+                {FX_PROVIDERS.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </Setting>
+
+          {loginSession && (
+            <div className="mb-2 rounded-md border border-line-soft bg-bg/50 p-2.5 text-xs">
+              {loginPrompt ? (
+                <div className="space-y-2">
+                  <div className="font-medium text-fg">{loginPrompt.title}</div>
+                  <div className="space-y-1.5">
+                    {loginPrompt.choices.map((choice) => (
+                      <div key={choice.value} className="flex items-center justify-between gap-2">
+                        <span className="text-fg-2">
+                          {choice.label}
+                          {choice.isDefault && <span className="ml-1.5 text-[11px] text-fg-3">default</span>}
+                        </span>
+                        <Button size="sm" onClick={() => void selectChoice(choice)}>
+                          Select
+                        </Button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ) : (
+                <>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-fg-2">
+                      Waiting for {getFxProviderMeta(loginSession.provider).label} authorization…
+                    </span>
+                    <a
+                      href={loginSession.authorizeUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="text-accent hover:underline"
+                    >
+                      Open Browser
+                    </a>
+                  </div>
+                  {loginSession.userCode && (
+                    <div className="mt-2 flex items-center gap-2">
+                      <span className="text-fg-3">Verification code:</span>
+                      <code className="rounded bg-bg-2 px-1.5 py-0.5 font-mono font-semibold text-fg">
+                        {loginSession.userCode}
+                      </code>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => {
+                          void navigator.clipboard?.writeText(loginSession.userCode ?? "");
+                          setCopiedCode(true);
+                        }}
+                      >
+                        {copiedCode ? "Copied" : "Copy"}
+                      </Button>
+                    </div>
+                  )}
+                  {loginSession.acceptsManualInput && (
+                    <div className="mt-2 flex items-center gap-2">
+                      <input
+                        type="text"
+                        aria-label="Callback URL or verification code"
+                        placeholder="Paste callback URL or code if browser didn’t return"
+                        value={manualInput}
+                        onChange={(event) => setManualInput(event.target.value)}
+                        onKeyDown={(event) => {
+                          if (event.key === "Enter") void submitManual();
+                        }}
+                        className="selectable h-7 min-w-0 flex-1 rounded-md border border-line bg-bg px-2 font-mono text-[12px] outline-none placeholder:text-fg-3 focus:border-accent"
+                      />
+                      <Button size="sm" onClick={() => void submitManual()} disabled={!manualInput.trim()}>
+                        Submit
+                      </Button>
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          )}
+        </>
+      )}
+
+      {effectiveMode === "embedded-api-key" && (
+        <>
+          <Setting
+            label="Token Provider"
+            detail="Authenticate embedded fx with an API key stored in an HTTP-only cookie."
+          >
+            <div className="flex shrink-0 items-center gap-2">
+              <Button size="sm" onClick={() => setEditingKey((open) => !open)} disabled={busy}>
+                {hasKeyForSelectedProvider ? "Change Key…" : "Set Key…"}
+              </Button>
+              <select
+                aria-label="fx API key provider"
+                value={activeApiKeyProvider}
+                disabled={busy}
+                onChange={(event) => void patchSettings({ provider: event.target.value as FxProvider })}
+                className="h-7 rounded-md border border-line bg-bg px-2 text-[13px]"
+              >
+                {FX_API_KEY_PROVIDERS.map((item) => (
+                  <option key={item.id} value={item.id}>
+                    {item.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </Setting>
+
+          {editingKey && (
+            <div className="mb-2 rounded-md border border-line-soft bg-bg/50 p-2.5">
+              <div className="flex items-center gap-2">
+                <input
+                  type="password"
+                  aria-label={`${apiKeyProviderMeta.label} API key`}
+                  placeholder={apiKeyProviderMeta.apiKeyPlaceholder ?? "API key"}
+                  value={keyInput}
+                  disabled={busy}
+                  onChange={(event) => setKeyInput(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") void saveApiKey();
+                  }}
+                  className="selectable h-7 min-w-0 flex-1 rounded-md border border-line bg-bg px-2 font-mono text-[12px] outline-none placeholder:text-fg-3 focus:border-accent"
+                />
+                <Button size="sm" variant="primary" onClick={() => void saveApiKey()} disabled={busy || !keyInput.trim()}>
+                  Save
+                </Button>
+              </div>
+              <div className="mt-2 flex items-center justify-end gap-2">
+                {status?.hasSavedApiKey && (
+                  <Button size="sm" variant="ghost" onClick={() => void removeApiKey()} disabled={busy}>
+                    Remove
+                  </Button>
+                )}
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => {
+                    setEditingKey(false);
+                    setKeyInput("");
+                  }}
+                  disabled={busy}
+                >
+                  Cancel
+                </Button>
+              </div>
+            </div>
+          )}
+        </>
+      )}
+
+      <div className="flex items-center justify-between gap-2 pb-2">
+        <p className="text-xs text-fg-3">{statusText}</p>
+        {isOAuthAuthenticated && !loginSession && (
+          <Button size="sm" variant="ghost" onClick={() => void signOut()} disabled={busy}>
+            Sign Out
+          </Button>
+        )}
+      </div>
+
       {error && (
         <p role="alert" className="pb-2 text-xs text-del">
           {error}

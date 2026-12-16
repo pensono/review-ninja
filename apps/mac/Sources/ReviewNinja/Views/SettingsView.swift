@@ -15,6 +15,10 @@ struct SettingsView: View {
     @State private var waitingForCLILogin = false
     @State private var cursorKeyInput = ""
     @State private var editingCursorKey = false
+    @State private var fxAPIKeyInput = ""
+    @State private var editingFXAPIKey = false
+    @State private var fxManualCodeInput = ""
+    @State private var copiedFXCode = false
 
     var body: some View {
         TabView(selection: $app.settingsTab) {
@@ -316,6 +320,339 @@ struct SettingsView: View {
             .font(.caption)
             .foregroundStyle(.secondary)
         }
+
+        fxSection
+    }
+
+    @ViewBuilder private var fxSection: some View {
+        let snapshot = app.fxSnapshot
+        let effectiveMode: FXRuntimeMethod = {
+            switch app.fxRuntimeMethod {
+            case .auto:
+                if snapshot.hasLocal { return .local }
+                return snapshot.hasSavedAPIKey ? .embeddedAPIKey : .embeddedOAuth
+            case .local, .embeddedOAuth, .embeddedAPIKey:
+                return app.fxRuntimeMethod
+            }
+        }()
+        let activeSource: FXBinarySource? = {
+            switch effectiveMode {
+            case .local:
+                snapshot.hasLocal ? .local : nil
+            case .embeddedOAuth, .embeddedAPIKey:
+                snapshot.hasEmbedded ? .embedded : nil
+            case .auto:
+                snapshot.autoSource
+            }
+        }()
+        let isOAuthAuthenticated = effectiveMode == .embeddedOAuth && snapshot.status?.authenticated == true
+        let activeAPIKeyProvider: FXProvider = app.fxProvider.supportsAPIKey ? app.fxProvider : (app.fxAPIKeyProvider ?? .vercel)
+        let hasKeyForSelectedProvider = app.fxAPIKeyProvider == activeAPIKeyProvider && app.fxKeychainAPIKey != nil
+
+        Section {
+            HStack(spacing: 8) {
+                Text("Runtime")
+                Spacer()
+                if effectiveMode.isEmbedded {
+                    if app.isInstallingEmbeddedFX {
+                        ProgressView()
+                            .controlSize(.small)
+                        Text("Downloading…")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else if !snapshot.hasEmbedded {
+                        Button("Download…") {
+                            Task { await app.installEmbeddedFX() }
+                        }
+                        .disabled(app.isStartingFXLogin)
+                    }
+                }
+                Picker(
+                    "fx runtime",
+                    selection: Binding(
+                        get: { app.fxRuntimeMethod },
+                        set: { next in
+                            if next == .embeddedAPIKey {
+                                editingFXAPIKey = app.fxKeychainAPIKey == nil
+                            } else {
+                                editingFXAPIKey = false
+                                fxAPIKeyInput = ""
+                            }
+                            if next != .embeddedOAuth && next != .auto {
+                                fxManualCodeInput = ""
+                            }
+                            Task { await app.setFXRuntimeMethod(next) }
+                        }
+                    )
+                ) {
+                    Text(snapshot.autoLabel).tag(FXRuntimeMethod.auto)
+                    Divider()
+                    Text(FXRuntimeMethod.local.label).tag(FXRuntimeMethod.local)
+                    Text(FXRuntimeMethod.embeddedOAuth.label).tag(FXRuntimeMethod.embeddedOAuth)
+                    Text(FXRuntimeMethod.embeddedAPIKey.label).tag(FXRuntimeMethod.embeddedAPIKey)
+                }
+                .labelsHidden()
+                .fixedSize()
+            }
+
+            if effectiveMode == .embeddedOAuth {
+                HStack(spacing: 8) {
+                    Text("Token Provider")
+                    Spacer()
+                    if app.fxLoginSession != nil {
+                        Button("Cancel") {
+                            fxManualCodeInput = ""
+                            app.cancelFXProviderLogin()
+                        }
+                    } else {
+                        Button(app.isStartingFXLogin ? "Starting…" : "Sign In…") {
+                            copiedFXCode = false
+                            Task { await app.startFXProviderLogin(provider: app.fxProvider) }
+                        }
+                        .disabled(app.isStartingFXLogin || app.isInstallingEmbeddedFX)
+                    }
+                    Picker(
+                        "Token provider",
+                        selection: Binding(
+                            get: { app.fxProvider },
+                            set: { app.setFXProvider($0) }
+                        )
+                    ) {
+                        ForEach(FXProvider.allCases) { provider in
+                            Text(provider.label).tag(provider)
+                        }
+                    }
+                    .labelsHidden()
+                    .fixedSize()
+                }
+
+                if let session = app.fxLoginSession {
+                    VStack(alignment: .leading, spacing: 8) {
+                        if let prompt = app.fxLoginPrompt {
+                            Text(prompt.title)
+                                .font(.caption.weight(.medium))
+                            VStack(alignment: .leading, spacing: 6) {
+                                ForEach(prompt.choices) { choice in
+                                    HStack(spacing: 8) {
+                                        Text(choice.label)
+                                            .font(.caption)
+                                        if choice.isDefault {
+                                            Text("default")
+                                                .font(.caption2)
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        Spacer()
+                                        Button("Select") {
+                                            app.selectFXLoginChoice(choice)
+                                        }
+                                        .controlSize(.small)
+                                    }
+                                }
+                            }
+                        } else {
+                            HStack(spacing: 8) {
+                                ProgressView()
+                                    .controlSize(.small)
+                                Text("Waiting for \(session.provider.label) authorization…")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                Button("Open Browser") {
+                                    NSWorkspace.shared.open(session.authorizeURL)
+                                }
+                                .controlSize(.small)
+                            }
+
+                            if let code = session.userCode {
+                                HStack(spacing: 8) {
+                                    Text("Verification code:")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                    Text(code)
+                                        .font(.system(.caption, design: .monospaced).weight(.semibold))
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 4))
+                                    Button(copiedFXCode ? "Copied" : "Copy") {
+                                        NSPasteboard.general.clearContents()
+                                        NSPasteboard.general.setString(code, forType: .string)
+                                        copiedFXCode = true
+                                    }
+                                    .controlSize(.small)
+                                }
+                            }
+
+                            if session.acceptsManualInput {
+                                HStack(spacing: 6) {
+                                    TextField("Paste callback URL or code if browser didn’t return", text: $fxManualCodeInput)
+                                        .textFieldStyle(.roundedBorder)
+                                        .font(.caption)
+                                        .onSubmit { submitFXManualInput() }
+                                    Button("Submit") { submitFXManualInput() }
+                                        .controlSize(.small)
+                                        .disabled(fxManualCodeInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if effectiveMode == .embeddedAPIKey {
+                HStack(spacing: 8) {
+                    Text("Token Provider")
+                    Spacer()
+                    Button(hasKeyForSelectedProvider ? "Change Key…" : "Set Key…") {
+                        editingFXAPIKey.toggle()
+                    }
+                    Picker(
+                        "Token provider",
+                        selection: Binding(
+                            get: { activeAPIKeyProvider },
+                            set: { next in
+                                app.setFXProvider(next)
+                                editingFXAPIKey = app.fxAPIKeyProvider != next || app.fxKeychainAPIKey == nil
+                                fxAPIKeyInput = ""
+                            }
+                        )
+                    ) {
+                        ForEach(FXProvider.apiKeyProviders) { provider in
+                            Text(provider.label).tag(provider)
+                        }
+                    }
+                    .labelsHidden()
+                    .fixedSize()
+                }
+
+                if editingFXAPIKey {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 8) {
+                            SecureField(
+                                "\(activeAPIKeyProvider.label) API key",
+                                text: $fxAPIKeyInput,
+                                prompt: Text(activeAPIKeyProvider.apiKeyPlaceholder)
+                            )
+                            .onSubmit { saveFXAPIKey(for: activeAPIKeyProvider) }
+                            Button("Save") { saveFXAPIKey(for: activeAPIKeyProvider) }
+                                .disabled(fxAPIKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        }
+                        HStack(spacing: 10) {
+                            Spacer()
+                            if app.fxKeychainAPIKey != nil {
+                                Button("Remove") {
+                                    editingFXAPIKey = false
+                                    fxAPIKeyInput = ""
+                                    Task { await app.clearFXAPIKey() }
+                                }
+                                .font(.caption)
+                            }
+                            Button("Cancel") {
+                                editingFXAPIKey = false
+                                fxAPIKeyInput = ""
+                            }
+                            .font(.caption)
+                        }
+                    }
+                }
+            }
+
+            HStack(spacing: 8) {
+                Text(fxStatusSummary(snapshot: snapshot, effectiveMode: effectiveMode, activeSource: activeSource))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer()
+                if isOAuthAuthenticated && app.fxLoginSession == nil {
+                    Button("Sign Out") {
+                        Task { await app.signOutFX() }
+                    }
+                    .controlSize(.small)
+                }
+            }
+
+            if let error = app.fxError {
+                Text(error)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        } header: {
+            Text("fx")
+        } footer: {
+            Text(fxFooterText(for: effectiveMode))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func fxFooterText(for effectiveMode: FXRuntimeMethod) -> String {
+        switch effectiveMode {
+        case .local, .auto:
+            "Uses your local fx CLI and its ~/.fx sign-in for MCP previews. Auto prefers Local CLI and falls back to Embedded."
+        case .embeddedOAuth:
+            "Uses Review Ninja’s isolated embedded fx runtime with browser sign-in through the app."
+        case .embeddedAPIKey:
+            "Uses Review Ninja’s isolated embedded fx runtime with an API key stored in your Keychain."
+        }
+    }
+
+    private func fxStatusSummary(
+        snapshot: FXRuntimeSnapshot,
+        effectiveMode: FXRuntimeMethod,
+        activeSource: FXBinarySource?
+    ) -> String {
+        let runtimeText: String
+        switch activeSource {
+        case .local:
+            let version = snapshot.localVersion.map { " \($0)" } ?? ""
+            runtimeText = "Local CLI\(version)"
+        case .embedded:
+            let version = snapshot.embeddedVersion.map { " \($0)" } ?? ""
+            runtimeText = snapshot.embeddedIsBundled ? "Embedded - bundled\(version)" : "Embedded\(version)"
+        case nil:
+            switch app.fxRuntimeMethod {
+            case .local:
+                return "Local fx CLI not found. Install from fx.sh or switch to Auto or Embedded."
+            case .embeddedOAuth:
+                return "Embedded fx is not downloaded yet. Click Download… or Sign In… to install it."
+            case .embeddedAPIKey:
+                return "Embedded fx is not downloaded yet. Click Download… to install it."
+            case .auto:
+                return "No fx runtime detected. Click Download… or Sign In… to use Embedded fx."
+            }
+        }
+
+        if effectiveMode == .embeddedAPIKey {
+            if let provider = snapshot.savedAPIKeyProvider, snapshot.hasSavedAPIKey {
+                return "\(runtimeText) · \(provider.label) API key saved"
+            }
+            return "\(runtimeText) · No API key saved"
+        }
+
+        if let status = snapshot.status, status.authenticated {
+            if let team = status.team, !team.isEmpty {
+                return "\(runtimeText) · Signed in (\(team))"
+            }
+            return "\(runtimeText) · Signed in (\(status.auth))"
+        }
+        return effectiveMode == .local
+            ? "\(runtimeText) · Not signed in (run fx login in Terminal)"
+            : "\(runtimeText) · Not signed in"
+    }
+
+    private func saveFXAPIKey(for provider: FXProvider) {
+        let key = fxAPIKeyInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else { return }
+        editingFXAPIKey = false
+        fxAPIKeyInput = ""
+        Task { await app.saveFXAPIKey(key, for: provider) }
+    }
+
+    private func submitFXManualInput() {
+        let value = fxManualCodeInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty else { return }
+        fxManualCodeInput = ""
+        app.submitFXLoginManualInput(value)
     }
 
     /// Button placed to the left of the GitHub dropdown whenever the active choice needs user interaction.

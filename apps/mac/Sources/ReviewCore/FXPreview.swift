@@ -273,13 +273,13 @@ public struct FXPreview: Sendable {
     }
 
     private let folder: String?
-    private let environment: [String: String]
+    private let runtime: FXRuntimeConfiguration
     let detectOAuthHandler: @Sendable (URL, URL) async -> OAuthMetadata?
 
-    public init(folder: String?) {
+    public init(folder: String?, runtime: FXRuntimeConfiguration? = nil) {
         self.init(
             folder: folder,
-            environment: ProcessInfo.processInfo.environment,
+            runtime: runtime ?? FXRuntimeConfiguration.shared,
             detectOAuth: { publicURL, transportURL in
                 await MCPOAuthDiscovery.detect(publicURL: publicURL, transportURL: transportURL)
             }
@@ -291,8 +291,26 @@ public struct FXPreview: Sendable {
         environment: [String: String],
         detectOAuth: @escaping @Sendable (URL, URL) async -> OAuthMetadata? = { _, _ in nil }
     ) {
+        self.init(
+            folder: folder,
+            runtime: FXRuntimeConfiguration(
+                method: .auto,
+                bundledBinaryPath: nil,
+                managedBinaryPath: "",
+                embeddedHomePath: "",
+                environment: environment
+            ),
+            detectOAuth: detectOAuth
+        )
+    }
+
+    init(
+        folder: String?,
+        runtime: FXRuntimeConfiguration,
+        detectOAuth: @escaping @Sendable (URL, URL) async -> OAuthMetadata? = { _, _ in nil }
+    ) {
         self.folder = folder
-        self.environment = environment
+        self.runtime = runtime
         self.detectOAuthHandler = detectOAuth
     }
 
@@ -454,21 +472,27 @@ public struct FXPreview: Sendable {
         return nil
     }
 
-    private func resolveExecutable() throws -> (bin: String, path: [String]) {
-        let files = FileManager.default
-        let home = environment["HOME"] ?? files.homeDirectoryForCurrentUser.path
-        let path = ["\(home)/.local/bin", "/opt/homebrew/bin", "/usr/local/bin"]
-            + (environment["PATH"] ?? "").split(separator: ":").map(String.init)
-        guard let bin = path.filter({ $0.hasPrefix("/") && !$0.contains("/node_modules/") })
-            .map({ "\($0)/fx" }).first(where: files.isExecutableFile(atPath:))
-        else { throw Failure("Install Vercel’s fx CLI from fx.sh, then refresh.") }
-        return (bin, path)
+    private func resolveExecutable() throws -> FXResolvedBinary {
+        if let resolved = runtime.resolveBinary() {
+            if resolved.source == .embedded, !runtime.embeddedHomePath.isEmpty {
+                try runtime.ensureEmbeddedHomeExists()
+            }
+            return resolved
+        }
+        switch runtime.method {
+        case .local:
+            throw Failure("Local fx CLI not found. Install it from fx.sh or switch to Embedded in Settings → Logins.")
+        case .embeddedOAuth, .embeddedAPIKey:
+            throw Failure("Embedded fx is not installed yet. Download it in Settings → Logins, then refresh.")
+        case .auto:
+            throw Failure("Install Vercel’s fx CLI from fx.sh or download Embedded fx in Settings → Logins, then refresh.")
+        }
     }
 
     public func startLogin(_ name: String) async throws -> OAuthLoginSession {
         guard try await check(name).transport == "http" else { throw Failure("Only HTTP servers support sign-in.") }
         try Task.checkCancellation()
-        let (bin, path) = try resolveExecutable()
+        let resolved = try resolveExecutable()
         let files = FileManager.default
         let ownsCwd = folder == nil
         let cwd = folder.map { URL(fileURLWithPath: $0) }
@@ -478,10 +502,10 @@ public struct FXPreview: Sendable {
         }
 
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: bin)
+        process.executableURL = URL(fileURLWithPath: resolved.path)
         process.arguments = ["mcp", "login", "--no-browser", name]
         process.currentDirectoryURL = cwd
-        process.environment = environment.merging(["PATH": path.joined(separator: ":")]) { _, new in new }
+        process.environment = runtime.processEnvironment(for: resolved)
 
         let input = Pipe(), output = Pipe()
         process.standardInput = input
@@ -743,7 +767,7 @@ public struct FXPreview: Sendable {
         try Task.checkCancellation()
         let validatedAuth = try auth?.validated()
         let files = FileManager.default
-        let (bin, path) = try resolveExecutable()
+        let resolved = try resolveExecutable()
 
         // For pulls without a checkout use only the user's profile, not the app's launch directory.
         let checkout = endpoint == nil ? folder : nil
@@ -755,20 +779,20 @@ public struct FXPreview: Sendable {
         defer { if checkout == nil { try? files.removeItem(at: cwd) } }
 
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: bin)
+        process.executableURL = URL(fileURLWithPath: resolved.path)
         process.arguments = arguments
         process.currentDirectoryURL = cwd
-        process.environment = environment.merging(["PATH": path.joined(separator: ":")]) { _, new in new }
         if let endpoint, prompt == nil {
             // Only this HTTP endpoint is visible to fx during inspection.
             let profile = cwd.appendingPathComponent(".fx")
             try files.createDirectory(at: profile, withIntermediateDirectories: false)
+            var env = runtime.processEnvironment(for: resolved, isolatedProfilePath: profile.path)
             var server: [String: Any] = ["type": "http", "url": endpoint.absoluteString, "startup_timeout_ms": 4500]
             if let validatedAuth {
                 switch validatedAuth {
                 case .bearer(let token):
                     server["bearer_token_env"] = "REVIEW_NINJA_MCP_TOKEN"
-                    process.environment?["REVIEW_NINJA_MCP_TOKEN"] = token
+                    env["REVIEW_NINJA_MCP_TOKEN"] = token
                 case .header(let name, let value):
                     server["headers"] = [name: value]
                 }
@@ -777,7 +801,10 @@ public struct FXPreview: Sendable {
             let configURL = profile.appendingPathComponent("mcp.json")
             try config.write(to: configURL)
             try? files.setAttributes([.posixPermissions: 0o600], ofItemAtPath: configURL.path)
-            process.environment?["HOME"] = cwd.path
+            env["HOME"] = cwd.path
+            process.environment = env
+        } else {
+            process.environment = runtime.processEnvironment(for: resolved)
         }
         let input = Pipe(), output = Pipe()
         process.standardInput = input
@@ -853,7 +880,7 @@ public struct FXPreview: Sendable {
         let diagnostic = try? JSONDecoder().decode(Diagnostic.self, from: data)
         // fx exits nonzero for HTTP 401 even though it returned a usable sign-in challenge.
         if arguments.starts(with: ["mcp", "show"]), diagnostic?.status == "needs_login" { return data }
-        if diagnostic?.error == "MissingCredentials" { throw Failure("Run fx login in Terminal, then try again.") }
+        if diagnostic?.error == "MissingCredentials" { throw Failure("Sign in to fx in Settings → Logins, then try again.") }
         if diagnostic?.error?.contains("initialize request") == true {
             throw Failure("The server refused or did not answer fx’s MCP initialize request. Check the URL and that the server is running.")
         }

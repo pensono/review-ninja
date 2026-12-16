@@ -116,6 +116,7 @@ enum Credentials {
     private static let account = "token"
     private static let cursorService = "dev.review-ninja.cursor"
     private static let cursorAccount = "api-key"
+    private static let fxService = "dev.review-ninja.fx"
 
     static var environmentToken: String? {
         if let token = UserDefaults.standard.string(forKey: "githubToken")?
@@ -205,6 +206,44 @@ enum Credentials {
 
     static func deleteCursorKeyFromKeychain() {
         SecItemDelete(cursorKeychainQuery as CFDictionary)
+    }
+
+    private static func fxKeychainQuery(for provider: FXProvider) -> [String: Any] {
+        [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: fxService,
+            kSecAttrAccount as String: "api-key.\(provider.rawValue)",
+        ]
+    }
+
+    static func fxKeychainAPIKey(for provider: FXProvider) -> String? {
+        var query = fxKeychainQuery(for: provider)
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        var result: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess, let data = result as? Data else {
+            return nil
+        }
+        let key = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return key?.isEmpty == false ? key : nil
+    }
+
+    static func saveFXAPIKeyToKeychain(_ key: String, for provider: FXProvider) -> Bool {
+        let query = fxKeychainQuery(for: provider)
+        SecItemDelete(query as CFDictionary)
+        var item = query
+        item[kSecValueData as String] = Data(key.utf8)
+        return SecItemAdd(item as CFDictionary, nil) == errSecSuccess
+    }
+
+    static func deleteFXAPIKeyFromKeychain(for provider: FXProvider? = nil) {
+        if let provider {
+            SecItemDelete(fxKeychainQuery(for: provider) as CFDictionary)
+        } else {
+            for target in FXProvider.allCases {
+                SecItemDelete(fxKeychainQuery(for: target) as CFDictionary)
+            }
+        }
     }
 
     /// The GitHub CLI, if installed. Apps launched from Finder do not inherit the

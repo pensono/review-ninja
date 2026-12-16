@@ -80,6 +80,23 @@ final class AppModel {
     private(set) var detectedGitHubLogins: DetectedGitHubLogins = .empty
     /// Preferred Cursor Cloud Agents login method (default `.auto`, overridable in Settings → Logins).
     private(set) var cursorLoginMethod: CursorLoginMethod
+    /// Preferred `fx` runtime source (default `.auto`: prefers local, falls back to embedded).
+    private(set) var fxRuntimeMethod: FXRuntimeMethod
+    /// Selected token provider in Settings → Logins for `fx` sign-in.
+    private(set) var fxProvider: FXProvider
+    /// Provider whose API key is currently stored in Keychain and active, if any.
+    private(set) var fxAPIKeyProvider: FXProvider?
+    /// Saved `fx` provider API key kept in Keychain, when set.
+    private(set) var fxKeychainAPIKey: String?
+    /// Snapshot of detected local/embedded `fx` binaries and authentication status.
+    private(set) var fxSnapshot: FXRuntimeSnapshot = .empty
+    /// Active browser/device OAuth login session for an `fx` token provider, if any.
+    private(set) var fxLoginSession: FXProviderLoginSession?
+    /// Active post-authorization choice prompt (such as Vercel team selection), if `fx` is waiting on one.
+    private(set) var fxLoginPrompt: FXLoginChoicePrompt?
+    private(set) var isInstallingEmbeddedFX = false
+    private(set) var isStartingFXLogin = false
+    var fxError: String?
     /// Lines shown around each repository search result.
     private(set) var searchContext: Int
     /// The share of split view's width taken by the old file, on the left.
@@ -144,6 +161,21 @@ final class AppModel {
             defaults.string(forKey: "githubLoginMethod").flatMap(GitHubLoginMethod.init(rawValue:)) ?? .auto
         cursorLoginMethod =
             defaults.string(forKey: "cursorLoginMethod").flatMap(CursorLoginMethod.init(rawValue:)) ?? .auto
+        fxRuntimeMethod =
+            defaults.string(forKey: "fxRuntimeMethod").flatMap(FXRuntimeMethod.init(storedValue:)) ?? .auto
+        fxProvider =
+            defaults.string(forKey: "fxProvider").flatMap(FXProvider.init(rawValue:)) ?? .vercel
+        let storedAPIKeyProvider =
+            defaults.string(forKey: "fxAPIKeyProvider").flatMap(FXProvider.init(rawValue:))
+        if let storedAPIKeyProvider, storedAPIKeyProvider.supportsAPIKey,
+           let key = Credentials.fxKeychainAPIKey(for: storedAPIKeyProvider)
+        {
+            fxAPIKeyProvider = storedAPIKeyProvider
+            fxKeychainAPIKey = key
+        } else {
+            fxAPIKeyProvider = nil
+            fxKeychainAPIKey = nil
+        }
         detectedGitHubLogins = DetectedGitHubLogins(
             hasEnvironmentToken: Credentials.environmentToken != nil,
             cliInstalled: Credentials.cliPath != nil,
@@ -189,6 +221,7 @@ final class AppModel {
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.pull?.rememberScroll() }
         }
+        syncFXRuntimeConfiguration()
         startPreviewCacheMaintenance()
     }
 
@@ -496,6 +529,165 @@ final class AppModel {
         cursorKeychainKey = nil
     }
 
+    // MARK: fx runtime & token provider sign-in
+
+    func currentFXRuntimeConfiguration() -> FXRuntimeConfiguration {
+        FXRuntimeConfiguration(
+            method: fxRuntimeMethod,
+            apiKeyProvider: fxAPIKeyProvider,
+            apiKey: fxKeychainAPIKey
+        )
+    }
+
+    private func syncFXRuntimeConfiguration() {
+        FXRuntimeConfiguration.shared = currentFXRuntimeConfiguration()
+    }
+
+    func refreshFXStatus() async {
+        syncFXRuntimeConfiguration()
+        let config = currentFXRuntimeConfiguration()
+        fxSnapshot = await FXRuntimeManager.detect(configuration: config)
+    }
+
+    func setFXRuntimeMethod(_ method: FXRuntimeMethod) async {
+        fxRuntimeMethod = method
+        defaults.set(method.rawValue, forKey: "fxRuntimeMethod")
+        fxError = nil
+        if method != .embeddedOAuth && method != .auto {
+            cancelFXProviderLogin()
+        }
+        if method == .embeddedAPIKey && !fxProvider.supportsAPIKey {
+            setFXProvider(fxAPIKeyProvider ?? .vercel)
+        }
+        syncFXRuntimeConfiguration()
+        await refreshFXStatus()
+    }
+
+    func setFXProvider(_ provider: FXProvider) {
+        fxProvider = provider
+        defaults.set(provider.rawValue, forKey: "fxProvider")
+        fxError = nil
+    }
+
+    func installEmbeddedFX() async {
+        guard !isInstallingEmbeddedFX else { return }
+        isInstallingEmbeddedFX = true
+        fxError = nil
+        defer { isInstallingEmbeddedFX = false }
+        do {
+            _ = try await FXRuntimeManager.installEmbedded()
+            await refreshFXStatus()
+        } catch {
+            fxError = error.localizedDescription
+        }
+    }
+
+    func startFXProviderLogin(provider: FXProvider? = nil) async {
+        let target = provider ?? fxProvider
+        setFXProvider(target)
+        cancelFXProviderLogin()
+        isStartingFXLogin = true
+        fxError = nil
+        do {
+            var embeddedConfig = currentFXRuntimeConfiguration()
+            embeddedConfig.method = .embeddedOAuth
+            if embeddedConfig.resolveEmbeddedBinary() == nil {
+                isInstallingEmbeddedFX = true
+                defer { isInstallingEmbeddedFX = false }
+                _ = try await FXRuntimeManager.installEmbedded()
+                await refreshFXStatus()
+            }
+            let session = try await FXRuntimeManager.startProviderLogin(provider: target, configuration: embeddedConfig)
+            isStartingFXLogin = false
+            fxLoginSession = session
+            session.observePrompt { [weak self] prompt in
+                Task { @MainActor [weak self] in
+                    guard let self, self.fxLoginSession === session else { return }
+                    self.fxLoginPrompt = prompt
+                }
+            }
+            NSWorkspace.shared.open(session.authorizeURL)
+
+            do {
+                try await session.waitForCompletion()
+                if fxLoginSession === session {
+                    fxLoginSession = nil
+                    fxLoginPrompt = nil
+                }
+                syncFXRuntimeConfiguration()
+                await refreshFXStatus()
+            } catch {
+                if fxLoginSession === session {
+                    fxLoginSession = nil
+                    fxLoginPrompt = nil
+                    if error.localizedDescription != "Sign-in cancelled." {
+                        fxError = error.localizedDescription
+                    }
+                }
+            }
+        } catch {
+            isStartingFXLogin = false
+            fxError = error.localizedDescription
+        }
+    }
+
+    func selectFXLoginChoice(_ choice: FXLoginChoice) {
+        fxLoginPrompt = nil
+        fxLoginSession?.selectChoice(choice.value)
+    }
+
+    func submitFXLoginManualInput(_ value: String) {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        fxLoginSession?.submitManualInput(trimmed)
+    }
+
+    func cancelFXProviderLogin() {
+        fxLoginPrompt = nil
+        guard let session = fxLoginSession else { return }
+        fxLoginSession = nil
+        session.cancel()
+    }
+
+    func saveFXAPIKey(_ raw: String, for provider: FXProvider) async {
+        let key = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty, provider.supportsAPIKey else { return }
+        fxError = nil
+        if Credentials.saveFXAPIKeyToKeychain(key, for: provider) {
+            fxProvider = provider
+            fxAPIKeyProvider = provider
+            fxKeychainAPIKey = key
+            defaults.set(provider.rawValue, forKey: "fxProvider")
+            defaults.set(provider.rawValue, forKey: "fxAPIKeyProvider")
+            syncFXRuntimeConfiguration()
+            await refreshFXStatus()
+        } else {
+            fxError = "Could not save the \(provider.label) API key to the Keychain."
+        }
+    }
+
+    private func clearFXAPIKeyWithoutRefresh() {
+        Credentials.deleteFXAPIKeyFromKeychain()
+        fxAPIKeyProvider = nil
+        fxKeychainAPIKey = nil
+        defaults.removeObject(forKey: "fxAPIKeyProvider")
+    }
+
+    func clearFXAPIKey() async {
+        clearFXAPIKeyWithoutRefresh()
+        syncFXRuntimeConfiguration()
+        await refreshFXStatus()
+    }
+
+    func signOutFX() async {
+        cancelFXProviderLogin()
+        fxError = nil
+        var embeddedConfig = currentFXRuntimeConfiguration()
+        embeddedConfig.method = .embeddedOAuth
+        await FXRuntimeManager.logout(provider: nil, configuration: embeddedConfig)
+        await refreshFXStatus()
+    }
+
     func setSplitRatio(_ ratio: CGFloat) {
         splitRatio = Self.clampSplit(ratio)
         defaults.set(Double(splitRatio), forKey: "splitRatio")
@@ -793,11 +985,14 @@ final class AppModel {
         if case .starting = session { session = .signedOut }
     }
 
-    /// Re-probes available GitHub and Cursor login sources (for example when opening Settings → Logins).
+    /// Re-probes available GitHub, Cursor, and fx login sources (for example when opening Settings → Logins).
     func refreshDetectedLogins() async {
-        detectedGitHubLogins = await Credentials.detectGitHubLogins()
+        async let github = Credentials.detectGitHubLogins()
+        async let fx: Void = refreshFXStatus()
+        detectedGitHubLogins = await github
         cursorLocalDatabaseAvailable = CursorStore.hasLocalDatabase()
         cursorDesktopBridgeAvailable = !CursorDesktopBridge.discover().isEmpty
+        _ = await fx
     }
 
     /// Changes the GitHub login method override and attempts to sign in with the newly selected source.

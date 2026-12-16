@@ -299,7 +299,7 @@ export async function askEndpoint(
   signal: AbortSignal,
   headers: { name: string; value: string }[] = [],
   onEvent?: (event: FxStreamEvent) => void,
-  options?: { model?: string; effort?: string; systemPrompt?: string },
+  options?: { model?: string; effort?: string; systemPrompt?: string; env?: Record<string, string> },
 ): Promise<FxAnswer> {
   const startedAt = Date.now();
   const offsetMs = () => Math.max(0, Date.now() - startedAt);
@@ -308,7 +308,11 @@ export async function askEndpoint(
   if (options?.model) args.push("--model", options.model);
   if (options?.effort) args.push("--effort", options.effort);
   const child = spawn(bin, args, {
-    cwd, stdio: ["pipe", "pipe", "ignore"], signal, killSignal: "SIGKILL",
+    cwd,
+    env: options?.env ? { ...process.env, ...options.env } : process.env,
+    stdio: ["pipe", "pipe", "ignore"],
+    signal,
+    killSignal: "SIGKILL",
   });
   const lines = createInterface({ input: child.stdout });
   child.on("error", () => lines.close());
