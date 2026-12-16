@@ -23,6 +23,22 @@ struct AgentView: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            if !tabs.activeRoot.popups.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 4) {
+                        PreviewSplitTabButton(
+                            tab: tabs.activeRoot,
+                            tabActive: true,
+                            selectMain: { tabs.selectMain(at: tabs.active) },
+                            selectPopup: { popupIndex in tabs.selectPopup(popupIndex, in: tabs.active) },
+                            closePopup: { popupIndex in tabs.closePopup(popupIndex, in: tabs.active) }
+                        )
+                    }
+                    .padding(.vertical, 1)
+                }
+                .padding(.horizontal, 10)
+                .padding(.top, 6)
+            }
             toolbar
             Divider()
             if sessions.count > 1 {

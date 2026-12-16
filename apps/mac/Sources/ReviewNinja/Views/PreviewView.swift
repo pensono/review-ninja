@@ -209,6 +209,7 @@ final class PreviewDownloads {
 @Observable
 final class PreviewBrowser: NSObject, WKNavigationDelegate, WKUIDelegate {
     let webView: WKWebView
+    let isPopup: Bool
     /// The page showing, or the one asked for until it starts to load.
     private(set) var url: URL?
     private(set) var title: String?
@@ -220,15 +221,31 @@ final class PreviewBrowser: NSObject, WKNavigationDelegate, WKUIDelegate {
     private(set) var isInspectorOpen = false
     private(set) var vercelInfo: VercelResponseInfo?
     private(set) var vercelProbe: VercelResponseInfo?
+    /// Popup sub-tabs opened by this tab (or nested inside one of its popups).
+    private(set) var popups: [PreviewBrowser] = []
+    /// Index into `popups` currently shown full-screen, or `nil` when showing the main tab.
+    private(set) var activePopupIndex: Int?
     @ObservationIgnored private var knownDeploymentDates: [String: Date] = [:]
     @ObservationIgnored private var observations: [NSKeyValueObservation] = []
     @ObservationIgnored private var inspectorPollTask: Task<Void, Never>?
     @ObservationIgnored private var started = false
     /// Whether this tab has loaded a page into its web view yet.
     var isLoaded: Bool { started }
+    /// The browser currently visible for this tab (either an active popup sub-tab or the main tab).
+    var displayedBrowser: PreviewBrowser {
+        if let activePopupIndex, popups.indices.contains(activePopupIndex) {
+            return popups[activePopupIndex]
+        }
+        return self
+    }
     /// Called when the page showing changes.
     @ObservationIgnored var onNavigate: (() -> Void)?
+    /// Called when a popup calls `window.close()` via `webViewDidClose(_:)`.
+    @ObservationIgnored var onRequestClose: (() -> Void)?
+    /// Delegates nested `window.open` calls from a popup back to its root tab.
+    @ObservationIgnored var onOpenPopup: ((WKWebViewConfiguration, URL?) -> PreviewBrowser)?
     @ObservationIgnored private let downloads: PreviewDownloads
+    @ObservationIgnored private var appearanceSetting: PreviewAppearance
     @ObservationIgnored private var localization: PreviewLocalization
     @ObservationIgnored let mcpBridge: MCPPageBridge
 
@@ -239,7 +256,9 @@ final class PreviewBrowser: NSObject, WKNavigationDelegate, WKUIDelegate {
         localization: PreviewLocalization = .default,
         downloads: PreviewDownloads
     ) {
+        self.isPopup = false
         self.url = url
+        self.appearanceSetting = appearance
         self.localization = localization
         self.downloads = downloads
         let bridge = MCPPageBridge()
@@ -249,6 +268,8 @@ final class PreviewBrowser: NSObject, WKNavigationDelegate, WKUIDelegate {
         configuration.websiteDataStore = .default()
         // Enables WebKit's built-in Web Inspector (DevTools) and right-click Inspect Element.
         configuration.preferences.setValue(true, forKey: "developerExtrasEnabled")
+        // Allow async window.open() flows (such as OAuth popups opened after a fetch).
+        configuration.preferences.javaScriptCanOpenWindowsAutomatically = true
         // Serve the embedded MCP console for any `mcp://<url>` tab and bridge it to local fx.
         configuration.setURLSchemeHandler(MCPURLSchemeHandler(), forURLScheme: "mcp")
         configuration.userContentController.addScriptMessageHandler(
@@ -262,6 +283,33 @@ final class PreviewBrowser: NSObject, WKNavigationDelegate, WKUIDelegate {
         webView = WKWebView(frame: .zero, configuration: configuration)
         super.init()
         bridge.ownerBrowser = self
+        configureWebView(appearance: appearance)
+    }
+
+    /// Creates a popup sub-tab using the `WKWebViewConfiguration` WebKit provides so `window.opener`,
+    /// `postMessage`, cookies, and `window.close()` stay linked to the opener tab.
+    init(
+        popupConfiguration configuration: WKWebViewConfiguration,
+        initialURL: URL?,
+        appearance: PreviewAppearance,
+        localization: PreviewLocalization,
+        downloads: PreviewDownloads
+    ) {
+        self.isPopup = true
+        self.url = initialURL
+        self.appearanceSetting = appearance
+        self.localization = localization
+        self.downloads = downloads
+        self.mcpBridge = MCPPageBridge()
+        self.started = true
+        configuration.preferences.setValue(true, forKey: "developerExtrasEnabled")
+        configuration.preferences.javaScriptCanOpenWindowsAutomatically = true
+        webView = WKWebView(frame: .zero, configuration: configuration)
+        super.init()
+        configureWebView(appearance: appearance)
+    }
+
+    private func configureWebView(appearance: PreviewAppearance) {
         webView.appearance = appearance.nsAppearance
         webView.navigationDelegate = self
         webView.uiDelegate = self
@@ -291,6 +339,72 @@ final class PreviewBrowser: NSObject, WKNavigationDelegate, WKUIDelegate {
                 MainActor.assumeIsolated { self?.progress = webView.estimatedProgress }
             },
         ]
+    }
+
+    /// Opens a popup sub-tab owned by this tab and switches focus to it immediately.
+    @discardableResult
+    func openPopup(configuration: WKWebViewConfiguration, initialURL: URL?) -> PreviewBrowser {
+        let popup = PreviewBrowser(
+            popupConfiguration: configuration,
+            initialURL: initialURL,
+            appearance: appearanceSetting,
+            localization: localization,
+            downloads: downloads
+        )
+        popup.onRequestClose = { [weak self, weak popup] in
+            guard let self, let popup else { return }
+            self.closePopup(popup)
+        }
+        popup.onOpenPopup = { [weak self] nestedConfig, nestedURL in
+            guard let self else {
+                return PreviewBrowser(
+                    popupConfiguration: nestedConfig,
+                    initialURL: nestedURL,
+                    appearance: .system,
+                    localization: .default,
+                    downloads: PreviewDownloads()
+                )
+            }
+            return self.openPopup(configuration: nestedConfig, initialURL: nestedURL)
+        }
+        popups.append(popup)
+        activePopupIndex = popups.count - 1
+        return popup
+    }
+
+    func selectMain() {
+        activePopupIndex = nil
+    }
+
+    func selectPopup(_ index: Int) {
+        guard popups.indices.contains(index) else { return }
+        activePopupIndex = index
+    }
+
+    func closePopup(at index: Int) {
+        guard popups.indices.contains(index) else { return }
+        let removed = popups.remove(at: index)
+        removed.tearDown()
+        if let active = activePopupIndex {
+            if active == index {
+                activePopupIndex = popups.isEmpty ? nil : (index > 0 ? index - 1 : nil)
+            } else if index < active {
+                activePopupIndex = active - 1
+            }
+        }
+    }
+
+    func closePopup(_ popup: PreviewBrowser) {
+        guard let index = popups.firstIndex(where: { $0 === popup }) else { return }
+        closePopup(at: index)
+    }
+
+    /// Closes the currently visible popup sub-tab if one is active, returning to the main tab.
+    @discardableResult
+    func closeActivePopup() -> Bool {
+        guard let index = activePopupIndex else { return false }
+        closePopup(at: index)
+        return true
     }
 
     func start() {
@@ -397,19 +511,24 @@ final class PreviewBrowser: NSObject, WKNavigationDelegate, WKUIDelegate {
     }
 
     func setAppearance(_ appearance: PreviewAppearance) {
+        appearanceSetting = appearance
         webView.appearance = appearance.nsAppearance
+        for popup in popups { popup.setAppearance(appearance) }
     }
 
     func setLocalization(_ newLocalization: PreviewLocalization) {
         guard newLocalization != localization else { return }
         localization = newLocalization
-        let controller = webView.configuration.userContentController
-        controller.removeAllUserScripts()
-        if let source = localization.userScriptSource() {
-            controller.addUserScript(
-                WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: false)
-            )
+        if !isPopup {
+            let controller = webView.configuration.userContentController
+            controller.removeAllUserScripts()
+            if let source = localization.userScriptSource() {
+                controller.addUserScript(
+                    WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: false)
+                )
+            }
         }
+        for popup in popups { popup.setLocalization(newLocalization) }
         guard started else { return }
         if let failure {
             load(failure.url)
@@ -471,8 +590,13 @@ final class PreviewBrowser: NSObject, WKNavigationDelegate, WKUIDelegate {
     }
 
     func tearDown() {
+        for popup in popups { popup.tearDown() }
+        popups.removeAll()
+        activePopupIndex = nil
         mcpBridge.tearDown()
-        webView.configuration.userContentController.removeScriptMessageHandler(forName: MCPPageBridge.handlerName)
+        if !isPopup {
+            webView.configuration.userContentController.removeScriptMessageHandler(forName: MCPPageBridge.handlerName)
+        }
         inspectorPollTask?.cancel()
         inspectorPollTask = nil
         if isInspectorConnected, let inspector {
@@ -481,6 +605,8 @@ final class PreviewBrowser: NSObject, WKNavigationDelegate, WKUIDelegate {
         }
         isInspectorOpen = false
         onNavigate = nil
+        onRequestClose = nil
+        onOpenPopup = nil
         observations.removeAll()
         webView.stopLoading()
         webView.navigationDelegate = nil
@@ -599,7 +725,8 @@ final class PreviewBrowser: NSObject, WKNavigationDelegate, WKUIDelegate {
         downloads.track(download)
     }
 
-    /// Links that would open a window open here instead.
+    /// Opens popup windows (`window.open` / `target="_blank"`) as a split sub-tab attached to the parent tab,
+    /// preserving `window.opener`, `postMessage`, cookies, and `window.close()`.
     func webView(
         _ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
         for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures
@@ -610,8 +737,14 @@ final class PreviewBrowser: NSObject, WKNavigationDelegate, WKUIDelegate {
             }
             return nil
         }
-        webView.load(navigationAction.request)
-        return nil
+        let popup = onOpenPopup?(configuration, navigationAction.request.url)
+            ?? openPopup(configuration: configuration, initialURL: navigationAction.request.url)
+        return popup.webView
+    }
+
+    /// Closes the popup sub-tab when the page calls `window.close()`.
+    func webViewDidClose(_ webView: WKWebView) {
+        onRequestClose?()
     }
 
     static func makeOpenPanel(allowsMultipleSelection: Bool, allowsDirectories: Bool) -> NSOpenPanel {
@@ -755,9 +888,32 @@ final class PreviewTabs {
         current.start()
     }
 
-    var current: PreviewBrowser { browsers[active] }
+    var activeRoot: PreviewBrowser { browsers[active] }
 
-    var loadedTabCount: Int { browsers.filter(\.isLoaded).count }
+    var current: PreviewBrowser { browsers[active].displayedBrowser }
+
+    var loadedTabCount: Int {
+        browsers.reduce(0) { count, browser in
+            count + (browser.isLoaded ? 1 : 0) + browser.popups.filter(\.isLoaded).count
+        }
+    }
+
+    func selectMain(at index: Int) {
+        guard browsers.indices.contains(index) else { return }
+        browsers[index].selectMain()
+        select(index)
+    }
+
+    func selectPopup(_ popupIndex: Int, in tabIndex: Int) {
+        guard browsers.indices.contains(tabIndex) else { return }
+        browsers[tabIndex].selectPopup(popupIndex)
+        select(tabIndex)
+    }
+
+    func closePopup(_ popupIndex: Int, in tabIndex: Int) {
+        guard browsers.indices.contains(tabIndex) else { return }
+        browsers[tabIndex].closePopup(at: popupIndex)
+    }
 
     var estimatedMemoryBytes: UInt64 {
         UInt64(loadedTabCount) * PreviewTabCache<PullRef, PreviewTabs>.estimatedBytesPerLoadedTab
@@ -947,9 +1103,128 @@ private func tabTitle(_ browser: PreviewBrowser) -> String {
         return browser.title ?? MCPURL.title(for: url)
     }
     if let title = browser.title { return title }
-    guard let url = browser.url else { return "New Tab" }
+    guard let url = browser.url else { return browser.isPopup ? "Popup" : "New Tab" }
+    if browser.isPopup, url.scheme == "about" { return "Popup" }
     let path = url.path(percentEncoded: false)
     return path.isEmpty || path == "/" ? url.host() ?? url.absoluteString : path
+}
+
+/// A tab pill split into the main page and its open popup sub-tab(s) so you can swap between them full-screen.
+struct PreviewSplitTabButton: View {
+    let tab: PreviewBrowser
+    let tabActive: Bool
+    let selectMain: () -> Void
+    let selectPopup: (Int) -> Void
+    let closePopup: (Int) -> Void
+    var close: (() -> Void)?
+    var closeOthers: (() -> Void)?
+    var closeToLeft: (() -> Void)?
+    var closeToRight: (() -> Void)?
+
+    @State private var hoveringMain = false
+    @State private var hoveringPopupID: ObjectIdentifier?
+
+    var body: some View {
+        let mainActive = tabActive && tab.activePopupIndex == nil
+        HStack(spacing: 0) {
+            HStack(spacing: 4) {
+                Text(tabTitle(tab))
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if let close {
+                    Button(action: close) {
+                        Image(systemName: "xmark").font(.system(size: 8, weight: .bold)).frame(width: 14, height: 14)
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+                    .opacity(mainActive || hoveringMain ? 1 : 0)
+                    .help("Close Tab (⌘W)")
+                    .accessibilityLabel("Close Tab")
+                }
+            }
+            .foregroundStyle(mainActive ? .primary : .secondary)
+            .padding(.leading, 8)
+            .padding(.trailing, close == nil ? 8 : 4)
+            .frame(width: 116, height: 22)
+            .background(Color.primary.opacity(mainActive ? 0.1 : hoveringMain ? 0.05 : 0))
+            .contentShape(Rectangle())
+            .onTapGesture(perform: selectMain)
+            .onHover { hoveringMain = $0 }
+            .contextMenu {
+                Button("Close Tab") { close?() }
+                    .disabled(close == nil)
+                Divider()
+                Button("Close Other Tabs") { closeOthers?() }
+                    .disabled(closeOthers == nil)
+                Button("Close Tabs to the Left") { closeToLeft?() }
+                    .disabled(closeToLeft == nil)
+                Button("Close Tabs to the Right") { closeToRight?() }
+                    .disabled(closeToRight == nil)
+            }
+            .help(tab.url?.absoluteString ?? "")
+            .accessibilityElement(children: .contain)
+            .accessibilityAddTraits(mainActive ? [.isButton, .isSelected] : .isButton)
+            .accessibilityAction(.default, selectMain)
+
+            ForEach(Array(tab.popups.enumerated()), id: \.element) { popupIndex, popup in
+                let popupID = ObjectIdentifier(popup)
+                let popupActive = tabActive && tab.activePopupIndex == popupIndex
+                let hoveringPopup = hoveringPopupID == popupID
+
+                Rectangle()
+                    .fill(Color(nsColor: .separatorColor))
+                    .frame(width: 1, height: 14)
+
+                HStack(spacing: 4) {
+                    Text(tabTitle(popup))
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Button {
+                        closePopup(popupIndex)
+                    } label: {
+                        Image(systemName: "xmark").font(.system(size: 8, weight: .bold)).frame(width: 14, height: 14)
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
+                    .opacity(popupActive || hoveringPopup ? 1 : 0)
+                    .help("Close Popup (⌘W)")
+                    .accessibilityLabel("Close Popup")
+                }
+                .foregroundStyle(popupActive ? .primary : .secondary)
+                .padding(.leading, 8)
+                .padding(.trailing, 4)
+                .frame(width: 116, height: 22)
+                .background(Color.primary.opacity(popupActive ? 0.1 : hoveringPopup ? 0.05 : 0))
+                .contentShape(Rectangle())
+                .onTapGesture { selectPopup(popupIndex) }
+                .onHover { hovering in
+                    if hovering {
+                        hoveringPopupID = popupID
+                    } else if hoveringPopupID == popupID {
+                        hoveringPopupID = nil
+                    }
+                }
+                .contextMenu {
+                    Button("Close Popup") { closePopup(popupIndex) }
+                    if let close {
+                        Divider()
+                        Button("Close Tab", action: close)
+                    }
+                }
+                .help(popup.url?.absoluteString ?? "Popup")
+                .accessibilityElement(children: .contain)
+                .accessibilityAddTraits(popupActive ? [.isButton, .isSelected] : .isButton)
+                .accessibilityAction(.default) { selectPopup(popupIndex) }
+            }
+        }
+        .font(.system(size: 11.5))
+        .background(Color.primary.opacity(0.03))
+        .clipShape(RoundedRectangle(cornerRadius: 5))
+        .overlay {
+            RoundedRectangle(cornerRadius: 5)
+                .strokeBorder(Color.primary.opacity(tabActive ? 0.14 : 0.08), lineWidth: 1)
+        }
+    }
 }
 
 private struct PreviewTabButton: View {
@@ -1232,14 +1507,27 @@ struct PreviewView: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 4) {
                         ForEach(Array(tabs.browsers.enumerated()), id: \.element) { index, tab in
-                            PreviewTabButton(
-                                title: tabTitle(tab), help: tab.url?.absoluteString ?? "",
-                                active: index == tabs.active,
-                                select: { tabs.select(index) },
-                                close: tabs.browsers.count > 1 ? { tabs.close(index) } : nil,
-                                closeOthers: tabs.browsers.count > 1 ? { tabs.closeOthers(index) } : nil,
-                                closeToLeft: index > 0 ? { tabs.closeToLeft(index) } : nil,
-                                closeToRight: index < tabs.browsers.count - 1 ? { tabs.closeToRight(index) } : nil)
+                            if tab.popups.isEmpty {
+                                PreviewTabButton(
+                                    title: tabTitle(tab), help: tab.url?.absoluteString ?? "",
+                                    active: index == tabs.active,
+                                    select: { tabs.select(index) },
+                                    close: tabs.browsers.count > 1 ? { tabs.close(index) } : nil,
+                                    closeOthers: tabs.browsers.count > 1 ? { tabs.closeOthers(index) } : nil,
+                                    closeToLeft: index > 0 ? { tabs.closeToLeft(index) } : nil,
+                                    closeToRight: index < tabs.browsers.count - 1 ? { tabs.closeToRight(index) } : nil)
+                            } else {
+                                PreviewSplitTabButton(
+                                    tab: tab,
+                                    tabActive: index == tabs.active,
+                                    selectMain: { tabs.selectMain(at: index) },
+                                    selectPopup: { popupIndex in tabs.selectPopup(popupIndex, in: index) },
+                                    closePopup: { popupIndex in tabs.closePopup(popupIndex, in: index) },
+                                    close: tabs.browsers.count > 1 ? { tabs.close(index) } : nil,
+                                    closeOthers: tabs.browsers.count > 1 ? { tabs.closeOthers(index) } : nil,
+                                    closeToLeft: index > 0 ? { tabs.closeToLeft(index) } : nil,
+                                    closeToRight: index < tabs.browsers.count - 1 ? { tabs.closeToRight(index) } : nil)
+                            }
                         }
                         Button {
                             tabs.add()

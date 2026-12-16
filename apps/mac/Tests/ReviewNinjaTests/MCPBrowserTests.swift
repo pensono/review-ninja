@@ -175,4 +175,60 @@ import WebKit
         others.closeOthers(0)
         #expect(others.browsers.count == 1)
     }
+
+    @Test("Popup windows open as split sub-tabs, swap with main tab, and close cleanly")
+    func popupSubTabs() {
+        _ = NSApplication.shared
+        let mainURL = URL(string: "https://example.invalid/app")!
+        let popupURL1 = URL(string: "https://auth.example.invalid/login")!
+        let popupURL2 = URL(string: "https://auth.example.invalid/mfa")!
+        let tabs = PreviewTabs(urls: [mainURL], active: 0, home: mainURL, downloads: PreviewDownloads())
+        defer { tabs.tearDown() }
+
+        let root = tabs.activeRoot
+        #expect(root.popups.isEmpty)
+        #expect(tabs.current === root)
+
+        // Opening a popup splits the tab and displays the popup full-screen
+        let config1 = WKWebViewConfiguration()
+        config1.userContentController = root.webView.configuration.userContentController
+        let popup1 = root.openPopup(configuration: config1, initialURL: popupURL1)
+        #expect(popup1.isPopup)
+        #expect(root.popups.count == 1)
+        #expect(root.activePopupIndex == 0)
+        #expect(tabs.current === popup1)
+        #expect(tabs.current.url == popupURL1)
+
+        // Swapping back to main keeps the popup alive in memory
+        tabs.selectMain(at: 0)
+        #expect(root.activePopupIndex == nil)
+        #expect(tabs.current === root)
+        #expect(root.popups.count == 1)
+
+        // Swapping back to the popup displays it again
+        tabs.selectPopup(0, in: 0)
+        #expect(tabs.current === popup1)
+
+        // Nested popup opened from a popup attaches to the same root tab
+        let config2 = WKWebViewConfiguration()
+        config2.userContentController = root.webView.configuration.userContentController
+        let popup2 = popup1.onOpenPopup?(config2, popupURL2)
+        #expect(popup2 != nil)
+        #expect(root.popups.count == 2)
+        #expect(root.activePopupIndex == 1)
+        #expect(tabs.current === popup2)
+
+        // window.close() via webViewDidClose closes just that popup and falls back cleanly
+        popup2?.webViewDidClose(popup2!.webView)
+        #expect(root.popups.count == 1)
+        #expect(root.activePopupIndex == 0)
+        #expect(tabs.current === popup1)
+
+        // Closing the active popup (⌘W) returns to the main tab and removes the split
+        #expect(root.closeActivePopup())
+        #expect(root.popups.isEmpty)
+        #expect(root.activePopupIndex == nil)
+        #expect(tabs.current === root)
+        #expect(!root.closeActivePopup())
+    }
 }

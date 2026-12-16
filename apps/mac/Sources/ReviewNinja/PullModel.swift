@@ -1581,9 +1581,18 @@ final class PullModel {
         previewTabs.add()
     }
 
-    /// Closes the preview tab in front, if the preview is showing and has another. Returns whether it did.
+    /// Closes the active popup sub-tab if one is showing, or the preview tab in front if another exists.
     func closePreviewTab() -> Bool {
-        guard selection == .preview, let tabs = app.cachedPreviewTabs(for: ref), tabs.browsers.count > 1 else {
+        if selection == .agent, let tabs = app.cachedAgentTabs(for: ref) {
+            return tabs.activeRoot.closeActivePopup()
+        }
+        guard selection == .preview, let tabs = app.cachedPreviewTabs(for: ref) else {
+            return false
+        }
+        if tabs.activeRoot.closeActivePopup() {
+            return true
+        }
+        guard tabs.browsers.count > 1 else {
             return false
         }
         tabs.close(tabs.active)
