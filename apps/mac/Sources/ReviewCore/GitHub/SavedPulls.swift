@@ -154,6 +154,16 @@ public struct SavedPulls: Codable, Equatable, Sendable {
         return SavedPulls(pinned: pinned.map(update), recent: recent.map(update))
     }
 
+    /// Updates the remembered title of `ref` in both pinned and recent lists.
+    public func renaming(_ ref: PullRef, to title: String) -> SavedPulls {
+        let update: (SavedItem) -> SavedItem = { item in
+            guard case .pull(var pull) = item, pull.ref == ref else { return item }
+            pull.title = title
+            return .pull(pull)
+        }
+        return SavedPulls(pinned: pinned.map(update), recent: recent.map(update))
+    }
+
     /// Replaces remembered Cursor sessions with fresher ones, leaving pull requests and any Cursor did not return.
     public func refreshed(withSessions fresh: [CursorSession]) -> SavedPulls {
         let byID = Dictionary(fresh.map { ($0.id, $0) }, uniquingKeysWith: { $1 })

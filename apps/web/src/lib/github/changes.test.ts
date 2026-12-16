@@ -98,6 +98,7 @@ describe("affects", () => {
     expect(affects({ type: "viewed", path: "a.ts", viewed: true })).toEqual([]);
     expect(affects({ type: "resolve", threadId: "t", resolved: true })).toEqual(["merge-options"]);
     expect(affects({ type: "comment", body: "hi" })).toEqual(["pull"]);
+    expect(affects({ type: "rename", title: "New title" })).toEqual(["pull", "inbox"]);
     expect(affects({ type: "submit-review", event: "APPROVE", body: "" })).toContain("inbox");
     expect(affects({ type: "request-reviewer", login: "ann" })).toEqual(["pull", "merge-options", "inbox"]);
     expect(affects({ type: "remove-reviewer", login: "ann" })).toEqual(["pull", "merge-options", "inbox"]);
@@ -120,6 +121,15 @@ describe("parseAction reviewer mutations", () => {
     });
     expect(parseAction({ type: "request-reviewer", login: "   " })).toBeNull();
     expect(parseAction({ type: "remove-reviewer", login: "ann", isTeam: "yes" })).toBeNull();
+  });
+
+  it("parses rename actions, trimming whitespace and rejecting blank titles", () => {
+    expect(parseAction({ type: "rename", title: "  Fix login flow  " })).toEqual({
+      type: "rename",
+      title: "Fix login flow",
+    });
+    expect(parseAction({ type: "rename", title: "   " })).toBeNull();
+    expect(parseAction({ type: "rename", title: 123 })).toBeNull();
   });
 });
 

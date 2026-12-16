@@ -29,6 +29,7 @@ import {
   UNMARK_VIEWED,
   UNRESOLVE_THREAD,
   UPDATE_ISSUE_COMMENT,
+  UPDATE_PULL_TITLE,
   UPDATE_REVIEW,
   UPDATE_REVIEW_COMMENT,
 } from "./queries";
@@ -201,6 +202,14 @@ export async function performAction(
     case "draft": {
       const { pullId } = await reviewContext(token, ref);
       await graphql(token, action.draft ? CONVERT_TO_DRAFT : MARK_READY, { input: { pullRequestId: pullId } });
+      return;
+    }
+
+    case "rename": {
+      const title = action.title.trim();
+      if (!title) throw new GitHubError("Pull request title cannot be empty.", 400);
+      const { pullId } = await reviewContext(token, ref);
+      await graphql(token, UPDATE_PULL_TITLE, { input: { pullRequestId: pullId, title } });
       return;
     }
 
@@ -536,6 +545,8 @@ export function parseAction(input: unknown): PullAction | null {
       return typeof a.closed === "boolean" ? { type: "closed", closed: a.closed } : null;
     case "draft":
       return typeof a.draft === "boolean" ? { type: "draft", draft: a.draft } : null;
+    case "rename":
+      return isString(a.title) && a.title.trim() !== "" ? { type: "rename", title: a.title.trim() } : null;
     case "merge":
       return (MERGE_METHODS as readonly unknown[]).includes(a.method) && isString(a.headOid) && SHA.test(a.headOid)
         ? { type: "merge", method: a.method as MergeMethod, headOid: a.headOid }

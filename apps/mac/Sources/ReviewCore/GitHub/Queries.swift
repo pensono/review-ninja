@@ -556,6 +556,12 @@ enum Queries {
         }
         """
 
+    static let updatePullTitle = """
+        mutation UpdatePullTitle($input: UpdatePullRequestInput!) {
+          updatePullRequest(input: $input) { pullRequest { id title } }
+        }
+        """
+
     static let addComment = """
         mutation AddComment($input: AddCommentInput!) {
           addComment(input: $input) { clientMutationId }

@@ -39,6 +39,20 @@ private func pull(_ id: String, _ title: String? = nil) -> PullSummary {
         #expect(saved.recent.map(\.title) == ["old", "new"])
     }
 
+    @Test func renamesMatchingPullAcrossPinnedAndRecent() {
+        let a = PullSummary(
+            id: "a", ref: PullRef(owner: "o", repo: "r", number: 1), title: "Old title", url: nil, state: .open,
+            isDraft: false, author: nil, createdAt: .distantPast, updatedAt: .distantPast, reviewDecision: nil,
+            checkState: nil)
+        let b = PullSummary(
+            id: "b", ref: PullRef(owner: "o", repo: "r", number: 2), title: "Other", url: nil, state: .open,
+            isDraft: false, author: nil, createdAt: .distantPast, updatedAt: .distantPast, reviewDecision: nil,
+            checkState: nil)
+        let renamed = SavedPulls(pinned: [a], recent: [b, a]).renaming(a.ref, to: "New title")
+        #expect(renamed.pinned.map(\.title) == ["New title"])
+        #expect(renamed.recent.map(\.title) == ["Other", "New title"])
+    }
+
     @Test func showsAFewRecentsLeavingOutPinnedOnes() {
         let recent = ["a", "b", "c", "d", "e", "f", "g"].map { pull($0) }
         #expect(SavedPulls(pinned: [pull("b")], recent: recent).shownRecents.map(\.id) == ["a", "c", "d", "e", "f"])

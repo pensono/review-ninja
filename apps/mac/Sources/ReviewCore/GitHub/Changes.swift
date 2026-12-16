@@ -17,6 +17,7 @@ public enum PullChange: Sendable, Equatable {
     case react(subjectID: String, content: ReactionContent, Bool)
     case closed(Bool)
     case draft(Bool)
+    case rename(title: String)
     case addThread(path: String, target: CommentTarget, body: String, publish: Bool)
     case reply(threadID: String, body: String, publish: Bool)
     case comment(body: String)
@@ -63,6 +64,7 @@ public enum PullChange: Sendable, Equatable {
         // A pull request may need every conversation resolved before it merges.
         case .resolved, .enableAutoMerge, .disableAutoMerge: [.mergeOptions]
         case .addThread, .reply, .comment, .updateComment, .deleteComment, .discardReview: [.pull]
+        case .rename: [.pull, .inbox, .saved]
         case .closed, .draft, .submitReview, .requestReviewer, .removeReviewer, .merge:
             [.pull, .mergeOptions, .inbox, .saved]
         }
@@ -77,6 +79,7 @@ extension GitHubClient {
         case .react(let id, let content, let on): try await setReaction(subjectID: id, content: content, on)
         case .closed(let on): try await setClosed(ref, on)
         case .draft(let on): try await setDraft(ref, on)
+        case .rename(let title): try await renamePull(ref, title: title)
         case .addThread(let path, let target, let body, let publish):
             try await addThread(ref, path: path, target: target, body: body, publish: publish)
         case .reply(let id, let body, let publish): try await reply(ref, threadID: id, body: body, publish: publish)

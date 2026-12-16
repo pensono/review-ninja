@@ -3397,6 +3397,31 @@ final class PullModel {
         }
     }
 
+    var editingTitle = false
+
+    func beginTitleEdit() {
+        guard !isSession, detail?.summary.viewerCanUpdate == true else { return }
+        if tab != .overview { showTab(.overview) }
+        editingTitle = true
+    }
+
+    @discardableResult
+    func rename(_ title: String) async -> Bool {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !isSession, let previous = detail?.summary.title,
+            detail?.summary.viewerCanUpdate == true
+        else { return false }
+        if trimmed == previous { return true }
+        detail?.summary.title = trimmed
+        app.applyTitle(trimmed, to: ref)
+        let ok = await send(.rename(title: trimmed), id: "rename")
+        if !ok {
+            detail?.summary.title = previous
+            app.applyTitle(previous, to: ref)
+        }
+        return ok
+    }
+
     var viewedCount: Int {
         showsUncommitted ? files.filter { localStagedPaths.contains($0.path) }.count : viewedPaths.count
     }

@@ -169,6 +169,17 @@ extension GitHubClient {
         try await mutate(draft ? Queries.convertToDraft : Queries.markReady, ["pullRequestId": .string(context.pullID)])
     }
 
+    public func renamePull(_ ref: PullRef, title: String) async throws {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw GitHubError("Pull request title cannot be empty.", status: 400)
+        }
+        let context = try await reviewContext(ref)
+        try await mutate(
+            Queries.updatePullTitle,
+            ["pullRequestId": .string(context.pullID), "title": .string(trimmed)])
+    }
+
     /// Comments on the whole pull request, outside any review.
     public func comment(_ ref: PullRef, body: String) async throws {
         let context = try await reviewContext(ref)

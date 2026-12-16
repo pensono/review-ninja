@@ -31,17 +31,20 @@ import type {
   CommentKind,
   DiffSide,
   FileContent,
+  InboxSection,
   MergeMethod,
   PullAction,
   PullDetail,
   PullRef,
   PullStateAction,
+  PullSummary,
   PullTags,
   ReactionContent,
   ReviewComment,
   ReviewEvent,
   ReviewThread,
 } from "@/lib/github/types";
+import { renameSavedPull } from "@/lib/saved-pulls";
 import { inOrder, sendOptimistic, toggle, useSlow, withUnsent } from "@/lib/send";
 import { showToast } from "@/lib/toast";
 
@@ -475,6 +478,7 @@ export interface PullActions {
   disableAutoMerge(): Promise<void>;
   setClosed(closed: boolean): Promise<void>;
   setDraft(draft: boolean): Promise<void>;
+  rename(title: string): Promise<void>;
   updateComment(commentId: string, kind: CommentKind, body: string): Promise<void>;
   deleteComment(commentId: string, kind?: CommentKind): Promise<void>;
   isDeletingComment(commentId: string): boolean;
@@ -633,6 +637,53 @@ export function usePullStateChange(): (ref: PullRef, action: PullStateAction) =>
   return useCallback((ref, action) => sendToggle(client, ref, action), [client]);
 }
 
+function applyPullTitle(client: QueryClient, ref: PullRef, title: string) {
+  client.setQueryData<PullDetail>(keys.pull(ref), (pull) =>
+    pull && pull.title !== title ? { ...pull, title } : pull,
+  );
+  client.setQueriesData<InboxSection>({ queryKey: keys.inbox }, (section) => {
+    if (!section || !("pulls" in section) || !Array.isArray(section.pulls)) return section;
+    let changed = false;
+    const pulls = section.pulls.map((pull) => {
+      if (pull.owner !== ref.owner || pull.repo !== ref.repo || pull.number !== ref.number || pull.title === title) {
+        return pull;
+      }
+      changed = true;
+      return { ...pull, title };
+    });
+    return changed ? { ...section, pulls } : section;
+  });
+  renameSavedPull(ref, title);
+}
+
+async function sendRename(client: QueryClient, ref: PullRef, title: string, fallbackPrevious?: string) {
+  const trimmed = title.trim();
+  if (!trimmed) return;
+  const previous = client.getQueryData<PullDetail>(keys.pull(ref))?.title ?? fallbackPrevious;
+  if (previous === trimmed) return;
+  applyPullTitle(client, ref, trimmed);
+  try {
+    await inOrder(`${ref.owner}/${ref.repo}#${ref.number}`, () =>
+      api.act(ref, { type: "rename", title: trimmed }),
+    );
+  } catch (error) {
+    if (previous !== undefined) applyPullTitle(client, ref, previous);
+    showToast(describe(error), "error");
+    throw error;
+  }
+  await invalidate(client, ref, affects({ type: "rename", title: trimmed }));
+}
+
+/** Renames a pull request on GitHub, updating the open view, inbox sections, and saved lists optimistically. */
+export function useRenamePull(): (pull: PullSummary, title: string) => Promise<void> {
+  const client = useQueryClient();
+  return useCallback(
+    (pull, title) =>
+      sendRename(client, { owner: pull.owner, repo: pull.repo, number: pull.number }, title, pull.title),
+    [client],
+  );
+}
+
 export function usePullActions(ref: PullRef): PullActions {
   const client = useQueryClient();
   const slow = useSlow(keys.pull(ref));
@@ -766,6 +817,7 @@ export function usePullActions(ref: PullRef): PullActions {
       disableAutoMerge: () => once({ type: "disable-auto-merge" }),
       setClosed: (closed) => turn({ type: "closed", closed }),
       setDraft: (draft) => turn({ type: "draft", draft }),
+      rename: (title) => sendRename(client, ref, title),
       updateComment: (commentId, kind, body) => {
         const id = makeOptimisticId();
         const nextHTML = optimisticBodyHTML(body);

@@ -781,6 +781,17 @@ export const MARK_READY = /* GraphQL */ `
   }
 `;
 
+export const UPDATE_PULL_TITLE = /* GraphQL */ `
+  mutation UpdatePullTitle($input: UpdatePullRequestInput!) {
+    updatePullRequest(input: $input) {
+      pullRequest {
+        id
+        title
+      }
+    }
+  }
+`;
+
 export const ADD_COMMENT = /* GraphQL */ `
   mutation AddComment($input: AddCommentInput!) {
     addComment(input: $input) {

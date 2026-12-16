@@ -14,6 +14,7 @@ import {
   withoutPinnedSessions,
   withPinMoved,
   withPinToggled,
+  withRenamed,
   withSessionsCoalesced,
   withVisit,
   type SavedItem,
@@ -69,6 +70,16 @@ describe("withVisit", () => {
     expect(saved.recent[0]).toEqual(summaryOf({ ...pull("a", "new"), openThreadCount: 3 }));
     expect(saved.recent[0]).not.toHaveProperty("bodyHTML");
     expect(titleOf(saved.pinned[0])).toBe("new");
+  });
+});
+
+describe("withRenamed", () => {
+  it("renames the matching pull across pinned and recent without touching other entries", () => {
+    const a = { ...pull("a", "Old title"), number: 1 };
+    const b = { ...pull("b", "Other"), number: 2 };
+    const saved = withRenamed({ pinned: [a], recent: [b, a] }, { owner: "o", repo: "r", number: 1 }, "New title");
+    expect(saved.pinned.map(titleOf)).toEqual(["New title"]);
+    expect(saved.recent.map(titleOf)).toEqual(["Other", "New title"]);
   });
 });
 

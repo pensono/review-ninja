@@ -19,7 +19,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { showSettings } from "@/components/settings-dialog";
 import { Ago, Avatar, ContextMenu, IconButton, PullStateIcon, Spinner, type MenuItem } from "@/components/ui";
@@ -28,7 +28,7 @@ import { stateActions } from "@/lib/github/merge";
 import type { CheckState, PullSummary, ReviewDecision } from "@/lib/github/types";
 import { useInbox } from "@/lib/inbox";
 import { setPrefs, usePrefs } from "@/lib/prefs";
-import { pullQueryOptions, usePullStateChange } from "@/lib/pull-hooks";
+import { pullQueryOptions, usePullStateChange, useRenamePull } from "@/lib/pull-hooks";
 import { forgetPlaces } from "@/lib/pull-places";
 import {
   coalesceSavedSessions,
@@ -119,66 +119,147 @@ function CommentsBadge({ count, active }: { count: number | undefined; active: b
 function PullRow({ pull, active, pinned }: { pull: PullSummary; active: boolean; pinned: boolean }) {
   const client = useQueryClient();
   const changeState = usePullStateChange();
+  const renamePull = useRenamePull();
   const [menuAt, setMenuAt] = useState<{ x: number; y: number } | null>(null);
+  const [renaming, setRenaming] = useState(false);
+  const [titleDraft, setTitleDraft] = useState("");
+  const inputRef = useRef<HTMLInputElement>(null);
+  const cancelledRef = useRef(false);
   const closeMenu = useCallback(() => setMenuAt(null), []);
-  const menu: MenuItem[] = stateActions(pull).map(({ label, action }) => ({
+
+  useEffect(() => {
+    if (!renaming) return;
+    const input = inputRef.current;
+    if (!input) return;
+    input.focus();
+    input.select();
+  }, [renaming]);
+
+  const startRename = () => {
+    cancelledRef.current = false;
+    setTitleDraft(pull.title);
+    setRenaming(true);
+  };
+
+  const commitRename = () => {
+    if (cancelledRef.current) return;
+    cancelledRef.current = true;
+    const trimmed = titleDraft.trim();
+    setRenaming(false);
+    if (trimmed && trimmed !== pull.title) {
+      void renamePull(pull, trimmed).catch(() => {});
+    }
+  };
+
+  const cancelRename = () => {
+    cancelledRef.current = true;
+    setRenaming(false);
+  };
+
+  const stateMenuItems: MenuItem[] = stateActions(pull).map(({ label, action }) => ({
     label,
     onSelect: () => void changeState(pull, action).catch(() => {}),
   }));
+  const menu: MenuItem[] = [
+    ...(pull.viewerCanUpdate
+      ? [
+          { label: "Rename pull request", onSelect: startRename },
+          ...(stateMenuItems.length > 0 ? (["separator"] as const) : []),
+        ]
+      : []),
+    ...stateMenuItems,
+  ];
+  const rowClassName = cn(
+    "flex flex-col gap-px rounded-md px-2 py-1.5",
+    active ? "bg-accent text-accent-fg" : "hover:bg-hover",
+  );
+  const rowContent = (
+    <>
+      <span className="flex items-center gap-1.5">
+        {!active && <PullStateIcon state={pull.state} isDraft={pull.isDraft} size={12} />}
+        {renaming ? (
+          <input
+            ref={inputRef}
+            type="text"
+            value={titleDraft}
+            onChange={(event) => setTitleDraft(event.target.value)}
+            onBlur={commitRename}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") {
+                event.preventDefault();
+                event.stopPropagation();
+                commitRename();
+              } else if (event.key === "Escape") {
+                event.preventDefault();
+                event.stopPropagation();
+                cancelRename();
+              }
+            }}
+            aria-label="Pull request title"
+            className="-mx-1 -my-0.5 min-w-0 flex-1 rounded border-0 bg-bg px-1 py-0.5 text-[inherit] leading-[inherit] font-medium text-fg ring-1 ring-accent outline-none"
+          />
+        ) : (
+          <>
+            <span className="truncate font-medium">{pull.title}</span>
+            <span className="ml-auto flex shrink-0 items-center gap-1.5 text-[11px]">
+              <ReviewBadge decision={pull.reviewDecision} active={active} />
+              <ChecksBadge state={pull.checkState} active={active} />
+              <CommentsBadge count={pull.openThreadCount} active={active} />
+            </span>
+          </>
+        )}
+      </span>
+      <span className={cn("flex items-center gap-1.5 text-[11px]", active ? "text-accent-fg/80" : "text-fg-2")}>
+        <span className="truncate">{pull.repo}</span>
+        <span className="-ml-0.5 shrink-0">#{pull.number}</span>
+        <span className="ml-auto min-w-0 truncate pl-2">{pull.author?.login ?? "ghost"}</span>
+        {/* A fixed width keeps the authors of every row in line. */}
+        <span className="w-7 shrink-0 text-right tabular-nums"><Ago at={pull.updatedAt} /></span>
+      </span>
+    </>
+  );
   return (
     <div
       className="group relative"
       onContextMenu={(event) => {
-        if (menu.length === 0) return;
+        if (menu.length === 0 || renaming) return;
         event.preventDefault();
         event.stopPropagation();
         setMenuAt({ x: event.clientX, y: event.clientY });
       }}
     >
       {menuAt && <ContextMenu at={menuAt} items={menu} label={`${pull.title} options`} onClose={closeMenu} />}
-      <Link
-        href={pullHref(pull)}
-        // Route data is fetched by the client; warm that cache rather than the router's.
-        prefetch={false}
-        onMouseEnter={() => void client.prefetchQuery(pullQueryOptions(pull))}
-        aria-current={active ? "page" : undefined}
-        className={cn(
-          "flex flex-col gap-px rounded-md px-2 py-1.5",
-          active ? "bg-accent text-accent-fg" : "hover:bg-hover",
-        )}
-      >
-        <span className="flex items-center gap-1.5">
-          {!active && <PullStateIcon state={pull.state} isDraft={pull.isDraft} size={12} />}
-          <span className="truncate font-medium">{pull.title}</span>
-          <span className="ml-auto flex shrink-0 items-center gap-1.5 text-[11px]">
-            <ReviewBadge decision={pull.reviewDecision} active={active} />
-            <ChecksBadge state={pull.checkState} active={active} />
-            <CommentsBadge count={pull.openThreadCount} active={active} />
-          </span>
-        </span>
-        <span className={cn("flex items-center gap-1.5 text-[11px]", active ? "text-accent-fg/80" : "text-fg-2")}>
-          <span className="truncate">{pull.repo}</span>
-          <span className="-ml-0.5 shrink-0">#{pull.number}</span>
-          <span className="ml-auto min-w-0 truncate pl-2">{pull.author?.login ?? "ghost"}</span>
-          {/* A fixed width keeps the authors of every row in line. */}
-          <span className="w-7 shrink-0 text-right tabular-nums"><Ago at={pull.updatedAt} /></span>
-        </span>
-      </Link>
-      <button
-        type="button"
-        aria-label={pinned ? "Unpin" : "Pin"}
-        title={pinned ? "Unpin" : "Pin"}
-        onClick={() => togglePin(pull)}
-        className={cn(
-          "absolute top-1 right-1 hidden size-5 items-center justify-center rounded group-hover:flex focus-visible:flex",
-          // Opaque, as it covers the end of the title.
-          active
-            ? "bg-accent text-accent-fg/80 hover:text-accent-fg"
-            : "bg-sidebar bg-[image:linear-gradient(var(--hover),var(--hover))] text-fg-3 hover:text-fg",
-        )}
-      >
-        {pinned ? <PinOff size={12} /> : <Pin size={12} />}
-      </button>
+      {renaming ? (
+        <div className={rowClassName}>{rowContent}</div>
+      ) : (
+        <Link
+          href={pullHref(pull)}
+          // Route data is fetched by the client; warm that cache rather than the router's.
+          prefetch={false}
+          onMouseEnter={() => void client.prefetchQuery(pullQueryOptions(pull))}
+          aria-current={active ? "page" : undefined}
+          className={rowClassName}
+        >
+          {rowContent}
+        </Link>
+      )}
+      {!renaming && (
+        <button
+          type="button"
+          aria-label={pinned ? "Unpin" : "Pin"}
+          title={pinned ? "Unpin" : "Pin"}
+          onClick={() => togglePin(pull)}
+          className={cn(
+            "absolute top-1 right-1 hidden size-5 items-center justify-center rounded group-hover:flex focus-visible:flex",
+            // Opaque, as it covers the end of the title.
+            active
+              ? "bg-accent text-accent-fg/80 hover:text-accent-fg"
+              : "bg-sidebar bg-[image:linear-gradient(var(--hover),var(--hover))] text-fg-3 hover:text-fg",
+          )}
+        >
+          {pinned ? <PinOff size={12} /> : <Pin size={12} />}
+        </button>
+      )}
     </div>
   );
 }

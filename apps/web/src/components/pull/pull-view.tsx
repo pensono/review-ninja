@@ -5,7 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { EMPTY_QUERY } from "@/components/query-input";
 import { Resizer } from "@/components/resizer";
-import { Button, Spinner } from "@/components/ui";
+import { Button, Spinner, type MenuItem } from "@/components/ui";
 import { api, ApiFailure } from "@/lib/api";
 import { key, mod, useCommands, type Command } from "@/lib/commands";
 import {
@@ -816,6 +816,12 @@ function PullWorkspace({
   const showingFile = tab === "changes";
 
   const changeState = usePullStateChange();
+  const [renamingTitleFor, setRenamingTitleFor] = useState<string | null>(null);
+  const startTitleRename = useCallback(() => {
+    if (!pull?.viewerCanUpdate) return;
+    if (tab !== "overview") showTab("overview");
+    setRenamingTitleFor(pull.id);
+  }, [pull, tab, showTab]);
   const stateSlow = actions.isSlow({ type: "closed", closed: true }) || actions.isSlow({ type: "draft", draft: true });
   const stateCommands = useMemo<Command[]>(
     () =>
@@ -827,10 +833,38 @@ function PullWorkspace({
       })),
     [pull, pullRef, changeState],
   );
-  useCommands(stateCommands);
+  const pullCommands = useMemo<Command[]>(
+    () => [
+      ...(pull.viewerCanUpdate
+        ? [
+            {
+              id: "pull.rename",
+              title: "Rename pull request",
+              group: "Pull request",
+              run: startTitleRename,
+            },
+          ]
+        : []),
+      ...stateCommands,
+    ],
+    [pull.viewerCanUpdate, stateCommands, startTitleRename],
+  );
+  useCommands(pullCommands);
   const stateMenu = useMemo(
     () => stateCommands.map(({ title, run }) => ({ label: title, onSelect: run })),
     [stateCommands],
+  );
+  const moreMenu = useMemo<MenuItem[]>(
+    () => [
+      ...(pull.viewerCanUpdate
+        ? [
+            { label: "Rename pull request", onSelect: startTitleRename },
+            ...(stateMenu.length > 0 ? (["separator"] as const) : []),
+          ]
+        : []),
+      ...stateMenu,
+    ],
+    [pull.viewerCanUpdate, stateMenu, startTitleRename],
   );
 
   const commands = useMemo<Command[]>(
@@ -1169,7 +1203,7 @@ function PullWorkspace({
           )
         }
         mergeState={mergeButton(mergeOptions.data, pull.isDraft)}
-        more={stateMenu}
+        more={moreMenu}
         merge={
           <MergePopover
             pullRef={pullRef}
@@ -1434,6 +1468,9 @@ function PullWorkspace({
               onComment={actions.comment}
               stateMenu={stateMenu}
               stateSlow={stateSlow}
+              editingTitle={renamingTitleFor === pull.id}
+              onEditingTitleChange={(open) => setRenamingTitleFor(open ? pull.id : null)}
+              onRename={actions.rename}
               onRequestReviewer={actions.requestReviewer}
               onRemoveReviewer={actions.removeReviewer}
               onReact={actions.setReaction}

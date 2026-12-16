@@ -586,9 +586,21 @@ private struct PullView: View {
             .help(pinned ? "Unpin (⇧P)" : "Pin (⇧P)")
         }
         ToolbarItem(placement: .primaryAction) {
-            if let summary = model.detail?.summary, PullStateButtons.available(summary) {
+            if let summary = model.detail?.summary,
+                PullStateButtons.available(summary) || summary.viewerCanUpdate == true
+            {
                 Menu {
-                    PullStateButtons(app: app, pull: summary)
+                    if summary.viewerCanUpdate == true {
+                        Button("Rename Pull Request", systemImage: "pencil") {
+                            model.beginTitleEdit()
+                        }
+                        if PullStateButtons.available(summary) {
+                            Divider()
+                        }
+                    }
+                    if PullStateButtons.available(summary) {
+                        PullStateButtons(app: app, pull: summary)
+                    }
                 } label: {
                     Label("More Actions", systemImage: "ellipsis")
                 }

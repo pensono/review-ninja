@@ -135,6 +135,11 @@ private struct CommentsBadge: View {
 private struct PullRow: View {
     let pull: PullSummary
     var emphasized = false
+    var renaming = false
+    var renameDraft: Binding<String> = .constant("")
+    var renameFocused: FocusState<Bool>.Binding?
+    var onCommitRename: () -> Void = {}
+    var onCancelRename: () -> Void = {}
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
@@ -142,15 +147,42 @@ private struct PullRow: View {
                 PullStateIcon(state: pull.state, isDraft: pull.isDraft, emphasized: emphasized)
                     .font(.system(size: 11, weight: .medium))
                     .frame(width: 14)
-                Text(pull.title)
-                    .lineLimit(1)
-                    .foregroundStyle(emphasized ? Color.white : Color.primary)
-                Spacer(minLength: 0)
-                ReviewBadge(decision: pull.reviewDecision, emphasized: emphasized)
-                ChecksBadge(state: pull.checkState, emphasized: emphasized)
-                    .font(.system(size: 11))
-                CommentsBadge(count: pull.openThreadCount, emphasized: emphasized)
-                    .font(.system(size: 11))
+                if renaming, let renameFocused {
+                    TextField("Pull request title", text: renameDraft)
+                        .textFieldStyle(.plain)
+                        .foregroundStyle(Color.primary)
+                        .background {
+                            RoundedRectangle(cornerRadius: 4)
+                                .fill(Color(nsColor: .textBackgroundColor))
+                                .padding(.horizontal, -4)
+                                .padding(.vertical, -1.5)
+                        }
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 4)
+                                .strokeBorder(Color.accentColor, lineWidth: 1)
+                                .padding(.horizontal, -4)
+                                .padding(.vertical, -1.5)
+                        }
+                        .focused(renameFocused)
+                        .onSubmit(onCommitRename)
+                        .onExitCommand(perform: onCancelRename)
+                        .onAppear {
+                            DispatchQueue.main.async { renameFocused.wrappedValue = true }
+                        }
+                        .onChange(of: renameFocused.wrappedValue) { wasFocused, isFocused in
+                            if wasFocused && !isFocused { onCommitRename() }
+                        }
+                } else {
+                    Text(pull.title)
+                        .lineLimit(1)
+                        .foregroundStyle(emphasized ? Color.white : Color.primary)
+                    Spacer(minLength: 0)
+                    ReviewBadge(decision: pull.reviewDecision, emphasized: emphasized)
+                    ChecksBadge(state: pull.checkState, emphasized: emphasized)
+                        .font(.system(size: 11))
+                    CommentsBadge(count: pull.openThreadCount, emphasized: emphasized)
+                        .font(.system(size: 11))
+                }
             }
             HStack(spacing: 5) {
                 Text(pull.ref.repo).lineLimit(1)
@@ -170,7 +202,7 @@ private struct PullRow: View {
         }
         // One element per pull request: an inbox of a hundred is then a hundred
         // stops for VoiceOver, not six hundred.
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: renaming ? .contain : .combine)
         .help("\(pull.ref.description) — \(pull.title)")
     }
 }
@@ -312,7 +344,11 @@ struct Sidebar: View {
     @State private var hoveredRow: SidebarRowKey?
     @State private var pinDrag: PinDrag?
     @State private var pinHeights: [String: CGFloat] = [:]
+    @State private var renamingRow: SidebarRowKey?
+    @State private var renamingPull: PullSummary?
+    @State private var renameDraft = ""
     @FocusState private var sidebarFocused: Bool
+    @FocusState private var renameFieldFocused: Bool
     @Environment(\.openSettings) private var openSettings
     @Environment(\.controlActiveState) private var activeState
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -389,15 +425,46 @@ struct Sidebar: View {
         Button("Settings") { openSidebarSettings() }
     }
 
+    private func beginRename(_ pull: PullSummary, row key: SidebarRowKey) {
+        renamingPull = pull
+        renameDraft = pull.title
+        renamingRow = key
+    }
+
+    private func commitRename() {
+        guard let pull = renamingPull else {
+            renamingRow = nil
+            return
+        }
+        let next = renameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        renamingRow = nil
+        renamingPull = nil
+        guard !next.isEmpty, next != pull.title else { return }
+        Task { await app.rename(pull, to: next) }
+    }
+
+    private func cancelRename() {
+        renamingRow = nil
+        renamingPull = nil
+    }
+
     private func sidebarRow(_ item: SidebarItem, in section: String, dragging: Bool = false) -> some View {
         let key = SidebarRowKey(section: section, ref: item.id)
+        let isRenaming = renamingRow == key
         let selected = app.pull?.ref == item.id
         let emphasized = selected && sidebarFocused && activeState != .inactive && !dragging
         let hovered = hoveredRow == key && !selected && !dragging && pinDrag == nil
         return Group {
             switch item {
             case .pull(let pull):
-                PullRow(pull: pull, emphasized: emphasized)
+                PullRow(
+                    pull: pull,
+                    emphasized: emphasized,
+                    renaming: isRenaming,
+                    renameDraft: $renameDraft,
+                    renameFocused: $renameFieldFocused,
+                    onCommitRename: commitRename,
+                    onCancelRename: cancelRename)
             case .session(let session):
                 SessionRow(session: session, emphasized: emphasized)
             }
@@ -421,6 +488,7 @@ struct Sidebar: View {
         }
         .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         .onTapGesture {
+            guard !isRenaming else { return }
             sidebarFocused = true
             app.open(item.id)
         }
@@ -431,7 +499,7 @@ struct Sidebar: View {
                 hoveredRow = nil
             }
         }
-        .nativeContextMenu { rowMenuItems(item) }
+        .nativeContextMenu { rowMenuItems(item, row: key) }
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
         .accessibilityAction {
             sidebarFocused = true
@@ -439,7 +507,7 @@ struct Sidebar: View {
         }
     }
 
-    private func rowMenuItems(_ item: SidebarItem) -> [NativeMenuItem] {
+    private func rowMenuItems(_ item: SidebarItem, row key: SidebarRowKey) -> [NativeMenuItem] {
         var items: [NativeMenuItem] = []
         switch item {
         case .pull(let pull):
@@ -457,8 +525,16 @@ struct Sidebar: View {
                 )
             }
             let changes = pull.stateChanges
-            if changes.draft != nil || changes.closed != nil {
+            let canRename = pull.viewerCanUpdate == true
+            if canRename || changes.draft != nil || changes.closed != nil {
                 items.append(.separator)
+                if canRename {
+                    items.append(
+                        .action(title: "Rename Pull Request", systemImage: "pencil") {
+                            beginRename(pull, row: key)
+                        }
+                    )
+                }
                 if let draft = changes.draft {
                     items.append(
                         .action(
@@ -519,7 +595,7 @@ struct Sidebar: View {
     private func pinDragGesture(_ id: String, ids: [String]) -> some Gesture {
         DragGesture(minimumDistance: 6, coordinateSpace: .named(Self.pinnedSpace))
             .onChanged { value in
-                guard ids.count > 1 else { return }
+                guard renamingRow == nil, ids.count > 1 else { return }
                 var current = pinDrag ?? PinDrag(id: id, start: ids, order: ids, translation: 0)
                 current.translation = value.translation.height
                 let height = pinHeights[id] ?? 0

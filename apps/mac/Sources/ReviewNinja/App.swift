@@ -487,9 +487,18 @@ struct AppCommands: Commands {
             Button("Comment on File") { app.pull?.commentOnFile() }.disabled(app.pull?.canCommentOnFile != true)
             Divider()
             item(.review)
-            if let summary = app.pull?.detail?.summary, PullStateButtons.available(summary) {
+            if let summary = app.pull?.detail?.summary,
+                PullStateButtons.available(summary) || summary.viewerCanUpdate == true
+            {
                 Divider()
-                PullStateButtons(app: app, pull: summary)
+                if summary.viewerCanUpdate == true {
+                    Button("Rename Pull Request", systemImage: "pencil") {
+                        app.pull?.beginTitleEdit()
+                    }
+                }
+                if PullStateButtons.available(summary) {
+                    PullStateButtons(app: app, pull: summary)
+                }
             }
         }
         CommandMenu("Browser") {

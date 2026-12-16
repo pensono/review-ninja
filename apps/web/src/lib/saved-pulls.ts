@@ -102,6 +102,31 @@ export function withFresh(saved: SavedPulls, fresh: readonly PullSummary[]): Sav
   };
 }
 
+/** Updates the remembered title of `ref` in both pinned and recent lists. */
+export function withRenamed(
+  saved: SavedPulls,
+  ref: { owner: string; repo: string; number: number },
+  title: string,
+): SavedPulls {
+  let changed = false;
+  const update = (item: SavedItem): SavedItem => {
+    if (
+      isSavedSession(item) ||
+      item.owner !== ref.owner ||
+      item.repo !== ref.repo ||
+      item.number !== ref.number ||
+      item.title === title
+    ) {
+      return item;
+    }
+    changed = true;
+    return { ...item, title };
+  };
+  const pinned = saved.pinned.map(update);
+  const recent = saved.recent.map(update);
+  return changed ? { pinned, recent } : saved;
+}
+
 /** Replaces remembered Cursor sessions with fresher ones, leaving pull requests and any Cursor did not return. */
 export function withFreshSessions(saved: SavedPulls, fresh: readonly CursorSession[]): SavedPulls {
   const byId = new Map(fresh.map((s) => [sessionSavedId(s.id), savedSessionOf(s)]));
@@ -238,6 +263,10 @@ export function coalesceSavedSessions(pulls: readonly PullSummary[]) {
 
 export function movePin(id: string, to: number) {
   save(withPinMoved(load(), id, to));
+}
+
+export function renameSavedPull(ref: { owner: string; repo: string; number: number }, title: string) {
+  save(withRenamed(load(), ref, title));
 }
 
 /** Removes pinned and recent items, for when the user signs out. */

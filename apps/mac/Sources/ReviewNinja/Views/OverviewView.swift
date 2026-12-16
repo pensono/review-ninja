@@ -87,6 +87,8 @@ struct OverviewView: View {
     let detail: PullDetail
     @State private var viewportHeight: CGFloat = 0
     @State private var addingReviewer = false
+    @State private var titleDraft = ""
+    @FocusState private var titleFocused: Bool
     @Environment(\.openURL) private var openURL
 
     private var stateLabel: String {
@@ -145,10 +147,55 @@ struct OverviewView: View {
                     }
                 }
 
-                Text(summary.title)
-                    .font(.system(size: 22, weight: .semibold))
-                    .textSelection(.enabled)
-                    .padding(.top, 12)
+                let canRename = summary.viewerCanUpdate == true && !model.isSession
+                if model.editingTitle && canRename {
+                    TextField("Pull request title", text: $titleDraft)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 22, weight: .semibold))
+                        .background {
+                            RoundedRectangle(cornerRadius: 7)
+                                .fill(Color(nsColor: .textBackgroundColor))
+                                .padding(.horizontal, -8)
+                                .padding(.vertical, -4)
+                        }
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 7)
+                                .strokeBorder(Color.accentColor, lineWidth: 1.5)
+                                .padding(.horizontal, -8)
+                                .padding(.vertical, -4)
+                        }
+                        .focused($titleFocused)
+                        .onSubmit { submitTitle() }
+                        .onExitCommand { model.editingTitle = false }
+                        .onAppear {
+                            titleDraft = summary.title
+                            DispatchQueue.main.async { titleFocused = true }
+                        }
+                        .onChange(of: titleFocused) { wasFocused, isFocused in
+                            if wasFocused && !isFocused && model.editingTitle { submitTitle() }
+                        }
+                        .padding(.top, 12)
+                } else {
+                    Text(summary.title)
+                        .font(.system(size: 22, weight: .semibold))
+                        .textSelection(.enabled)
+                        .onTapGesture(count: 2) {
+                            if canRename { beginTitleEdit(summary.title) }
+                        }
+                        .nativeContextMenu {
+                            guard canRename else { return [] }
+                            return [
+                                .action(title: "Rename Pull Request", systemImage: "pencil") {
+                                    beginTitleEdit(summary.title)
+                                },
+                                .action(title: "Copy Title", systemImage: "doc.on.doc") {
+                                    NSPasteboard.general.clearContents()
+                                    NSPasteboard.general.setString(summary.title, forType: .string)
+                                },
+                            ]
+                        }
+                        .padding(.top, 12)
+                }
 
                 HStack(spacing: 6) {
                     Avatar(actor: summary.author, size: 16)
@@ -330,7 +377,26 @@ struct OverviewView: View {
             .frame(maxWidth: .infinity)
         }
         .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { viewportHeight = $0 }
+        .onChange(of: summary.id) { _, _ in model.editingTitle = false }
+        .onChange(of: model.editingTitle) { _, editing in
+            if editing {
+                titleDraft = summary.title
+                DispatchQueue.main.async { titleFocused = true }
+            }
+        }
         .background(Color(nsColor: Theme.background))
+    }
+
+    private func beginTitleEdit(_ current: String) {
+        titleDraft = current
+        model.editingTitle = true
+    }
+
+    private func submitTitle() {
+        let trimmed = titleDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        model.editingTitle = false
+        guard !trimmed.isEmpty else { return }
+        Task { await model.rename(trimmed) }
     }
 
     /// The widest the page gets: the header spans the description and, when there is one, the side column.

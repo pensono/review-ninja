@@ -25,6 +25,8 @@ import Testing
         #expect(PullChange.updateComment(id: "C2", kind: .issueComment, body: "Updated").toggle == nil)
         #expect(PullChange.deleteComment(id: "C1").affects == [.pull])
         #expect(PullChange.deleteComment(id: "C2", kind: .issueComment).affects == [.pull])
+        #expect(PullChange.rename(title: "New title").affects == [.pull, .inbox, .saved])
+        #expect(PullChange.rename(title: "New title").toggle == nil)
         #expect(PullChange.submitReview(.approve, body: "").affects == Set(Record.allCases))
         #expect(PullChange.requestReviewer(login: "ann").affects == Set(Record.allCases))
         #expect(PullChange.removeReviewer(login: "ann").affects == Set(Record.allCases))

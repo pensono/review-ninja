@@ -1111,6 +1111,49 @@ final class AppModel {
         changeState(of: pull, .draft(draft), current: pull.isDraft)
     }
 
+    /// Updates the title shown in the sidebar lists right away while a rename is in flight (or rolls it back).
+    func applyTitle(_ title: String, to ref: PullRef) {
+        var updatedInbox = inbox
+        var changedInbox = false
+        for (key, var section) in updatedInbox {
+            var sectionChanged = false
+            for index in section.pulls.indices where section.pulls[index].ref == ref {
+                section.pulls[index].title = title
+                sectionChanged = true
+            }
+            if sectionChanged {
+                updatedInbox[key] = section
+                changedInbox = true
+            }
+        }
+        if changedInbox { inbox = updatedInbox }
+        let updatedSaved = saved.renaming(ref, to: title)
+        if updatedSaved != saved { setSaved(updatedSaved, animated: false) }
+    }
+
+    /// Renames a pull request on GitHub, updating open and sidebar titles optimistically.
+    @discardableResult
+    func rename(_ pull: PullSummary, to title: String) async -> Bool {
+        if let open = self.pull, open.ref == pull.ref { return await open.rename(title) }
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, pull.viewerCanUpdate == true else { return false }
+        if trimmed == pull.title { return true }
+        guard let client else { return false }
+        let previous = pull.title
+        applyTitle(trimmed, to: pull.ref)
+        do {
+            try await client.send(.rename(title: trimmed), to: pull.ref)
+            await invalidate([.inbox, .saved], for: pull.ref)
+            return true
+        } catch {
+            applyTitle(previous, to: pull.ref)
+            Logger.session.error("Could not rename \(pull.ref): \(error)")
+            handleAuthFailure(error)
+            showToast(error.localizedDescription)
+            return false
+        }
+    }
+
     /// Which way each state change on a pull request that isn't open was asked for last, while it is on its way.
     @ObservationIgnored private var stateChanges: [String: Bool] = [:]
 

@@ -449,6 +449,7 @@ export type PullAction =
   | { type: "disable-auto-merge" }
   | { type: "closed"; closed: boolean }
   | { type: "draft"; draft: boolean }
+  | { type: "rename"; title: string }
   | { type: "delete-comment"; commentId: string; kind?: CommentKind }
   | { type: "resolve"; threadId: string; resolved: boolean }
   | { type: "viewed"; path: string; viewed: boolean }

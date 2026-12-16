@@ -768,6 +768,9 @@ interface OverviewProps {
   stateMenu: MenuItem[];
   /** A change from `stateMenu` is slow to reach GitHub. */
   stateSlow: boolean;
+  editingTitle?: boolean;
+  onEditingTitleChange?: (editing: boolean) => void;
+  onRename?: (title: string) => Promise<void>;
   onRequestReviewer?: (login: string, isTeam?: boolean) => Promise<void>;
   onRemoveReviewer?: (login: string, isTeam?: boolean) => Promise<void>;
   onReact?: (subjectId: string, content: ReactionContent, reacted: boolean) => Promise<void>;
@@ -819,6 +822,9 @@ export function Overview({
   onComment,
   stateMenu,
   stateSlow,
+  editingTitle: editingTitleProp,
+  onEditingTitleChange,
+  onRename,
   onRequestReviewer,
   onRemoveReviewer,
   onReact,
@@ -827,12 +833,53 @@ export function Overview({
   isDeletingComment,
 }: OverviewProps) {
   const [addingReviewer, setAddingReviewer] = useState(false);
+  const [localEditingTitleFor, setLocalEditingTitleFor] = useState<string | null>(null);
+  const [titleDraft, setTitleDraft] = useState<string | null>(null);
+  const [titleMenuAt, setTitleMenuAt] = useState<{ x: number; y: number } | null>(null);
+  const titleInputRef = useRef<HTMLInputElement>(null);
+  const titleDoneRef = useRef(false);
   const [openReviewerComments, setOpenReviewerComments] = useState<string | null>(null);
   const [reviewerMenu, setReviewerMenu] = useState<{ at: { x: number; y: number }; entry: ReviewerState } | null>(null);
   const addReviewerRoot = useRef<HTMLDivElement>(null);
   const reviewerCommentsRoot = useRef<HTMLDivElement>(null);
   useDismiss(addingReviewer, addReviewerRoot, () => setAddingReviewer(false));
   useDismiss(openReviewerComments !== null, reviewerCommentsRoot, () => setOpenReviewerComments(null));
+
+  const editingTitle = editingTitleProp ?? localEditingTitleFor === pull.id;
+  const setEditingTitle = (open: boolean) => {
+    if (!open) setTitleDraft(null);
+    if (onEditingTitleChange) onEditingTitleChange(open);
+    else setLocalEditingTitleFor(open ? pull.id : null);
+  };
+
+  useEffect(() => {
+    if (!editingTitle) return;
+    titleDoneRef.current = false;
+    const input = titleInputRef.current;
+    if (!input) return;
+    input.focus();
+    input.select();
+  }, [editingTitle]);
+
+  const canRename = pull.viewerCanUpdate && Boolean(onRename);
+  const titleValue = titleDraft ?? pull.title;
+  const startTitleEdit = () => {
+    if (!canRename) return;
+    titleDoneRef.current = false;
+    setTitleDraft(pull.title);
+    setEditingTitle(true);
+  };
+  const cancelTitleEdit = () => {
+    titleDoneRef.current = true;
+    setEditingTitle(false);
+  };
+  const submitTitleEdit = () => {
+    if (titleDoneRef.current) return;
+    titleDoneRef.current = true;
+    const trimmed = titleValue.trim();
+    setEditingTitle(false);
+    if (trimmed && onRename && trimmed !== pull.title) void onRename(trimmed).catch(() => {});
+  };
 
   const reviewBots = pull.bots.filter((bot) => REVIEWING_BOTS.has(bot.name));
   const otherBots = pull.bots.filter((bot) => !REVIEWING_BOTS.has(bot.name));
@@ -859,7 +906,58 @@ export function Overview({
           </a>
         </div>
 
-        <h1 className="selectable mt-3 text-[22px] leading-tight font-semibold">{pull.title}</h1>
+        {editingTitle && canRename ? (
+          <input
+            ref={titleInputRef}
+            type="text"
+            value={titleValue}
+            onChange={(event) => setTitleDraft(event.target.value)}
+            onBlur={submitTitleEdit}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") {
+                event.preventDefault();
+                submitTitleEdit();
+              } else if (event.key === "Escape") {
+                event.stopPropagation();
+                cancelTitleEdit();
+              }
+            }}
+            aria-label="Pull request title"
+            className="mt-2 -mr-2 -mb-1 -ml-2 block w-[calc(100%+1rem)] rounded-lg border-0 bg-bg px-2 py-1 text-[22px] leading-tight font-semibold text-fg ring-1 ring-accent outline-none"
+          />
+        ) : (
+          <>
+            <h1
+              className="selectable mt-3 text-[22px] leading-tight font-semibold"
+              onDoubleClick={canRename ? startTitleEdit : undefined}
+              onContextMenu={
+                canRename
+                  ? (event) => {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      setTitleMenuAt({ x: event.clientX, y: event.clientY });
+                    }
+                  : undefined
+              }
+            >
+              {pull.title}
+            </h1>
+            {titleMenuAt && (
+              <ContextMenu
+                at={titleMenuAt}
+                label="Pull request title"
+                onClose={() => setTitleMenuAt(null)}
+                items={[
+                  { label: "Rename pull request", onSelect: startTitleEdit },
+                  {
+                    label: "Copy title",
+                    onSelect: () => void navigator.clipboard?.writeText(pull.title),
+                  },
+                ]}
+              />
+            )}
+          </>
+        )}
 
         <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-fg-2">
           {pull.author && <Avatar src={pull.author.avatarUrl} name={pull.author.login} size={16} />}

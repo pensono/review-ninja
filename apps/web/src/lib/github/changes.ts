@@ -79,6 +79,8 @@ export function affects(action: PullAction): PullRecord[] {
     case "delete-comment":
     case "discard-review":
       return ["pull"];
+    case "rename":
+      return ["pull", "inbox"];
     case "closed":
     case "draft":
     case "submit-review":
