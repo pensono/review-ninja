@@ -435,6 +435,10 @@ export function hasDraft(draftKey: string): boolean {
   return (drafts.get(draftKey) ?? "").trim() !== "";
 }
 
+export function restoreDraft(draftKey: string, body: string): void {
+  if (!drafts.has(draftKey)) drafts.set(draftKey, body);
+}
+
 interface ComposerProps {
   draftKey: string;
   placeholder: string;
@@ -742,6 +746,124 @@ export function CommentEditForm({
         </Button>
         <Button variant="primary" size="sm" disabled={!canSave} onClick={submit}>
           {saving ? "Saving…" : "Save"}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+/** Builds a concise, editable Markdown blockquote prefix for replying to a timeline comment. */
+export function quoteReplyPrefix(body: string): string {
+  const nonEmpty = body
+    .replace(/\r\n/g, "\n")
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+  const unquoted = nonEmpty.filter((line) => !line.startsWith(">"));
+  const lines = unquoted.length > 0 ? unquoted : nonEmpty;
+  if (lines.length === 0) return "";
+  const quoted: string[] = [];
+  let chars = 0;
+  for (const line of lines.slice(0, 3)) {
+    const remaining = 220 - chars;
+    if (remaining <= 0) break;
+    if (line.length > remaining) {
+      quoted.push(`> ${line.slice(0, remaining)}…`);
+      chars = 220;
+      break;
+    }
+    quoted.push(`> ${line}`);
+    chars += line.length;
+  }
+  if (lines.length > 3 && chars < 220 && quoted.length > 0 && !quoted[quoted.length - 1].endsWith("…")) {
+    quoted[quoted.length - 1] += "…";
+  }
+  return `${quoted.join("\n")}\n\n`;
+}
+
+/** Inline composer for quote-replying to a top-level timeline comment or review body. */
+export function CommentReplyForm({
+  draftKey,
+  initialQuote,
+  placeholder,
+  onSubmit,
+  onCancel,
+}: {
+  draftKey: string;
+  initialQuote: string;
+  placeholder: string;
+  onSubmit: (body: string) => Promise<void>;
+  onCancel: () => void;
+}) {
+  const [body, setBody] = useState(() => {
+    const saved = drafts.get(draftKey);
+    if (saved !== undefined && saved.trim() !== "") return saved;
+    if (initialQuote) drafts.set(draftKey, initialQuote);
+    return initialQuote;
+  });
+  const textarea = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    const el = textarea.current;
+    if (!el) return;
+    el.focus();
+    el.setSelectionRange(el.value.length, el.value.length);
+  }, []);
+
+  useLayoutEffect(() => {
+    const el = textarea.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.max(64, el.scrollHeight + 2)}px`;
+  }, [body]);
+
+  const change = (value: string) => {
+    setBody(value);
+    drafts.set(draftKey, value);
+  };
+
+  const canSend = body.trim() !== "";
+
+  const submit = () => {
+    if (!canSend) return;
+    const submitted = body;
+    drafts.delete(draftKey);
+    onCancel();
+    void onSubmit(submitted).catch(() => {
+      if (!drafts.has(draftKey)) drafts.set(draftKey, submitted);
+    });
+  };
+
+  return (
+    <div className="flex flex-col gap-2 font-sans">
+      <MentionTextarea
+        ref={textarea}
+        value={body}
+        placeholder={placeholder}
+        aria-label={placeholder}
+        onValueChange={change}
+        onKeyDown={(event) => {
+          if (event.key === "Escape") {
+            event.preventDefault();
+            onCancel();
+          } else if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+            event.preventDefault();
+            submit();
+          }
+        }}
+        className="selectable w-full resize-none rounded-md border border-line bg-bg px-2.5 py-2 text-[13px] leading-snug outline-none placeholder:text-fg-3 focus:border-accent"
+      />
+      <div className="flex items-center gap-2">
+        <span className="mr-auto flex items-center gap-1 text-[11px] text-fg-3">
+          <Kbd>⌘</Kbd>
+          <Kbd>↵</Kbd>
+          <span className="ml-0.5">to reply</span>
+        </span>
+        <Button size="sm" onClick={onCancel}>
+          Cancel
+        </Button>
+        <Button variant="primary" size="sm" disabled={!canSend} onClick={submit}>
+          Reply
         </Button>
       </div>
     </div>

@@ -220,20 +220,100 @@ struct CommentEditBox: View {
     }
 }
 
+/// Builds a concise, editable Markdown blockquote prefix for replying to a timeline comment.
+func quoteReplyPrefix(for body: String) -> String {
+    let nonEmpty = body
+        .replacingOccurrences(of: "\r\n", with: "\n")
+        .components(separatedBy: "\n")
+        .map { $0.trimmingCharacters(in: .whitespaces) }
+        .filter { !$0.isEmpty }
+    let unquoted = nonEmpty.filter { !$0.hasPrefix(">") }
+    let lines = unquoted.isEmpty ? nonEmpty : unquoted
+    guard !lines.isEmpty else { return "" }
+    var quoted: [String] = []
+    var chars = 0
+    for line in lines.prefix(3) {
+        let remaining = 220 - chars
+        guard remaining > 0 else { break }
+        if line.count > remaining {
+            quoted.append("> \(line.prefix(remaining))…")
+            chars = 220
+            break
+        }
+        quoted.append("> \(line)")
+        chars += line.count
+    }
+    if lines.count > 3 && chars < 220, let last = quoted.last, !last.hasSuffix("…") {
+        quoted[quoted.count - 1] = last + "…"
+    }
+    return quoted.joined(separator: "\n") + "\n\n"
+}
+
+/// Inline composer for quote-replying to a top-level timeline comment or review body.
+struct CommentReplyBox: View {
+    let model: PullModel
+    let draftKey: String
+    let placeholder: String
+    let onSubmit: (String) -> Void
+    let onCancel: () -> Void
+
+    @State private var focused = false
+
+    private var text: String { model.drafts[draftKey] ?? "" }
+    private var canSend: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+    private func submit() {
+        guard canSend else { return }
+        let body = text
+        model.drafts[draftKey] = nil
+        onSubmit(body)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            MentionTextEditor(
+                text: Binding(get: { text }, set: { model.drafts[draftKey] = $0 }),
+                model: model,
+                placeholder: placeholder,
+                height: 84,
+                autoFocus: true,
+                onCancel: onCancel,
+                onFocusChange: { focused = $0 }
+            )
+            HStack(spacing: 8) {
+                Text("⌘↩ to reply").font(.caption).foregroundStyle(.tertiary)
+                Spacer()
+                Button("Cancel", action: onCancel)
+                    .keyboardShortcut(.cancelAction)
+                Button("Reply", action: submit)
+                    .keyboardShortcut(focused ? KeyboardShortcut(.return, modifiers: .command) : nil)
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!canSend)
+            }
+            .controlSize(.small)
+        }
+    }
+}
+
 /// Shared by thread cards and the timeline.
 struct CommentActions: View {
     let model: PullModel
     let id: String
     let visible: Bool
+    var onReply: (() -> Void)? = nil
     let onEdit: (() -> Void)?
     let deleteKind: CommentKind?
     /// Nil when reactions are unavailable or the expanded reaction bar already has a picker.
     let pickerReactions: [ReactionGroup]?
 
     var body: some View {
-        if !model.isSession && (onEdit != nil || deleteKind != nil || pickerReactions != nil) {
+        if !model.isSession && (onReply != nil || onEdit != nil || deleteKind != nil || pickerReactions != nil) {
             let deleting = model.isDeletingComment(id)
             HStack(spacing: 2) {
+                if let onReply {
+                    CommentActionButton(symbol: "arrowshape.turn.up.left", label: "Reply", action: onReply)
+                        .opacity(visible && !deleting ? 1 : 0)
+                }
                 if let onEdit {
                     CommentActionButton(symbol: "pencil", label: "Edit comment", action: onEdit)
                         .opacity(visible && !deleting ? 1 : 0)
@@ -262,9 +342,16 @@ struct CommentActions: View {
 }
 
 extension CommentActions {
-    init(model: PullModel, comment: ReviewComment, visible: Bool, onEdit: @escaping () -> Void) {
+    init(
+        model: PullModel,
+        comment: ReviewComment,
+        visible: Bool,
+        onReply: (() -> Void)? = nil,
+        onEdit: @escaping () -> Void
+    ) {
         self.init(
             model: model, id: comment.id, visible: visible,
+            onReply: onReply,
             onEdit: comment.viewerCanUpdate && !comment.isSending ? onEdit : nil,
             deleteKind: comment.viewerCanDelete && !comment.isSending ? .reviewComment : nil,
             pickerReactions: comment.viewerCanReact && !comment.isSending && comment.reactions.isEmpty ? [] : nil)

@@ -1,4 +1,4 @@
-import { Pencil, Trash2 } from "lucide-react";
+import { Pencil, Reply, Trash2 } from "lucide-react";
 
 import { IconButton, Spinner } from "@/components/ui";
 import type { ActivityEntry, ReactionContent, ReviewComment } from "@/lib/github/types";
@@ -10,6 +10,7 @@ interface CommentActionsProps {
   comment: ReviewComment | ActivityEntry;
   deleting: boolean;
   collapsed?: boolean;
+  onReply?: () => void;
   onEdit?: () => void;
   onDelete?: (() => Promise<void>) | null;
   onReact?: ((content: ReactionContent, reacted: boolean) => void) | null;
@@ -17,7 +18,16 @@ interface CommentActionsProps {
 }
 
 /** The enclosing group/comment reveals the row; each button highlights independently. */
-export function CommentActions({ comment, deleting, collapsed, onEdit, onDelete, onReact, className }: CommentActionsProps) {
+export function CommentActions({
+  comment,
+  deleting,
+  collapsed,
+  onReply,
+  onEdit,
+  onDelete,
+  onReact,
+  className,
+}: CommentActionsProps) {
   const edit = comment.viewerCanUpdate && comment.body !== undefined && onEdit;
   const remove = comment.viewerCanDelete && onDelete;
   // Only the expanded reaction bar has its own picker.
@@ -31,13 +41,14 @@ export function CommentActions({ comment, deleting, collapsed, onEdit, onDelete,
         aria-busy="true"
         className={cn("flex shrink-0 items-center gap-0.5", className)}
       >
+        {onReply && <span className="size-5" />}
         {edit && <span className="size-5" />}
         <span className="grid size-5 place-items-center"><Spinner size={12} /></span>
         {react && <span className="size-5" />}
       </div>
     );
   }
-  if (comment.isSending || (!edit && !remove && !react)) return null;
+  if (comment.isSending || (!onReply && !edit && !remove && !react)) return null;
 
   return (
     <div
@@ -46,6 +57,11 @@ export function CommentActions({ comment, deleting, collapsed, onEdit, onDelete,
         className,
       )}
     >
+      {onReply && (
+        <IconButton compact label="Reply" onClick={onReply}>
+          <Reply size={12} />
+        </IconButton>
+      )}
       {edit && (
         <IconButton compact label="Edit comment" onClick={edit}>
           <Pencil size={12} />

@@ -556,7 +556,9 @@ struct ActivityRow: View {
     @State private var showBoilerplate = false
     @State private var hovered = false
     @State private var editingEntry = false
+    @State private var replyingEntry = false
     @State private var editingInlineID: String?
+    @State private var replyingInlineID: String?
     @State private var hoveredInlineID: String?
     @Environment(\.openPull) private var openPull
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -603,6 +605,25 @@ struct ActivityRow: View {
         }
     }
 
+    private var canQuoteReplyEntry: Bool {
+        guard !model.isSession, !entry.isSending else { return false }
+        switch entry.kind {
+        case .comment: return true
+        case .review where hasBody: return true
+        default: return false
+        }
+    }
+
+    private var entryReplyDraftKey: String { "quote-reply:\(entry.id)" }
+
+    private func startReplyEntry() {
+        expanded = true
+        if (model.drafts[entryReplyDraftKey] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            model.drafts[entryReplyDraftKey] = quoteReplyPrefix(for: entry.body)
+        }
+        replyingEntry = true
+    }
+
     private func editEntry() {
         expanded = true
         editingEntry = true
@@ -631,7 +652,7 @@ struct ActivityRow: View {
         entry.author.flatMap { botDisplayName($0.login) ?? $0.login } ?? "ghost"
     }
 
-    private var cardCapable: Bool { hasBody || !inline.isEmpty }
+    private var cardCapable: Bool { hasBody || !inline.isEmpty || replyingEntry }
     private var expandable: Bool { !deleting && (cardCapable || !commits.isEmpty) }
     private var isCard: Bool { open && cardCapable }
     private var hidesBodyAsBoilerplate: Bool { entry.isAutomated && hasBody && !inline.isEmpty }
@@ -899,6 +920,7 @@ struct ActivityRow: View {
                 let pickerInBody = expanded && cardCapable && !entry.reactions.isEmpty
                 CommentActions(
                     model: model, id: entry.id, visible: hovered,
+                    onReply: canQuoteReplyEntry ? startReplyEntry : nil,
                     onEdit: editableCommentKind != nil ? editEntry : nil,
                     deleteKind: entry.kind == .comment && entry.viewerCanDelete ? .issueComment : nil,
                     pickerReactions: entry.viewerCanReact && !pickerInBody ? entry.reactions : nil)
@@ -969,6 +991,30 @@ struct ActivityRow: View {
                 Divider()
                 inlineComment(item)
             }
+        }
+        if replyingEntry {
+            Divider()
+            CommentReplyBox(
+                model: model,
+                draftKey: entryReplyDraftKey,
+                placeholder: "Reply to \(authorDisplayName)…",
+                onSubmit: { body in
+                    replyingEntry = false
+                    Task {
+                        let ok = await model.postComment(body)
+                        if !ok {
+                            if (model.drafts[entryReplyDraftKey] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                model.drafts[entryReplyDraftKey] = body
+                            }
+                            replyingEntry = true
+                        }
+                    }
+                },
+                onCancel: { replyingEntry = false }
+            )
+            .padding(.horizontal, 10)
+            .padding(.vertical, 10)
+            .background(Color.panel.opacity(0.4))
         }
     }
 
@@ -1133,7 +1179,11 @@ struct ActivityRow: View {
         let parts = splitPath(item.path)
         let deleting = model.isDeletingComment(item.comment.id)
         let isEditing = editingInlineID == item.comment.id
+        let isReplying = replyingInlineID == item.comment.id
         let isHovered = hoveredInlineID == item.comment.id
+        let thread = model.detail?.threads.first { $0.id == item.threadID }
+        let canReply = !model.isSession && !item.comment.isSending && (thread?.viewerCanReply ?? false)
+        let sendingReplies = thread?.comments.filter(\.isSending) ?? []
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Button { onOpenThread(item) } label: {
@@ -1177,7 +1227,12 @@ struct ActivityRow: View {
                 .help("Open \(item.path)")
                 .disabled(deleting)
                 if !isEditing || deleting {
-                    CommentActions(model: model, comment: item.comment, visible: isHovered) {
+                    CommentActions(
+                        model: model,
+                        comment: item.comment,
+                        visible: isHovered,
+                        onReply: canReply ? { replyingInlineID = item.comment.id } : nil
+                    ) {
                         editingInlineID = item.comment.id
                     }
                 }
@@ -1198,6 +1253,40 @@ struct ActivityRow: View {
                     canReact: item.comment.viewerCanReact && !item.comment.isSending,
                     onToggle: onReact.map { react in { content, reacted in react(item.comment.id, content, reacted) } })
                     .padding(.top, 2)
+            }
+            if !deleting && !sendingReplies.isEmpty {
+                ForEach(sendingReplies) { reply in
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 6) {
+                            Avatar(actor: reply.author, size: 16)
+                            Text(reply.author?.login ?? "You").fontWeight(.medium)
+                            ProgressView().controlSize(.mini)
+                            Text("Posting…").font(.system(size: 11.5)).foregroundStyle(.secondary)
+                        }
+                        MarkdownView(source: reply.body)
+                            .opacity(0.72)
+                    }
+                    .padding(.top, 6)
+                    .padding(.leading, 10)
+                    .overlay(alignment: .leading) {
+                        Rectangle().fill(Color(nsColor: .separatorColor)).frame(width: 2)
+                    }
+                }
+            }
+            if isReplying, !deleting, let thread {
+                let draftKey = "reply:\(thread.id)"
+                Composer(
+                    model: model,
+                    draftKey: draftKey,
+                    placeholder: "Reply…",
+                    busyID: draftKey,
+                    onSubmit: { publish in
+                        replyingInlineID = nil
+                        Task { await model.reply(to: thread, publish: publish) }
+                    },
+                    onCancel: { replyingInlineID = nil }
+                )
+                .padding(.top, 6)
             }
         }
         .padding(.horizontal, 10)

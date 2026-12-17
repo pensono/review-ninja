@@ -82,7 +82,16 @@ import {
   reviewerMenuItems,
   reviewText,
 } from "./status";
-import { CommentBox, CommentEditForm, excerpt, Markdown } from "./thread";
+import {
+  CommentBox,
+  CommentEditForm,
+  CommentReplyForm,
+  Composer,
+  excerpt,
+  Markdown,
+  quoteReplyPrefix,
+  restoreDraft,
+} from "./thread";
 
 const REVIEW_VERB: Record<ReviewState, string> = {
   APPROVED: "approved",
@@ -224,9 +233,13 @@ function ActivityItem({
   entry,
   isFirst,
   isLast,
+  threads,
+  hasPendingReview,
   onOpenThread,
   onOpenComments,
   onOpenCommits,
+  onComment,
+  onReply,
   onReact,
   onEdit,
   onDelete,
@@ -235,9 +248,13 @@ function ActivityItem({
   entry: ActivityEntry;
   isFirst: boolean;
   isLast: boolean;
+  threads: ReviewThread[];
+  hasPendingReview: boolean;
   onOpenThread: (threadId: string) => void;
   onOpenComments: (threadIds: string[]) => void;
   onOpenCommits: (oids: string[]) => void;
+  onComment: (body: string) => Promise<void>;
+  onReply?: (threadId: string, body: string, publish: boolean) => Promise<void>;
   onReact?: (subjectId: string, content: ReactionContent, reacted: boolean) => void;
   onEdit?: (commentId: string, kind: CommentKind, body: string) => Promise<void>;
   onDelete?: (commentId: string, kind?: CommentKind) => Promise<void>;
@@ -248,10 +265,14 @@ function ActivityItem({
   const open = expanded && !deleting;
   const [showBoilerplate, setShowBoilerplate] = useState(false);
   const [editingEntry, setEditingEntry] = useState(false);
+  const [replyingEntry, setReplyingEntry] = useState(false);
   const [editingInlineId, setEditingInlineId] = useState<string | null>(null);
+  const [replyingInlineId, setReplyingInlineId] = useState<string | null>(null);
   const { kind } = entry;
   const reactions = entry.reactions ?? [];
   const canReact = Boolean(entry.viewerCanReact && !entry.isSending && !deleting && onReact);
+  const canQuoteReplyEntry =
+    !entry.isSending && (kind.type === "comment" || (kind.type === "review" && Boolean(entry.bodyHTML)));
   const editableEntryKind: CommentKind | null =
     entry.viewerCanUpdate && entry.body !== undefined && !entry.isSending && onEdit
       ? kind.type === "comment"
@@ -263,7 +284,7 @@ function ActivityItem({
   const inline = kind.type === "review" ? kind.inline : [];
   const reviewInlineCount = kind.type === "review" ? kind.inlineComments : 0;
   const reviewState = kind.type === "review" ? kind.state : null;
-  const cardCapable = !!entry.bodyHTML || inline.length > 0;
+  const cardCapable = !!entry.bodyHTML || inline.length > 0 || replyingEntry;
   const expandable = !deleting && (cardCapable || kind.type === "push");
   const isCard = open && cardCapable;
   const hidesBodyAsBoilerplate = entry.automated && !!entry.bodyHTML && inline.length > 0;
@@ -544,6 +565,14 @@ function ActivityItem({
                 comment={entry}
                 deleting={deleting}
                 collapsed={!expanded || !cardCapable}
+                onReply={
+                  canQuoteReplyEntry
+                    ? () => {
+                        setOpen(true);
+                        setReplyingEntry(true);
+                      }
+                    : undefined
+                }
                 onEdit={
                   editableEntryKind
                     ? () => {
@@ -645,7 +674,11 @@ function ActivityItem({
                     const commentReactions = comment.reactions ?? [];
                     const commentCanReact = Boolean(comment.viewerCanReact && !comment.isSending && onReact);
                     const isEditingInline = editingInlineId === comment.id;
+                    const isReplyingInline = replyingInlineId === comment.id;
                     const deletingInline = isDeletingComment(comment.id);
+                    const thread = threads.find((t) => t.id === threadId);
+                    const canReplyInline = Boolean(!comment.isSending && thread?.viewerCanReply && onReply);
+                    const sendingReplies = thread?.comments.filter((c) => c.isSending) ?? [];
                     return (
                       <div key={comment.id} className="group/comment px-2.5 py-2.5">
                         <div className={cn("flex items-center gap-2", !deletingInline && "mb-1.5")}>
@@ -681,6 +714,7 @@ function ActivityItem({
                             <CommentActions
                               comment={comment}
                               deleting={deletingInline}
+                              onReply={canReplyInline ? () => setReplyingInlineId(comment.id) : undefined}
                               onEdit={onEdit ? () => setEditingInlineId(comment.id) : undefined}
                               onDelete={onDelete ? () => onDelete(comment.id, "review-comment") : undefined}
                               onReact={onReact ? (content, reacted) => onReact(comment.id, content, reacted) : undefined}
@@ -706,10 +740,56 @@ function ActivityItem({
                             className="mt-2"
                           />
                         )}
+                        {!deletingInline && sendingReplies.length > 0 && (
+                          <div className="mt-2 space-y-2 border-l-2 border-line pl-2.5">
+                            {sendingReplies.map((reply) => (
+                              <div key={reply.id} className="space-y-1">
+                                <div className="flex items-center gap-1.5 text-xs">
+                                  <Avatar src={reply.author?.avatarUrl} name={reply.author?.login ?? "You"} size={16} />
+                                  <span className="font-medium text-fg">{reply.author?.login ?? "You"}</span>
+                                  <Spinner size={11} />
+                                  <span className="text-fg-3">Posting…</span>
+                                </div>
+                                <div className="opacity-75">
+                                  <Markdown html={reply.bodyHTML} />
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                        {!deletingInline && isReplyingInline && thread && onReply && (
+                          <div className="mt-2.5">
+                            <Composer
+                              draftKey={`reply:${thread.id}`}
+                              placeholder="Reply…"
+                              hasPendingReview={hasPendingReview}
+                              onSubmit={(body, publish) => {
+                                setReplyingInlineId(null);
+                                return onReply(thread.id, body, publish).catch((error) => {
+                                  restoreDraft(`reply:${thread.id}`, body);
+                                  setReplyingInlineId(comment.id);
+                                  throw error;
+                                });
+                              }}
+                              onCancel={() => setReplyingInlineId(null)}
+                            />
+                          </div>
+                        )}
                       </div>
                     );
                   })}
                   </div>
+                </div>
+              )}
+              {replyingEntry && (
+                <div className="border-t border-line-soft bg-panel/40 px-2.5 py-2.5">
+                  <CommentReplyForm
+                    draftKey={`quote-reply:${entry.id}`}
+                    initialQuote={quoteReplyPrefix(entry.body ?? excerpt(entry))}
+                    placeholder={`Reply to ${displayName}…`}
+                    onSubmit={onComment}
+                    onCancel={() => setReplyingEntry(false)}
+                  />
                 </div>
               )}
             </Collapsible>
@@ -792,6 +872,7 @@ interface OverviewProps {
   /** Shows the changes of the run of commits that holds them all. */
   onOpenCommits: (oids: string[]) => void;
   onComment: (body: string) => Promise<void>;
+  onReply?: (threadId: string, body: string, publish: boolean) => Promise<void>;
   /** Closing it or changing whether it is a draft, opened from its state; plain text without any. */
   stateMenu: MenuItem[];
   /** A change from `stateMenu` is slow to reach GitHub. */
@@ -848,6 +929,7 @@ export function Overview({
   onOpenComments,
   onOpenCommits,
   onComment,
+  onReply,
   stateMenu,
   stateSlow,
   editingTitle: editingTitleProp,
@@ -1239,8 +1321,12 @@ export function Overview({
                     entry={entry}
                     isFirst={index === 0}
                     isLast={index === pull.activity.length - 1}
+                    threads={pull.threads}
+                    hasPendingReview={Boolean(pull.pendingReviewId)}
                     onOpenComments={onOpenComments}
                     onOpenCommits={onOpenCommits}
+                    onComment={onComment}
+                    onReply={onReply}
                     onReact={onReact ? (id, content, reacted) => void onReact(id, content, reacted) : undefined}
                     onEdit={onEditComment}
                     onDelete={onDeleteComment}

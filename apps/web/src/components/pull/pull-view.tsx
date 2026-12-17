@@ -1466,6 +1466,7 @@ function PullWorkspace({
               onOpenComments={openReviewComments}
               onOpenCommits={openCommits}
               onComment={actions.comment}
+              onReply={actions.reply}
               stateMenu={stateMenu}
               stateSlow={stateSlow}
               editingTitle={renamingTitleFor === pull.id}

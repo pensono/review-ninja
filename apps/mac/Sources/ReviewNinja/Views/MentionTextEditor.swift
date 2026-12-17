@@ -343,6 +343,8 @@ private struct MentionTextViewRepresentable: NSViewRepresentable {
             DispatchQueue.main.async { [weak textView] in
                 guard let textView, let window = textView.window, textView.isEditable else { return }
                 window.makeFirstResponder(textView)
+                let end = (textView.string as NSString).length
+                textView.setSelectedRange(NSRange(location: end, length: 0))
             }
         }
         return scroll
