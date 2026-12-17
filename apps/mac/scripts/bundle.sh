@@ -229,13 +229,35 @@ else
   fi
 
   sign_sparkle --force --options runtime --timestamp --sign "$identity"
-  sign_helpers --force --options runtime --timestamp --sign "$identity"
+
+  helper_sign_args=(--force --options runtime --timestamp --sign "$identity")
+  app_sandboxed="false"
+  if [[ "$is_appstore" == "true" ]]; then
+    app_sandboxed="true"
+  elif [[ -n "$entitlements" && -f "$entitlements" ]]; then
+    sandbox_val=$(/usr/libexec/PlistBuddy -c "Print :com.apple.security.app-sandbox" "$entitlements" 2>/dev/null || true)
+    if [[ "$sandbox_val" == "true" ]]; then
+      app_sandboxed="true"
+    fi
+  fi
+  if [[ "$app_sandboxed" == "true" ]]; then
+    helper_sign_args+=(--entitlements "Resources/ReviewNinja-Helper-AppStore.entitlements")
+  fi
+  sign_helpers "${helper_sign_args[@]}"
 
   sign_args=(--force --options runtime --timestamp --sign "$identity")
   if [[ -n "$entitlements" ]]; then
     sign_args+=(--entitlements "$entitlements")
   fi
   codesign "${sign_args[@]}" "$staging"
+
+  if [[ "$app_sandboxed" == "true" && -x "$staging/Contents/Helpers/fx" ]]; then
+    helper_entitlements="$(codesign -d --entitlements - --xml "$staging/Contents/Helpers/fx" 2>/dev/null || true)"
+    if [[ "$helper_entitlements" != *"com.apple.security.app-sandbox"* || "$helper_entitlements" != *"com.apple.security.inherit"* ]]; then
+      echo "error: embedded helper fx is missing required App Sandbox inherit entitlements (would fail App Store Connect 90296)." >&2
+      exit 1
+    fi
+  fi
 
   if [[ -n "$profile_plist" ]]; then
     # Fail fast if the certificate used by codesign is not in the provisioning profile
