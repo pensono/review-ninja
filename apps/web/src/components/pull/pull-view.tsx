@@ -856,15 +856,21 @@ function PullWorkspace({
   );
   const moreMenu = useMemo<MenuItem[]>(
     () => [
-      ...(pull.viewerCanUpdate
+      ...(pull.url
         ? [
-            { label: "Rename pull request", onSelect: startTitleRename },
-            ...(stateMenu.length > 0 ? (["separator"] as const) : []),
+            {
+              label: "Copy GitHub link",
+              onSelect: () => {
+                void navigator.clipboard?.writeText(pull.url).then(() => showToast("Copied GitHub link", "success"));
+              },
+            },
           ]
         : []),
+      ...(pull.viewerCanUpdate ? [{ label: "Rename pull request", onSelect: startTitleRename }] : []),
+      ...((pull.url || pull.viewerCanUpdate) && stateMenu.length > 0 ? (["separator"] as const) : []),
       ...stateMenu,
     ],
-    [pull.viewerCanUpdate, stateMenu, startTitleRename],
+    [pull.url, pull.viewerCanUpdate, stateMenu, startTitleRename],
   );
 
   const commands = useMemo<Command[]>(

@@ -16,8 +16,14 @@ final class AppModel {
     }
 
     struct Toast: Identifiable, Equatable {
+        enum Kind: Equatable {
+            case warning
+            case success
+        }
+
         let id = UUID()
         var message: String
+        var kind: Kind = .warning
     }
 
     private(set) var session: Session = .starting
@@ -1592,13 +1598,13 @@ final class AppModel {
 
     // MARK: Feedback
 
-    func showToast(_ message: String) {
+    func showToast(_ message: String, kind: Toast.Kind = .warning) {
         Logger.session.info("Told the user: \(message)")
-        let toast = Toast(message: message)
+        let toast = Toast(message: message, kind: kind)
         self.toast = toast
         toastTask?.cancel()
         toastTask = Task {
-            try? await Task.sleep(for: .seconds(6))
+            try? await Task.sleep(for: .seconds(kind == .success ? 3 : 6))
             if !Task.isCancelled, self.toast == toast { self.toast = nil }
         }
     }

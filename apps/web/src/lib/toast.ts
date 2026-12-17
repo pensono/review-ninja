@@ -3,10 +3,11 @@ import { useSyncExternalStore } from "react";
 export interface Toast {
   id: number;
   message: string;
-  kind: "error" | "info";
+  kind: "error" | "info" | "success";
 }
 
 const DURATION_MS = 6000;
+const SUCCESS_DURATION_MS = 3000;
 
 let toasts: Toast[] = [];
 let nextId = 1;
@@ -24,7 +25,7 @@ export function dismissToast(id: number) {
 export function showToast(message: string, kind: Toast["kind"] = "info") {
   const id = nextId++;
   publish([...toasts, { id, message, kind }]);
-  setTimeout(() => dismissToast(id), DURATION_MS);
+  setTimeout(() => dismissToast(id), kind === "success" ? SUCCESS_DURATION_MS : DURATION_MS);
 }
 
 export function useToasts(): Toast[] {

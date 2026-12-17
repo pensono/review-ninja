@@ -3427,7 +3427,7 @@ private struct PreviewCommentPopover: View {
                 model.drafts[draftKey] = nil
                 tabs.pendingScreenshot = nil
                 tabs.showCommentPopover = false
-                app.showToast("Preview comment posted")
+                app.showToast("Preview comment posted", kind: .success)
             } else {
                 postError = "Could not post comment to GitHub."
             }

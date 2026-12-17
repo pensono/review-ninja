@@ -1,6 +1,6 @@
 "use client";
 
-import { X } from "lucide-react";
+import { CheckCircle2, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { CommandPalette } from "@/components/command-palette";
@@ -29,6 +29,7 @@ function Toaster() {
             toast.kind === "error" && "text-del",
           )}
         >
+          {toast.kind === "success" && <CheckCircle2 size={14} className="mt-0.5 shrink-0 text-add" aria-hidden />}
           <span className="selectable min-w-0 flex-1 text-fg">{toast.message}</span>
           <button
             type="button"

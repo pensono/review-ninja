@@ -40,7 +40,12 @@ struct RootView: View {
         .overlay(alignment: .bottom) {
             if let toast = app.toast {
                 HStack(spacing: 8) {
-                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Color.warning)
+                    switch toast.kind {
+                    case .warning:
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Color.warning)
+                    case .success:
+                        Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.diffAdd)
+                    }
                     Text(toast.message).lineLimit(3)
                     Button {
                         app.toast = nil
@@ -587,16 +592,24 @@ private struct PullView: View {
         }
         ToolbarItem(placement: .primaryAction) {
             if let summary = model.detail?.summary,
-                PullStateButtons.available(summary) || summary.viewerCanUpdate == true
+                summary.url != nil || PullStateButtons.available(summary) || summary.viewerCanUpdate == true
             {
+                let hasGeneral = summary.url != nil || summary.viewerCanUpdate == true
                 Menu {
+                    if let url = summary.url {
+                        Button("Copy GitHub Link", systemImage: "link") {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(url.absoluteString, forType: .string)
+                            app.showToast("Copied GitHub link", kind: .success)
+                        }
+                    }
                     if summary.viewerCanUpdate == true {
                         Button("Rename Pull Request", systemImage: "pencil") {
                             model.beginTitleEdit()
                         }
-                        if PullStateButtons.available(summary) {
-                            Divider()
-                        }
+                    }
+                    if hasGeneral && PullStateButtons.available(summary) {
+                        Divider()
                     }
                     if PullStateButtons.available(summary) {
                         PullStateButtons(app: app, pull: summary)

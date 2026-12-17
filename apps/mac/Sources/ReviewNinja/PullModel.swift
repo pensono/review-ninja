@@ -2815,9 +2815,9 @@ final class PullModel {
             drafts[key] = nil
             closeComposer()
             switch delivery {
-            case .started: app.showToast("Sent to Grok Build")
-            case .steered: app.showToast("Sent to Grok Build (steered)")
-            case .queued: app.showToast("Queued in Grok Build")
+            case .started: app.showToast("Sent to Grok Build", kind: .success)
+            case .steered: app.showToast("Sent to Grok Build (steered)", kind: .success)
+            case .queued: app.showToast("Queued in Grok Build", kind: .success)
             }
         } catch {
             Logger.pull.error("Send to Grok Build failed: \(error)")
