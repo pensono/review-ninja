@@ -3,6 +3,7 @@
 import {
   ArrowRight,
   ArrowUp,
+  ArrowUpRight,
   Check,
   ChevronDown,
   ChevronRight,
@@ -344,6 +345,7 @@ function ActivityItem({
     <>
       <Avatar src={entry.author?.avatarUrl} name={displayName} size={16} invertInDark={author === CODEX_LOGIN} />
       <span className="shrink-0 font-medium text-fg">{displayName}</span>
+      {entry.automated && reviewState === null && botDisplayName(author) === null && <Badge>Bot</Badge>}
       <span className="shrink-0">
         <span
           className={cn(
@@ -459,7 +461,6 @@ function ActivityItem({
       {entry.hiddenReason !== null && (
         <Badge>{entry.hiddenReason ? `Hidden as ${entry.hiddenReason}` : "Hidden"}</Badge>
       )}
-      {entry.automated && reviewState === null && botDisplayName(author) === null && <Badge>Bot</Badge>}
     </>
   );
 
@@ -472,7 +473,7 @@ function ActivityItem({
         </span>
       ) : (
         <span
-          className="w-[56px] shrink-0 text-right text-xs whitespace-nowrap text-fg-3 tabular-nums"
+          className="shrink-0 text-right text-xs whitespace-nowrap text-fg-3 tabular-nums"
           title={new Date(entry.at).toLocaleString()}
         >
           <Ago at={entry.at} phrase />
@@ -537,29 +538,9 @@ function ActivityItem({
             ) : (
               <div className="flex h-full min-w-0 flex-1 items-center gap-2 pr-2 pl-2.5">{headerContent}</div>
             )}
-            {kind.type === "push" ? (
-              <button
-                type="button"
-                onClick={() => onOpenCommits(kind.commits.map((commit) => commit.oid))}
-                className="mr-2 h-6 shrink-0 rounded bg-hover px-2 text-[11.5px] text-fg-2 hover:bg-active hover:text-fg"
-              >
-                View changes
-              </button>
-            ) : (
-              inline.length > 0 && (
-                <button
-                  type="button"
-                  title="Open comments in the Comments tab"
-                  onClick={() => onOpenComments(inline.map((item) => item.threadId))}
-                  className="mr-2 h-6 shrink-0 rounded bg-hover px-2 text-[11.5px] text-fg-2 hover:bg-active hover:text-fg"
-                >
-                  View comments
-                </button>
-              )
-            )}
             {(!editingEntry || deleting) && (
               <CommentActions
-                className="mr-1"
+                className="mr-1.5"
                 comment={entry}
                 deleting={deleting}
                 collapsed={!expanded || !cardCapable}
@@ -643,7 +624,22 @@ function ActivityItem({
                 </div>
               )}
               {inline.length > 0 && (
-                <div className="divide-y divide-line-soft border-t border-line-soft">
+                <div className="border-t border-line-soft">
+                  <div className="flex h-8 items-center justify-between gap-2 bg-panel/40 px-2.5">
+                    <span className="text-[11.5px] text-fg-3">
+                      {inline.length} inline {inline.length === 1 ? "comment" : "comments"}
+                    </span>
+                    <button
+                      type="button"
+                      title="Open comments in the Comments tab"
+                      onClick={() => onOpenComments(inline.map((item) => item.threadId))}
+                      className="inline-flex h-6 shrink-0 items-center gap-1 rounded border border-line bg-bg px-2 text-[11.5px] font-medium text-fg hover:bg-hover"
+                    >
+                      <span>Open in Comments</span>
+                      <ArrowUpRight size={11} aria-hidden />
+                    </button>
+                  </div>
+                  <div className="divide-y divide-line-soft border-t border-line-soft">
                   {inline.map(({ threadId, path, line, replyTo, comment, isResolved, isOutdated }) => {
                     const { dir, file } = splitPath(path);
                     const commentReactions = comment.reactions ?? [];
@@ -713,6 +709,7 @@ function ActivityItem({
                       </div>
                     );
                   })}
+                  </div>
                 </div>
               )}
             </Collapsible>
@@ -720,33 +717,64 @@ function ActivityItem({
         </div>
         {kind.type === "push" && (
           <Collapsible open={open}>
-            <div className="mt-1 mb-1 overflow-hidden rounded-lg border border-line-soft bg-panel/50 py-1">
-              {kind.commits.map((commit) => (
-                <div key={commit.oid} className="group/commit flex h-6 items-center hover:bg-hover">
-                  <button
-                    type="button"
-                    title="View this commit's changes"
-                    onClick={() => onOpenCommits([commit.oid])}
-                    className="flex h-full min-w-0 flex-1 items-center gap-2 pl-2.5 text-left"
-                  >
-                    <code className="shrink-0 font-mono text-[11px] text-fg-3">{commit.shortOid}</code>
-                    <span className="truncate">{commit.headline}</span>
-                    <span className="ml-auto shrink-0 text-xs text-fg-3" title={new Date(commit.at).toLocaleString()}>
-                      <Ago at={commit.at} phrase />
-                    </span>
-                  </button>
-                  <a
-                    href={commit.url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    aria-label="Open on GitHub"
-                    title="Open on GitHub"
-                    className="flex h-full w-8 shrink-0 items-center justify-center text-fg-3 opacity-0 group-hover/commit:opacity-100 hover:text-fg focus-visible:opacity-100"
-                  >
-                    <ExternalLink size={12} />
-                  </a>
-                </div>
-              ))}
+            <div className="mt-1 mb-1 overflow-hidden rounded-lg border border-line-soft bg-panel/50">
+              {kind.commits.length === 1 ? (
+                kind.commits.map((commit) => (
+                  <div key={commit.oid} className="flex h-8 items-center gap-2 px-2.5 hover:bg-hover">
+                    <button
+                      type="button"
+                      title="View this commit's changes"
+                      onClick={() => onOpenCommits([commit.oid])}
+                      className="flex h-full min-w-0 flex-1 items-center gap-2 text-left"
+                    >
+                      <code className="shrink-0 font-mono text-[11px] text-fg-3">{commit.shortOid}</code>
+                      <span className="truncate">{commit.headline}</span>
+                    </button>
+                    <button
+                      type="button"
+                      title="View this commit's changes"
+                      onClick={() => onOpenCommits([commit.oid])}
+                      className="inline-flex h-6 shrink-0 items-center gap-1 rounded border border-line bg-bg px-2 text-[11.5px] font-medium text-fg hover:bg-hover"
+                    >
+                      <span>View Changes</span>
+                      <ArrowUpRight size={11} aria-hidden />
+                    </button>
+                  </div>
+                ))
+              ) : (
+                <>
+                  <div className="flex h-8 items-center justify-between gap-2 border-b border-line-soft px-2.5">
+                    <span className="text-[11.5px] text-fg-3">{kind.commits.length} commits</span>
+                    <button
+                      type="button"
+                      title={`View changes of these ${kind.commits.length} commits`}
+                      onClick={() => onOpenCommits(kind.commits.map((commit) => commit.oid))}
+                      className="inline-flex h-6 shrink-0 items-center gap-1 rounded border border-line bg-bg px-2 text-[11.5px] font-medium text-fg hover:bg-hover"
+                    >
+                      <span>View Changes</span>
+                      <ArrowUpRight size={11} aria-hidden />
+                    </button>
+                  </div>
+                  <div className="py-1">
+                    {kind.commits.map((commit) => (
+                      <div key={commit.oid} className="flex h-6 items-center hover:bg-hover">
+                        <button
+                          type="button"
+                          title="View this commit's changes"
+                          onClick={() => onOpenCommits([commit.oid])}
+                          className="flex h-full min-w-0 flex-1 items-center gap-2 px-2.5 text-left"
+                        >
+                          <code className="shrink-0 font-mono text-[11px] text-fg-3">{commit.shortOid}</code>
+                          <span className="truncate">{commit.headline}</span>
+                          <span className="ml-auto shrink-0 text-xs text-fg-3" title={new Date(commit.at).toLocaleString()}>
+                            <Ago at={commit.at} phrase />
+                          </span>
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </>
+              )}
             </div>
           </Collapsible>
         )}

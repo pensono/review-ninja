@@ -741,11 +741,34 @@ struct ActivityRow: View {
 
                 if open && !commits.isEmpty {
                     VStack(alignment: .leading, spacing: 0) {
-                        ForEach(commits, id: \.oid) { commit in
-                            CommitRow(commit: commit) { onOpenCommits([commit.oid]) }
+                        if commits.count == 1, let commit = commits.first {
+                            CommitRow(commit: commit, actionTitle: "View Changes") {
+                                onOpenCommits([commit.oid])
+                            }
+                        } else {
+                            HStack(spacing: 8) {
+                                Text("\(commits.count) commits")
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(.secondary)
+                                Spacer(minLength: 8)
+                                drawerActionButton(
+                                    "View Changes",
+                                    help: "Show the changes of these \(commits.count) commits"
+                                ) {
+                                    onOpenCommits(commits.map(\.oid))
+                                }
+                            }
+                            .padding(.horizontal, 10)
+                            .frame(height: 32)
+                            Divider()
+                            VStack(alignment: .leading, spacing: 0) {
+                                ForEach(commits, id: \.oid) { commit in
+                                    CommitRow(commit: commit) { onOpenCommits([commit.oid]) }
+                                }
+                            }
+                            .padding(.vertical, 4)
                         }
                     }
-                    .padding(.vertical, 4)
                     .background(Color.panel.opacity(0.6), in: RoundedRectangle(cornerRadius: 7))
                     .overlay {
                         RoundedRectangle(cornerRadius: 7)
@@ -810,15 +833,26 @@ struct ActivityRow: View {
             .background(Color(nsColor: Theme.background), in: Circle())
     }
 
-    private func actionButton(_ title: String, help: String, action: @escaping () -> Void) -> some View {
-        Button(title, action: action)
-            .buttonStyle(.plain)
-            .font(.system(size: 11.5))
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2)
-            .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 4))
-            .help(help)
+    private func drawerActionButton(_ title: String, help: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                Text(title)
+                Image(systemName: "arrow.up.right")
+                    .font(.system(size: 9, weight: .semibold))
+            }
+            .font(.system(size: 11.5, weight: .medium))
+            .foregroundStyle(.primary)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 5))
+            .overlay {
+                RoundedRectangle(cornerRadius: 5)
+                    .strokeBorder(Color(nsColor: .separatorColor))
+            }
+        }
+        .buttonStyle(.plain)
+        .handCursor()
+        .help(help)
     }
 
     private var trailingMeta: some View {
@@ -837,7 +871,7 @@ struct ActivityRow: View {
                     .foregroundStyle(.tertiary)
                     .monospacedDigit()
                     .lineLimit(1)
-                    .frame(width: 56, alignment: .trailing)
+                    .fixedSize()
             }
             Image(systemName: "chevron.right")
                 .font(.system(size: 9, weight: .semibold))
@@ -860,20 +894,6 @@ struct ActivityRow: View {
             } else {
                 header
             }
-            if !commits.isEmpty {
-                actionButton(
-                    "View Changes",
-                    help: "Show the changes of \(commits.count == 1 ? "this commit" : "these commits")"
-                ) {
-                    onOpenCommits(commits.map(\.oid))
-                }
-                .padding(.trailing, 8)
-            } else if !inline.isEmpty {
-                actionButton("View Comments", help: "Open comments in the Comments tab") {
-                    onOpenComments(inline)
-                }
-                .padding(.trailing, 8)
-            }
             if !editingEntry && !entry.isSending {
                 // Keep the action slots in place while the body collapses for deletion.
                 let pickerInBody = expanded && cardCapable && !entry.reactions.isEmpty
@@ -882,7 +902,7 @@ struct ActivityRow: View {
                     onEdit: editableCommentKind != nil ? editEntry : nil,
                     deleteKind: entry.kind == .comment && entry.viewerCanDelete ? .issueComment : nil,
                     pickerReactions: entry.viewerCanReact && !pickerInBody ? entry.reactions : nil)
-                .padding(.trailing, 4)
+                .padding(.trailing, 6)
             }
             if expandable {
                 Button(action: toggleOpen) { trailingMeta }
@@ -932,6 +952,19 @@ struct ActivityRow: View {
                 .padding(.vertical, 8)
         }
         if !inline.isEmpty {
+            Divider()
+            HStack(spacing: 8) {
+                Text("\(inline.count) inline \(inline.count == 1 ? "comment" : "comments")")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 8)
+                drawerActionButton("Open in Comments", help: "Open comments in the Comments tab") {
+                    onOpenComments(inline)
+                }
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 32)
+            .background(Color.panel.opacity(0.4))
             ForEach(inline, id: \.comment.id) { item in
                 Divider()
                 inlineComment(item)
@@ -990,6 +1023,9 @@ struct ActivityRow: View {
         return HStack(spacing: 6) {
             Avatar(actor: entry.author, size: 16, invertsInDark: authorLogin == codexLogin)
             Text(authorDisplayName).fontWeight(.medium).fixedSize()
+            if entry.isAutomated && reviewState == nil && botDisplayName(authorLogin) == nil {
+                Badge(text: "Bot").fixedSize()
+            }
             if let suffix = reviewCommentSuffix {
                 (Text(verb)
                     .fontWeight(isEmphasizedVerb ? .medium : .regular)
@@ -1080,9 +1116,6 @@ struct ActivityRow: View {
             Spacer(minLength: 8)
             if let reason = entry.hiddenReason {
                 Badge(text: reason.isEmpty ? "Hidden" : "Hidden as \(reason)")
-            }
-            if entry.isAutomated && reviewState == nil && botDisplayName(authorLogin) == nil {
-                Badge(text: "Bot")
             }
         }
         .padding(.leading, 10)
@@ -1180,11 +1213,11 @@ struct ActivityRow: View {
     }
 }
 
-/// A pushed commit, which opens its changes; GitHub's page for it is a link at the end.
+/// A pushed commit, which opens its changes in the diff view.
 private struct CommitRow: View {
     let commit: PushedCommit
+    var actionTitle: String? = nil
     let onOpen: () -> Void
-    @State private var hovered = false
 
     var body: some View {
         HStack(spacing: 8) {
@@ -1193,25 +1226,38 @@ private struct CommitRow: View {
                     Text(commit.shortOid).font(.system(size: 11, design: .monospaced)).foregroundStyle(.tertiary)
                     Text(commit.headline).lineLimit(1)
                     Spacer(minLength: 8)
-                    Ago(commit.date, phrase: true).foregroundStyle(.tertiary).fixedSize()
+                    if actionTitle == nil {
+                        Ago(commit.date, phrase: true).foregroundStyle(.tertiary).fixedSize()
+                    }
                 }
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .help("Show this commit's changes")
-            if let url = commit.url {
-                Link(destination: url) {
-                    Image(systemName: "arrow.up.right").font(.system(size: 10, weight: .medium))
+            if let actionTitle {
+                Button(action: onOpen) {
+                    HStack(spacing: 4) {
+                        Text(actionTitle)
+                        Image(systemName: "arrow.up.right")
+                            .font(.system(size: 9, weight: .semibold))
+                    }
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(.primary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 5))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 5)
+                            .strokeBorder(Color(nsColor: .separatorColor))
+                    }
                 }
                 .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
-                .opacity(hovered ? 1 : 0)
-                .help("Open on GitHub")
+                .handCursor()
+                .help("Show this commit's changes")
             }
         }
         .padding(.horizontal, 10)
-        .frame(height: 22)
-        .onHover { hovered = $0 }
+        .frame(height: actionTitle != nil ? 32 : 22)
     }
 }
 
