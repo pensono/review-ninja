@@ -53,13 +53,7 @@ struct HeaderActionButton: View {
             let verb = update ? "Update" : "Submit"
             Text(pending > 0 ? "\(verb) Review (\(pending))" : "\(verb) Review")
         case .approved:
-            HStack(spacing: 5) {
-                Image(systemName: "checkmark")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(Color.diffAdd)
-                    .accessibilityHidden(true)
-                Text("Approved")
-            }
+            Text("Approved")
         case .merge:
             switch merge {
             case .conflicts: Text("Merge Conflicts")
@@ -96,7 +90,7 @@ struct HeaderActionButton: View {
     @ViewBuilder private func styled(_ button: some View, action: HeaderAction, merge: MergeButton) -> some View {
         switch action {
         case .review: button.buttonStyle(.borderedProminent)
-        case .approved: button
+        case .approved: button.buttonStyle(.borderedProminent).tint(.merge)
         case .merge:
             switch merge {
             case .conflicts: button.buttonStyle(.borderedProminent).tint(.warning)

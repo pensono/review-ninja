@@ -3,7 +3,6 @@
 import {
   ArrowRight,
   Beaker,
-  Check,
   ClipboardList,
   Columns2,
   Ellipsis,
@@ -535,12 +534,12 @@ export function PullHeader({
         )}
         {action.type === "approved" && (
           <Button
+            variant="merge"
             aria-expanded={reviewOpen}
             aria-haspopup="dialog"
             onClick={() => onReviewOpenChange(!reviewOpen)}
             title="You approved this. Merge or change your review (R)"
           >
-            <Check size={13} className="text-add" />
             Approved
           </Button>
         )}
