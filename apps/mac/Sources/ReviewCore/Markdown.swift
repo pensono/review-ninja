@@ -6,6 +6,42 @@ public enum MarkdownImageWidthKey: AttributedStringKey {
     public static let name = "ReviewNinja.markdownImageWidth"
 }
 
+/// Explicit display height (in points) parsed from an HTML `<img height="...">` attribute.
+public enum MarkdownImageHeightKey: AttributedStringKey {
+    public typealias Value = Double
+    public static let name = "ReviewNinja.markdownImageHeight"
+}
+
+/// Dark-mode image URL from `<picture><source media="(prefers-color-scheme: dark)" srcset="...">`.
+public enum MarkdownImageDarkURLKey: AttributedStringKey {
+    public typealias Value = URL
+    public static let name = "ReviewNinja.markdownImageDarkURL"
+}
+
+/// Light-mode image URL from `<picture><source media="(prefers-color-scheme: light)" srcset="...">`.
+public enum MarkdownImageLightURLKey: AttributedStringKey {
+    public typealias Value = URL
+    public static let name = "ReviewNinja.markdownImageLightURL"
+}
+
+/// Horizontal alignment hint parsed from an HTML `<img align="...">` attribute (e.g. `"right"`).
+public enum MarkdownImageAlignKey: AttributedStringKey {
+    public typealias Value = String
+    public static let name = "ReviewNinja.markdownImageAlign"
+}
+
+/// Marks text inside an HTML `<sub>...</sub>` element.
+public enum MarkdownSubscriptKey: AttributedStringKey {
+    public typealias Value = Bool
+    public static let name = "ReviewNinja.markdownSubscript"
+}
+
+/// Marks text inside an HTML `<sup>...</sup>` element.
+public enum MarkdownSuperscriptKey: AttributedStringKey {
+    public typealias Value = Bool
+    public static let name = "ReviewNinja.markdownSuperscript"
+}
+
 /// Maps raw Markdown image URLs (such as private GitHub `user-attachments` or relative repo paths)
 /// to the signed/resolved URLs GitHub emits in `bodyHTML`.
 public final class MarkdownImageMap: @unchecked Sendable {
@@ -23,7 +59,7 @@ public final class MarkdownImageMap: @unchecked Sendable {
     }
 
     public func register(body: String, bodyHTML: String?) {
-        guard let bodyHTML, bodyHTML.contains("<img") else { return }
+        guard let bodyHTML, bodyHTML.contains("<img") || bodyHTML.contains("<source") else { return }
         let pairs = Self.match(body: body, bodyHTML: bodyHTML)
         guard !pairs.isEmpty else { return }
         lock.lock()
@@ -92,23 +128,34 @@ public final class MarkdownImageMap: @unchecked Sendable {
         let canonical: String?
     }
 
-    private static let imgTagRegex = try! NSRegularExpression(
-        pattern: #"<img\b([^>]*)>"#, options: [.caseInsensitive, .dotMatchesLineSeparators])
+    private static let imgOrSourceTagRegex = try! NSRegularExpression(
+        pattern: #"<(img|source)\b([^>]*)>"#, options: [.caseInsensitive, .dotMatchesLineSeparators])
 
     private static func extractHTMLImages(in html: String) -> [HTMLImage] {
         let range = NSRange(html.startIndex..., in: html)
         var out: [HTMLImage] = []
-        for match in imgTagRegex.matches(in: html, range: range) {
-            guard let attrsRange = Range(match.range(at: 1), in: html) else { continue }
-            let attrs = String(html[attrsRange])
-            let classAttr = htmlAttribute("class", in: attrs) ?? ""
-            if classAttr.contains("emoji") { continue }
-            guard let srcStr = htmlAttribute("src", in: attrs).map(decodeEntities),
-                  !srcStr.contains("githubassets.com/images/icons/emoji/"),
-                  let src = URL(string: srcStr)
+        for match in imgOrSourceTagRegex.matches(in: html, range: range) {
+            guard let tagRange = Range(match.range(at: 1), in: html),
+                  let attrsRange = Range(match.range(at: 2), in: html)
             else { continue }
-            let canonical = htmlAttribute("data-canonical-src", in: attrs).map(decodeEntities)
-            out.append(HTMLImage(src: src, canonical: canonical))
+            let tag = html[tagRange].lowercased()
+            let attrs = String(html[attrsRange])
+            if tag == "img" {
+                let classAttr = htmlAttribute("class", in: attrs) ?? ""
+                if classAttr.contains("emoji") { continue }
+                guard let srcStr = htmlAttribute("src", in: attrs).map(decodeEntities),
+                      !srcStr.contains("githubassets.com/images/icons/emoji/"),
+                      let src = URL(string: srcStr)
+                else { continue }
+                let canonical = htmlAttribute("data-canonical-src", in: attrs).map(decodeEntities)
+                out.append(HTMLImage(src: src, canonical: canonical))
+            } else if let srcset = htmlAttribute("srcset", in: attrs).map(decodeEntities),
+                      let firstURL = firstSrcsetURL(from: srcset),
+                      let src = URL(string: firstURL)
+            {
+                let canonical = htmlAttribute("data-canonical-src", in: attrs).map(decodeEntities)
+                out.append(HTMLImage(src: src, canonical: canonical))
+            }
         }
         return out
     }
@@ -274,6 +321,7 @@ public indirect enum MarkdownBlock: Hashable {
     case list(MarkdownList)
     case quote([MarkdownBlock])
     case table(MarkdownTable)
+    case details(summary: [MarkdownBlock], open: Bool, blocks: [MarkdownBlock])
     case rule
 }
 
@@ -325,9 +373,20 @@ private final class Node {
 
 private struct ParsedImage {
     let url: URL
+    let darkURL: URL?
+    let lightURL: URL?
     let alt: String
     let link: URL?
     let width: Double?
+    let height: Double?
+    let align: String?
+}
+
+private func firstSrcsetURL(from srcset: String) -> String? {
+    let firstCandidate = srcset.split(separator: ",", maxSplits: 1).first?
+        .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    guard !firstCandidate.isEmpty else { return nil }
+    return firstCandidate.split(whereSeparator: \.isWhitespace).first.map(String.init)
 }
 
 private func replacing(_ pattern: String, in text: String, with template: String) -> String {
@@ -380,13 +439,19 @@ public enum Markdown {
 
     private static let tokenStart: Character = "\u{E000}"
     private static let tokenEnd: Character = "\u{E001}"
+    private static let subStart: Character = "\u{E002}"
+    private static let subEnd: Character = "\u{E003}"
+    private static let supStart: Character = "\u{E004}"
+    private static let supEnd: Character = "\u{E005}"
+    private static let lineBreakToken: Character = "\u{E006}"
 
-    // Matches (outside code) HTML linked images, HTML images, Markdown linked images, and Markdown images.
+    // Matches (outside code) HTML linked images (including <picture> and optional <sup>/<sub> wrappers),
+    // HTML <picture> elements, HTML <img> tags, Markdown linked images, and Markdown images.
     private static let combinedImageRegex = try! NSRegularExpression(
         pattern: #"""
-        <a\b([^>]*)>\s*(?:<picture\b[^>]*>[\s\S]*?)?<img\b([^>]*)/?>(?:[\s\S]*?</picture>)?\s*</a>
+        <a\b([^>]*)>\s*(?:<(?:sup|sub)\b[^>]*>\s*)?(?:<picture\b[^>]*>([\s\S]*?)</picture>|<img\b([^>]*)/?>)(?:\s*</(?:sup|sub)>)?\s*</a>
         |
-        <picture\b[^>]*>[\s\S]*?<img\b([^>]*)/?>[\s\S]*?</picture>
+        <picture\b[^>]*>([\s\S]*?)</picture>
         |
         <img\b([^>]*)/?>
         |
@@ -396,6 +461,63 @@ public enum Markdown {
         """#,
         options: [.caseInsensitive, .allowCommentsAndWhitespace]
     )
+
+    private static let pictureSourceRegex = try! NSRegularExpression(
+        pattern: #"<source\b([^>]*)>"#, options: [.caseInsensitive, .dotMatchesLineSeparators])
+
+    private static let pictureImgRegex = try! NSRegularExpression(
+        pattern: #"<img\b([^>]*)/?>"#, options: [.caseInsensitive, .dotMatchesLineSeparators])
+
+    private static let detailsTagRegex = try! NSRegularExpression(
+        pattern: #"<details\b([^>]*)>|</details\s*>"#, options: [.caseInsensitive, .dotMatchesLineSeparators])
+
+    private static let summaryTagRegex = try! NSRegularExpression(
+        pattern: #"<summary\b[^>]*>([\s\S]*?)</summary\s*>"#, options: [.caseInsensitive])
+
+    private static let htmlCommentRegex = try! NSRegularExpression(
+        pattern: #"<!--[\s\S]*?-->"#)
+
+    private static let htmlHRRegex = try! NSRegularExpression(
+        pattern: #"<hr\b[^>]*/?>"#, options: [.caseInsensitive])
+
+    private static let htmlHeadingRegex = try! NSRegularExpression(
+        pattern: #"<h([1-6])\b[^>]*>([\s\S]*?)</h\1\s*>"#, options: [.caseInsensitive])
+
+    private static let htmlBRRegex = try! NSRegularExpression(
+        pattern: #"<br\s*/?>"#, options: [.caseInsensitive])
+
+    private static let htmlAnchorRegex = try! NSRegularExpression(
+        pattern: #"<a\b([^>]*)>([^\n]*?)</a>"#, options: [.caseInsensitive])
+
+    private static let htmlStrongRegex = try! NSRegularExpression(
+        pattern: #"<(strong|b)\b[^>]*>([^\n]*?)</\1\s*>"#, options: [.caseInsensitive])
+
+    private static let htmlEmphasisRegex = try! NSRegularExpression(
+        pattern: #"<(em|i)\b[^>]*>([^\n]*?)</\1\s*>"#, options: [.caseInsensitive])
+
+    private static let htmlCodeRegex = try! NSRegularExpression(
+        pattern: #"<code\b[^>]*>([^\n`]*?)</code>"#, options: [.caseInsensitive])
+
+    private static let htmlStrikeRegex = try! NSRegularExpression(
+        pattern: #"<(del|s|strike)\b[^>]*>([^\n]*?)</\1\s*>"#, options: [.caseInsensitive])
+
+    private static let htmlSubOpenRegex = try! NSRegularExpression(
+        pattern: #"<sub\b[^>]*>"#, options: [.caseInsensitive])
+
+    private static let htmlSubCloseRegex = try! NSRegularExpression(
+        pattern: #"</sub\s*>"#, options: [.caseInsensitive])
+
+    private static let htmlSupOpenRegex = try! NSRegularExpression(
+        pattern: #"<sup\b[^>]*>"#, options: [.caseInsensitive])
+
+    private static let htmlSupCloseRegex = try! NSRegularExpression(
+        pattern: #"</sup\s*>"#, options: [.caseInsensitive])
+
+    private static let htmlBlockWrapperRegex = try! NSRegularExpression(
+        pattern: #"</?(?:div|p|center|section|article|header|footer)\b[^>]*>"#, options: [.caseInsensitive])
+
+    private static let htmlInlineWrapperRegex = try! NSRegularExpression(
+        pattern: #"</?(?:relative-time|time|span|kbd|small|mark|ins)\b[^>]*>"#, options: [.caseInsensitive])
 
     private static let tokenRegex = try! NSRegularExpression(pattern: "\u{E000}RNIMG(\\d+)\u{E001}")
 
@@ -413,14 +535,23 @@ public enum Markdown {
 
     public static func hasMermaid(_ source: String) -> Bool {
         guard source.localizedCaseInsensitiveContains("mermaid") else { return false }
-        return blocks(source).contains { block in
-            if case .code(let code, let language) = block,
-               isMermaidLanguage(language),
-               !code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            {
-                return true
+        return containsMermaid(blocks(source))
+    }
+
+    private static func containsMermaid(_ blocks: [MarkdownBlock]) -> Bool {
+        blocks.contains { block in
+            switch block {
+            case .code(let code, let language):
+                return isMermaidLanguage(language) && !code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            case .quote(let nested):
+                return containsMermaid(nested)
+            case .details(let summary, _, let nested):
+                return containsMermaid(summary) || containsMermaid(nested)
+            case .list(let list):
+                return list.items.contains { containsMermaid($0.blocks) }
+            default:
+                return false
             }
-            return false
         }
     }
 
@@ -451,7 +582,16 @@ public enum Markdown {
     /// Extracts raw image URL strings in document order (outside code blocks/spans) for `MarkdownImageMap`.
     static func extractRawImageURLs(in source: String) -> [String] {
         let (_, images) = tokenizeImages(in: source)
-        return images.map { $0.url.absoluteString }
+        var urls: [String] = []
+        var seen = Set<String>()
+        for image in images {
+            for candidate in [image.darkURL, image.lightURL, image.url].compactMap({ $0?.absoluteString }) {
+                if seen.insert(candidate).inserted {
+                    urls.append(candidate)
+                }
+            }
+        }
+        return urls
     }
 
     /// The first line of a comment as plain text, for one-line summaries. Images are left out, not described, as
@@ -481,19 +621,107 @@ public enum Markdown {
         case .code(let code, _): code
         case .list(let list): list.items.flatMap(\.blocks).map(plainText).joined(separator: "\n")
         case .quote(let blocks): blocks.map(plainText).joined(separator: "\n")
+        case .details(let summary, _, let blocks):
+            (summary + blocks).map(plainText).joined(separator: "\n")
         case .table(let table): table.rows.joined().map { String($0.characters) }.joined(separator: " ")
         case .rule: ""
         }
     }
 
     private static func parse(_ source: String) -> [MarkdownBlock] {
-        let (prepared, images) = tokenizeImages(in: source)
+        guard source.localizedCaseInsensitiveContains("<details") else {
+            return parseChunk(source)
+        }
+        let ns = source as NSString
+        let codeRanges = findCodeRanges(in: source)
+        let matches = detailsTagRegex.matches(in: source, range: NSRange(location: 0, length: ns.length))
+        guard !matches.isEmpty else { return parseChunk(source) }
+
+        var result: [MarkdownBlock] = []
+        var cursor = 0
+        var depth = 0
+        var outerOpenAttrs = ""
+        var outerBodyStart = 0
+
+        for match in matches {
+            guard !overlapsCode(match.range, in: codeRanges) else { continue }
+            let tag = ns.substring(with: match.range)
+            let isClosing = tag.lowercased().hasPrefix("</details")
+
+            if !isClosing {
+                if depth == 0 {
+                    if match.range.location > cursor {
+                        let before = ns.substring(with: NSRange(location: cursor, length: match.range.location - cursor))
+                        result.append(contentsOf: parseChunk(before))
+                    }
+                    outerOpenAttrs = match.range(at: 1).location != NSNotFound
+                        ? ns.substring(with: match.range(at: 1))
+                        : ""
+                    outerBodyStart = match.range.location + match.range.length
+                }
+                depth += 1
+            } else if depth > 0 {
+                depth -= 1
+                if depth == 0 {
+                    let bodyLen = max(match.range.location - outerBodyStart, 0)
+                    let inner = ns.substring(with: NSRange(location: outerBodyStart, length: bodyLen))
+                    result.append(parseDetails(attrs: outerOpenAttrs, inner: inner))
+                    cursor = match.range.location + match.range.length
+                }
+            }
+        }
+
+        if depth > 0 {
+            let bodyLen = max(ns.length - outerBodyStart, 0)
+            let inner = ns.substring(with: NSRange(location: outerBodyStart, length: bodyLen))
+            result.append(parseDetails(attrs: outerOpenAttrs, inner: inner))
+        } else if cursor < ns.length {
+            let tail = ns.substring(with: NSRange(location: cursor, length: ns.length - cursor))
+            result.append(contentsOf: parseChunk(tail))
+        }
+
+        return result
+    }
+
+    private static func parseDetails(attrs: String, inner: String) -> MarkdownBlock {
+        let isOpen = attrs.range(of: #"(?:^|\s)open(?:\s*=|\s|$)"#, options: [.regularExpression, .caseInsensitive]) != nil
+        let ns = inner as NSString
+        let codeRanges = findCodeRanges(in: inner)
+
+        var summarySource: String?
+        var bodySource = inner
+        for match in summaryTagRegex.matches(in: inner, range: NSRange(location: 0, length: ns.length)) {
+            guard !overlapsCode(match.range, in: codeRanges) else { continue }
+            if match.range(at: 1).location != NSNotFound {
+                summarySource = ns.substring(with: match.range(at: 1))
+            }
+            let before = ns.substring(with: NSRange(location: 0, length: match.range.location))
+            let afterLoc = match.range.location + match.range.length
+            let after = ns.substring(with: NSRange(location: afterLoc, length: max(ns.length - afterLoc, 0)))
+            bodySource = before + "\n" + after
+            break
+        }
+
+        let summaryBlocks: [MarkdownBlock]
+        if let summarySource {
+            let parsed = parseChunk(summarySource)
+            summaryBlocks = parsed.isEmpty ? [.paragraph(AttributedString("Details"))] : parsed
+        } else {
+            summaryBlocks = [.paragraph(AttributedString("Details"))]
+        }
+        let bodyBlocks = parse(bodySource)
+        return .details(summary: summaryBlocks, open: isOpen, blocks: bodyBlocks)
+    }
+
+    private static func parseChunk(_ source: String) -> [MarkdownBlock] {
+        let (withImages, images) = tokenizeImages(in: source)
+        let prepared = preprocessHTML(in: withImages)
         let options = AttributedString.MarkdownParsingOptions(
             allowsExtendedAttributes: false, interpretedSyntax: .full,
             failurePolicy: .returnPartiallyParsedIfPossible)
         guard let parsed = try? AttributedString(markdown: prepared, options: options) else {
             let text = htmlText(prepared)
-            return text.isEmpty ? [] : [.paragraph(hydrateImages(in: AttributedString(text), images: images))]
+            return text.isEmpty ? [] : [.paragraph(hydrateInline(in: AttributedString(text), images: images))]
         }
         let root = Node(kind: nil, identity: 0)
         for run in parsed.runs {
@@ -518,13 +746,165 @@ public enum Markdown {
             node.text.append(inlineText(parsed[run.range], run.inlinePresentationIntent))
         }
         let parsedBlocks = blocks(root.children)
-        return images.isEmpty ? parsedBlocks : parsedBlocks.map { hydrateBlock($0, images: images) }
+        let needsHydration = !images.isEmpty
+            || prepared.contains(subStart)
+            || prepared.contains(subEnd)
+            || prepared.contains(supStart)
+            || prepared.contains(supEnd)
+            || prepared.contains(lineBreakToken)
+        return needsHydration ? parsedBlocks.compactMap { hydrateBlock($0, images: images) } : parsedBlocks
+    }
+
+    // MARK: - HTML preprocessing (outside code blocks & inline code)
+
+    private static func preprocessHTML(in source: String) -> String {
+        guard source.contains("<") else { return source }
+        let ns = source as NSString
+        let codeRanges = findCodeRanges(in: source)
+        guard !codeRanges.isEmpty else {
+            return transformHTMLFragment(source)
+        }
+
+        var output = ""
+        var cursor = 0
+        for codeRange in codeRanges {
+            if codeRange.location > cursor {
+                let segment = ns.substring(with: NSRange(location: cursor, length: codeRange.location - cursor))
+                output += transformHTMLFragment(segment)
+            }
+            output += ns.substring(with: codeRange)
+            cursor = codeRange.location + codeRange.length
+        }
+        if cursor < ns.length {
+            let tail = ns.substring(with: NSRange(location: cursor, length: ns.length - cursor))
+            output += transformHTMLFragment(tail)
+        }
+        return output
+    }
+
+    private static func transformHTMLFragment(_ input: String) -> String {
+        guard input.contains("<") else { return input }
+        var text = input
+
+        // 1. Strip HTML comments.
+        if text.contains("<!--") {
+            text = htmlCommentRegex.stringByReplacingMatches(
+                in: text, range: NSRange(text.startIndex..., in: text), withTemplate: "")
+        }
+
+        // 2. Horizontal rules.
+        if text.localizedCaseInsensitiveContains("<hr") {
+            text = htmlHRRegex.stringByReplacingMatches(
+                in: text, range: NSRange(text.startIndex..., in: text), withTemplate: "\n\n---\n\n")
+        }
+
+        // 3. HTML headings <h1>..<h6> -> Markdown ATX headings.
+        text = replaceRegex(htmlHeadingRegex, in: text) { ns, match in
+            let levelStr = ns.substring(with: match.range(at: 1))
+            let inner = ns.substring(with: match.range(at: 2))
+                .replacingOccurrences(of: "\n", with: " ")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let level = Int(levelStr), !inner.isEmpty else { return "" }
+            return "\n\n" + String(repeating: "#", count: level) + " " + inner + "\n\n"
+        }
+
+        // 4. <br> -> private-use token so table rows stay intact until hydration.
+        if text.localizedCaseInsensitiveContains("<br") {
+            text = htmlBRRegex.stringByReplacingMatches(
+                in: text, range: NSRange(text.startIndex..., in: text), withTemplate: String(lineBreakToken))
+        }
+
+        // 5. Inline <a href="...">text</a> -> Markdown link.
+        if text.localizedCaseInsensitiveContains("<a") {
+            text = replaceRegex(htmlAnchorRegex, in: text) { ns, match in
+                let attrs = ns.substring(with: match.range(at: 1))
+                let inner = ns.substring(with: match.range(at: 2))
+                guard let href = htmlAttribute("href", in: attrs).map(decodeEntities),
+                      !href.isEmpty
+                else { return inner }
+                let safeHref = href.replacingOccurrences(of: "(", with: "%28").replacingOccurrences(of: ")", with: "%29")
+                let label = inner.trimmingCharacters(in: .whitespaces)
+                guard !label.isEmpty else { return "" }
+                return "[\(label)](\(safeHref))"
+            }
+        }
+
+        // 6. Inline formatting tags.
+        text = replaceInlineMarker(htmlStrongRegex, in: text, delimiter: "**", contentGroup: 2)
+        text = replaceInlineMarker(htmlEmphasisRegex, in: text, delimiter: "*", contentGroup: 2)
+        text = replaceInlineMarker(htmlStrikeRegex, in: text, delimiter: "~~", contentGroup: 2)
+        text = replaceInlineMarker(htmlCodeRegex, in: text, delimiter: "`", contentGroup: 1)
+
+        // 7. <sub> / <sup> -> private-use tokens (preserving Markdown links & images inside).
+        if text.localizedCaseInsensitiveContains("<sub") || text.localizedCaseInsensitiveContains("</sub") {
+            text = htmlSubOpenRegex.stringByReplacingMatches(
+                in: text, range: NSRange(text.startIndex..., in: text), withTemplate: String(subStart))
+            text = htmlSubCloseRegex.stringByReplacingMatches(
+                in: text, range: NSRange(text.startIndex..., in: text), withTemplate: String(subEnd))
+        }
+        if text.localizedCaseInsensitiveContains("<sup") || text.localizedCaseInsensitiveContains("</sup") {
+            text = htmlSupOpenRegex.stringByReplacingMatches(
+                in: text, range: NSRange(text.startIndex..., in: text), withTemplate: String(supStart))
+            text = htmlSupCloseRegex.stringByReplacingMatches(
+                in: text, range: NSRange(text.startIndex..., in: text), withTemplate: String(supEnd))
+        }
+
+        // 8. Unwrap structural container tags so inner Markdown parses normally.
+        text = htmlBlockWrapperRegex.stringByReplacingMatches(
+            in: text, range: NSRange(text.startIndex..., in: text), withTemplate: "\n\n")
+        text = htmlInlineWrapperRegex.stringByReplacingMatches(
+            in: text, range: NSRange(text.startIndex..., in: text), withTemplate: "")
+
+        return text
+    }
+
+    private static func replaceRegex(
+        _ regex: NSRegularExpression,
+        in input: String,
+        transform: (NSString, NSTextCheckingResult) -> String
+    ) -> String {
+        let ns = input as NSString
+        let matches = regex.matches(in: input, range: NSRange(location: 0, length: ns.length))
+        guard !matches.isEmpty else { return input }
+        var output = ""
+        var cursor = 0
+        for match in matches {
+            guard match.range.location >= cursor else { continue }
+            if match.range.location > cursor {
+                output += ns.substring(with: NSRange(location: cursor, length: match.range.location - cursor))
+            }
+            output += transform(ns, match)
+            cursor = match.range.location + match.range.length
+        }
+        if cursor < ns.length {
+            output += ns.substring(with: NSRange(location: cursor, length: ns.length - cursor))
+        }
+        return output
+    }
+
+    private static func replaceInlineMarker(
+        _ regex: NSRegularExpression,
+        in input: String,
+        delimiter: String,
+        contentGroup: Int
+    ) -> String {
+        replaceRegex(regex, in: input) { ns, match in
+            let inner = ns.substring(with: match.range(at: contentGroup))
+            let trimmed = inner.trimmingCharacters(in: .whitespaces)
+            guard !trimmed.isEmpty else { return inner }
+            let lead = inner.first?.isWhitespace == true ? " " : ""
+            let trail = inner.last?.isWhitespace == true ? " " : ""
+            return "\(lead)\(delimiter)\(trimmed)\(delimiter)\(trail)"
+        }
     }
 
     // MARK: - Image tokenization (outside code blocks & inline code)
 
     private static func tokenizeImages(in source: String) -> (String, [ParsedImage]) {
-        guard source.contains("![") || source.localizedCaseInsensitiveContains("<img") else {
+        guard source.contains("![")
+            || source.localizedCaseInsensitiveContains("<img")
+            || source.localizedCaseInsensitiveContains("<picture")
+        else {
             return (source, [])
         }
         let ns = source as NSString
@@ -562,33 +942,89 @@ public enum Markdown {
             return r.location != NSNotFound ? ns.substring(with: r) : nil
         }
 
-        // Case 1: <a ...><img ...></a>
-        if let aAttrs = group(1), let imgAttrs = group(2) {
-            guard var img = parseHTMLImage(imgAttrs) else { return nil }
+        // Case 1: <a ...>(<picture>...</picture> | <img ...>)</a>
+        if let aAttrs = group(1) {
+            let base: ParsedImage?
+            if let pictureInner = group(2) {
+                base = parsePicture(pictureInner)
+            } else if let imgAttrs = group(3) {
+                base = parseHTMLImage(imgAttrs)
+            } else {
+                base = nil
+            }
+            guard let img = base else { return nil }
             let link = htmlAttribute("href", in: aAttrs).map(decodeEntities).flatMap(URL.init(string:))
-            img = ParsedImage(url: img.url, alt: img.alt, link: link, width: img.width)
-            return img
+            return ParsedImage(
+                url: img.url,
+                darkURL: img.darkURL,
+                lightURL: img.lightURL,
+                alt: img.alt,
+                link: link,
+                width: img.width,
+                height: img.height,
+                align: img.align
+            )
         }
-        // Case 2: <picture>...<img ...>...</picture>
-        if let imgAttrs = group(3) {
-            return parseHTMLImage(imgAttrs)
+        // Case 2: <picture>...</picture>
+        if let pictureInner = group(4) {
+            return parsePicture(pictureInner)
         }
         // Case 3: <img ...>
-        if let imgAttrs = group(4) {
+        if let imgAttrs = group(5) {
             return parseHTMLImage(imgAttrs)
         }
         // Case 4: [![alt](img)](link)
-        if let alt = group(5), let imgStr = group(6), let linkStr = group(7) {
+        if let alt = group(6), let imgStr = group(7), let linkStr = group(8) {
             guard let url = URL(string: decodeEntities(imgStr)) else { return nil }
             let link = URL(string: decodeEntities(linkStr))
-            return ParsedImage(url: url, alt: alt, link: link, width: nil)
+            return ParsedImage(
+                url: url, darkURL: nil, lightURL: nil, alt: alt, link: link, width: nil, height: nil, align: nil)
         }
         // Case 5: ![alt](img)
-        if let alt = group(8), let imgStr = group(9) {
+        if let alt = group(9), let imgStr = group(10) {
             guard let url = URL(string: decodeEntities(imgStr)) else { return nil }
-            return ParsedImage(url: url, alt: alt, link: nil, width: nil)
+            return ParsedImage(
+                url: url, darkURL: nil, lightURL: nil, alt: alt, link: nil, width: nil, height: nil, align: nil)
         }
         return nil
+    }
+
+    private static func parsePicture(_ inner: String) -> ParsedImage? {
+        let ns = inner as NSString
+        let range = NSRange(location: 0, length: ns.length)
+        guard let imgMatch = pictureImgRegex.firstMatch(in: inner, range: range),
+              imgMatch.range(at: 1).location != NSNotFound,
+              let base = parseHTMLImage(ns.substring(with: imgMatch.range(at: 1)))
+        else { return nil }
+
+        var darkURL: URL?
+        var lightURL: URL?
+        for match in pictureSourceRegex.matches(in: inner, range: range) {
+            guard match.range(at: 1).location != NSNotFound else { continue }
+            let attrs = ns.substring(with: match.range(at: 1))
+            guard let media = htmlAttribute("media", in: attrs)?.lowercased(),
+                  media.contains("prefers-color-scheme"),
+                  let srcset = htmlAttribute("srcset", in: attrs).map(decodeEntities),
+                  let urlStr = firstSrcsetURL(from: srcset),
+                  let url = URL(string: urlStr)
+            else { continue }
+            if media.contains("dark") && darkURL == nil {
+                darkURL = url
+            } else if media.contains("light") && lightURL == nil {
+                lightURL = url
+            }
+        }
+
+        return ParsedImage(
+            url: base.url,
+            darkURL: darkURL,
+            lightURL: lightURL,
+            alt: base.alt,
+            link: base.link,
+            width: base.width,
+            height: base.height,
+            align: base.align
+        )
     }
 
     private static func parseHTMLImage(_ attrs: String) -> ParsedImage? {
@@ -597,13 +1033,28 @@ public enum Markdown {
               let url = URL(string: src)
         else { return nil }
         let alt = htmlAttribute("alt", in: attrs).map(decodeEntities) ?? ""
-        let width: Double? = htmlAttribute("width", in: attrs).flatMap { raw in
+        let width = parseHTMLDimension("width", in: attrs)
+        let height = parseHTMLDimension("height", in: attrs)
+        let align = htmlAttribute("align", in: attrs)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return ParsedImage(
+            url: url,
+            darkURL: nil,
+            lightURL: nil,
+            alt: alt,
+            link: nil,
+            width: width,
+            height: height,
+            align: align?.isEmpty == true ? nil : align
+        )
+    }
+
+    private static func parseHTMLDimension(_ name: String, in attrs: String) -> Double? {
+        htmlAttribute(name, in: attrs).flatMap { raw in
             let cleaned = raw.replacingOccurrences(of: "px", with: "", options: .caseInsensitive)
                 .trimmingCharacters(in: .whitespaces)
             guard let val = Double(cleaned), val > 0 else { return nil }
             return val
         }
-        return ParsedImage(url: url, alt: alt, link: nil, width: width)
     }
 
     /// Finds UTF-16 ranges of fenced code blocks and inline code spans so image tokenization never touches code.
@@ -719,12 +1170,14 @@ public enum Markdown {
         return false
     }
 
-    private static func hydrateBlock(_ block: MarkdownBlock, images: [ParsedImage]) -> MarkdownBlock {
+    private static func hydrateBlock(_ block: MarkdownBlock, images: [ParsedImage]) -> MarkdownBlock? {
         switch block {
         case .paragraph(let text):
-            return .paragraph(hydrateImages(in: text, images: images))
+            let hydrated = trimmed(hydrateInline(in: text, images: images))
+            return hydrated.characters.isEmpty ? nil : .paragraph(hydrated)
         case .heading(let level, let text):
-            return .heading(level: level, hydrateImages(in: text, images: images))
+            let hydrated = trimmed(hydrateInline(in: text, images: images))
+            return hydrated.characters.isEmpty ? nil : .heading(level: level, hydrated)
         case .code, .rule:
             return block
         case .list(let list):
@@ -734,50 +1187,104 @@ public enum Markdown {
                     MarkdownListItem(
                         number: item.number,
                         checked: item.checked,
-                        blocks: item.blocks.map { hydrateBlock($0, images: images) }
+                        blocks: item.blocks.compactMap { hydrateBlock($0, images: images) }
                     )
                 }
             ))
         case .quote(let quoted):
-            return .quote(quoted.map { hydrateBlock($0, images: images) })
+            let hydrated = quoted.compactMap { hydrateBlock($0, images: images) }
+            return hydrated.isEmpty ? nil : .quote(hydrated)
+        case .details(let summary, let open, let blocks):
+            return .details(
+                summary: summary.compactMap { hydrateBlock($0, images: images) },
+                open: open,
+                blocks: blocks.compactMap { hydrateBlock($0, images: images) }
+            )
         case .table(let table):
             return .table(MarkdownTable(
                 alignments: table.alignments,
-                rows: table.rows.map { row in row.map { hydrateImages(in: $0, images: images) } }
+                rows: table.rows.map { row in row.map { trimmed(hydrateInline(in: $0, images: images)) } }
             ))
         }
     }
 
-    private static func hydrateImages(in text: AttributedString, images: [ParsedImage]) -> AttributedString {
+    private static let inlineTokenRegex = try! NSRegularExpression(
+        pattern: "\u{E000}RNIMG(\\d+)\u{E001}|[\u{E002}\u{E003}\u{E004}\u{E005}\u{E006}]"
+    )
+
+    private static func hydrateInline(in text: AttributedString, images: [ParsedImage]) -> AttributedString {
         let plain = String(text.characters)
-        guard plain.contains(tokenStart) else { return text }
+        guard plain.contains(tokenStart)
+            || plain.contains(subStart) || plain.contains(subEnd)
+            || plain.contains(supStart) || plain.contains(supEnd)
+            || plain.contains(lineBreakToken)
+        else { return text }
 
         var result = AttributedString()
+        var subDepth = 0
+        var supDepth = 0
+
+        func applyScriptAttributes(_ attr: inout AttributedString) {
+            if subDepth > 0 { attr[MarkdownSubscriptKey.self] = true }
+            if supDepth > 0 { attr[MarkdownSuperscriptKey.self] = true }
+        }
+
         for run in text.runs {
             let slice = text[run.range]
             let sliceStr = String(slice.characters)
-            guard sliceStr.contains(tokenStart) else {
-                result.append(AttributedString(slice))
+            let hasTokens = sliceStr.contains(tokenStart)
+                || sliceStr.contains(subStart) || sliceStr.contains(subEnd)
+                || sliceStr.contains(supStart) || sliceStr.contains(supEnd)
+                || sliceStr.contains(lineBreakToken)
+            guard hasTokens else {
+                var seg = AttributedString(slice)
+                applyScriptAttributes(&seg)
+                result.append(seg)
                 continue
             }
+
             let ns = sliceStr as NSString
-            let matches = tokenRegex.matches(in: sliceStr, range: NSRange(location: 0, length: ns.length))
+            let matches = inlineTokenRegex.matches(in: sliceStr, range: NSRange(location: 0, length: ns.length))
             var cursor = 0
             for match in matches {
                 if match.range.location > cursor {
                     let prefix = ns.substring(with: NSRange(location: cursor, length: match.range.location - cursor))
                     var seg = AttributedString(prefix)
                     seg.mergeAttributes(run.attributes)
+                    applyScriptAttributes(&seg)
                     result.append(seg)
                 }
-                if let idx = Int(ns.substring(with: match.range(at: 1))), images.indices.contains(idx) {
+
+                let token = ns.substring(with: match.range)
+                if match.range(at: 1).location != NSNotFound,
+                   let idx = Int(ns.substring(with: match.range(at: 1))),
+                   images.indices.contains(idx)
+                {
                     let img = images[idx]
                     var imgAttr = AttributedString(img.alt.isEmpty ? "\u{FFFC}" : img.alt)
                     imgAttr.mergeAttributes(run.attributes)
+                    applyScriptAttributes(&imgAttr)
                     imgAttr.imageURL = img.url
+                    if let darkURL = img.darkURL { imgAttr[MarkdownImageDarkURLKey.self] = darkURL }
+                    if let lightURL = img.lightURL { imgAttr[MarkdownImageLightURLKey.self] = lightURL }
                     if let link = img.link { imgAttr.link = link }
                     if let width = img.width { imgAttr[MarkdownImageWidthKey.self] = width }
+                    if let height = img.height { imgAttr[MarkdownImageHeightKey.self] = height }
+                    if let align = img.align { imgAttr[MarkdownImageAlignKey.self] = align }
                     result.append(imgAttr)
+                } else if token == String(subStart) {
+                    subDepth += 1
+                } else if token == String(subEnd) {
+                    subDepth = max(subDepth - 1, 0)
+                } else if token == String(supStart) {
+                    supDepth += 1
+                } else if token == String(supEnd) {
+                    supDepth = max(supDepth - 1, 0)
+                } else if token == String(lineBreakToken) {
+                    var br = AttributedString("\n")
+                    br.mergeAttributes(run.attributes)
+                    applyScriptAttributes(&br)
+                    result.append(br)
                 }
                 cursor = match.range.location + match.range.length
             }
@@ -785,6 +1292,7 @@ public enum Markdown {
                 let tail = ns.substring(with: NSRange(location: cursor, length: ns.length - cursor))
                 var seg = AttributedString(tail)
                 seg.mergeAttributes(run.attributes)
+                applyScriptAttributes(&seg)
                 result.append(seg)
             }
         }

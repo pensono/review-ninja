@@ -79,6 +79,7 @@ export interface MermaidBlockMatch {
 
 /**
  * Finds rendered Mermaid code blocks in GitHub's `bodyHTML` (or standard GFM HTML):
+ * - `<section class="js-render-needs-enrichment" data-type="mermaid">...</section>`
  * - `<div class="highlight highlight-source-mermaid"><pre>...</pre></div>`
  * - `<pre lang="mermaid"><code>...</code></pre>`
  * - `<pre><code class="language-mermaid">...</code></pre>`
@@ -87,17 +88,23 @@ export function findMermaidBlocks(root: ParentNode): MermaidBlockMatch[] {
   const seen = new Set<Element>();
   const matches: MermaidBlockMatch[] = [];
 
-  const add = (element: Element) => {
-    // Avoid matching a nested `<pre>` when its wrapping `.highlight-source-mermaid` was already matched.
+  const add = (element: Element, explicitSource?: string) => {
+    // Avoid matching a nested `<pre>` when its wrapping container was already matched.
     for (const existing of seen) {
       if (existing === element || existing.contains(element)) return;
     }
-    const source = (element.textContent ?? "").trim();
+    const source = (explicitSource ?? element.textContent ?? "").trim();
     if (!source) return;
     seen.add(element);
     matches.push({ element, source });
   };
 
+  for (const el of root.querySelectorAll('section.js-render-needs-enrichment[data-type="mermaid"]')) {
+    const pre = el.querySelector('pre[lang="mermaid" i], pre');
+    const target = el.querySelector(".js-render-enrichment-target");
+    const source = pre?.textContent ?? target?.getAttribute("data-plain") ?? "";
+    add(el, source);
+  }
   for (const el of root.querySelectorAll("div.highlight-source-mermaid")) {
     add(el);
   }

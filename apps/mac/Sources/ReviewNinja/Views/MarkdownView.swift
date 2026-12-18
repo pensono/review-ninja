@@ -32,11 +32,190 @@ extension EnvironmentValues {
     }
 }
 
-/// Markdown in one read-only text view, so a selection can run across its blocks (including Mermaid diagrams).
-struct MarkdownView: NSViewRepresentable {
+/// Markdown rendered in read-only text views (keeping continuous text selection across prose, tables,
+/// and Mermaid diagrams) with native collapsible disclosures for `<details><summary>` blocks.
+struct MarkdownView: View {
     let source: String
     /// The size of body text; headings and code are sized from it.
     var size: CGFloat = 13
+
+    var body: some View {
+        MarkdownBlocksView(blocks: Markdown.blocks(source), size: size)
+    }
+}
+
+private enum MarkdownSection: Hashable {
+    case text([MarkdownBlock])
+    case details(summary: [MarkdownBlock], open: Bool, blocks: [MarkdownBlock])
+}
+
+private struct MarkdownBlocksView: View {
+    let blocks: [MarkdownBlock]
+    let size: CGFloat
+
+    private var sections: [MarkdownSection] {
+        var result: [MarkdownSection] = []
+        var pending: [MarkdownBlock] = []
+        for block in blocks {
+            if case .details(let summary, let open, let nested) = block {
+                if !pending.isEmpty {
+                    result.append(.text(pending))
+                    pending.removeAll(keepingCapacity: true)
+                }
+                result.append(.details(summary: summary, open: open, blocks: nested))
+            } else {
+                pending.append(block)
+            }
+        }
+        if !pending.isEmpty {
+            result.append(.text(pending))
+        }
+        return result
+    }
+
+    var body: some View {
+        let items = sections
+        if items.count == 1, case .text(let single) = items[0] {
+            MarkdownTextSection(blocks: single, size: size)
+        } else {
+            VStack(alignment: .leading, spacing: size * 0.8) {
+                ForEach(Array(items.enumerated()), id: \.offset) { _, section in
+                    switch section {
+                    case .text(let textBlocks):
+                        MarkdownTextSection(blocks: textBlocks, size: size)
+                    case .details(let summary, let open, let nested):
+                        MarkdownDetailsView(summary: summary, initiallyOpen: open, blocks: nested, size: size)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Native collapsible disclosure for HTML `<details><summary>...</summary>...</details>` blocks.
+private struct MarkdownDetailsView: View {
+    let summary: [MarkdownBlock]
+    let blocks: [MarkdownBlock]
+    let size: CGFloat
+
+    @State private var isOpen: Bool
+
+    init(summary: [MarkdownBlock], initiallyOpen: Bool, blocks: [MarkdownBlock], size: CGFloat) {
+        self.summary = summary
+        self.blocks = blocks
+        self.size = size
+        self._isOpen = State(initialValue: initiallyOpen)
+    }
+
+    private var summaryHeadingLevel: Int? {
+        if case .heading(let level, _) = summary.first { return level }
+        return nil
+    }
+
+    private var summaryFontSize: CGFloat {
+        switch summaryHeadingLevel {
+        case 1: (size * 1.5).rounded()
+        case 2: (size * 1.28).rounded()
+        case 3: (size * 1.12).rounded()
+        default: size
+        }
+    }
+
+    private var summaryAttributed: AttributedString {
+        let headingLevel = summaryHeadingLevel
+        let fontSize = summaryFontSize
+        let baseWeight: Font.Weight = headingLevel != nil ? .semibold : .medium
+        let raw: AttributedString = {
+            switch summary.first {
+            case .heading(_, let text), .paragraph(let text):
+                return text
+            default:
+                return AttributedString("Details")
+            }
+        }()
+
+        var out = AttributedString()
+        for run in raw.runs {
+            let slice = raw[run.range]
+            var piece = AttributedString(String(slice.characters))
+            let intent = run.inlinePresentationIntent ?? []
+            let weight: Font.Weight = intent.contains(.stronglyEmphasized) ? .bold : baseWeight
+            if intent.contains(.code) {
+                piece.font = .system(size: (fontSize * 0.88).rounded(), weight: weight, design: .monospaced)
+                piece.backgroundColor = Color.primary.opacity(0.07)
+            } else {
+                var font = Font.system(size: fontSize, weight: weight)
+                if intent.contains(.emphasized) { font = font.italic() }
+                piece.font = font
+            }
+            if intent.contains(.strikethrough) {
+                piece.strikethroughStyle = .single
+            }
+            out.append(piece)
+        }
+        return out.characters.isEmpty ? AttributedString("Details") : out
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.16)) {
+                    isOpen.toggle()
+                }
+            } label: {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: max(size * 0.72, 9), weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .rotationEffect(.degrees(isOpen ? 90 : 0))
+                        .frame(width: 10, alignment: .center)
+                    Text(summaryAttributed)
+                        .foregroundStyle(.primary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if isOpen, !blocks.isEmpty {
+                MarkdownBlocksView(blocks: blocks, size: size)
+                    .padding(.leading, 14)
+                    .overlay(alignment: .leading) {
+                        Rectangle()
+                            .fill(Color(nsColor: .separatorColor).opacity(0.65))
+                            .frame(width: 2)
+                            .padding(.leading, 3)
+                    }
+            }
+        }
+    }
+}
+
+/// Hosts `MarkdownTextView` with a SwiftUI `layoutRevision` state token so asynchronous height changes
+/// (Mermaid diagrams finishing, remote images loading, dark/light switches, or source toggles) reliably
+/// trigger SwiftUI `sizeThatFits` and parent `Layout` cache invalidation instead of clipping.
+private struct MarkdownTextSection: View {
+    let blocks: [MarkdownBlock]
+    let size: CGFloat
+
+    @State private var layoutRevision = 0
+
+    var body: some View {
+        MarkdownTextRepresentable(
+            blocks: blocks,
+            size: size,
+            revision: layoutRevision,
+            onLayoutChange: { layoutRevision &+= 1 }
+        )
+    }
+}
+
+private struct MarkdownTextRepresentable: NSViewRepresentable {
+    let blocks: [MarkdownBlock]
+    let size: CGFloat
+    let revision: Int
+    let onLayoutChange: () -> Void
 
     @Environment(\.openPull) private var openPull
     @Environment(\.openImage) private var openImage
@@ -59,13 +238,16 @@ struct MarkdownView: NSViewRepresentable {
     }
 
     func updateNSView(_ view: MarkdownTextView, context: Context) {
+        _ = revision
         view.onOpenPull = openPull
         view.onOpenImage = openImage
-        view.show(source, size: size, repo: pullRepo)
+        view.onLayoutChange = onLayoutChange
+        view.show(blocks, size: size, repo: pullRepo)
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: MarkdownTextView, context: Context) -> CGSize? {
-        nsView.fittingSize(width: proposal.width)
+        _ = revision
+        return nsView.fittingSize(width: proposal.width)
     }
 }
 
@@ -76,8 +258,9 @@ final class MarkdownTextView: NSTextView {
 
     var onOpenPull: ((PullRef) -> Void)?
     var onOpenImage: ((LightboxImage) -> Void)?
+    var onLayoutChange: (() -> Void)?
 
-    private var shown: (source: String, size: CGFloat, repo: RepoRef?)?
+    private var shown: (blocks: [MarkdownBlock], size: CGFloat, repo: RepoRef?)?
     private var renderedWidth: CGFloat?
     private var renderedDark: Bool?
     private var fitsWidth = false
@@ -90,7 +273,7 @@ final class MarkdownTextView: NSTextView {
     private var imageAuthObserver: NSObjectProtocol?
     private weak var hoveredBrokenAttachment: BrokenMarkdownImageAttachment?
     private var sourceOnlyMermaid: Set<String> = []
-    /// Tracks async loads already requested for the current `shown.source` so concurrent layout passes
+    /// Tracks async loads already requested for the current `shown.blocks` so concurrent layout passes
     /// or cache evictions can never trigger a `render() -> load -> render()` spin loop.
     private var requestedCodeBlocks: Set<String> = []
     private var requestedMermaidKeys: Set<String> = []
@@ -110,15 +293,15 @@ final class MarkdownTextView: NSTextView {
         return (width * 2).rounded() / 2
     }
 
-    func show(_ source: String, size: CGFloat, repo: RepoRef? = nil) {
-        if let shown, shown.source == source, shown.size == size, shown.repo == repo { return }
-        if shown?.source != source {
+    func show(_ blocks: [MarkdownBlock], size: CGFloat, repo: RepoRef? = nil) {
+        if let shown, shown.blocks == blocks, shown.size == size, shown.repo == repo { return }
+        if shown?.blocks != blocks {
             sourceOnlyMermaid.removeAll()
             requestedCodeBlocks.removeAll()
             requestedMermaidKeys.removeAll()
             requestedImageURLs.removeAll()
         }
-        shown = (source, size, repo)
+        shown = (blocks, size, repo)
         cachedSizes.removeAll(keepingCapacity: true)
         needsRender = true
         if bounds.width > 0 {
@@ -126,11 +309,18 @@ final class MarkdownTextView: NSTextView {
         }
     }
 
+    private func notifyLayoutChanged() {
+        cachedSizes.removeAll(keepingCapacity: true)
+        invalidateIntrinsicContentSize()
+        needsLayout = true
+        onLayoutChange?()
+    }
+
     private func render(width: CGFloat?) {
         guard let shown else { return }
         let dark = isDark
         let rendering = MarkdownRendering.render(
-            shown.source,
+            shown.blocks,
             size: shown.size,
             width: width,
             syntax: SyntaxColors.current(dark: dark),
@@ -148,18 +338,18 @@ final class MarkdownTextView: NSTextView {
         let newCodeBlocks = rendering.uncolored.filter {
             requestedCodeBlocks.insert("\($0.language)\0\($0.code)").inserted
         }
-        if !newCodeBlocks.isEmpty { color(newCodeBlocks, of: shown.source) }
+        if !newCodeBlocks.isEmpty { color(newCodeBlocks, of: shown.blocks) }
         let newMermaid = rendering.unrenderedMermaid.filter {
             requestedMermaidKeys.insert("\(dark ? "d" : "l")\0\($0)").inserted
         }
         if !newMermaid.isEmpty {
-            renderMermaid(newMermaid, dark: dark, of: shown.source)
+            renderMermaid(newMermaid, dark: dark, of: shown.blocks)
         }
         let newImages = rendering.unloadedImages.filter {
             requestedImageURLs.insert($0.absoluteString).inserted
         }
         if !newImages.isEmpty {
-            loadImages(newImages, of: shown.source)
+            loadImages(newImages, of: shown.blocks)
         }
         if syntaxObserver == nil {
             syntaxObserver = NotificationCenter.default.addObserver(
@@ -179,10 +369,8 @@ final class MarkdownTextView: NSTextView {
                 MainActor.assumeIsolated {
                     guard let self, !self.needsRender else { return }
                     self.requestedImageURLs.removeAll()
-                    self.cachedSizes.removeAll(keepingCapacity: true)
                     self.render(width: self.currentRenderWidth)
-                    self.invalidateIntrinsicContentSize()
-                    self.needsLayout = true
+                    self.notifyLayoutChanged()
                 }
             }
         }
@@ -201,44 +389,39 @@ final class MarkdownTextView: NSTextView {
     }
 
     /// Renders again once the highlighter has looked at the code blocks, unless the text has changed meanwhile.
-    private func color(_ blocks: [(code: String, language: String)], of source: String) {
+    private func color(_ codeBlocks: [(code: String, language: String)], of blocks: [MarkdownBlock]) {
         Task { @MainActor [weak self] in
-            await SyntaxHighlighter.shared.highlight(blocks: blocks)
-            guard let self, self.shown?.source == source, !self.needsRender else { return }
+            await SyntaxHighlighter.shared.highlight(blocks: codeBlocks)
+            guard let self, self.shown?.blocks == blocks, !self.needsRender else { return }
             self.render(width: self.currentRenderWidth)
         }
     }
 
     /// Renders again once Mermaid diagrams finish rendering, updating SwiftUI's fitted height.
-    private func renderMermaid(_ sources: [String], dark: Bool, of source: String) {
+    private func renderMermaid(_ sources: [String], dark: Bool, of blocks: [MarkdownBlock]) {
         Task { @MainActor [weak self] in
             await MermaidRenderer.shared.render(sources: sources, dark: dark)
-            guard let self, self.shown?.source == source, !self.needsRender else { return }
-            self.cachedSizes.removeAll(keepingCapacity: true)
+            guard let self, self.shown?.blocks == blocks, !self.needsRender else { return }
             self.render(width: self.currentRenderWidth)
-            self.invalidateIntrinsicContentSize()
-            self.needsLayout = true
+            self.notifyLayoutChanged()
         }
     }
 
     /// Renders again once remote Markdown images finish downloading, updating SwiftUI's fitted height.
-    private func loadImages(_ urls: [URL], of source: String) {
+    private func loadImages(_ urls: [URL], of blocks: [MarkdownBlock]) {
         Task { @MainActor [weak self] in
             await MarkdownImageLoader.shared.load(urls: urls)
-            guard let self, self.shown?.source == source, !self.needsRender else { return }
-            self.cachedSizes.removeAll(keepingCapacity: true)
+            guard let self, self.shown?.blocks == blocks, !self.needsRender else { return }
             self.render(width: self.currentRenderWidth)
-            self.invalidateIntrinsicContentSize()
-            self.needsLayout = true
+            self.notifyLayoutChanged()
         }
     }
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         guard !needsRender, renderedDark != isDark else { return }
-        cachedSizes.removeAll(keepingCapacity: true)
         render(width: currentRenderWidth)
-        invalidateIntrinsicContentSize()
+        notifyLayoutChanged()
     }
 
     /// Renders again for a new width when the text was fitted to the old one.
@@ -744,10 +927,8 @@ final class MarkdownTextView: NSTextView {
         } else {
             sourceOnlyMermaid.insert(source)
         }
-        cachedSizes.removeAll(keepingCapacity: true)
         render(width: currentRenderWidth)
-        invalidateIntrinsicContentSize()
-        needsLayout = true
+        notifyLayoutChanged()
     }
 
     // MARK: - Table row hover

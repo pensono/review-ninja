@@ -473,7 +473,15 @@ final class MermaidRenderer: NSObject, WKNavigationDelegate {
         }
 
         let size = CGSize(width: ceil(width), height: ceil(height))
-        ensureSurfaceFits(size)
+        if ensureSurfaceFits(size) {
+            window?.layoutIfNeeded()
+            webView.layoutSubtreeIfNeeded()
+            _ = try? await webView.callAsyncJavaScript(
+                "return document.getElementById('stage')?.getBoundingClientRect().height || 0;",
+                in: nil,
+                contentWorld: .page
+            )
+        }
 
         // Note: do NOT await requestAnimationFrame here — WebKit pauses rAF in invisible offscreen windows.
         // `afterScreenUpdates = true` flushes WebKit's layout and paint synchronously for the snapshot.
@@ -492,16 +500,18 @@ final class MermaidRenderer: NSObject, WKNavigationDelegate {
         return RenderedMermaid(image: image, svg: Data(svgString.utf8), dataURL: dataURL)
     }
 
-    private func ensureSurfaceFits(_ needed: CGSize) {
+    @discardableResult
+    private func ensureSurfaceFits(_ needed: CGSize) -> Bool {
         let target = CGSize(
             width: max(surfaceSize.width, needed.width, 1),
             height: max(surfaceSize.height, needed.height, 1)
         )
-        guard target != surfaceSize else { return }
+        guard target != surfaceSize else { return false }
         let frame = NSRect(origin: NSPoint(x: -16000, y: -16000), size: target)
         window?.setFrame(frame, display: false)
         webView?.frame = NSRect(origin: .zero, size: target)
         surfaceSize = target
+        return true
     }
 
     // MARK: - WKNavigationDelegate

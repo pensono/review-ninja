@@ -11,31 +11,65 @@ describe("hasMermaidMarkup", () => {
 });
 
 describe("findMermaidBlocks", () => {
-  // Minimal DOM mock implementing `querySelectorAll` / `contains` so tests run in node without jsdom.
+  // Minimal DOM mock implementing `querySelectorAll` / `querySelector` / `contains` so tests run in node without jsdom.
   interface FakeEl {
     tag: string;
     classes: string[];
     lang?: string;
+    attrs: Record<string, string>;
     textContent: string;
     parentElement: FakeEl | null;
     children: FakeEl[];
     contains(other: unknown): boolean;
+    getAttribute(name: string): string | null;
+    querySelector(selector: string): FakeEl | null;
   }
 
   function makeEl(
     tag: string,
-    opts: { classes?: string[]; lang?: string; textContent?: string; children?: FakeEl[] } = {},
+    opts: {
+      classes?: string[];
+      lang?: string;
+      attrs?: Record<string, string>;
+      textContent?: string;
+      children?: FakeEl[];
+    } = {},
   ): FakeEl {
     const el: FakeEl = {
       tag,
       classes: opts.classes ?? [],
       lang: opts.lang,
+      attrs: opts.attrs ?? {},
       textContent: opts.textContent ?? "",
       parentElement: null,
       children: opts.children ?? [],
       contains(other: unknown): boolean {
         if (other === el) return true;
         return el.children.some((c) => c.contains(other));
+      },
+      getAttribute(name: string): string | null {
+        return el.attrs[name] ?? null;
+      },
+      querySelector(selector: string): FakeEl | null {
+        const descendants: FakeEl[] = [];
+        const walk = (node: FakeEl) => {
+          for (const child of node.children) {
+            descendants.push(child);
+            walk(child);
+          }
+        };
+        walk(el);
+        if (selector === 'pre[lang="mermaid" i], pre') {
+          return (
+            descendants.find((d) => d.tag === "pre" && d.lang?.toLowerCase() === "mermaid") ??
+            descendants.find((d) => d.tag === "pre") ??
+            null
+          );
+        }
+        if (selector === ".js-render-enrichment-target") {
+          return descendants.find((d) => d.classes.includes("js-render-enrichment-target")) ?? null;
+        }
+        return null;
       },
     };
     for (const child of el.children) {
@@ -57,6 +91,14 @@ describe("findMermaidBlocks", () => {
 
     return {
       querySelectorAll(selector: string) {
+        if (selector === 'section.js-render-needs-enrichment[data-type="mermaid"]') {
+          return all.filter(
+            (el) =>
+              el.tag === "section" &&
+              el.classes.includes("js-render-needs-enrichment") &&
+              el.attrs["data-type"] === "mermaid",
+          );
+        }
         if (selector === "div.highlight-source-mermaid") {
           return all.filter((el) => el.tag === "div" && el.classes.includes("highlight-source-mermaid"));
         }
@@ -75,6 +117,22 @@ describe("findMermaidBlocks", () => {
       },
     } as unknown as ParentNode;
   }
+
+  it("finds GitHub enrichment mermaid sections without double-matching inner pre or keeping loader", () => {
+    const innerPre = makeEl("pre", { lang: "mermaid", textContent: "flowchart TD\n  A --> B" });
+    const hidden = makeEl("div", { classes: ["render-plaintext-hidden"], children: [innerPre] });
+    const target = makeEl("div", { classes: ["js-render-enrichment-target"], children: [hidden] });
+    const loader = makeEl("span", { classes: ["js-render-enrichment-loader"], textContent: "Loading" });
+    const section = makeEl("section", {
+      classes: ["js-render-needs-enrichment"],
+      attrs: { "data-type": "mermaid" },
+      children: [target, loader],
+    });
+    const matches = findMermaidBlocks(fakeRoot([section]));
+    expect(matches).toHaveLength(1);
+    expect(matches[0].element).toBe(section);
+    expect(matches[0].source).toBe("flowchart TD\n  A --> B");
+  });
 
   it("finds GitHub highlight-source-mermaid wrappers without double-matching inner pre", () => {
     const innerPre = makeEl("pre", { lang: "mermaid", textContent: "graph TD\n  A --> B" });

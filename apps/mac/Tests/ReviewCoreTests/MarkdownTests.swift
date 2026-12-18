@@ -294,4 +294,134 @@ private func fail(_ message: Comment) {
         #expect(linked[3].0 == "https://github.com/a/b/pull/3")
         #expect(linked[3].1 == "https://github.com/a/b/pull/3")
     }
+
+    @Test func parsesGreptileStyleHTMLHeadingsPictureSourcesDetailsAndSubscript() {
+        let source = """
+            <!-- greptile_summary -->
+
+            <h2>Confidence Score: 5/5<a href="https://app.greptile.com/retrigger"><picture><source media="(prefers-color-scheme: dark)" srcset="https://example.com/RetriggerDark.svg?v=2"><source media="(prefers-color-scheme: light)" srcset="https://example.com/Retrigger.svg?v=2"><img alt="Retrigger" src="https://example.com/Retrigger.svg?v=2" align="right"></picture></a></h2>
+
+            <h3>Summary</h3>
+
+            Body text.
+
+            <details><summary><h3>Diagram</h3></summary>
+
+            ```mermaid
+            flowchart TD
+              A --> B
+            ```
+            </details>
+
+            <sub>Reviews (1) · [Reviewed by Greptile](https://www.greptile.com/)</sub>
+            """
+        let blocks = Markdown.blocks(source)
+        #expect(blocks.count == 5)
+
+        // 1. <h2> becomes heading level 2 with dark/light picture URLs, link, and align="right"
+        if case .heading(let level, let h2) = blocks[0] {
+            #expect(level == 2)
+            #expect(String(h2.characters).contains("Confidence Score: 5/5"))
+            let imgRun = h2.runs.first { $0.imageURL != nil }
+            #expect(imgRun?.imageURL?.absoluteString == "https://example.com/Retrigger.svg?v=2")
+            #expect(imgRun?[MarkdownImageDarkURLKey.self]?.absoluteString == "https://example.com/RetriggerDark.svg?v=2")
+            #expect(imgRun?[MarkdownImageLightURLKey.self]?.absoluteString == "https://example.com/Retrigger.svg?v=2")
+            #expect(imgRun?[MarkdownImageAlignKey.self] == "right")
+            #expect(imgRun?.link?.absoluteString == "https://app.greptile.com/retrigger")
+        } else {
+            fail("expected h2 heading")
+        }
+
+        // 2. <h3>Summary</h3> becomes heading level 3
+        if case .heading(let level, let h3) = blocks[1] {
+            #expect(level == 3)
+            #expect(String(h3.characters) == "Summary")
+        } else {
+            fail("expected h3 heading")
+        }
+
+        // 3. Body paragraph
+        #expect(text(blocks[2]) == "Body text.")
+
+        // 4. <details><summary><h3>Diagram</h3></summary>...mermaid...</details>
+        if case .details(let summary, let open, let nested) = blocks[3] {
+            #expect(!open)
+            if case .heading(let level, let s) = summary.first {
+                #expect(level == 3)
+                #expect(String(s.characters) == "Diagram")
+            } else {
+                fail("expected h3 summary")
+            }
+            #expect(nested == [.code("flowchart TD\n  A --> B", language: "mermaid")])
+        } else {
+            fail("expected details block")
+        }
+        #expect(Markdown.hasMermaid(source))
+
+        // 5. <sub> footer preserves subscript styling and Markdown links
+        if case .paragraph(let footer) = blocks[4] {
+            #expect(String(footer.characters) == "Reviews (1) · Reviewed by Greptile")
+            #expect(footer.runs.allSatisfy { $0[MarkdownSubscriptKey.self] == true })
+            let linkRun = footer.runs.first { $0.link != nil }
+            #expect(linkRun?.link?.absoluteString == "https://www.greptile.com/")
+        } else {
+            fail("expected subscript footer paragraph")
+        }
+    }
+
+    @Test func parsesNestedDetailsHTMLRulesAndSupWrappedLinkedImages() {
+        let source = """
+            <details open>
+            <summary><strong>Codex Review Summary</strong>: Completed</summary>
+
+            First line.
+
+            <hr/>
+
+            <details><summary>About</summary>
+            Nested body.
+            </details>
+            </details>
+
+            | Project |
+            | --- |
+            | <a href="https://vercel.com/proj"><sup><img src="https://vercel.com/avatar.png" width="16" height="16" alt="" /></sup></a> [proj](https://vercel.com/proj) |
+            """
+        let blocks = Markdown.blocks(source)
+        #expect(blocks.count == 2)
+
+        if case .details(let summary, let open, let nested) = blocks[0] {
+            #expect(open)
+            if case .paragraph(let s) = summary.first {
+                #expect(String(s.characters) == "Codex Review Summary: Completed")
+                let boldRun = s.runs.first { $0.inlinePresentationIntent?.contains(.stronglyEmphasized) == true }
+                #expect(boldRun != nil)
+            } else {
+                fail("expected summary paragraph")
+            }
+            #expect(nested.count == 3)
+            #expect(text(nested[0]) == "First line.")
+            #expect(nested[1] == .rule)
+            if case .details(let innerSummary, let innerOpen, let innerBlocks) = nested[2] {
+                #expect(!innerOpen)
+                #expect(text(innerSummary.first) == "About")
+                #expect(text(innerBlocks.first) == "Nested body.")
+            } else {
+                fail("expected nested details")
+            }
+        } else {
+            fail("expected outer details")
+        }
+
+        if case .table(let table) = blocks[1] {
+            let cell = table.rows[1][0]
+            let imgRun = cell.runs.first { $0.imageURL != nil }
+            #expect(imgRun?.imageURL?.absoluteString == "https://vercel.com/avatar.png")
+            #expect(imgRun?.link?.absoluteString == "https://vercel.com/proj")
+            #expect(imgRun?[MarkdownImageWidthKey.self] == 16)
+            #expect(imgRun?[MarkdownImageHeightKey.self] == 16)
+        } else {
+            fail("expected table block")
+        }
+    }
 }

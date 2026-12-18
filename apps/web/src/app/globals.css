@@ -641,6 +641,18 @@ html.dragging-floating-comment * {
   border-radius: 4px;
   cursor: zoom-in;
 }
+.markdown img[align="right"] {
+  float: right;
+  margin-left: 6px;
+}
+.markdown h1::after,
+.markdown h2::after,
+.markdown h3::after,
+.markdown h4::after {
+  content: "";
+  display: table;
+  clear: both;
+}
 .markdown .broken-image-slot {
   display: inline-flex;
   max-width: 100%;
@@ -709,6 +721,13 @@ html.dragging-floating-comment * {
 }
 .markdown summary {
   cursor: pointer;
+}
+.markdown summary h1,
+.markdown summary h2,
+.markdown summary h3,
+.markdown summary h4 {
+  display: inline;
+  margin: 0;
 }
 .markdown .mermaid-slot {
   margin: 0 0 10px;

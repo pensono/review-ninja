@@ -35,6 +35,27 @@ struct MarkdownRendering {
         sourceOnlyMermaid: Set<String> = [],
         repo: RepoRef? = nil
     ) -> MarkdownRendering {
+        render(
+            Markdown.blocks(source),
+            size: size,
+            width: width,
+            syntax: syntax,
+            dark: dark,
+            sourceOnlyMermaid: sourceOnlyMermaid,
+            repo: repo
+        )
+    }
+
+    @MainActor
+    static func render(
+        _ blocks: [MarkdownBlock],
+        size: CGFloat,
+        width: CGFloat?,
+        syntax: SyntaxColors,
+        dark: Bool = false,
+        sourceOnlyMermaid: Set<String> = [],
+        repo: RepoRef? = nil
+    ) -> MarkdownRendering {
         var renderer = MarkdownRenderer(
             style: MarkdownStyle(size: size),
             width: width,
@@ -43,7 +64,7 @@ struct MarkdownRendering {
             sourceOnlyMermaid: sourceOnlyMermaid,
             repo: repo
         )
-        renderer.append(Markdown.blocks(source), Context(), firstGap: 0)
+        renderer.append(blocks, Context(), firstGap: 0)
         return renderer.finish()
     }
 
@@ -166,12 +187,19 @@ private struct MarkdownRenderer {
         case .paragraph(let text):
             let paragraph = paragraphStyle(context, gap: gap, lineSpacing: style.lineSpacing)
             let available = width.map { max($0 - context.inset - context.indent - 4, 80) }
-            add(inline(text, size: style.size, weight: .regular, color: context.color, maxWidth: available), paragraph)
+            add(
+                inlineBlock(
+                    text, size: style.size, weight: .regular, color: context.color,
+                    paragraph: paragraph, context: context, maxWidth: available),
+                paragraph
+            )
         case .heading(let level, let text):
             let paragraph = paragraphStyle(context, gap: gap, lineSpacing: style.lineSpacing * 0.5)
             let available = width.map { max($0 - context.inset - context.indent - 4, 80) }
             add(
-                inline(text, size: style.headingSize(level), weight: .semibold, color: context.color, maxWidth: available),
+                inlineBlock(
+                    text, size: style.headingSize(level), weight: .semibold, color: context.color,
+                    paragraph: paragraph, context: context, maxWidth: available),
                 paragraph
             )
         case .code(let code, let language):
@@ -210,6 +238,9 @@ private struct MarkdownRenderer {
             append(quoted, inner, firstGap: 0)
         case .table(let table):
             appendTable(table, context, gap: flushMarker(context, gap: gap))
+        case .details(let summary, _, let nested):
+            append(summary, context, firstGap: gap)
+            append(nested, context, firstGap: style.paragraphGap)
         case .rule:
             let space = style.size * 0.3
             let (blocks, block) = textBlocks(context, above: flushMarker(context, gap: gap) + space, below: space)
@@ -479,34 +510,111 @@ private struct MarkdownRenderer {
         return 0
     }
 
+    private mutating func inlineBlock(
+        _ text: AttributedString,
+        size: CGFloat,
+        weight: NSFont.Weight,
+        color: NSColor,
+        paragraph: NSMutableParagraphStyle,
+        context: Context,
+        maxWidth: CGFloat?
+    ) -> NSMutableAttributedString {
+        // Detect trailing `align="right"` inline images (e.g. GitHub bot header badges) after leading content.
+        let runs = Array(text.runs)
+        var rightStart = runs.count
+        while rightStart > 0 {
+            let run = runs[rightStart - 1]
+            let isRightImage = run.imageURL != nil && run[MarkdownImageAlignKey.self] == "right"
+            let isBlank = run.imageURL == nil
+                && String(text[run.range].characters).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            if isRightImage || (isBlank && rightStart < runs.count) {
+                rightStart -= 1
+            } else {
+                break
+            }
+        }
+        // Trim any leading whitespace runs from the right-aligned slice.
+        while rightStart < runs.count, runs[rightStart].imageURL == nil {
+            rightStart += 1
+        }
+
+        if rightStart > 0, rightStart < runs.count {
+            let leadingRange = text.startIndex..<runs[rightStart].range.lowerBound
+            let trailingRange = runs[rightStart].range.lowerBound..<text.endIndex
+            let leadingAttr = inline(
+                AttributedString(text[leadingRange]), size: size, weight: weight, color: color, maxWidth: maxWidth)
+            // Trim trailing spaces on the leading text so the tab stop or gap is exact.
+            while leadingAttr.string.hasSuffix(" ") {
+                leadingAttr.deleteCharacters(in: NSRange(location: leadingAttr.length - 1, length: 1))
+            }
+            let trailingAttr = inline(
+                AttributedString(text[trailingRange]), size: size, weight: weight, color: color, maxWidth: maxWidth)
+            if leadingAttr.length > 0, trailingAttr.length > 0 {
+                let spacerFont = NSFont.systemFont(ofSize: size)
+                if let maxWidth,
+                   !leadingAttr.string.contains("\u{2028}"),
+                   !leadingAttr.string.contains("\n"),
+                   leadingAttr.size().width + trailingAttr.size().width + 12 <= maxWidth
+                {
+                    fitsWidth = true
+                    var tabs = paragraph.tabStops ?? []
+                    tabs.append(NSTextTab(textAlignment: .right, location: context.indent + maxWidth))
+                    paragraph.tabStops = tabs
+                    leadingAttr.append(NSAttributedString(string: "\t", attributes: [.font: spacerFont]))
+                } else {
+                    leadingAttr.append(NSAttributedString(string: "  ", attributes: [.font: spacerFont]))
+                }
+                leadingAttr.append(trailingAttr)
+                return leadingAttr
+            }
+        }
+
+        return inline(text, size: size, weight: weight, color: color, maxWidth: maxWidth)
+    }
+
     private mutating func inline(
         _ text: AttributedString, size: CGFloat, weight: NSFont.Weight, color: NSColor, maxWidth: CGFloat?
     ) -> NSMutableAttributedString {
         let result = NSMutableAttributedString()
+        var previousWasInlineImage = false
+
         for run in text.runs {
             let intent = run.inlinePresentationIntent ?? []
             let strong = intent.contains(.stronglyEmphasized)
-            let codeSize = style.codeSize * size / style.size
+            let isSub = run[MarkdownSubscriptKey.self] == true
+            let isSup = run[MarkdownSuperscriptKey.self] == true
+            let effectiveSize = (isSub || isSup) ? max((size * 0.85).rounded(), 10.5) : size
+            let effectiveColor = (isSub && color == .labelColor) ? NSColor.secondaryLabelColor : color
+            let codeSize = style.codeSize * effectiveSize / style.size
             var font =
                 intent.contains(.code)
                 ? NSFont.monospacedSystemFont(ofSize: codeSize, weight: strong ? .semibold : .regular)
-                : NSFont.systemFont(ofSize: size, weight: strong ? .bold : weight)
+                : NSFont.systemFont(ofSize: effectiveSize, weight: strong ? .bold : weight)
             if intent.contains(.emphasized) { font = NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask) }
-            var attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color]
+            var attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: effectiveColor]
             if intent.contains(.code) { attributes[.backgroundColor] = NSColor.labelColor.withAlphaComponent(0.07) }
             if intent.contains(.strikethrough) { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
             if let link = run.link { attributes[.link] = link }
 
-            if let imageURL = run.imageURL {
+            if let baseImageURL = run.imageURL {
+                let imageURL = (dark ? run[MarkdownImageDarkURLKey.self] : run[MarkdownImageLightURLKey.self])
+                    ?? baseImageURL
                 let rawAlt = String(text[run.range].characters)
                 let alt = rawAlt == "\u{FFFC}" ? "" : rawAlt
                 switch MarkdownImageLoader.shared.entry(for: imageURL) {
                 case .loaded(let loaded):
                     fitsWidth = true
                     var display = loaded.image.size
-                    if let hint = run[MarkdownImageWidthKey.self], hint > 0, display.width > 0 {
-                        let scale = CGFloat(hint) / display.width
-                        display = CGSize(width: CGFloat(hint), height: display.height * scale)
+                    let widthHint = run[MarkdownImageWidthKey.self].flatMap { $0 > 0 ? CGFloat($0) : nil }
+                    let heightHint = run[MarkdownImageHeightKey.self].flatMap { $0 > 0 ? CGFloat($0) : nil }
+                    if let widthHint, let heightHint {
+                        display = CGSize(width: widthHint, height: heightHint)
+                    } else if let widthHint, display.width > 0 {
+                        let scale = widthHint / display.width
+                        display = CGSize(width: widthHint, height: display.height * scale)
+                    } else if let heightHint, display.height > 0 {
+                        let scale = heightHint / display.height
+                        display = CGSize(width: display.width * scale, height: heightHint)
                     }
                     if let maxWidth {
                         if display.width > maxWidth, display.width > 0 {
@@ -517,6 +625,13 @@ private struct MarkdownRenderer {
                     display = CGSize(width: max(ceil(display.width), 1), height: max(ceil(display.height), 1))
                     let isInline = display.height <= 34
                     let baseline = isInline ? (font.capHeight - display.height) / 2 : 0
+                    if isInline, let lastChar = result.string.last {
+                        if previousWasInlineImage {
+                            result.append(NSAttributedString(string: " ", attributes: [.font: NSFont.systemFont(ofSize: size)]))
+                        } else if !lastChar.isWhitespace && lastChar != "(" && lastChar != "[" {
+                            result.append(NSAttributedString(string: " ", attributes: [.font: NSFont.systemFont(ofSize: size)]))
+                        }
+                    }
                     let attachment = MarkdownImageAttachment(
                         url: imageURL,
                         linkURL: run.link,
@@ -531,6 +646,7 @@ private struct MarkdownRenderer {
                         imgText.addAttribute(.link, value: link, range: NSRange(location: 0, length: imgText.length))
                     }
                     result.append(imgText)
+                    previousWasInlineImage = isInline
                     continue
                 case nil:
                     let resolved = MarkdownImageMap.shared.resolvedURL(for: imageURL)
@@ -538,8 +654,12 @@ private struct MarkdownRenderer {
                         unloadedImages.append(imageURL)
                     }
                     if !alt.isEmpty {
+                        if previousWasInlineImage || (result.string.last.map { !$0.isWhitespace } == true) {
+                            result.append(NSAttributedString(string: " ", attributes: [.font: NSFont.systemFont(ofSize: size)]))
+                        }
                         result.append(NSAttributedString(string: alt, attributes: attributes))
                     }
+                    previousWasInlineImage = false
                     continue
                 case .failed(let error):
                     fitsWidth = true
@@ -561,11 +681,17 @@ private struct MarkdownRenderer {
                             .link, value: link, range: NSRange(location: 0, length: brokenText.length))
                     }
                     result.append(brokenText)
+                    previousWasInlineImage = false
                     continue
                 }
             }
 
             let string = String(text[run.range].characters).replacingOccurrences(of: "\n", with: "\u{2028}")
+            if previousWasInlineImage, let firstChar = string.first,
+               !firstChar.isWhitespace && firstChar != ")" && firstChar != "]" && firstChar != "," && firstChar != "."
+            {
+                result.append(NSAttributedString(string: " ", attributes: [.font: NSFont.systemFont(ofSize: size)]))
+            }
             if run.link == nil, !intent.contains(.code) {
                 for segment in MarkdownReferenceMap.linkSegments(in: string, defaultRepo: repo) {
                     var segAttrs = attributes
@@ -575,6 +701,7 @@ private struct MarkdownRenderer {
             } else {
                 result.append(NSAttributedString(string: string, attributes: attributes))
             }
+            previousWasInlineImage = false
         }
         return result
     }
