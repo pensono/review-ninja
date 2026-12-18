@@ -68,14 +68,15 @@ struct RootView: View {
 
 private struct MainView: View {
     let app: AppModel
+    @State private var columnVisibility: NavigationSplitViewVisibility = .automatic
 
     var body: some View {
-        NavigationSplitView {
+        NavigationSplitView(columnVisibility: $columnVisibility) {
             Sidebar(app: app)
                 .navigationSplitViewColumnWidth(min: 220, ideal: 290, max: 440)
         } detail: {
             if let pull = app.pull {
-                PullView(app: app, model: pull)
+                PullView(app: app, model: pull, sidebarHidden: columnVisibility == .detailOnly)
             } else {
                 VStack(spacing: 10) {
                     Image(systemName: "arrow.triangle.pull").font(.system(size: 30)).foregroundStyle(.tertiary)
@@ -283,13 +284,101 @@ private struct BottomPane<Main: View, Bottom: View>: View {
 private struct PullView: View {
     let app: AppModel
     let model: PullModel
+    var sidebarHidden = false
     /// Follows the tab in its own animated change, so the toolbar animates without the page it shows.
     @State private var changeControlsShown: Bool?
     @State private var previewControlsShown: Bool?
     @State private var tabTransition = PullTabTransition()
+    @State private var detailWidth: CGFloat = 0
+    @State private var tabBarWidth: CGFloat = 0
+    @State private var statusWidth: CGFloat = 0
 
     private var showsChangeControls: Bool { changeControlsShown ?? (model.tab == .changes) }
     private var showsPreviewControls: Bool { previewControlsShown ?? (model.tab == .preview) }
+
+    /// Groups folded into the `...` menu once the native title reaches its minimum width (~152 pt).
+    private struct ToolbarFold: Equatable {
+        var tabControls = false
+        var pin = false
+        var status = false
+        var primaryAction = false
+        var compactTabs = false
+
+        var anyFolded: Bool { tabControls || pin || status || primaryAction }
+    }
+
+    private var toolbarFold: ToolbarFold {
+        guard detailWidth > 0 else { return ToolbarFold() }
+
+        // Fixed left chrome: back/forward (70) + margins/gaps (42) + native title minimum (152).
+        // When the sidebar is hidden, traffic lights + Show Sidebar button share the detail toolbar (+140 pt).
+        let leftChrome: CGFloat = sidebarHidden ? 404 : 264
+        let overflowBuffer: CGFloat = 20
+
+        if model.isSession {
+            let tabsCost: CGFloat = model.hasPreview ? ((tabBarWidth > 0 ? tabBarWidth : 176) + 18) : 0
+            let diffCost: CGFloat = model.tab == .changes ? 172 : 0
+            let pinCost: CGFloat = 38
+            let trailingMargin: CGFloat = 14
+            var needed = leftChrome + tabsCost + diffCost + pinCost + trailingMargin + overflowBuffer
+            var fold = ToolbarFold()
+            if needed > detailWidth, diffCost > 0 {
+                // Replacing Diff controls adds the `...` menu (~38pt) while removing Diff (172pt).
+                fold.tabControls = true
+                needed = needed - diffCost + 38
+            }
+            if needed > detailWidth {
+                fold.pin = true
+                needed -= pinCost
+            }
+            if needed > detailWidth, model.hasPreview {
+                fold.compactTabs = true
+            }
+            return fold
+        }
+
+        let tabsCost: CGFloat = (tabBarWidth > 0 ? tabBarWidth : CGFloat(availableTabs.count) * 86) + 18
+        let tabControlsCost: CGFloat = showsChangeControls ? 172 : (showsPreviewControls && model.previewTabs != nil ? 56 : 0)
+        let pinCost: CGFloat = 34
+        let statusCost: CGFloat = {
+            guard let detail = model.detail else { return 0 }
+            let pill: CGFloat
+            if statusWidth > 0 {
+                pill = statusWidth + 24
+            } else {
+                let checks: CGFloat = detail.checks.isEmpty ? 0 : (detail.checksBadge.count != nil ? 40 : 30)
+                let otherBots = detail.bots.filter { !reviewingBots.contains($0.name) }.count
+                pill = 36 + checks + 48 + CGFloat(otherBots) * 32
+            }
+            return pill + 18
+        }()
+        let actionCost: CGFloat = HeaderActionButton.estimatedWidth(for: model.detail, mergeOptions: model.mergeOptions) + 18
+        let menuAndMargin: CGFloat = 52  // `...` menu (38) + trailing margin (14)
+
+        var needed = leftChrome + tabsCost + tabControlsCost + statusCost + pinCost + menuAndMargin + actionCost + overflowBuffer
+        var fold = ToolbarFold()
+
+        if needed > detailWidth, tabControlsCost > 0 {
+            fold.tabControls = true
+            needed -= tabControlsCost
+        }
+        if needed > detailWidth {
+            fold.pin = true
+            needed -= pinCost
+        }
+        if needed > detailWidth, statusCost > 0 {
+            fold.status = true
+            needed -= statusCost
+        }
+        if needed > detailWidth {
+            fold.primaryAction = true
+            needed -= actionCost
+        }
+        if needed > detailWidth {
+            fold.compactTabs = true
+        }
+        return fold
+    }
 
     private var availableTabs: [PullTab] {
         var tabs: [PullTab] = [.overview]
@@ -376,14 +465,20 @@ private struct PullView: View {
                 SyncSpinner(active: true).frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
+        .measureWidth { detailWidth = $0 }
         .navigationTitle(title)
         .navigationSubtitle(subtitle)
-        .toolbarTitleRemoved()
         .toolbar { toolbar }
         .environment(\.openPull, { app.open($0) })
         .environment(\.pullRepo, model.isSession ? nil : model.ref.repoRef)
         .onChange(of: model.ref) { _, _ in
             tabTransition.reset()
+            statusWidth = 0
+        }
+        .task(id: "\(toolbarFold.primaryAction):\(model.detail?.showsMergeInPopover == true):\(model.detail?.headOid ?? "")") {
+            if toolbarFold.primaryAction, model.detail?.showsMergeInPopover == true {
+                await model.loadMergeOptions()
+            }
         }
         .onChange(of: model.tab) { _, tab in
             withAnimation(.snappy(duration: 0.2)) {
@@ -491,52 +586,67 @@ private struct PullView: View {
 
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
         NavigationHistoryToolbarItems(app: app)
-        // A session is read again every few seconds, so only a pull request's reloads show the spinner.
-        let titleView = WindowTitle(
-            title: title, subtitle: subtitle, loading: !model.isSession && model.isLoading, asked: model.reloadAsked)
-        if #available(macOS 26, *) {
-            ToolbarItem(placement: .navigation) { titleView }
-                .sharedBackgroundVisibility(.hidden)
-        } else if #available(macOS 15, *) {
-            ToolbarItem(placement: .navigation) { titleView }
-        }
         if model.isSession {
+            let fold = toolbarFold
             if model.hasPreview {
-                let tabBar = PullTabBar(
+                let tabsView = tabPicker(
                     tabs: [.changes, .preview],
-                    selection: model.tab,
                     disabled: false,
-                    transition: tabTransition,
-                    onSelect: { model.showTab($0) }
+                    compact: fold.compactTabs,
+                    help: "Changes or local browser and MCP preview (B)"
                 )
-                .help("Changes or local browser and MCP preview (B)")
-                if #available(macOS 26, *) {
-                    ToolbarItem(placement: .principal) { tabBar }
+                if fold.compactTabs {
+                    ToolbarItem(placement: .primaryAction) { tabsView }
+                } else if #available(macOS 26, *) {
+                    ToolbarItem(placement: .principal) { tabsView }
                         .sharedBackgroundVisibility(.hidden)
                 } else {
-                    ToolbarItem(placement: .principal) { tabBar }
+                    ToolbarItem(placement: .principal) { tabsView }
                 }
             }
             if #available(macOS 26, *) {
                 ToolbarSpacer(.flexible)
             }
-            if model.tab == .changes {
+            if model.tab == .changes && !fold.tabControls {
                 DiffToolbarItems(app: app, placement: .primaryAction)
                 if #available(macOS 26, *) {
                     ToolbarSpacer(.fixed, placement: .primaryAction)
                 }
             }
-            ToolbarItem(placement: .primaryAction) {
-                let pinned = model.session.map { app.saved.isSessionPinned($0.id) } ?? false
-                ToolbarToggleButton(
-                    label: pinned ? "Unpin" : "Pin",
-                    systemImage: pinned ? "pin.fill" : "pin",
-                    isOn: pinned,
-                    disabled: model.session == nil
-                ) {
-                    if let session = model.session { app.togglePin(session) }
+            if !fold.pin {
+                ToolbarItem(placement: .primaryAction) {
+                    let pinned = model.session.map { app.saved.isSessionPinned($0.id) } ?? false
+                    ToolbarToggleButton(
+                        label: pinned ? "Unpin" : "Pin",
+                        systemImage: pinned ? "pin.fill" : "pin",
+                        isOn: pinned,
+                        disabled: model.session == nil
+                    ) {
+                        if let session = model.session { app.togglePin(session) }
+                    }
+                    .help(pinned ? "Unpin (⇧P)" : "Pin (⇧P)")
                 }
-                .help(pinned ? "Unpin (⇧P)" : "Pin (⇧P)")
+            }
+            if fold.anyFolded {
+                ToolbarItem(placement: .primaryAction) {
+                    Menu {
+                        if fold.tabControls && model.tab == .changes {
+                            foldedDiffMenuItems
+                        }
+                        if fold.pin {
+                            let pinned = model.session.map { app.saved.isSessionPinned($0.id) } ?? false
+                            if fold.tabControls && model.tab == .changes { Divider() }
+                            Button(pinned ? "Unpin" : "Pin", systemImage: pinned ? "pin.slash" : "pin") {
+                                if let session = model.session { app.togglePin(session) }
+                            }
+                            .disabled(model.session == nil)
+                        }
+                    } label: {
+                        Label("More Actions", systemImage: "ellipsis")
+                    }
+                    .menuIndicator(.hidden)
+                    .help("More actions")
+                }
             }
         } else {
             pullToolbar
@@ -544,126 +654,277 @@ private struct PullView: View {
     }
 
     @ToolbarContentBuilder private var pullToolbar: some ToolbarContent {
-        let tabBar = PullTabBar(
+        let fold = toolbarFold
+        let tabsView = tabPicker(
             tabs: availableTabs,
-            selection: model.tab,
             disabled: model.orderedFiles.isEmpty,
-            transition: tabTransition,
-            onSelect: { model.showTab($0) }
+            compact: fold.compactTabs,
+            help: "Overview, changes, comments on the code, or browser and MCP preview (G, M, B)"
         )
-        .help("Overview, changes, comments on the code, or browser and MCP preview (G, M, B)")
-        if #available(macOS 26, *) {
-            ToolbarItem(placement: .principal) { tabBar }
+        if fold.compactTabs {
+            ToolbarItem(placement: .primaryAction) { tabsView }
+        } else if #available(macOS 26, *) {
+            ToolbarItem(placement: .principal) { tabsView }
                 .sharedBackgroundVisibility(.hidden)
         } else {
-            ToolbarItem(placement: .principal) { tabBar }
+            ToolbarItem(placement: .principal) { tabsView }
         }
-        if showsChangeControls {
+        if showsChangeControls && !fold.tabControls {
             DiffToolbarItems(app: app)
             if #available(macOS 26, *) {
                 ToolbarSpacer(.fixed)
             }
         }
-        if showsPreviewControls, let tabs = model.previewTabs {
+        if showsPreviewControls && !fold.tabControls, let tabs = model.previewTabs {
             PreviewCommentToolbarItem(app: app, model: model, tabs: tabs)
             if #available(macOS 26, *) {
                 ToolbarSpacer(.fixed)
             }
         }
-        ToolbarItem {
-            if let detail = model.detail {
-                StatusItems(app: app, model: model, detail: detail)
+        if !fold.status {
+            ToolbarItem {
+                if let detail = model.detail {
+                    StatusItems(app: app, model: model, detail: detail)
+                        .measureWidth { statusWidth = $0 }
+                }
+            }
+            if #available(macOS 26, *) {
+                ToolbarSpacer(.fixed)
             }
         }
-        if #available(macOS 26, *) {
-            ToolbarSpacer(.fixed)
-        }
-        ToolbarItem {
-            let pinned = model.detail.map { app.saved.isPinned($0.summary.id) } ?? false
-            ToolbarToggleButton(
-                label: pinned ? "Unpin" : "Pin",
-                systemImage: pinned ? "pin.fill" : "pin",
-                isOn: pinned,
-                disabled: model.detail == nil
-            ) {
-                if let summary = model.detail?.summary { app.togglePin(summary) }
+        if !fold.pin {
+            ToolbarItem {
+                let pinned = model.detail.map { app.saved.isPinned($0.summary.id) } ?? false
+                ToolbarToggleButton(
+                    label: pinned ? "Unpin" : "Pin",
+                    systemImage: pinned ? "pin.fill" : "pin",
+                    isOn: pinned,
+                    disabled: model.detail == nil
+                ) {
+                    if let summary = model.detail?.summary { app.togglePin(summary) }
+                }
+                .help(pinned ? "Unpin (⇧P)" : "Pin (⇧P)")
             }
-            .help(pinned ? "Unpin (⇧P)" : "Pin (⇧P)")
         }
         ToolbarItem(placement: .primaryAction) {
-            if let summary = model.detail?.summary,
-                summary.url != nil || PullStateButtons.available(summary) || summary.viewerCanUpdate == true
-            {
-                let hasGeneral = summary.url != nil || summary.viewerCanUpdate == true
-                Menu {
-                    if let url = summary.url {
+            let summary = model.detail?.summary
+            let hasDefaultItems = summary.map {
+                $0.url != nil || PullStateButtons.available($0) || $0.viewerCanUpdate == true
+            } ?? false
+            if fold.anyFolded || hasDefaultItems {
+                pullMoreMenu(fold: fold, summary: summary)
+            }
+        }
+        if !fold.primaryAction {
+            if #available(macOS 26, *) {
+                ToolbarSpacer(.fixed, placement: .primaryAction)
+            }
+            ToolbarItem(placement: .primaryAction) {
+                HeaderActionButton(app: app, model: model)
+            }
+        }
+    }
+
+    @ViewBuilder private func tabPicker(tabs: [PullTab], disabled: Bool, compact: Bool, help: String) -> some View {
+        if compact {
+            Menu {
+                Picker("View", selection: Binding(get: { model.tab }, set: { model.showTab($0) })) {
+                    ForEach(tabs, id: \.self) { tab in
+                        Text(tab.title).tag(tab)
+                    }
+                }
+                .pickerStyle(.inline)
+            } label: {
+                Text(model.tab.title)
+            }
+            .disabled(disabled)
+            .help(help)
+        } else {
+            PullTabBar(
+                tabs: tabs,
+                selection: model.tab,
+                disabled: disabled,
+                transition: tabTransition,
+                onSelect: { model.showTab($0) }
+            )
+            .measureWidth { tabBarWidth = $0 }
+            .help(help)
+        }
+    }
+
+    @ViewBuilder private var foldedDiffMenuItems: some View {
+        Toggle(
+            "Collapse Unchanged",
+            systemImage: "arrow.down.and.line.horizontal.and.arrow.up",
+            isOn: Binding(get: { app.collapseUnchanged }, set: { app.setCollapseUnchanged($0) })
+        )
+        Toggle(
+            "Wrap Lines",
+            systemImage: "arrow.turn.down.left",
+            isOn: Binding(get: { app.wrapLines }, set: { app.setWrapLines($0) })
+        )
+        Picker("Layout", selection: Binding(get: { app.viewMode }, set: { app.setViewMode($0) })) {
+            Label("Unified", systemImage: "rectangle").tag(ViewMode.unified)
+            Label("Split", systemImage: "rectangle.split.2x1").tag(ViewMode.split)
+        }
+    }
+
+    @ViewBuilder private func pullMoreMenu(fold: ToolbarFold, summary: PullSummary?) -> some View {
+        let hasGeneral = fold.pin || summary?.url != nil || summary?.viewerCanUpdate == true
+        let hasState = summary.map { PullStateButtons.available($0) } ?? false
+        Menu {
+            if fold.primaryAction {
+                Section {
+                    Button(
+                        HeaderActionButton.labelText(for: model.detail, mergeOptions: model.mergeOptions),
+                        systemImage: HeaderActionButton.systemImage(for: model.detail, mergeOptions: model.mergeOptions)
+                    ) {
+                        app.showReview = true
+                    }
+                    .disabled(model.detail == nil)
+                }
+            }
+            if fold.tabControls {
+                if showsChangeControls {
+                    Section { foldedDiffMenuItems }
+                } else if showsPreviewControls, let tabs = model.previewTabs {
+                    Section {
+                        Button(
+                            tabs.isSelectingScreenshotRegion ? "Cancel Screenshot Selection" : "Comment on Preview",
+                            systemImage: "text.bubble"
+                        ) {
+                            if tabs.isSelectingScreenshotRegion {
+                                tabs.isSelectingScreenshotRegion = false
+                            } else if tabs.showCommentPopover {
+                                tabs.showCommentPopover = false
+                            } else {
+                                tabs.startScreenshotComment()
+                            }
+                        }
+                        .disabled(model.detail == nil || tabs.isCapturingScreenshot)
+                    }
+                }
+            }
+            if fold.status, let detail = model.detail {
+                Section {
+                    if !detail.checks.isEmpty {
+                        Button(
+                            "Checks (\(detail.passingChecks)/\(detail.checks.count) passing)",
+                            systemImage: "flask"
+                        ) {
+                            model.statusOpen = PullModel.checksStatus
+                        }
+                    }
+                    Button("Reviews", systemImage: "text.bubble") {
+                        model.statusOpen = PullModel.reviewsStatus
+                    }
+                    ForEach(detail.bots.filter { !reviewingBots.contains($0.name) }, id: \.name) { bot in
+                        Button {
+                            model.statusOpen = bot.name
+                        } label: {
+                            if let logo = BrandLogo.bots[bot.name] {
+                                Label {
+                                    Text("\(bot.name): \(bot.text)")
+                                } icon: {
+                                    Image(nsImage: logo.menuImage(size: bot.name == "Vercel" ? 13 : 14))
+                                }
+                            } else {
+                                Label("\(bot.name): \(bot.text)", systemImage: "sparkles")
+                            }
+                        }
+                    }
+                }
+            }
+            if hasGeneral {
+                Section {
+                    if fold.pin {
+                        let pinned = summary.map { app.saved.isPinned($0.id) } ?? false
+                        Button(pinned ? "Unpin" : "Pin", systemImage: pinned ? "pin.slash" : "pin") {
+                            if let summary { app.togglePin(summary) }
+                        }
+                        .disabled(summary == nil)
+                    }
+                    if let url = summary?.url {
                         Button("Copy GitHub Link", systemImage: "link") {
                             NSPasteboard.general.clearContents()
                             NSPasteboard.general.setString(url.absoluteString, forType: .string)
                             app.showToast("Copied GitHub link", kind: .success)
                         }
                     }
-                    if summary.viewerCanUpdate == true {
+                    if summary?.viewerCanUpdate == true {
                         Button("Rename Pull Request", systemImage: "pencil") {
                             model.beginTitleEdit()
                         }
                     }
-                    if hasGeneral && PullStateButtons.available(summary) {
-                        Divider()
-                    }
-                    if PullStateButtons.available(summary) {
-                        PullStateButtons(app: app, pull: summary)
-                    }
-                } label: {
-                    Label("More Actions", systemImage: "ellipsis")
                 }
-                .menuIndicator(.hidden)
-                .help("More actions")
+            }
+            if hasState, let summary {
+                Section {
+                    PullStateButtons(app: app, pull: summary)
+                }
+            }
+        } label: {
+            Label("More Actions", systemImage: "ellipsis")
+        }
+        .menuIndicator(.hidden)
+        .help("More actions")
+        .popover(
+            isPresented: Binding(
+                get: { fold.primaryAction && app.showReview && model.detail != nil },
+                set: { if !$0 { app.showReview = false } }
+            ),
+            arrowEdge: .bottom
+        ) {
+            HeaderActionPopoverContent(app: app, model: model)
+        }
+        .popover(
+            isPresented: Binding(
+                get: { fold.status && model.statusOpen != nil && model.detail != nil },
+                set: { if !$0 { model.statusOpen = nil } }
+            ),
+            arrowEdge: .bottom
+        ) {
+            if let detail = model.detail, let statusID = model.statusOpen {
+                StatusPopoverContent(app: app, model: model, detail: detail, statusID: statusID)
             }
         }
-        if #available(macOS 26, *) {
-            ToolbarSpacer(.fixed, placement: .primaryAction)
+        .popover(
+            isPresented: Binding(
+                get: { fold.tabControls && showsPreviewControls && (model.previewTabs?.showCommentPopover == true) },
+                set: { if !$0 { model.previewTabs?.showCommentPopover = false } }
+            ),
+            arrowEdge: .bottom
+        ) {
+            if let tabs = model.previewTabs {
+                PreviewCommentPopover(app: app, model: model, tabs: tabs)
+            }
         }
-        ToolbarItem(placement: .primaryAction) {
-            HeaderActionButton(app: app, model: model)
+    }
+}
+
+private struct WidthObserver: ViewModifier {
+    let onChange: (CGFloat) -> Void
+    @State private var last: CGFloat = 0
+
+    func body(content: Content) -> some View {
+        content.background {
+            GeometryReader { proxy in
+                Color.clear
+                    .onAppear { report(proxy.size.width) }
+                    .onChange(of: proxy.size.width) { _, width in report(width) }
+            }
         }
+    }
+
+    private func report(_ width: CGFloat) {
+        guard width > 0, abs(width - last) >= 0.5 else { return }
+        last = width
+        onChange(width)
     }
 }
 
 private extension View {
-    /// Leaves the title to a `WindowTitle` in the toolbar. Before macOS 15 the toolbar keeps its own.
-    @ViewBuilder
-    func toolbarTitleRemoved() -> some View {
-        if #available(macOS 15, *) {
-            toolbar(removing: .title)
-        } else {
-            self
-        }
-    }
-}
-
-/// The window's title and subtitle as the toolbar draws them, drawn here so that a spinner can follow the title.
-private struct WindowTitle: View {
-    let title: String
-    let subtitle: String
-    let loading: Bool
-    let asked: Bool
-    @Environment(\.controlActiveState) private var activeState
-
-    var body: some View {
-        let inactive = activeState == .inactive
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 6) {
-                Text(title)
-                    .font(.headline)
-                    .foregroundStyle(inactive ? .tertiary : .primary)
-                SyncSpinner(active: loading, delay: .milliseconds(300), immediate: asked, keepsSpace: false)
-                    .help("Refreshing")
-            }
-            Text(subtitle)
-                .font(.subheadline)
-                .foregroundStyle(inactive ? .tertiary : .secondary)
-        }
-        .lineLimit(1)
+    func measureWidth(_ onChange: @escaping (CGFloat) -> Void) -> some View {
+        modifier(WidthObserver(onChange: onChange))
     }
 }

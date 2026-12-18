@@ -78,7 +78,7 @@ struct ReviewFaces: View {
             featured.people.map { AnyView(Avatar(actor: $0.reviewer, size: 18)) }
             + featured.bots.map { AnyView(BotFace(bot: $0, size: 18)) }
         if faces.isEmpty {
-            Image(systemName: "list.bullet.clipboard").font(.system(size: 13)).foregroundStyle(.primary)
+            Image(systemName: "text.bubble").font(.system(size: 13)).foregroundStyle(.primary)
         } else {
             HStack(spacing: -5) {
                 ForEach(Array(faces.prefix(3).enumerated()), id: \.offset) { _, face in

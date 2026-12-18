@@ -1,3 +1,4 @@
+import AppKit
 import ReviewCore
 import SwiftUI
 
@@ -16,7 +17,7 @@ struct HeaderActionButton: View {
             Button {
                 app.showReview.toggle()
             } label: {
-                label(action, pending: detail?.pendingCommentCount ?? 0, merge: button)
+                Text(Self.labelText(for: detail, mergeOptions: model.mergeOptions))
                     .padding(.horizontal, 6)
             },
             action: action, merge: button
@@ -30,41 +31,48 @@ struct HeaderActionButton: View {
             isPresented: Binding(get: { app.showReview && detail != nil }, set: { app.showReview = $0 }),
             arrowEdge: .bottom
         ) {
-            if let detail {
-                if action == .merge {
-                    MergePopover(model: model, detail: detail) { app.showReview = false }
-                } else if detail.showsMergeInPopover {
-                    VStack(alignment: .leading, spacing: 0) {
-                        MergePopover(model: model, detail: detail, embedded: true) { app.showReview = false }
-                        Divider()
-                        ReviewPopover(model: model, detail: detail, embedded: true) { app.showReview = false }
-                    }
-                    .frame(width: 480)
-                } else {
-                    ReviewPopover(model: model, detail: detail) { app.showReview = false }
-                }
-            }
+            HeaderActionPopoverContent(app: app, model: model)
         }
     }
 
-    @ViewBuilder private func label(_ action: HeaderAction, pending: Int, merge: MergeButton) -> some View {
+    static func labelText(for detail: PullDetail?, mergeOptions: MergeOptions?) -> String {
+        let action = detail?.headerAction ?? .review(update: false)
+        let pending = detail?.pendingCommentCount ?? 0
+        let merge = mergeButton(options: mergeOptions, isDraft: detail?.summary.isDraft == true)
         switch action {
         case .review(let update):
             let verb = update ? "Update" : "Submit"
-            Text(pending > 0 ? "\(verb) Review (\(pending))" : "\(verb) Review")
+            return pending > 0 ? "\(verb) Review (\(pending))" : "\(verb) Review"
         case .approved:
-            Text("Approved")
+            return "Approved"
         case .merge:
             switch merge {
-            case .conflicts: Text("Merge Conflicts")
-            case .draft: Text("Ready for Review")
-            case .autoMerging: Text("Auto-Merge Enabled")
-            case .enableAutoMerge: Text("Enable Auto Merge")
-            case .ready, .merge: Text("Merge")
+            case .conflicts: return "Merge Conflicts"
+            case .draft: return "Ready for Review"
+            case .autoMerging: return "Auto-Merge Enabled"
+            case .enableAutoMerge: return "Enable Auto Merge"
+            case .ready, .merge: return "Merge"
             }
         case .merged:
-            Text("Merged")
+            return "Merged"
         }
+    }
+
+    static func systemImage(for detail: PullDetail?, mergeOptions: MergeOptions?) -> String {
+        let action = detail?.headerAction ?? .review(update: false)
+        switch action {
+        case .review: return "text.bubble"
+        case .approved: return "checkmark.circle"
+        case .merge: return "arrow.triangle.merge"
+        case .merged: return "checkmark.seal"
+        }
+    }
+
+    static func estimatedWidth(for detail: PullDetail?, mergeOptions: MergeOptions?) -> CGFloat {
+        let text = labelText(for: detail, mergeOptions: mergeOptions)
+        let font = NSFont.systemFont(ofSize: NSFont.systemFontSize, weight: .medium)
+        let textWidth = ceil((text as NSString).size(withAttributes: [.font: font]).width)
+        return textWidth + 46
     }
 
     private func help(_ action: HeaderAction, merge: MergeButton) -> String {
@@ -99,6 +107,29 @@ struct HeaderActionButton: View {
             case .merge, .enableAutoMerge: button
             }
         case .merged: button.buttonStyle(.borderedProminent).tint(.merged)
+        }
+    }
+}
+
+struct HeaderActionPopoverContent: View {
+    let app: AppModel
+    let model: PullModel
+
+    var body: some View {
+        if let detail = model.detail {
+            let action = detail.headerAction
+            if action == .merge {
+                MergePopover(model: model, detail: detail) { app.showReview = false }
+            } else if detail.showsMergeInPopover {
+                VStack(alignment: .leading, spacing: 0) {
+                    MergePopover(model: model, detail: detail, embedded: true) { app.showReview = false }
+                    Divider()
+                    ReviewPopover(model: model, detail: detail, embedded: true) { app.showReview = false }
+                }
+                .frame(width: 480)
+            } else {
+                ReviewPopover(model: model, detail: detail) { app.showReview = false }
+            }
         }
     }
 }

@@ -3247,7 +3247,7 @@ struct PreviewCommentToolbarItem: ToolbarContent {
 }
 
 /// Popover anchored to the Preview toolbar button: shows the captured screenshot, crop/retake controls, and comment box.
-private struct PreviewCommentPopover: View {
+struct PreviewCommentPopover: View {
     let app: AppModel
     let model: PullModel
     let tabs: PreviewTabs

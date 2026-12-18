@@ -428,6 +428,13 @@ struct StatusItems: View {
 
     var body: some View {
         HStack(spacing: 2) {
+            SyncSpinner(
+                active: !model.isSession && model.isLoading,
+                delay: .milliseconds(300),
+                immediate: model.reloadAsked,
+                keepsSpace: false
+            )
+            .help("Refreshing")
             if !detail.checks.isEmpty {
                 StatusItem(
                     model: model,
@@ -467,6 +474,25 @@ struct StatusItems: View {
                         onOpenInPreview: previewableBots.contains(bot.name) ? { model.openInPreview($0) } : nil)
                 }
             }
+        }
+    }
+}
+
+struct StatusPopoverContent: View {
+    let app: AppModel
+    let model: PullModel
+    let detail: PullDetail
+    let statusID: String
+
+    var body: some View {
+        if statusID == PullModel.checksStatus {
+            ChecksPopover(checks: detail.checks)
+        } else if statusID == PullModel.reviewsStatus {
+            ReviewsPopover(model: model, detail: detail, rules: app.reviewReadyRules)
+        } else if let bot = detail.bots.first(where: { $0.name == statusID }) {
+            BotDetail(
+                bot: bot,
+                onOpenInPreview: previewableBots.contains(bot.name) ? { model.openInPreview($0) } : nil)
         }
     }
 }

@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// A logo's silhouette, drawn in a 24-point box and scaled to fit the frame it is given.
@@ -36,6 +37,22 @@ struct BrandLogo: Shape {
     static let bots: [String: BrandLogo] = [
         "Vercel": vercel, "Supabase": supabase, "TesterArmy": testerArmy, "Codex": openAI,
     ]
+
+    /// Template `NSImage` for macOS menus, which only display SF Symbols or `NSImage` icons.
+    func menuImage(size: CGFloat = 14) -> NSImage {
+        let box = NSSize(width: 16, height: 16)
+        let image = NSImage(size: box, flipped: true) { _ in
+            let inset = (16 - size) / 2
+            let rect = CGRect(x: inset, y: inset, width: size, height: size)
+            guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
+            ctx.addPath(self.path(in: rect).cgPath)
+            NSColor.black.setFill()
+            ctx.fillPath()
+            return true
+        }
+        image.isTemplate = true
+        return image
+    }
 
     private static func pixels(_ rects: [(x: CGFloat, y: CGFloat, width: CGFloat, height: CGFloat)]) -> BrandLogo {
         BrandLogo(
