@@ -5,7 +5,9 @@
 # Optional environment variables:
 #   MARKETING_VERSION      Overrides CFBundleShortVersionString (e.g. 0.2.0).
 #   BUILD_NUMBER           Overrides CFBundleVersion (e.g. 20261202080000).
-#   CODESIGN_IDENTITY      Signing identity (defaults to "-" for ad-hoc).
+#   CODESIGN_IDENTITY      Signing identity (defaults to auto-detected
+#                          "Review Ninja Development" / "Apple Development" for
+#                          debug builds, or "-" for ad-hoc).
 #   CODESIGN_ENTITLEMENTS  Entitlements plist passed to codesign when signing
 #                          with a real identity (defaults to Resources/ReviewNinja.entitlements).
 #   PROVISIONING_PROFILE   Path to a .provisionprofile embedded in Contents/.
@@ -192,13 +194,46 @@ sign_helpers() {
   codesign "$@" "$helper"
 }
 
-identity="${CODESIGN_IDENTITY:--}"
+detect_dev_identity() {
+  local identities
+  identities="$(security find-identity -v -p codesigning 2>/dev/null || true)"
+  if grep -Fq '"Review Ninja Development"' <<< "$identities"; then
+    echo "Review Ninja Development"
+    return 0
+  fi
+  local apple_dev
+  apple_dev="$(sed -n 's/.*"\(Apple Development:[^"]*\)".*/\1/p' <<< "$identities" | head -n 1)"
+  if [[ -n "$apple_dev" ]]; then
+    echo "$apple_dev"
+    return 0
+  fi
+  echo "-"
+}
+
+dev_local_signing="false"
+if [[ -n "${CODESIGN_IDENTITY+x}" ]]; then
+  identity="${CODESIGN_IDENTITY:-"-"}"
+elif [[ "$config" == "debug" ]]; then
+  identity="$(detect_dev_identity)"
+  if [[ "$identity" != "-" ]]; then
+    dev_local_signing="true"
+  fi
+else
+  identity="-"
+fi
+
 if [[ "$identity" == "-" ]]; then
   # An ad-hoc signature covering Sparkle, helpers, and the whole bundle. Without one a
   # downloaded copy is reported as damaged rather than from an unidentified developer.
   sign_sparkle --force --sign -
   sign_helpers --force --sign -
   codesign --force --sign - "$staging"
+elif [[ "$dev_local_signing" == "true" ]]; then
+  # Stable local dev certificate: preserves a consistent designated requirement across
+  # rebuilds so macOS Keychain ("Always Allow" on WebCrypto / credentials) stops re-prompting.
+  sign_sparkle --force --sign "$identity"
+  sign_helpers --force --sign "$identity"
+  codesign --force --sign "$identity" "$staging"
 else
   entitlements="${CODESIGN_ENTITLEMENTS:-Resources/ReviewNinja.entitlements}"
   profile_plist=""
