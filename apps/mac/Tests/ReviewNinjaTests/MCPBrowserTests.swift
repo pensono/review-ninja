@@ -5,7 +5,20 @@ import WebKit
 @testable import ReviewNinja
 
 @MainActor
-@Suite struct MCPBrowserTests {
+@Suite(.serialized)
+struct MCPBrowserTests {
+    private func waitUntil(
+        timeout: Duration = .seconds(25),
+        condition: () async -> Bool
+    ) async throws -> Bool {
+        let deadline = ContinuousClock.now + timeout
+        while ContinuousClock.now < deadline {
+            if await condition() { return true }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        return await condition()
+    }
+
     @Test("WebKit can reconnect after a 401 and return a tool result in the isolated client world")
     func reconnect() async throws {
         _ = NSApplication.shared
@@ -15,11 +28,12 @@ import WebKit
         defer { site.browser.tearDown() }
         let webView = site.browser.webView
         webView.loadHTMLString("<title>MCP fixture</title>", baseURL: root)
-        let deadline = ContinuousClock.now + .seconds(8)
-        while webView.isLoading && ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(20))
+        let ready = try await waitUntil {
+            guard site.canReconnect else { return false }
+            let href = try? await webView.evaluateJavaScript("location.href") as? String
+            return href == root.absoluteString
         }
-        try #require(site.canReconnect)
+        try #require(ready && site.canReconnect)
         _ = try await webView.callAsyncJavaScript("""
             window.fetch = async (url, options) => {
                 if (options.credentials !== "same-origin") throw new Error("Expected first-party request");
@@ -52,10 +66,12 @@ import WebKit
         let browser = PreviewBrowser(url: mcpURL, downloads: PreviewDownloads())
         defer { browser.tearDown() }
         browser.start()
-        let deadline = ContinuousClock.now + .seconds(8)
-        while (browser.isLoading || browser.webView.url == nil) && ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(20))
+        let mcpReady = try await waitUntil {
+            guard !browser.isLoading, browser.webView.url?.absoluteString == mcpURL.absoluteString else { return false }
+            let proto = try? await browser.webView.evaluateJavaScript("location.protocol") as? String
+            return proto == "mcp:"
         }
+        try #require(mcpReady)
         #expect(browser.webView.url?.absoluteString == mcpURL.absoluteString)
         let initReply = try await browser.webView.callAsyncJavaScript(
             "return await window.webkit.messageHandlers.reviewNinjaMcp.postMessage({ action: 'init' });",
@@ -69,10 +85,12 @@ import WebKit
         let external = PreviewBrowser(url: URL(string: "https://untrusted.invalid/")!, downloads: PreviewDownloads())
         defer { external.tearDown() }
         external.webView.loadHTMLString("<title>External</title>", baseURL: URL(string: "https://untrusted.invalid/")!)
-        let extDeadline = ContinuousClock.now + .seconds(8)
-        while external.webView.isLoading && ContinuousClock.now < extDeadline {
-            try await Task.sleep(for: .milliseconds(20))
+        let externalReady = try await waitUntil {
+            guard !external.isLoading else { return false }
+            let proto = try? await external.webView.evaluateJavaScript("location.protocol") as? String
+            return proto == "https:"
         }
+        try #require(externalReady)
         let rejected = try await external.webView.callAsyncJavaScript(
             """
             try {
