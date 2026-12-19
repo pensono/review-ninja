@@ -15,7 +15,11 @@ fi
 tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/review-ninja-dev-cert.XXXXXX")"
 trap 'rm -rf "$tmp_dir"' EXIT
 
-cat > "$tmp_dir/cert.cnf" <<EOF
+if security find-identity -p codesigning "$KEYCHAIN" 2>/dev/null | grep -Fq "\"$CERT_NAME\""; then
+  # An untrusted identity from an earlier canceled run already exists; trust it instead of importing a duplicate.
+  security find-certificate -c "$CERT_NAME" -p "$KEYCHAIN" > "$tmp_dir/cert.pem"
+else
+  cat > "$tmp_dir/cert.cnf" <<EOF
 [ req ]
 distinguished_name = dn
 x509_extensions = v3_codesign
@@ -30,30 +34,31 @@ keyUsage = critical, digitalSignature
 extendedKeyUsage = critical, codeSigning
 EOF
 
-openssl req -x509 -newkey rsa:2048 -nodes \
-  -keyout "$tmp_dir/key.pem" \
-  -out "$tmp_dir/cert.pem" \
-  -days 3650 \
-  -config "$tmp_dir/cert.cnf" 2>/dev/null
+  openssl req -x509 -newkey rsa:2048 -nodes \
+    -keyout "$tmp_dir/key.pem" \
+    -out "$tmp_dir/cert.pem" \
+    -days 3650 \
+    -config "$tmp_dir/cert.cnf" 2>/dev/null
 
-# macOS `security import` requires a passworded PKCS#12 bundle (legacy encryption flags for OpenSSL 3 compat).
-pass="review-ninja-local-dev"
-openssl pkcs12 -export \
-  -inkey "$tmp_dir/key.pem" \
-  -in "$tmp_dir/cert.pem" \
-  -out "$tmp_dir/cert.p12" \
-  -passout "pass:$pass" \
-  -legacy 2>/dev/null || \
-openssl pkcs12 -export \
-  -inkey "$tmp_dir/key.pem" \
-  -in "$tmp_dir/cert.pem" \
-  -out "$tmp_dir/cert.p12" \
-  -passout "pass:$pass" 2>/dev/null
+  # macOS `security import` requires a passworded PKCS#12 bundle (legacy encryption flags for OpenSSL 3 compat).
+  pass="review-ninja-local-dev"
+  openssl pkcs12 -export \
+    -inkey "$tmp_dir/key.pem" \
+    -in "$tmp_dir/cert.pem" \
+    -out "$tmp_dir/cert.p12" \
+    -passout "pass:$pass" \
+    -legacy 2>/dev/null || \
+  openssl pkcs12 -export \
+    -inkey "$tmp_dir/key.pem" \
+    -in "$tmp_dir/cert.pem" \
+    -out "$tmp_dir/cert.p12" \
+    -passout "pass:$pass" 2>/dev/null
 
-security import "$tmp_dir/cert.p12" \
-  -k "$KEYCHAIN" \
-  -P "$pass" \
-  -T /usr/bin/codesign >/dev/null
+  security import "$tmp_dir/cert.p12" \
+    -k "$KEYCHAIN" \
+    -P "$pass" \
+    -T /usr/bin/codesign >/dev/null
+fi
 
 echo "Trusting \"$CERT_NAME\" for code signing (approve the macOS prompt)…"
 security add-trusted-cert -p codeSign -k "$KEYCHAIN" "$tmp_dir/cert.pem"

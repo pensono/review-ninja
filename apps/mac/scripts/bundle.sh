@@ -215,6 +215,11 @@ if [[ -n "${CODESIGN_IDENTITY+x}" ]]; then
   identity="${CODESIGN_IDENTITY:-"-"}"
 elif [[ "$config" == "debug" ]]; then
   identity="$(detect_dev_identity)"
+  if [[ "$identity" == "-" && -z "${CI:-}" ]]; then
+    echo "No local dev signing certificate found; running ./scripts/setup-dev-cert.sh…"
+    ./scripts/setup-dev-cert.sh
+    identity="$(detect_dev_identity)"
+  fi
   if [[ "$identity" != "-" ]]; then
     dev_local_signing="true"
   fi
