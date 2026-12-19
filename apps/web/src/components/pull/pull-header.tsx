@@ -228,12 +228,11 @@ function CornerBadge({ tone, count, children }: { tone: Tone | null; count?: num
   );
 }
 
-/** Red with the failures if any check failed, amber with the rest if some are running, else a plain green dot. */
+/** Red with the failure count if any check failed, a plain amber dot if some are running, else a plain green dot. */
 function checksBadge(pull: PullDetail): { tone: Tone; count?: number } {
   const failing = pull.checks.filter((check) => check.state === "FAILURE" || check.state === "ERROR").length;
   if (failing > 0) return { tone: "failure", count: failing };
-  const running = pull.checks.filter((check) => check.state === "PENDING" || check.state === "EXPECTED").length;
-  if (running > 0) return { tone: "warning", count: running };
+  if (pull.checks.some((check) => check.state === "PENDING" || check.state === "EXPECTED")) return { tone: "warning" };
   return { tone: "success" };
 }
 

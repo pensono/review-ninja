@@ -29,12 +29,11 @@ struct BotStatusIcon: View {
 extension PullDetail {
     var passingChecks: Int { checks.filter { $0.state == .success }.count }
 
-    /// Red with the failures if any check failed, amber with the rest if some are running, else a plain green dot.
+    /// Red with the failure count if any check failed, a plain amber dot if some are running, else a plain green dot.
     var checksBadge: (tone: BotStatus, count: Int?) {
         let failing = checks.filter { $0.state?.isFailing == true }.count
         if failing > 0 { return (.failure, failing) }
-        let running = checks.filter { $0.state == .pending || $0.state == .expected }.count
-        if running > 0 { return (.warning, running) }
+        if checks.contains(where: { $0.state == .pending || $0.state == .expected }) { return (.warning, nil) }
         return (.success, nil)
     }
 }
