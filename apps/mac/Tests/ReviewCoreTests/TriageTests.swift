@@ -1,0 +1,153 @@
+import Foundation
+import Testing
+
+@testable import ReviewCore
+
+struct TriageTests {
+    @Test func unconfiguredListProducesNoQueries() {
+        let list = TriageList(name: "Empty")
+        #expect(!list.isConfigured)
+        #expect(list.queries.isEmpty)
+    }
+
+    @Test func repoListBuildsSingleMultiRepoQueryWithFilters() {
+        let list = TriageList(
+            name: "Core repos",
+            repos: ["acme/web", "acme/api"],
+            labels: ["bug", "high priority"],
+            drafts: .readyOnly,
+            authors: .excludeMe,
+            sort: .created,
+            query: "-author:dependabot[bot]"
+        )
+        #expect(list.isConfigured)
+        #expect(
+            list.queries == [
+                #"is:pr is:open archived:false repo:acme/web repo:acme/api draft:false -author:@me label:"bug","high priority" -author:dependabot[bot] sort:created-desc"#
+            ])
+    }
+
+    @Test func respectsExplicitSortInCustomQuery() {
+        let list = TriageList(repos: ["acme/web"], query: "sort:comments-desc")
+        #expect(list.queries == ["is:pr is:open archived:false repo:acme/web sort:comments-desc"])
+    }
+
+    @Test func splitsMultiplePeopleIntoSeparateQueries() {
+        let list = TriageList(repos: ["acme/web"], people: ["alice", "bob"], drafts: .draftsOnly)
+        #expect(
+            list.queries == [
+                "is:pr is:open archived:false repo:acme/web author:alice draft:true sort:updated-desc",
+                "is:pr is:open archived:false repo:acme/web author:bob draft:true sort:updated-desc",
+            ])
+    }
+
+    @Test func excludesPeopleAndLabelsInSingleQuery() {
+        let list = TriageList(
+            repos: ["acme/web"],
+            people: ["dependabot[bot]", "renovate[bot]"],
+            peopleMode: .exclude,
+            labels: ["wip", "do not merge"],
+            labelsMode: .exclude,
+            authors: .excludeMe
+        )
+        #expect(list.isConfigured)
+        #expect(
+            list.queries == [
+                #"is:pr is:open archived:false repo:acme/web -author:@me -author:dependabot[bot] -author:renovate[bot] -label:"wip" -label:"do not merge" sort:updated-desc"#
+            ])
+    }
+
+    @Test func excludesLabelsAcrossPerPersonQueries() {
+        let list = TriageList(
+            repos: ["acme/web"],
+            people: ["alice", "bob"],
+            peopleMode: .include,
+            labels: ["wip"],
+            labelsMode: .exclude
+        )
+        #expect(
+            list.queries == [
+                #"is:pr is:open archived:false repo:acme/web author:alice -label:"wip" sort:updated-desc"#,
+                #"is:pr is:open archived:false repo:acme/web author:bob -label:"wip" sort:updated-desc"#,
+            ])
+    }
+
+    @Test func excludingPeopleAloneDoesNotConfigureList() {
+        let list = TriageList(people: ["dependabot[bot]"], peopleMode: .exclude)
+        #expect(!list.isConfigured)
+        #expect(list.queries.isEmpty)
+        #expect(list.displayName == "Untitled list")
+    }
+
+    @Test func decodesLegacyListWithoutFilterModes() throws {
+        let json = """
+            {"id":"legacy-1","name":"Team","repos":["acme/web"],"people":["alice"],"labels":["bug"],"drafts":"include","authors":"anyone","sort":"updated","query":""}
+            """
+        let decoded = try JSONDecoder().decode(TriageList.self, from: Data(json.utf8))
+        #expect(decoded.id == "legacy-1")
+        #expect(decoded.peopleMode == .include)
+        #expect(decoded.labelsMode == .include)
+        #expect(!decoded.useRawQuery)
+        #expect(decoded.rawQuery.isEmpty)
+    }
+
+    @Test func rawQueryRunsVerbatimWithEditableBaseQualifiers() {
+        let list = TriageList(
+            repos: ["acme/web"],
+            authors: .excludeMe,
+            useRawQuery: true,
+            rawQuery: "is:pr is:merged repo:acme/web sort:created-desc"
+        )
+        #expect(list.isConfigured)
+        #expect(list.queries == ["is:pr is:merged repo:acme/web sort:created-desc"])
+        #expect(list.seedRawQuery == "is:pr is:open archived:false repo:acme/web -author:@me sort:updated-desc")
+
+        let emptyRaw = TriageList(repos: ["acme/web"], useRawQuery: true, rawQuery: "   ")
+        #expect(!emptyRaw.isConfigured)
+        #expect(emptyRaw.queries.isEmpty)
+    }
+
+    @Test func displayNameFallsBackToReposOrScope() {
+        #expect(TriageList(name: "My Board", repos: ["acme/web"]).displayName == "My Board")
+        #expect(TriageList(repos: ["acme/web"]).displayName == "web")
+        #expect(TriageList(repos: ["acme/web", "acme/api", "acme/docs"]).displayName == "web, api, docs")
+        #expect(
+            TriageList(repos: ["acme/a", "acme/b", "acme/c", "acme/d", "acme/e", "acme/f"]).displayName
+                == "a, b, c, d, e + 1 more")
+        #expect(TriageList(authors: .reviewRequested).displayName == "Review requested")
+    }
+
+    @Test func mergeTriageSearchesDeduplicatesAndSorts() {
+        let older = PullSummary(
+            id: "1",
+            ref: PullRef(owner: "acme", repo: "web", number: 1),
+            title: "Older",
+            url: nil,
+            state: .open,
+            isDraft: false,
+            author: nil,
+            createdAt: Date(timeIntervalSince1970: 100),
+            updatedAt: Date(timeIntervalSince1970: 500),
+            reviewDecision: nil,
+            checkState: nil
+        )
+        let newer = PullSummary(
+            id: "2",
+            ref: PullRef(owner: "acme", repo: "web", number: 2),
+            title: "Newer",
+            url: nil,
+            state: .open,
+            isDraft: false,
+            author: nil,
+            createdAt: Date(timeIntervalSince1970: 300),
+            updatedAt: Date(timeIntervalSince1970: 200),
+            reviewDecision: nil,
+            checkState: nil
+        )
+        let byUpdated = mergeTriageSearches([(2, [older, newer]), (1, [older])], sort: .updated)
+        #expect(byUpdated.pulls.map(\.id) == ["1", "2"])
+
+        let byCreated = mergeTriageSearches([(2, [older, newer])], sort: .created)
+        #expect(byCreated.pulls.map(\.id) == ["2", "1"])
+    }
+}

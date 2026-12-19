@@ -201,6 +201,17 @@ public func togglingReaction(
     return updated
 }
 
+public struct PullLabel: Hashable, Codable, Sendable {
+    public var name: String
+    /// Six-digit hex color from GitHub without `#` (e.g. `"d73a4a"`).
+    public var color: String?
+
+    public init(name: String, color: String? = nil) {
+        self.name = name
+        self.color = color
+    }
+}
+
 public struct PullSummary: Identifiable, Hashable, Codable, Sendable {
     public var id: String
     public var ref: PullRef
@@ -220,6 +231,8 @@ public struct PullSummary: Identifiable, Hashable, Codable, Sendable {
     public var headRefName: String? = nil
     /// Unresolved review threads on the pull request; nil in summaries kept from before it was asked for.
     public var openThreadCount: Int? = nil
+    /// Labels on the pull request; nil in summaries kept from before they were asked for.
+    public var labels: [PullLabel]? = nil
 }
 
 /// The inbox's own searches; custom sections are searched by their rules instead.

@@ -11,6 +11,7 @@ import {
 } from "@/lib/review";
 import { DEFAULT_SECTIONS, type CustomSection } from "@/lib/sections";
 import { DEFAULT_DARK_THEME, DEFAULT_LIGHT_THEME, type SyntaxTheme } from "@/lib/syntax-theme";
+import { createTriageList, type TriageList, type TriageRowStyle } from "@/lib/triage";
 
 export interface Prefs {
   viewMode: ViewMode;
@@ -55,6 +56,12 @@ export interface Prefs {
   syntaxLight: string;
   syntaxDark: string;
   importedThemes: SyntaxTheme[];
+  /** Configurable lists displayed on the Triage dashboard. */
+  triageLists: TriageList[];
+  /** Whether already-pinned PRs are hidden from Triage lists. */
+  triageHidePinned: boolean;
+  /** Row density for Triage pull request lists. */
+  triageRowStyle: TriageRowStyle;
 }
 
 const DEFAULTS: Prefs = {
@@ -83,6 +90,9 @@ const DEFAULTS: Prefs = {
   syntaxLight: DEFAULT_LIGHT_THEME,
   syntaxDark: DEFAULT_DARK_THEME,
   importedThemes: [],
+  triageLists: [],
+  triageHidePinned: false,
+  triageRowStyle: "comfortable",
 };
 
 const STORAGE_KEY = "review-ninja:prefs";
@@ -119,6 +129,14 @@ function load(): Prefs {
       // Before custom sections there was only High Priority, with its rules here.
       if (!stored.customSections && priority) {
         current.customSections = [{ ...DEFAULT_SECTIONS[0], rules: { ...DEFAULT_PRIORITY, ...priority } }];
+      }
+      if (Array.isArray(current.triageLists)) {
+        current.triageLists = current.triageLists.map((list) => createTriageList(list));
+      } else {
+        current.triageLists = [];
+      }
+      if (current.triageRowStyle !== "comfortable" && current.triageRowStyle !== "compact") {
+        current.triageRowStyle = DEFAULTS.triageRowStyle;
       }
     } catch {
       // Unreadable storage: fall back to defaults.

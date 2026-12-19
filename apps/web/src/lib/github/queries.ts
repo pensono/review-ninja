@@ -52,6 +52,12 @@ const PULL_SUMMARY = /* GraphQL */ `
         isResolved
       }
     }
+    labels(first: 10) {
+      nodes {
+        name
+        color
+      }
+    }
   }
 `;
 

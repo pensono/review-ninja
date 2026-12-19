@@ -8,6 +8,7 @@ import {
   Eye,
   EyeOff,
   GripVertical,
+  Inbox,
   KeyRound,
   MessageSquare,
   PanelLeft,
@@ -17,6 +18,7 @@ import {
 } from "lucide-react";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 
+import { TokenSelector } from "@/components/token-selector";
 import { Button, Dialog } from "@/components/ui";
 import { ApiFailure, api, keys, type GitHubLoginMethod } from "@/lib/api";
 import {
@@ -33,7 +35,7 @@ import {
 } from "@/lib/fx-runtime";
 import { forgetSection } from "@/lib/inbox";
 import { getPrefs, setPrefs, usePrefs } from "@/lib/prefs";
-import { hasPriorityRules, parseLabels, parsePeople, parseRepos, type PriorityRules } from "@/lib/priority";
+import { hasPriorityRules, type PriorityRules } from "@/lib/priority";
 import { REVIEW_READY_RULES, type ReviewReadyRule } from "@/lib/review";
 import { MAX_CONTEXT_LINES } from "@/lib/search";
 import type { CommentDisplayStyle } from "@/lib/diff/layout";
@@ -50,6 +52,7 @@ import {
   type SyntaxTheme,
 } from "@/lib/syntax-theme";
 import { useSuggestions } from "@/lib/use-suggestions";
+import type { TriageRowStyle } from "@/lib/triage";
 import { cn } from "@/lib/util";
 
 /** Where the dialog opens: a tab, and in the Sidebar tab a custom section to edit. */
@@ -236,6 +239,7 @@ const TABS = [
   { id: "review", label: "Review", icon: MessageSquare },
   { id: "search", label: "Search", icon: Search },
   { id: "sidebar", label: "Sidebar", icon: PanelLeft },
+  { id: "triage", label: "Triage", icon: Inbox },
   { id: "logins", label: "Logins", icon: KeyRound },
 ] as const;
 
@@ -261,7 +265,7 @@ export function SettingsDialog({ target, onClose }: { target: SettingsTarget; on
   const tabs = useRef<HTMLDivElement>(null);
 
   return (
-    <Dialog onClose={onClose} label="Settings" align="top" className="max-w-[480px]">
+    <Dialog onClose={onClose} label="Settings" align="top" className="max-w-[530px]">
       <div
         ref={tabs}
         role="tablist"
@@ -306,6 +310,7 @@ export function SettingsDialog({ target, onClose }: { target: SettingsTarget; on
         {tab === "review" && <ReviewSettings />}
         {tab === "search" && <SearchSettings />}
         {tab === "sidebar" && <SidebarSettings initialSection={target.section} />}
+        {tab === "triage" && <TriageSettings />}
         {tab === "logins" && <LoginSettings />}
       </div>
     </Dialog>
@@ -1616,6 +1621,38 @@ function FxLoginSetting() {
   );
 }
 
+function TriageSettings() {
+  const prefs = usePrefs();
+  return (
+    <div className="divide-y divide-line-soft">
+      <Setting
+        label="Row layout"
+        detail="Comfortable shows two-line rows with full metadata and labels. Compact fits more pull requests on screen in a single line."
+      >
+        <select
+          aria-label="Row layout"
+          value={prefs.triageRowStyle}
+          onChange={(event) => setPrefs({ triageRowStyle: event.target.value as TriageRowStyle })}
+          className="h-7 rounded-md border border-line bg-bg px-2 text-[13px]"
+        >
+          <option value="comfortable">Comfortable (two-line)</option>
+          <option value="compact">Compact (single-line)</option>
+        </select>
+      </Setting>
+      <Setting
+        label="Hide pinned pull requests"
+        detail="Hide pull requests that are already pinned in the sidebar."
+      >
+        <Toggle
+          label="Hide pinned pull requests"
+          checked={prefs.triageHidePinned}
+          onChange={(triageHidePinned) => setPrefs({ triageHidePinned })}
+        />
+      </Setting>
+    </div>
+  );
+}
+
 function SearchSettings() {
   const prefs = usePrefs();
   return (
@@ -1818,7 +1855,7 @@ function SectionEditor({
   const { id, rules } = section;
   return (
     <div className="border-t border-line-soft bg-bg/40 px-3 py-2.5">
-      <div className="grid grid-cols-[auto_1fr] items-center gap-x-3 gap-y-1.5">
+      <div className="grid grid-cols-[auto_1fr] items-start gap-x-3 gap-y-2">
         <RuleField
           label="Name"
           detail="The section's title in the sidebar."
@@ -1831,31 +1868,37 @@ function SectionEditor({
         />
         <span />
         <span className="pt-1.5 text-fg-3">Lists open pull requests matching any of these:</span>
-        <RuleField
+        <span className="pt-1 text-right text-fg-2" title="Every open pull request one of them wrote, drafts included.">
+          From people
+        </span>
+        <TokenSelector
+          kind="people"
           label="From people"
-          detail="Every open pull request one of them wrote, drafts included."
-          placeholder="alice, bob"
-          value={rules.people.join(", ")}
-          onCommit={(text) => setRules(id, { people: parsePeople(text) })}
-          suggest="people"
-          repos={rules.repos}
+          placeholder="Select or type username…"
+          values={rules.people}
+          listedRepos={rules.repos}
+          onChange={(people) => setRules(id, { people })}
         />
-        <RuleField
+        <span className="pt-1 text-right text-fg-2" title="Every open pull request in one of them, drafts included.">
+          In repositories
+        </span>
+        <TokenSelector
+          kind="repos"
           label="In repositories"
-          detail="Every open pull request in one of them, drafts included."
-          placeholder="owner/repo, owner/other"
-          value={rules.repos.join(", ")}
-          onCommit={(text) => setRules(id, { repos: parseRepos(text) })}
-          suggest="repos"
+          placeholder="Select or type owner/repo…"
+          values={rules.repos}
+          onChange={(repos) => setRules(id, { repos })}
         />
-        <RuleField
+        <span className="pt-1 text-right text-fg-2" title="Waiting for your review and carrying one of them.">
+          With labels
+        </span>
+        <TokenSelector
+          kind="labels"
           label="With labels"
-          detail="Waiting for your review and carrying one of them."
-          placeholder="urgent, p0"
-          value={rules.labels.join(", ")}
-          onCommit={(text) => setRules(id, { labels: parseLabels(text) })}
-          suggest="labels"
-          repos={rules.repos}
+          placeholder="Select or type label…"
+          values={rules.labels}
+          listedRepos={rules.repos}
+          onChange={(labels) => setRules(id, { labels })}
         />
         <RuleField
           label="Matching search"

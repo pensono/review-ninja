@@ -1,6 +1,7 @@
 "use client";
 
 import { CheckCircle2, X } from "lucide-react";
+import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { CommandPalette } from "@/components/command-palette";
@@ -47,6 +48,7 @@ function Toaster() {
 
 /** The application frame: pull request list on the left, the current route on the right. */
 export function Shell({ session, children }: { session: Session; children: ReactNode }) {
+  const router = useRouter();
   const prefs = usePrefs();
   const mainRef = useRef<HTMLElement>(null);
   const [palette, setPalette] = useState<PaletteMode | null>(null);
@@ -94,6 +96,12 @@ export function Shell({ session, children }: { session: Session; children: React
         run: () => setPalette("files"),
       },
       {
+        id: "triage",
+        title: "Open Triage dashboard",
+        group: "Navigate",
+        run: () => router.push("/triage"),
+      },
+      {
         id: "sidebar",
         title: prefs.sidebarOpen ? "Hide pull request list" : "Show pull request list",
         group: "View",
@@ -115,7 +123,7 @@ export function Shell({ session, children }: { session: Session; children: React
         run: () => setSettings({}),
       },
     ],
-    [prefs.sidebarOpen],
+    [prefs.sidebarOpen, router],
   );
   useCommands(commands);
 

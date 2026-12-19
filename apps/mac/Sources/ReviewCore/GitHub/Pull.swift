@@ -63,6 +63,13 @@ private struct WireSummary: Decodable, Sendable {
         struct Thread: Decodable, Sendable { var isResolved: Bool }
         var nodes: [Thread]
     }
+    struct Labels: Decodable, Sendable {
+        struct LabelNode: Decodable, Sendable {
+            var name: String
+            var color: String?
+        }
+        var nodes: [LabelNode]
+    }
 
     var id: String
     var number: Int
@@ -79,6 +86,7 @@ private struct WireSummary: Decodable, Sendable {
     var repository: Repository
     var commits: Commits
     var summaryThreads: SummaryThreads?
+    var labels: Labels?
 
     var summary: PullSummary {
         PullSummary(
@@ -95,7 +103,8 @@ private struct WireSummary: Decodable, Sendable {
             checkState: commits.nodes.first?.commit.statusCheckRollup.flatMap { CheckState(rawValue: $0.state) },
             viewerCanUpdate: viewerCanUpdate,
             headRefName: headRefName,
-            openThreadCount: summaryThreads.map { $0.nodes.filter { !$0.isResolved }.count }
+            openThreadCount: summaryThreads.map { $0.nodes.filter { !$0.isResolved }.count },
+            labels: labels?.nodes.map { PullLabel(name: $0.name, color: $0.color) }
         )
     }
 }
@@ -666,6 +675,17 @@ extension GitHubClient {
         }
         let merged = mergeSearches(results, limit: 50)
         return InboxSection(id: section.id, total: merged.total, pulls: merged.pulls)
+    }
+
+    public func triageList(_ list: TriageList) async throws -> InboxSection {
+        let queries = list.queries
+        guard !queries.isEmpty else { return InboxSection(id: list.id, total: 0, pulls: []) }
+        let results = try await withThrowingTaskGroup(of: (total: Int, pulls: [PullSummary]).self) { group in
+            for query in queries { group.addTask { try await self.searchPulls(query) } }
+            return try await group.reduce(into: []) { $0.append($1) }
+        }
+        let merged = mergeTriageSearches(results, sort: list.sort, limit: 50)
+        return InboxSection(id: list.id, total: merged.total, pulls: merged.pulls)
     }
 
     /// Up to 100 pull requests by node id, leaving out any GitHub cannot find.

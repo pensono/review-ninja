@@ -1355,6 +1355,7 @@ struct FlowRow: Layout {
     var spacing: CGFloat = 8
     /// The gap between lines; `spacing` when nil.
     var lineSpacing: CGFloat?
+    var verticalAlignment: VerticalAlignment = .top
 
     struct Cache {
         var width: CGFloat?
@@ -1382,22 +1383,45 @@ struct FlowRow: Layout {
     private func arrange(width: CGFloat, subviews: Subviews, cache: inout Cache) -> (size: CGSize, positions: [CGPoint]) {
         if cache.width == width { return (cache.size, cache.positions) }
         var positions: [CGPoint] = []
+        var lineItems: [(index: Int, height: CGFloat)] = []
         var x: CGFloat = 0
         var y: CGFloat = 0
         var lineHeight: CGFloat = 0
         var widest: CGFloat = 0
-        for subview in subviews {
+
+        func alignLine() {
+            guard verticalAlignment != .top else {
+                lineItems.removeAll(keepingCapacity: true)
+                return
+            }
+            for item in lineItems {
+                let delta = lineHeight - item.height
+                if delta > 0 {
+                    if verticalAlignment == .center {
+                        positions[item.index].y += floor(delta / 2)
+                    } else if verticalAlignment == .bottom {
+                        positions[item.index].y += delta
+                    }
+                }
+            }
+            lineItems.removeAll(keepingCapacity: true)
+        }
+
+        for (index, subview) in subviews.enumerated() {
             let size = subview.sizeThatFits(.unspecified)
             if x > 0, x + size.width > width {
+                alignLine()
                 x = 0
                 y += lineHeight + (lineSpacing ?? spacing)
                 lineHeight = 0
             }
             positions.append(CGPoint(x: x, y: y))
+            lineItems.append((index, size.height))
             x += size.width + spacing
             lineHeight = max(lineHeight, size.height)
             widest = max(widest, x - spacing)
         }
+        alignLine()
         let size = CGSize(width: widest, height: y + lineHeight)
         cache = Cache(width: width, size: size, positions: positions)
         return (size, positions)

@@ -75,7 +75,9 @@ private struct MainView: View {
             Sidebar(app: app)
                 .navigationSplitViewColumnWidth(min: 220, ideal: 290, max: 440)
         } detail: {
-            if let pull = app.pull {
+            if app.showingTriage {
+                TriageView(app: app)
+            } else if let pull = app.pull {
                 PullView(app: app, model: pull, sidebarHidden: columnVisibility == .detailOnly)
             } else {
                 VStack(spacing: 10) {

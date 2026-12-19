@@ -2,7 +2,7 @@ import ReviewCore
 import SwiftUI
 
 enum SettingsTab: Hashable {
-    case diff, review, search, sidebar, logins
+    case diff, review, search, sidebar, triage, logins
 }
 
 struct SettingsView: View {
@@ -26,6 +26,7 @@ struct SettingsView: View {
             pane(review).tabItem { tab("Review", "checkmark.bubble") }.tag(SettingsTab.review)
             pane(search).tabItem { tab("Search", "magnifyingglass") }.tag(SettingsTab.search)
             pane(sidebar).tabItem { tab("Sidebar", "sidebar.left") }.tag(SettingsTab.sidebar)
+            pane(triage).tabItem { tab("Triage", "tray") }.tag(SettingsTab.triage)
             pane(logins).tabItem { tab("Logins", "person.badge.key") }.tag(SettingsTab.logins)
         }
         .onAppear(perform: openEditingSection)
@@ -744,6 +745,29 @@ struct SettingsView: View {
         editingCursorKey = false
     }
 
+    @ViewBuilder private var triage: some View {
+        Section {
+            Picker(
+                "Row layout",
+                selection: Binding(get: { app.triageRowStyle }, set: { app.setTriageRowStyle($0) })
+            ) {
+                Text("Comfortable (two-line)").tag(TriageRowStyle.comfortable)
+                Text("Compact (single-line)").tag(TriageRowStyle.compact)
+            }
+            Toggle(
+                "Hide pinned pull requests",
+                isOn: Binding(get: { app.triageHidePinned }, set: { app.setTriageHidePinned($0) })
+            )
+        } footer: {
+            Text(
+                "Comfortable shows two-line rows with full metadata and labels. "
+                    + "Compact fits more pull requests on screen in a single line."
+            )
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        }
+    }
+
     @ViewBuilder private var search: some View {
         Section {
             Picker(
@@ -967,11 +991,12 @@ private struct SectionEditor: View {
     }
 
     private func row(_ label: String, help: String, @ViewBuilder field: () -> some View) -> some View {
-        HStack(spacing: 8) {
+        HStack(alignment: .top, spacing: 8) {
             Text(label)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
                 .frame(width: Self.labelWidth, alignment: .trailing)
+                .padding(.top, 5)
                 .help(help)
             field()
         }
@@ -984,7 +1009,7 @@ private struct SectionEditor: View {
     var body: some View {
         let rules = section.rules
         VStack(alignment: .leading, spacing: 10) {
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 8) {
                 row("Name", help: "The section's title in the sidebar.") {
                     RuleField(app: app, label: "Name", prompt: "High Priority", value: section.name) { text in
                         let name = text.trimmingCharacters(in: .whitespaces)
@@ -994,25 +1019,36 @@ private struct SectionEditor: View {
                 note {
                     Text("Lists open pull requests matching any of these:")
                         .foregroundStyle(.secondary)
-                        .padding(.top, 4)
+                        .padding(.top, 2)
                 }
                 row("From people", help: "Every open pull request one of them wrote, drafts included.") {
-                    RuleField(
-                        app: app, label: "From people", prompt: "alice, bob",
-                        value: rules.people.joined(separator: ", "), suggest: .people, repos: rules.repos
-                    ) { text in setRules { $0.people = parsePeople(text) } }
+                    TokenSelector(
+                        app: app,
+                        kind: .people,
+                        label: "From people",
+                        placeholder: "Select or type username…",
+                        values: rules.people,
+                        listedRepos: rules.repos
+                    ) { next in setRules { $0.people = next } }
                 }
                 row("In repositories", help: "Every open pull request in one of them, drafts included.") {
-                    RuleField(
-                        app: app, label: "In repositories", prompt: "owner/repo, owner/other",
-                        value: rules.repos.joined(separator: ", "), suggest: .repos
-                    ) { text in setRules { $0.repos = parseRepos(text) } }
+                    TokenSelector(
+                        app: app,
+                        kind: .repos,
+                        label: "In repositories",
+                        placeholder: "Select or type owner/repo…",
+                        values: rules.repos
+                    ) { next in setRules { $0.repos = next } }
                 }
                 row("With labels", help: "Waiting for your review and carrying one of them.") {
-                    RuleField(
-                        app: app, label: "With labels", prompt: "urgent, p0",
-                        value: rules.labels.joined(separator: ", "), suggest: .labels, repos: rules.repos
-                    ) { text in setRules { $0.labels = parseLabels(text) } }
+                    TokenSelector(
+                        app: app,
+                        kind: .labels,
+                        label: "With labels",
+                        placeholder: "Select or type label…",
+                        values: rules.labels,
+                        listedRepos: rules.repos
+                    ) { next in setRules { $0.labels = next } }
                 }
                 row("Matching search", help: "Any GitHub search, limited to open pull requests.") {
                     RuleField(app: app, label: "Matching search", prompt: "org:acme label:hotfix", value: rules.query) {

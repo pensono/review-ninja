@@ -1,4 +1,5 @@
 import { DEFAULT_PRIORITY, mergeSearches, priorityQueries, type PriorityRules } from "@/lib/priority";
+import { mergeTriageSearches, triageQueries, type TriageList } from "@/lib/triage";
 import type { DirectoryEntry } from "@/lib/tree";
 
 import { buildActivity, hiddenReason, type TimelineCommit, withoutStatusReports } from "./activity";
@@ -220,6 +221,9 @@ interface GqlPullSummary {
   summaryThreads?: {
     nodes: { isResolved: boolean }[];
   };
+  labels?: {
+    nodes: { name: string; color: string | null }[];
+  };
 }
 
 interface GqlThread {
@@ -388,6 +392,7 @@ function summary(p: GqlPullSummary): PullSummary {
     ...(p.summaryThreads
       ? { openThreadCount: p.summaryThreads.nodes.filter((t) => !t.isResolved).length }
       : {}),
+    ...(p.labels ? { labels: p.labels.nodes.map((l) => ({ name: l.name, color: l.color })) } : {}),
   };
 }
 
@@ -803,6 +808,13 @@ export async function fetchInboxSection(
     return { id: search, ...mergeSearches(results, SEARCH_LIMIT) };
   }
   return { id: search, ...(await searchPulls(token, INBOX_SEARCHES[search])) };
+}
+
+export async function fetchTriageList(token: string, list: TriageList): Promise<InboxSection> {
+  const queries = triageQueries(list);
+  if (queries.length === 0) return { id: list.id, total: 0, pulls: [] };
+  const results = await Promise.all(queries.map((query) => searchPulls(token, query)));
+  return { id: list.id, ...mergeTriageSearches(results, list.sort, SEARCH_LIMIT) };
 }
 
 async function fetchFilePage(token: string, ref: PullRef, page: number): Promise<RestFile[]> {

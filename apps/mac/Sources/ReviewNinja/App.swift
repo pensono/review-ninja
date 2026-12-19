@@ -456,6 +456,10 @@ struct AppCommands: Commands {
             Divider()
         }
         CommandMenu("Go") {
+            Button("Triage") { app.openTriage() }
+                .keyboardShortcut("1", modifiers: [.command, .shift])
+                .disabled(app.viewer == nil)
+            Divider()
             Button("Back") { app.goBack() }
                 .keyboardShortcut("[", modifiers: .command)
                 .disabled(!app.canGoBack)

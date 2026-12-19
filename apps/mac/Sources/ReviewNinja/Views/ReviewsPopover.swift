@@ -373,42 +373,19 @@ struct AddReviewerPicker: View {
     private func candidateRow(_ candidate: ReviewerCandidate) -> some View {
         let hovered = hoveredID == candidate.id
         let reviewed = !candidate.isTeam && reviewedLogins.contains(candidate.login.lowercased())
+        let badge: String? =
+            candidate.isTeam ? "Team" : reviewed ? "Re-request" : candidate.suggested ? "Suggested" : nil
         Button {
             pick(candidate.login, avatarURL: candidate.avatarURL, isTeam: candidate.isTeam)
         } label: {
-            HStack(spacing: 8) {
-                if candidate.isTeam && candidate.avatarURL == nil {
-                    Image(systemName: "person.2.fill")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 22, height: 22)
-                        .background(Color.primary.opacity(0.08), in: Circle())
-                } else {
-                    Avatar(
-                        actor: Actor(login: candidate.name ?? candidate.login, avatarURL: candidate.avatarURL),
-                        size: 22)
-                }
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(candidate.isTeam ? (candidate.name ?? candidate.login) : candidate.login)
-                        .fontWeight(.medium)
-                        .lineLimit(1)
-                    if candidate.isTeam {
-                        if candidate.name != nil, candidate.name != candidate.login {
-                            Text(candidate.login).font(.system(size: 11.5)).foregroundStyle(.secondary).lineLimit(1)
-                        }
-                    } else if let name = candidate.name, !name.isEmpty, name != candidate.login {
-                        Text(name).font(.system(size: 11.5)).foregroundStyle(.secondary).lineLimit(1)
-                    }
-                }
-                Spacer(minLength: 8)
-                if candidate.isTeam {
-                    Text("Team").font(.system(size: 11)).foregroundStyle(.tertiary)
-                } else if reviewed {
-                    Text("Re-request").font(.system(size: 11)).foregroundStyle(.tertiary)
-                } else if candidate.suggested {
-                    Text("Suggested").font(.system(size: 11)).foregroundStyle(.tertiary)
-                }
-            }
+            PersonCandidateRow(
+                login: candidate.login,
+                name: candidate.name,
+                avatarURL: candidate.avatarURL,
+                isTeam: candidate.isTeam,
+                badge: badge,
+                avatarSize: 22
+            )
             .padding(.horizontal, 8)
             .padding(.vertical, 5)
             .frame(maxWidth: .infinity, alignment: .leading)

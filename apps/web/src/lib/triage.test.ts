@@ -1,0 +1,178 @@
+import { describe, expect, it } from "vitest";
+
+import {
+  createTriageList,
+  isTriageListConfigured,
+  mergeTriageSearches,
+  triageDisplayName,
+  triageFromParams,
+  triageParams,
+  triageQueries,
+  triageSeedRawQuery,
+} from "./triage";
+
+describe("triage", () => {
+  it("treats an empty list as unconfigured and produces no queries", () => {
+    const list = createTriageList({ name: "Empty" });
+    expect(isTriageListConfigured(list)).toBe(false);
+    expect(triageQueries(list)).toEqual([]);
+  });
+
+  it("builds a single multi-repo query with filters", () => {
+    const list = createTriageList({
+      name: "Core repos",
+      repos: ["acme/web", "acme/api"],
+      labels: ["bug", "high priority"],
+      drafts: "readyOnly",
+      authors: "excludeMe",
+      sort: "created",
+      query: "-author:dependabot[bot]",
+    });
+    expect(isTriageListConfigured(list)).toBe(true);
+    expect(triageQueries(list)).toEqual([
+      'is:pr is:open archived:false repo:acme/web repo:acme/api draft:false -author:@me label:"bug","high priority" -author:dependabot[bot] sort:created-desc',
+    ]);
+  });
+
+  it("respects explicit sort in custom query", () => {
+    const list = createTriageList({ repos: ["acme/web"], query: "sort:comments-desc" });
+    expect(triageQueries(list)).toEqual([
+      "is:pr is:open archived:false repo:acme/web sort:comments-desc",
+    ]);
+  });
+
+  it("splits multiple people into separate queries", () => {
+    const list = createTriageList({
+      repos: ["acme/web"],
+      people: ["alice", "bob"],
+      drafts: "draftsOnly",
+    });
+    expect(triageQueries(list)).toEqual([
+      "is:pr is:open archived:false repo:acme/web author:alice draft:true sort:updated-desc",
+      "is:pr is:open archived:false repo:acme/web author:bob draft:true sort:updated-desc",
+    ]);
+  });
+
+  it("excludes people and labels in a single query", () => {
+    const list = createTriageList({
+      repos: ["acme/web"],
+      people: ["dependabot[bot]", "renovate[bot]"],
+      peopleMode: "exclude",
+      labels: ["wip", "do not merge"],
+      labelsMode: "exclude",
+      authors: "excludeMe",
+    });
+    expect(isTriageListConfigured(list)).toBe(true);
+    expect(triageQueries(list)).toEqual([
+      'is:pr is:open archived:false repo:acme/web -author:@me -author:dependabot[bot] -author:renovate[bot] -label:"wip" -label:"do not merge" sort:updated-desc',
+    ]);
+  });
+
+  it("applies excluded labels across per-person queries", () => {
+    const list = createTriageList({
+      repos: ["acme/web"],
+      people: ["alice", "bob"],
+      peopleMode: "include",
+      labels: ["wip"],
+      labelsMode: "exclude",
+    });
+    expect(triageQueries(list)).toEqual([
+      'is:pr is:open archived:false repo:acme/web author:alice -label:"wip" sort:updated-desc',
+      'is:pr is:open archived:false repo:acme/web author:bob -label:"wip" sort:updated-desc',
+    ]);
+  });
+
+  it("does not treat excluded people alone as configured", () => {
+    const list = createTriageList({ people: ["dependabot[bot]"], peopleMode: "exclude" });
+    expect(isTriageListConfigured(list)).toBe(false);
+    expect(triageQueries(list)).toEqual([]);
+    expect(triageDisplayName(list)).toBe("Untitled list");
+  });
+
+  it("derives readable fallback display names", () => {
+    expect(triageDisplayName(createTriageList({ name: "My Board", repos: ["acme/web"] }))).toBe("My Board");
+    expect(triageDisplayName(createTriageList({ repos: ["acme/web"] }))).toBe("web");
+    expect(triageDisplayName(createTriageList({ repos: ["acme/web", "acme/api", "acme/docs"] }))).toBe("web, api, docs");
+    expect(
+      triageDisplayName(
+        createTriageList({ repos: ["acme/a", "acme/b", "acme/c", "acme/d", "acme/e", "acme/f"] }),
+      ),
+    ).toBe("a, b, c, d, e + 1 more");
+    expect(triageDisplayName(createTriageList({ authors: "reviewRequested" }))).toBe("Review requested");
+  });
+
+  it("merges searches without duplicates and sorts by updated or created", () => {
+    const older = { id: "1", createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-05T00:00:00Z" };
+    const newer = { id: "2", createdAt: "2026-01-03T00:00:00Z", updatedAt: "2026-01-02T00:00:00Z" };
+
+    const byUpdated = mergeTriageSearches(
+      [
+        { total: 2, pulls: [older, newer] },
+        { total: 1, pulls: [older] },
+      ],
+      "updated",
+    );
+    expect(byUpdated.pulls.map((p) => p.id)).toEqual(["1", "2"]);
+
+    const byCreated = mergeTriageSearches([{ total: 2, pulls: [older, newer] }], "created");
+    expect(byCreated.pulls.map((p) => p.id)).toEqual(["2", "1"]);
+  });
+
+  it("round-trips query params cleanly", () => {
+    const list = createTriageList({
+      repos: ["acme/web", "acme/api"],
+      people: ["alice"],
+      peopleMode: "exclude",
+      labels: ["urgent"],
+      labelsMode: "exclude",
+      drafts: "readyOnly",
+      authors: "reviewRequested",
+      sort: "created",
+      query: "base:main",
+    });
+    const parsed = triageFromParams(triageParams(list));
+    expect({
+      repos: parsed.repos,
+      people: parsed.people,
+      peopleMode: parsed.peopleMode,
+      labels: parsed.labels,
+      labelsMode: parsed.labelsMode,
+      drafts: parsed.drafts,
+      authors: parsed.authors,
+      sort: parsed.sort,
+      query: parsed.query,
+    }).toEqual({
+      repos: ["acme/web", "acme/api"],
+      people: ["alice"],
+      peopleMode: "exclude",
+      labels: ["urgent"],
+      labelsMode: "exclude",
+      drafts: "readyOnly",
+      authors: "reviewRequested",
+      sort: "created",
+      query: "base:main",
+    });
+  });
+
+  it("runs raw GitHub queries verbatim and round-trips raw query params", () => {
+    const list = createTriageList({
+      repos: ["acme/web"],
+      authors: "excludeMe",
+      useRawQuery: true,
+      rawQuery: "is:pr is:merged repo:acme/web sort:created-desc",
+    });
+    expect(isTriageListConfigured(list)).toBe(true);
+    expect(triageQueries(list)).toEqual(["is:pr is:merged repo:acme/web sort:created-desc"]);
+    expect(triageSeedRawQuery(list)).toBe(
+      "is:pr is:open archived:false repo:acme/web -author:@me sort:updated-desc",
+    );
+
+    const parsed = triageFromParams(triageParams(list));
+    expect(parsed.useRawQuery).toBe(true);
+    expect(parsed.rawQuery).toBe("is:pr is:merged repo:acme/web sort:created-desc");
+
+    const emptyRaw = createTriageList({ repos: ["acme/web"], useRawQuery: true, rawQuery: "  " });
+    expect(isTriageListConfigured(emptyRaw)).toBe(false);
+    expect(triageQueries(emptyRaw)).toEqual([]);
+  });
+});

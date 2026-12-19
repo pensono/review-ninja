@@ -53,6 +53,20 @@ final class AppModel {
 
     /// The open pull request. Nil shows the empty state.
     private(set) var pull: PullModel?
+    /// Whether the Triage dashboard is currently shown in the detail pane.
+    private(set) var showingTriage = false
+    /// Configurable pull request lists shown on the Triage dashboard.
+    private(set) var triageLists: [TriageList]
+    /// Hide already-pinned pull requests inside Triage to focus on untriaged ones.
+    private(set) var triageHidePinned: Bool
+    /// Row density for Triage pull request lists (two-line comfortable or single-line compact).
+    private(set) var triageRowStyle: TriageRowStyle
+    /// By `TriageList.id`.
+    private(set) var triageResults: [String: InboxSection] = [:]
+    private(set) var triageErrors: [String: String] = [:]
+    private(set) var triageLoading = false
+    private(set) var triageRefreshAsked = false
+    @ObservationIgnored private var triageRefreshedAt: Date?
     /// Back/forward history of visited pull requests, sessions, and code jump locations.
     private(set) var history = NavigationHistory<NavigationLocation>()
 
@@ -205,6 +219,12 @@ final class AppModel {
             defaults.data(forKey: "savedPulls").flatMap { try? JSONDecoder().decode(SavedPulls.self, from: $0) }
             ?? SavedPulls()
         sidebarSection = defaults.string(forKey: "sidebarSection")
+        triageLists =
+            defaults.data(forKey: "triageLists").flatMap { try? JSONDecoder().decode([TriageList].self, from: $0) }
+            ?? []
+        triageHidePinned = defaults.bool(forKey: "triageHidePinned")
+        triageRowStyle =
+            defaults.string(forKey: "triageRowStyle").flatMap(TriageRowStyle.init(rawValue:)) ?? .comfortable
         importedSyntaxThemes =
             defaults.data(forKey: "importedSyntaxThemes").flatMap {
                 try? JSONDecoder().decode([SyntaxTheme].self, from: $0)
@@ -910,30 +930,279 @@ final class AppModel {
         if !changed.isEmpty { refreshInbox(changed) }
     }
 
+    /// A suggestion shown in a token or rule dropdown, optionally enriched with display name, avatar, color, and group.
+    struct SuggestionItem: Identifiable, Hashable {
+        var value: String
+        var name: String?
+        var avatarURL: URL?
+        var color: String?
+        var group: ReviewerCandidate.Group?
+        var id: String { value.lowercased() }
+    }
+
     /// What GitHub suggested for each lookup, kept for the session.
     @ObservationIgnored private var suggestionCache: [String: [String]] = [:]
+    @ObservationIgnored private var repoPeopleCache: [String: [ReviewerCandidate]] = [:]
+    @ObservationIgnored private var githubUserSearchCache: [String: [ReviewerCandidate]] = [:]
+    private var repoLabelsCache: [String: [PullLabel]] = [:]
 
-    /// Candidates for the entry being typed in a custom section's rule field: people and repositories from
-    /// the inbox first, then what GitHub knows. `listedRepos` scopes people and labels to the rule's
-    /// repositories when it has any.
-    func suggestions(_ kind: SuggestionKind, for text: String, listedRepos: [String]) async -> [String] {
-        let known = inbox.values.flatMap(\.pulls)
-        let seenRepos = known.map { "\($0.ref.owner)/\($0.ref.repo)" }
-        let scope = suggestionRepos(listedRepos, seen: seenRepos)
-        let candidates: [String]
+    /// Pulls known to the app, ordered most recently updated first (with recently visited pulls prioritized).
+    private var pullsByRecency: [PullSummary] {
+        var byID: [String: (pull: PullSummary, rank: Date)] = [:]
+        func record(_ pull: PullSummary, boost: TimeInterval = 0) {
+            let score = pull.updatedAt.addingTimeInterval(boost)
+            if let existing = byID[pull.id], existing.rank >= score { return }
+            byID[pull.id] = (pull, score)
+        }
+        // Most recently visited pulls get a gentle tie-breaker / recency boost in visit order.
+        for (idx, pull) in saved.recentPulls.enumerated() {
+            record(pull, boost: TimeInterval(max(0, 100 - idx)) * 60)
+        }
+        for pull in saved.pinnedPulls { record(pull) }
+        for section in inbox.values {
+            for pull in section.pulls { record(pull) }
+        }
+        for section in triageResults.values {
+            for pull in section.pulls { record(pull) }
+        }
+        return byID.values.sorted { $0.rank > $1.rank }.map(\.pull)
+    }
+
+    /// Candidates for a rule or triage token field, ordered by recency: recently active repositories and
+    /// people from the app first, grouped into team/org members, repo participants, and other GitHub users.
+    /// `listedRepos` scopes people and labels to the rule's repositories when it has any.
+    func suggestionItems(
+        _ kind: SuggestionKind,
+        for text: String,
+        listedRepos: [String],
+        excluding: [String] = []
+    ) async -> [SuggestionItem] {
+        let recent = pullsByRecency
+        let seenRepos = recent.map { "\($0.ref.owner)/\($0.ref.repo)" }
+        let recentUniqueRepos: [String] = {
+            var seen = Set<String>()
+            return seenRepos.filter { seen.insert($0.lowercased()).inserted }
+        }()
+        let scope = listedRepos.isEmpty ? Array(recentUniqueRepos.prefix(5)) : Array(listedRepos.prefix(5))
         switch kind {
         case .people:
-            let query = parsePeople(typedEntry(text)).first ?? ""
-            let found = query.isEmpty ? [] : await remoteSuggestions("people|\(query)|\(scope)") {
-                try await $0.peopleSuggestions(query, repos: scope)
+            let query = typedEntry(text)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let stripped = query.hasPrefix("@") ? String(query.dropFirst()) : query
+            let scopeKey = scope.map { $0.lowercased() }.joined(separator: ",")
+            async let repoTask: [ReviewerCandidate] = remoteRepoPeople(scopeKey) {
+                try await $0.repoPeopleCandidates(scope)
             }
-            candidates = known.compactMap(\.author?.login) + found
+            async let globalTask: [ReviewerCandidate] =
+                stripped.isEmpty
+                ? []
+                : remoteGitHubUsers(stripped.lowercased()) {
+                    try await $0.searchGitHubUsers(stripped)
+                }
+            let (repoCandidates, globalCandidates) = await (repoTask, globalTask)
+
+            // Record recency order from local pulls so recent teammates/collaborators float to the top
+            // within their group while preserving team vs participant grouping.
+            var recencyRank: [String: Int] = [:]
+            var localAuthors: [String: Actor] = [:]
+            for pull in recent {
+                guard let author = pull.author else { continue }
+                let key = author.login.lowercased()
+                if recencyRank[key] == nil {
+                    recencyRank[key] = recencyRank.count
+                    localAuthors[key] = author
+                }
+            }
+
+            // Merge all candidates keyed by lowercased login; `.org` > `.participant` > `.github`.
+            func priority(_ g: ReviewerCandidate.Group) -> Int {
+                switch g {
+                case .org: 0
+                case .participant: 1
+                case .github: 2
+                }
+            }
+            var merged: [ReviewerCandidate] = []
+            var indexByKey: [String: Int] = [:]
+            func merge(_ candidate: ReviewerCandidate) {
+                let key = candidate.login.lowercased()
+                guard !key.isEmpty else { return }
+                if let idx = indexByKey[key] {
+                    if priority(candidate.group) < priority(merged[idx].group) {
+                        merged[idx].group = candidate.group
+                    }
+                    if merged[idx].name == nil { merged[idx].name = candidate.name }
+                    if merged[idx].avatarURL == nil { merged[idx].avatarURL = candidate.avatarURL }
+                } else {
+                    indexByKey[key] = merged.count
+                    merged.append(candidate)
+                }
+            }
+
+            for candidate in repoCandidates { merge(candidate) }
+            if let viewer {
+                merge(
+                    ReviewerCandidate(
+                        login: viewer.login, name: viewer.name, avatarURL: viewer.avatarURL, group: .org))
+            }
+            for pull in recent {
+                if let author = pull.author {
+                    // Local PR authors already in `.org` stay in `.org`; otherwise `.participant`.
+                    merge(
+                        ReviewerCandidate(
+                            login: author.login, avatarURL: author.avatarURL, group: .participant))
+                }
+            }
+            for candidate in globalCandidates { merge(candidate) }
+
+            let taken = Set(
+                excluding.map { $0.trimmingCharacters(in: .whitespaces).lowercased() }
+                    + text.split(separator: ",", omittingEmptySubsequences: false).dropLast().map {
+                        let trimmed = $0.trimmingCharacters(in: .whitespaces)
+                        return (trimmed.hasPrefix("@") ? String(trimmed.dropFirst()) : trimmed).lowercased()
+                    }
+            )
+            let hasQuery = !stripped.isEmpty
+
+            func rankGroup(_ group: ReviewerCandidate.Group, limit: Int) -> [SuggestionItem] {
+                let scored: [(index: Int, score: Int, recency: Int, candidate: ReviewerCandidate)] =
+                    merged.enumerated().compactMap { index, candidate in
+                        guard candidate.group == group else { return nil }
+                        let key = candidate.login.lowercased()
+                        guard !taken.contains(key) else { return nil }
+                        guard let score = reviewerMatchScore(stripped, candidate) else { return nil }
+                        let rec = recencyRank[key] ?? Int.max
+                        return (index, score, rec, candidate)
+                    }
+                let ordered = scored.sorted { a, b in
+                    if hasQuery && a.score != b.score { return a.score > b.score }
+                    if a.recency != b.recency { return a.recency < b.recency }
+                    return a.index < b.index
+                }
+                return ordered.prefix(limit).map { entry in
+                    let c = entry.candidate
+                    let fallbackAvatar =
+                        c.avatarURL
+                        ?? localAuthors[c.login.lowercased()]?.avatarURL
+                        ?? (c.login.contains("[")
+                            ? nil : URL(string: "https://github.com/\(c.login).png?size=64"))
+                    return SuggestionItem(
+                        value: c.login,
+                        name: c.name,
+                        avatarURL: fallbackAvatar,
+                        group: c.group
+                    )
+                }
+            }
+
+            let orgItems = rankGroup(.org, limit: 20)
+            let participantItems = rankGroup(.participant, limit: 10)
+            let githubItems = hasQuery ? rankGroup(.github, limit: 6) : []
+            return orgItems + participantItems + githubItems
         case .repos:
-            candidates = seenRepos + (await remoteSuggestions("repos") { try await $0.repoSuggestions() })
+            let candidates =
+                recentUniqueRepos + (await remoteSuggestions("repos") { try await $0.repoSuggestions() })
+            let combinedText = excluding.isEmpty ? text : "\(excluding.joined(separator: ", ")), \(text)"
+            return matchSuggestions(candidates, text: combinedText, limit: 12).map { SuggestionItem(value: $0) }
         case .labels:
-            candidates = await remoteSuggestions("labels|\(scope)") { try await $0.labelSuggestions(scope) }
+            let scopeKey = scope.map { $0.lowercased() }.joined(separator: ",")
+            let remote = await remoteRepoLabels(scopeKey) { try await $0.repoLabels(scope) }
+            // Merge labels seen on recent PRs first (for recency), then all repo labels, preserving colors.
+            var colorByKey: [String: String] = [:]
+            var orderedNames: [String] = []
+            var seenNames: Set<String> = []
+            func recordLabel(_ label: PullLabel) {
+                let key = label.name.lowercased()
+                if colorByKey[key] == nil, let color = label.color, !color.isEmpty {
+                    colorByKey[key] = color
+                }
+                if seenNames.insert(key).inserted {
+                    orderedNames.append(label.name)
+                }
+            }
+            for pull in recent {
+                for label in pull.labels ?? [] { recordLabel(label) }
+            }
+            for label in remote { recordLabel(label) }
+            let combinedText = excluding.isEmpty ? text : "\(excluding.joined(separator: ", ")), \(text)"
+            return matchSuggestions(orderedNames, text: combinedText, limit: 15).map { name in
+                SuggestionItem(value: name, color: colorByKey[name.lowercased()])
+            }
         }
-        return matchSuggestions(candidates, text: text)
+    }
+
+    /// Looks up a GitHub avatar URL for `login` from viewer, cached PR authors, cached people suggestions,
+    /// or falls back to GitHub's standard avatar redirect URL.
+    func avatarURL(for login: String) -> URL? {
+        let key = login.lowercased()
+        if let viewer, viewer.login.lowercased() == key, let url = viewer.avatarURL {
+            return url
+        }
+        for pull in pullsByRecency {
+            if let author = pull.author, author.login.lowercased() == key, let url = author.avatarURL {
+                return url
+            }
+        }
+        for candidates in repoPeopleCache.values {
+            if let url = candidates.first(where: { $0.login.lowercased() == key })?.avatarURL {
+                return url
+            }
+        }
+        if key.hasSuffix("[bot]") {
+            let appName = String(login.dropLast(5))
+            if !appName.isEmpty {
+                return URL(string: "https://github.com/apps/\(appName).png?size=40")
+            }
+        }
+        return URL(string: "https://github.com/\(login).png?size=40")
+    }
+
+    /// Looks up the GitHub hex color for a label name from cached repo labels or known PR summaries.
+    func labelColor(for name: String, listedRepos: [String]) -> String? {
+        let key = name.lowercased()
+        let scope = labelScope(listedRepos: listedRepos)
+        let scopeKey = scope.map { $0.lowercased() }.joined(separator: ",")
+        if let match = repoLabelsCache[scopeKey]?.first(where: { $0.name.lowercased() == key })?.color {
+            return match
+        }
+        for labels in repoLabelsCache.values {
+            if let match = labels.first(where: { $0.name.lowercased() == key })?.color {
+                return match
+            }
+        }
+        for pull in pullsByRecency {
+            if let match = pull.labels?.first(where: { $0.name.lowercased() == key })?.color {
+                return match
+            }
+        }
+        return nil
+    }
+
+    /// Preloads repo labels (and colors) for `listedRepos` when not already cached.
+    func ensureRepoLabels(listedRepos: [String]) async {
+        let scope = labelScope(listedRepos: listedRepos)
+        guard !scope.isEmpty else { return }
+        let scopeKey = scope.map { $0.lowercased() }.joined(separator: ",")
+        _ = await remoteRepoLabels(scopeKey) { try await $0.repoLabels(scope) }
+    }
+
+    private func labelScope(listedRepos: [String]) -> [String] {
+        if !listedRepos.isEmpty { return Array(listedRepos.prefix(5)) }
+        var seen = Set<String>()
+        return pullsByRecency
+            .map { "\($0.ref.owner)/\($0.ref.repo)" }
+            .filter { seen.insert($0.lowercased()).inserted }
+            .prefix(5)
+            .map { $0 }
+    }
+
+    func suggestions(
+        _ kind: SuggestionKind,
+        for text: String,
+        listedRepos: [String],
+        excluding: [String] = []
+    ) async -> [String] {
+        await suggestionItems(kind, for: text, listedRepos: listedRepos, excluding: excluding).map(\.value)
     }
 
     private func remoteSuggestions(
@@ -942,6 +1211,33 @@ final class AppModel {
         if let cached = suggestionCache[key] { return cached }
         guard let client, let found = try? await fetch(client) else { return [] }
         suggestionCache[key] = found
+        return found
+    }
+
+    private func remoteRepoLabels(
+        _ key: String, _ fetch: (GitHubClient) async throws -> [PullLabel]
+    ) async -> [PullLabel] {
+        if let cached = repoLabelsCache[key] { return cached }
+        guard let client, let found = try? await fetch(client) else { return [] }
+        repoLabelsCache[key] = found
+        return found
+    }
+
+    private func remoteRepoPeople(
+        _ key: String, _ fetch: (GitHubClient) async throws -> [ReviewerCandidate]
+    ) async -> [ReviewerCandidate] {
+        if let cached = repoPeopleCache[key] { return cached }
+        guard let client, let found = try? await fetch(client) else { return [] }
+        repoPeopleCache[key] = found
+        return found
+    }
+
+    private func remoteGitHubUsers(
+        _ key: String, _ fetch: (GitHubClient) async throws -> [ReviewerCandidate]
+    ) async -> [ReviewerCandidate] {
+        if let cached = githubUserSearchCache[key] { return cached }
+        guard let client, let found = try? await fetch(client) else { return [] }
+        githubUserSearchCache[key] = found
         return found
     }
 
@@ -1192,7 +1488,14 @@ final class AppModel {
         agentCache.removeAll()
         inbox = [:]
         inboxErrors = [:]
+        triageResults = [:]
+        triageErrors = [:]
+        triageRefreshedAt = nil
+        showingTriage = false
         suggestionCache = [:]
+        repoPeopleCache = [:]
+        githubUserSearchCache = [:]
+        repoLabelsCache = [:]
         let cache = cache
         Task { await cache.removeAll() }
     }
@@ -1450,6 +1753,9 @@ final class AppModel {
         for section in inbox.values {
             if let match = section.pulls.first(where: { $0.ref == ref }) { return match }
         }
+        for section in triageResults.values {
+            if let match = section.pulls.first(where: { $0.ref == ref }) { return match }
+        }
         return (saved.pinnedPulls + saved.recentPulls).first { $0.ref == ref }
     }
 
@@ -1553,6 +1859,14 @@ final class AppModel {
         }
     }
 
+    func openTriage() {
+        showingTriage = true
+        let stale = triageRefreshedAt.map { Date().timeIntervalSince($0) > 60 } ?? true
+        if stale || triageLists.contains(where: { $0.isConfigured && triageResults[$0.id] == nil }) {
+            refreshTriage()
+        }
+    }
+
     func open(_ ref: PullRef?) {
         open(ref, recordHistory: true)
     }
@@ -1567,6 +1881,7 @@ final class AppModel {
             pull = nil
             return
         }
+        showingTriage = false
         if pull?.ref == ref { return }
         if let outgoing {
             previewCache.touch(outgoing, activeKey: ref)
@@ -1593,7 +1908,136 @@ final class AppModel {
         refreshInbox(asked: true)
         refreshSaved(asked: true)
         refreshSessions()
+        if showingTriage { refreshTriage(asked: true) }
         pull?.refresh()
+    }
+
+    // MARK: Triage
+
+    /// Most recently active repositories across saved PRs, inbox sections, triage lists, and custom sections.
+    var knownRepos: [String] {
+        var seen = Set<String>()
+        var out: [String] = []
+        for pull in pullsByRecency {
+            let repo = "\(pull.ref.owner)/\(pull.ref.repo)"
+            if seen.insert(repo.lowercased()).inserted { out.append(repo) }
+        }
+        for repo in customSections.flatMap(\.rules.repos) {
+            if seen.insert(repo.lowercased()).inserted { out.append(repo) }
+        }
+        return Array(out.prefix(12))
+    }
+
+    /// Unique open pull requests across loaded triage lists that are not currently pinned.
+    var triageUnpinnedCount: Int {
+        var ids = Set<String>()
+        for list in triageLists {
+            guard let section = triageResults[list.id] else { continue }
+            for pull in section.pulls where !saved.isPinned(pull.id) {
+                ids.insert(pull.id)
+            }
+        }
+        return ids.count
+    }
+
+    func setTriageHidePinned(_ hide: Bool) {
+        guard hide != triageHidePinned else { return }
+        triageHidePinned = hide
+        defaults.set(hide, forKey: "triageHidePinned")
+    }
+
+    func setTriageRowStyle(_ style: TriageRowStyle) {
+        guard style != triageRowStyle else { return }
+        triageRowStyle = style
+        defaults.set(style.rawValue, forKey: "triageRowStyle")
+    }
+
+    @discardableResult
+    func addTriageList(_ list: TriageList) -> TriageList {
+        setTriageLists(triageLists + [list])
+        return list
+    }
+
+    func updateTriageList(_ id: String, _ change: (inout TriageList) -> Void) {
+        setTriageLists(
+            triageLists.map { list in
+                guard list.id == id else { return list }
+                var copy = list
+                change(&copy)
+                return copy
+            })
+    }
+
+    func removeTriageList(_ id: String) {
+        triageResults[id] = nil
+        triageErrors[id] = nil
+        setTriageLists(triageLists.filter { $0.id != id })
+    }
+
+    func moveTriageList(_ id: String, by delta: Int) {
+        let ids = triageLists.map(\.id)
+        guard let reordered = moveSection(ids, id, by: delta) else { return }
+        let byID = Dictionary(uniqueKeysWithValues: triageLists.map { ($0.id, $0) })
+        setTriageLists(reordered.compactMap { byID[$0] })
+    }
+
+    private func setTriageLists(_ lists: [TriageList]) {
+        guard lists != triageLists else { return }
+        let old = Dictionary(uniqueKeysWithValues: triageLists.map { ($0.id, $0) })
+        triageLists = lists
+        defaults.set(try? JSONEncoder().encode(lists), forKey: "triageLists")
+        let changed = lists.filter { list in
+            guard let prev = old[list.id] else { return list.isConfigured }
+            return prev.queries != list.queries || prev.sort != list.sort
+        }.map(\.id)
+        for id in changed {
+            triageResults[id] = nil
+            triageErrors[id] = nil
+        }
+        if !changed.isEmpty { refreshTriage(changed) }
+    }
+
+    func refreshTriage(_ ids: [String]? = nil, asked: Bool = false) {
+        let client = client
+        let kept = keptClient
+        let lists = triageLists.filter { $0.isConfigured && (ids?.contains($0.id) ?? true) }
+        guard !lists.isEmpty else { return }
+        if client != nil { triageLoading = true }
+        if client != nil, asked { triageRefreshAsked = true }
+        if client != nil, ids == nil { triageRefreshedAt = .now }
+        Task {
+            await withTaskGroup(of: Void.self) { group in
+                for list in lists {
+                    group.addTask { @MainActor in
+                        await self.fillTriage(list, from: client, kept: kept)
+                    }
+                }
+            }
+            if client != nil { triageLoading = false }
+            triageRefreshAsked = false
+        }
+    }
+
+    private func fillTriage(_ list: TriageList, from client: GitHubClient?, kept: GitHubClient) async {
+        let isCurrent = {
+            self.triageLists.first { $0.id == list.id }?.queries == list.queries
+        }
+        if triageResults[list.id] == nil, let section = try? await kept.triageList(list),
+            triageResults[list.id] == nil, isCurrent()
+        {
+            triageResults[list.id] = section
+        }
+        guard let client else { return }
+        do {
+            let section = try await client.triageList(list)
+            guard isCurrent() else { return }
+            triageResults[list.id] = section
+            triageErrors[list.id] = nil
+        } catch {
+            Logger.session.error("Could not load triage list \(list.id, privacy: .public): \(error)")
+            triageErrors[list.id] = error.localizedDescription
+            handleAuthFailure(error)
+        }
     }
 
     // MARK: Feedback

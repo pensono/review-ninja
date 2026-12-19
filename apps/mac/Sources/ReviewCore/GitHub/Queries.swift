@@ -36,6 +36,9 @@ enum Queries {
           summaryThreads: reviewThreads(first: 100) {
             nodes { isResolved }
           }
+          labels(first: 10) {
+            nodes { name color }
+          }
         }
         """
 

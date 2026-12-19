@@ -1,0 +1,237 @@
+import { parseLabels, parsePeople, parseRepos } from "@/lib/priority";
+
+/** Whether draft pull requests appear in a triage list. */
+export type TriageDraftFilter = "include" | "readyOnly" | "draftsOnly";
+
+/** Whose pull requests appear in a triage list. */
+export type TriageAuthorFilter = "anyone" | "excludeMe" | "onlyMe" | "reviewRequested";
+
+/** How pull requests in a triage list are ordered. */
+export type TriageSort = "updated" | "created";
+
+/** Whether a token filter includes or excludes matching pull requests. */
+export type TriageFilterMode = "include" | "exclude";
+
+/** Row density for pull request lists in Triage. */
+export type TriageRowStyle = "comfortable" | "compact";
+
+/** One configurable list in the Triage dashboard. */
+export interface TriageList {
+  id: string;
+  name: string;
+  repos: string[];
+  people: string[];
+  peopleMode: TriageFilterMode;
+  labels: string[];
+  labelsMode: TriageFilterMode;
+  drafts: TriageDraftFilter;
+  authors: TriageAuthorFilter;
+  sort: TriageSort;
+  query: string;
+  useRawQuery: boolean;
+  rawQuery: string;
+  collapsed: boolean;
+}
+
+export function createTriageList(partial: Partial<TriageList> = {}): TriageList {
+  return {
+    id: partial.id ?? (typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `triage-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`),
+    name: partial.name ?? "",
+    repos: partial.repos ?? [],
+    people: partial.people ?? [],
+    peopleMode: isTriageFilterMode(partial.peopleMode) ? partial.peopleMode : "include",
+    labels: partial.labels ?? [],
+    labelsMode: isTriageFilterMode(partial.labelsMode) ? partial.labelsMode : "include",
+    drafts: partial.drafts ?? "include",
+    authors: partial.authors ?? "anyone",
+    sort: partial.sort ?? "updated",
+    query: partial.query ?? "",
+    useRawQuery: Boolean(partial.useRawQuery),
+    rawQuery: partial.rawQuery ?? "",
+    collapsed: partial.collapsed ?? false,
+  };
+}
+
+export function isTriageDraftFilter(value: unknown): value is TriageDraftFilter {
+  return value === "include" || value === "readyOnly" || value === "draftsOnly";
+}
+
+export function isTriageAuthorFilter(value: unknown): value is TriageAuthorFilter {
+  return value === "anyone" || value === "excludeMe" || value === "onlyMe" || value === "reviewRequested";
+}
+
+export function isTriageSort(value: unknown): value is TriageSort {
+  return value === "updated" || value === "created";
+}
+
+export function isTriageFilterMode(value: unknown): value is TriageFilterMode {
+  return value === "include" || value === "exclude";
+}
+
+/** Whether the list has enough scope to run a meaningful GitHub search (never scans all of public GitHub). */
+export function isTriageListConfigured(list: TriageList): boolean {
+  if (list.useRawQuery) {
+    return list.rawQuery.trim() !== "";
+  }
+  return (
+    list.repos.length > 0 ||
+    (list.people.length > 0 && list.peopleMode !== "exclude") ||
+    list.authors !== "anyone" ||
+    list.query.trim() !== ""
+  );
+}
+
+/** A readable fallback heading when the user hasn't typed a custom title. */
+export function triageDisplayName(list: TriageList): string {
+  const trimmed = list.name.trim();
+  if (trimmed) return trimmed;
+  if (list.useRawQuery) {
+    const raw = list.rawQuery.trim();
+    return raw || "Custom query";
+  }
+  if (list.repos.length > 0) {
+    const short = list.repos.map((r) => r.split("/").pop() ?? r);
+    if (short.length <= 5) return short.join(", ");
+    return `${short.slice(0, 5).join(", ")} + ${short.length - 5} more`;
+  }
+  if (list.authors === "reviewRequested") return "Review requested";
+  if (list.authors === "onlyMe") return "My pull requests";
+  if (list.people.length > 0 && list.peopleMode !== "exclude") {
+    return list.people.slice(0, 2).join(", ");
+  }
+  return "Untitled list";
+}
+
+const BASE = "is:pr is:open archived:false";
+
+function labelQualifiers(labels: string[], mode: TriageFilterMode): string[] {
+  if (labels.length === 0) return [];
+  const quoted = labels.map((label) => `"${label.replaceAll('"', "")}"`);
+  if (mode === "exclude") return quoted.map((label) => `-label:${label}`);
+  return [`label:${quoted.join(",")}`];
+}
+
+/** Seeds a full editable GitHub query string when switching from visual filters to raw query mode. */
+export function triageSeedRawQuery(list: TriageList): string {
+  const visual = triageQueries({ ...list, useRawQuery: false });
+  if (visual.length > 0) return visual[0];
+  return `${BASE} ${list.sort === "created" ? "sort:created-desc" : "sort:updated-desc"}`;
+}
+
+/**
+ * GitHub search queries for this triage list. When `useRawQuery` is set, `rawQuery` runs
+ * verbatim (including `is:pr`, `is:open`, and `sort:` as typed). Otherwise visual filters
+ * compose into one search (or one per included person).
+ */
+export function triageQueries(list: TriageList): string[] {
+  if (list.useRawQuery) {
+    const raw = list.rawQuery.trim();
+    return raw ? [raw] : [];
+  }
+  if (!isTriageListConfigured(list)) return [];
+
+  const excludingPeople = list.peopleMode === "exclude";
+  const labelTerms = labelQualifiers(list.labels, list.labelsMode ?? "include");
+  const trimmedQuery = list.query.trim();
+  const hasExplicitSort = /\bsort:/.test(trimmedQuery);
+  const sortSuffix = hasExplicitSort
+    ? null
+    : list.sort === "created"
+      ? "sort:created-desc"
+      : "sort:updated-desc";
+
+  if (list.people.length > 0 && !excludingPeople) {
+    const baseParts = [BASE, ...list.repos.map((r) => `repo:${r}`)];
+    const tailParts: string[] = [];
+    if (list.drafts === "readyOnly") tailParts.push("draft:false");
+    else if (list.drafts === "draftsOnly") tailParts.push("draft:true");
+    if (list.authors === "reviewRequested") tailParts.push("review-requested:@me");
+    tailParts.push(...labelTerms);
+    if (trimmedQuery) tailParts.push(trimmedQuery);
+    if (sortSuffix) tailParts.push(sortSuffix);
+    return list.people.map((person) => [...baseParts, `author:${person}`, ...tailParts].join(" "));
+  }
+
+  const shared: string[] = [BASE];
+  for (const repo of list.repos) shared.push(`repo:${repo}`);
+
+  if (list.drafts === "readyOnly") shared.push("draft:false");
+  else if (list.drafts === "draftsOnly") shared.push("draft:true");
+
+  if (list.authors === "excludeMe") shared.push("-author:@me");
+  else if (list.authors === "onlyMe") shared.push("author:@me");
+  else if (list.authors === "reviewRequested") shared.push("review-requested:@me");
+
+  if (excludingPeople) {
+    for (const person of list.people) shared.push(`-author:${person}`);
+  }
+
+  shared.push(...labelTerms);
+  if (trimmedQuery) shared.push(trimmedQuery);
+  if (sortSuffix) shared.push(sortSuffix);
+  return [shared.join(" ")];
+}
+
+export function mergeTriageSearches<T extends { id: string; createdAt: string; updatedAt: string }>(
+  results: readonly { total: number; pulls: readonly T[] }[],
+  sort: TriageSort,
+  limit = 50,
+): { total: number; pulls: T[] } {
+  const byId = new Map<string, T>();
+  for (const result of results) for (const pull of result.pulls) byId.set(pull.id, pull);
+  const pulls = [...byId.values()].sort((a, b) =>
+    sort === "created"
+      ? b.createdAt.localeCompare(a.createdAt)
+      : b.updatedAt.localeCompare(a.updatedAt),
+  );
+  const total = Math.max(pulls.length, ...results.map((result) => result.total));
+  return { total, pulls: pulls.slice(0, limit) };
+}
+
+/** Encodes a triage list's query-relevant settings into URL parameters for `/api/triage`. */
+export function triageParams(list: TriageList): URLSearchParams {
+  const params = new URLSearchParams();
+  if (list.useRawQuery) {
+    params.set("raw", "1");
+    if (list.rawQuery.trim()) params.set("q", list.rawQuery.trim());
+    return params;
+  }
+  for (const repo of list.repos) params.append("repo", repo);
+  for (const person of list.people) params.append("person", person);
+  if (list.peopleMode === "exclude") params.set("peopleMode", "exclude");
+  for (const label of list.labels) params.append("label", label);
+  if (list.labelsMode === "exclude") params.set("labelsMode", "exclude");
+  if (list.drafts !== "include") params.set("drafts", list.drafts);
+  if (list.authors !== "anyone") params.set("authors", list.authors);
+  if (list.sort !== "updated") params.set("sort", list.sort);
+  if (list.query.trim()) params.set("q", list.query.trim());
+  return params;
+}
+
+export function triageFromParams(params: URLSearchParams): TriageList {
+  const useRawQuery = params.get("raw") === "1";
+  if (useRawQuery) {
+    return createTriageList({
+      id: "triage",
+      useRawQuery: true,
+      rawQuery: params.get("q") ?? "",
+    });
+  }
+  const drafts = params.get("drafts");
+  const authors = params.get("authors");
+  const sort = params.get("sort");
+  const peopleMode = params.get("peopleMode");
+  const labelsMode = params.get("labelsMode");
+  return createTriageList({
+    id: "triage",
+    repos: parseRepos(params.getAll("repo").join(",")),
+    people: parsePeople(params.getAll("person").join(",")),
+    peopleMode: isTriageFilterMode(peopleMode) ? peopleMode : "include",
+    labels: parseLabels(params.getAll("label").join(",")),
+    labelsMode: isTriageFilterMode(labelsMode) ? labelsMode : "include",
+    drafts: isTriageDraftFilter(drafts) ? drafts : "include",
+    authors: isTriageAuthorFilter(authors) ? authors : "anyone",
+    sort: isTriageSort(sort) ? sort : "updated",
+    query: params.get("q") ?? "",
+  });
+}

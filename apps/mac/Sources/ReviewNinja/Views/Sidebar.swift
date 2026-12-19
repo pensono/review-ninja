@@ -55,7 +55,7 @@ struct DiffStat: View {
 }
 
 /// Approved or changes requested; nothing while a review is still needed.
-private struct ReviewBadge: View {
+struct ReviewBadge: View {
     let decision: ReviewDecision?
     var emphasized = false
 
@@ -84,7 +84,7 @@ private struct ReviewBadge: View {
 }
 
 /// Checks that need attention, failing or still running; passing checks stay quiet.
-private struct ChecksBadge: View {
+struct ChecksBadge: View {
     let state: CheckState?
     var emphasized = false
 
@@ -112,7 +112,7 @@ private struct ChecksBadge: View {
 }
 
 /// Unresolved review threads that need attention; resolved pull requests stay quiet.
-private struct CommentsBadge: View {
+struct CommentsBadge: View {
     let count: Int?
     var emphasized = false
 
@@ -342,6 +342,7 @@ struct Sidebar: View {
     @State private var visibleLimits: [String: Int] = [:]
     @State private var hoveredHeader: String?
     @State private var hoveredRow: SidebarRowKey?
+    @State private var hoveringTriage = false
     @State private var pinDrag: PinDrag?
     @State private var pinHeights: [String: CGFloat] = [:]
     @State private var renamingRow: SidebarRowKey?
@@ -451,7 +452,7 @@ struct Sidebar: View {
     private func sidebarRow(_ item: SidebarItem, in section: String, dragging: Bool = false) -> some View {
         let key = SidebarRowKey(section: section, ref: item.id)
         let isRenaming = renamingRow == key
-        let selected = app.pull?.ref == item.id
+        let selected = !app.showingTriage && app.pull?.ref == item.id
         let emphasized = selected && sidebarFocused && activeState != .inactive && !dragging
         let hovered = hoveredRow == key && !selected && !dragging && pinDrag == nil
         return Group {
@@ -774,6 +775,45 @@ struct Sidebar: View {
         return .handled
     }
 
+    private var triageRow: some View {
+        let selected = app.showingTriage
+        let emphasized = selected && sidebarFocused && activeState != .inactive
+        return HStack(spacing: 8) {
+            Image(systemName: selected ? "tray.fill" : "tray")
+                .font(.system(size: 13.5, weight: .regular))
+                .foregroundStyle(emphasized ? Color.white : Color.secondary)
+                .frame(width: 16, alignment: .center)
+            Text("Triage")
+                .font(.system(size: 13, weight: selected ? .medium : .regular))
+                .foregroundStyle(emphasized ? Color.white : Color.primary)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background {
+            if emphasized {
+                RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.accentColor)
+            } else if selected {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(Color(nsColor: .unemphasizedSelectedContentBackgroundColor))
+            } else if hoveringTriage {
+                RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.primary.opacity(0.05))
+            }
+        }
+        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .onTapGesture {
+            sidebarFocused = true
+            app.openTriage()
+        }
+        .onHover { hoveringTriage = $0 }
+        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+        .accessibilityAction {
+            sidebarFocused = true
+            app.openTriage()
+        }
+    }
+
     var body: some View {
         let all = sections
         let shownSections = all.first { $0.id == app.sidebarSection }.map { [$0] } ?? all
@@ -783,6 +823,13 @@ struct Sidebar: View {
         // ScrollView rather than List: on macOS, List ignores SwiftUI row animations and jumps rows in and out.
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 10) {
+                    triageRow
+                    Rectangle()
+                        .fill(Color.primary.opacity(0.06))
+                        .frame(height: 1)
+                        .padding(.horizontal, 6)
+                }
                 ForEach(shownSections) { section in
                     if shows(section) {
                         sectionView(

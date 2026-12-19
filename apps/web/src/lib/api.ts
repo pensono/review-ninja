@@ -8,6 +8,7 @@ import type {
   PreviewPage,
   PullAction,
   PullDetail,
+  PullLabel,
   PullRef,
   PullSummary,
   PullTags,
@@ -102,6 +103,8 @@ export const api = {
   /** `params` carries a custom section's rules. */
   inboxSection: (search: InboxSectionId | "custom", params: string) =>
     request<InboxSection>(`/api/inbox/${search}${params ? `?${params}` : ""}`),
+  /** Runs one triage list query against GitHub. */
+  triageList: (params: string) => request<InboxSection>(`/api/triage${params ? `?${params}` : ""}`),
   /** Pull requests by node id, leaving out any GitHub cannot find. */
   summaries: (ids: string[]) =>
     request<PullSummary[]>(`/api/pulls?${new URLSearchParams(ids.map((id) => ["id", id]))}`),
@@ -170,8 +173,16 @@ export const api = {
     return request<DefinitionResult>(`${pullPath(ref)}/definition?${params}`, { signal });
   },
   /** Candidates for a custom section's rule; `query` narrows people, `repos` scopes people and labels. */
-  suggestions: (kind: SuggestionKind, query: string, repos: readonly string[]) =>
+  suggestions: (kind: "repos", query: string, repos: readonly string[]) =>
     request<string[]>(`/api/suggestions/${kind}?${new URLSearchParams({ q: query, repos: repos.join(",") })}`),
+  /** Label candidates (with GitHub hex colors) defined in `repos`. */
+  labelSuggestions: (repos: readonly string[]) =>
+    request<PullLabel[]>(`/api/suggestions/labels?${new URLSearchParams({ repos: repos.join(",") })}`),
+  /** People candidates (team/org members, repo participants, or GitHub user search) unified on `ReviewerCandidate`. */
+  peopleSuggestions: (query: string, repos: readonly string[]) =>
+    request<ReviewerCandidate[]>(
+      `/api/suggestions/people?${new URLSearchParams({ q: query, repos: repos.join(",") })}`,
+    ),
   /** Pull requests matching a number or a few words in `repos`, those in `current` first. */
   goto: (text: string, repos: readonly string[], current: string | null) => {
     const params = new URLSearchParams([["q", text], ...repos.map((repo) => ["repo", repo])]);
@@ -238,6 +249,8 @@ export const keys = {
   /** Prefix shared by every inbox section, for invalidating them together. */
   inbox: ["inbox"] as const,
   inboxSection: (id: string, params: string) => ["inbox", id, params] as const,
+  triage: ["triage"] as const,
+  triageList: (params: string) => ["triage", params] as const,
   savedPulls: (ids: string[]) => ["inbox", "saved", ids] as const,
   pull: (ref: PullRef) => ["pull", ref.owner, ref.repo, ref.number] as const,
   pullTags: (ref: PullRef) => ["pull-tags", ref.owner, ref.repo, ref.number] as const,

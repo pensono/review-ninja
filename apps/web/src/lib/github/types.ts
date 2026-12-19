@@ -22,6 +22,12 @@ export interface PullRef {
   number: number;
 }
 
+export interface PullLabel {
+  name: string;
+  /** Six-digit hex color from GitHub without `#` (e.g. `"d73a4a"`). */
+  color: string | null;
+}
+
 export interface PullSummary extends PullRef {
   id: string;
   title: string;
@@ -39,6 +45,8 @@ export interface PullSummary extends PullRef {
   headRefName?: string;
   /** Unresolved review threads on the pull request; omitted in summaries kept from before it was fetched. */
   openThreadCount?: number;
+  /** Labels on the pull request; omitted in summaries kept from before they were fetched. */
+  labels?: PullLabel[];
 }
 
 /** The inbox's own searches; custom sections are searched by their rules instead. */

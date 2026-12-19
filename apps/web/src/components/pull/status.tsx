@@ -11,12 +11,12 @@ import {
   Search,
   TriangleAlert,
   UserPlus,
-  Users,
   X,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { BOT_LOGOS } from "@/components/logos";
+import { PersonCandidateRow } from "@/components/token-selector";
 import {
   Ago,
   Avatar,
@@ -327,14 +327,7 @@ export function AddReviewerPicker({
   const renderCandidate = (candidate: ReviewerCandidate) => {
     const key = candidate.isTeam ? `team:${candidate.login.toLowerCase()}` : candidate.login.toLowerCase();
     const reviewed = !candidate.isTeam && reviewedLogins.has(candidate.login.toLowerCase());
-    const primaryLabel = candidate.isTeam ? (candidate.name ?? candidate.login) : candidate.login;
-    const secondaryLabel = candidate.isTeam
-      ? candidate.name && candidate.name !== candidate.login
-        ? candidate.login
-        : null
-      : candidate.name && candidate.name !== candidate.login
-        ? candidate.name
-        : null;
+    const badge = candidate.isTeam ? "Team" : reviewed ? "Re-request" : candidate.suggested ? "Suggested" : null;
     return (
       <button
         key={key}
@@ -342,24 +335,14 @@ export function AddReviewerPicker({
         onClick={() => pick(candidate.login, candidate.isTeam)}
         className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[13px] hover:bg-hover"
       >
-        {candidate.isTeam && !candidate.avatarUrl ? (
-          <span className="flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-full bg-hover text-fg-2">
-            <Users size={12} />
-          </span>
-        ) : (
-          <Avatar src={candidate.avatarUrl} name={primaryLabel} size={22} />
-        )}
-        <span className="min-w-0 flex-1 truncate">
-          <span className="font-medium text-fg">{primaryLabel}</span>
-          {secondaryLabel && <span className="ml-1.5 text-[11.5px] text-fg-2">{secondaryLabel}</span>}
-        </span>
-        {candidate.isTeam ? (
-          <span className="shrink-0 text-[11px] text-fg-3">Team</span>
-        ) : reviewed ? (
-          <span className="shrink-0 text-[11px] text-fg-3">Re-request</span>
-        ) : candidate.suggested ? (
-          <span className="shrink-0 text-[11px] text-fg-3">Suggested</span>
-        ) : null}
+        <PersonCandidateRow
+          login={candidate.login}
+          name={candidate.name}
+          avatarUrl={candidate.avatarUrl}
+          isTeam={candidate.isTeam}
+          badge={badge}
+          avatarSize={22}
+        />
       </button>
     );
   };

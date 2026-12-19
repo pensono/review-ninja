@@ -87,40 +87,141 @@ extension GitHubClient {
         return response.viewer.repositories.nodes.filter { !$0.isArchived }.map(\.nameWithOwner)
     }
 
+    /// People associated with `repos`, unified on `ReviewerCandidate`: assignable collaborators and members
+    /// of each repository's organization first (`.org`), then other repository participants (`.participant`).
+    public func repoPeopleCandidates(_ repos: [String]) async throws -> [ReviewerCandidate] {
+        guard !repos.isEmpty else { return [] }
+        struct UserNode: Decodable, Sendable {
+            var login: String?
+            var name: String?
+            var avatarUrl: URL?
+        }
+        struct Nodes: Decodable, Sendable { var nodes: [UserNode] }
+        struct OwnerOrg: Decodable, Sendable {
+            var __typename: String
+            var login: String?
+        }
+        struct Repo: Decodable, Sendable {
+            var owner: OwnerOrg?
+            var assignableUsers: Nodes
+            var mentionableUsers: Nodes
+        }
+        struct OrgMembersResponse: Decodable, Sendable {
+            struct PageInfo: Decodable, Sendable {
+                var hasNextPage: Bool
+                var endCursor: String?
+            }
+            struct PagedUsers: Decodable, Sendable {
+                var pageInfo: PageInfo
+                var nodes: [UserNode]
+            }
+            struct Org: Decodable, Sendable { var membersWithRole: PagedUsers? }
+            var organization: Org?
+        }
+
+        let aliases = repoAliases(repos)
+        let lookups = repos.indices.map {
+            """
+            r\($0): repository(owner: $o\($0), name: $n\($0)) {
+              owner { __typename ... on Organization { login } }
+              assignableUsers(first: 100) { nodes { login name avatarUrl(size: 64) } }
+              mentionableUsers(first: 100) { nodes { login name avatarUrl(size: 64) } }
+            }
+            """
+        }
+        let text = """
+            query(\(aliases.declarations.joined(separator: ", "))) {
+              \(lookups.joined(separator: "\n"))
+            }
+            """
+        let response = try await graphql(
+            text, variables: aliases.variables, as: Aliased<Repo, Nodes>.self, allowMissing: true)
+
+        var orgLogins: [String] = []
+        var seenOrgs: Set<String> = []
+        var assignable: [UserNode] = []
+        var participants: [UserNode] = []
+        for idx in repos.indices {
+            guard let repo = response.repos["r\(idx)"] ?? nil else { continue }
+            if let owner = repo.owner, owner.__typename == "Organization", let login = owner.login,
+                seenOrgs.insert(login.lowercased()).inserted
+            {
+                orgLogins.append(login)
+            }
+            assignable.append(contentsOf: repo.assignableUsers.nodes)
+            participants.append(contentsOf: repo.mentionableUsers.nodes)
+        }
+
+        // Best-effort fetch of organization members so everyone on the team appears even without a recent PR.
+        let orgMembers: [UserNode] = await withTaskGroup(of: [UserNode].self) { group in
+            for org in orgLogins {
+                group.addTask {
+                    var members: [UserNode] = []
+                    var cursor: String?
+                    for _ in 0..<3 {
+                        var vars: [String: JSON] = ["login": .string(org)]
+                        if let cursor { vars["after"] = .string(cursor) }
+                        guard
+                            let page = try? await self.graphql(
+                                Queries.orgMembersPage, variables: vars, as: OrgMembersResponse.self),
+                            let conn = page.organization?.membersWithRole
+                        else { break }
+                        members.append(contentsOf: conn.nodes)
+                        guard conn.pageInfo.hasNextPage, let next = conn.pageInfo.endCursor else { break }
+                        cursor = next
+                    }
+                    return members
+                }
+            }
+            var collected: [UserNode] = []
+            for await batch in group { collected.append(contentsOf: batch) }
+            return collected
+        }
+
+        var seen: Set<String> = []
+        var out: [ReviewerCandidate] = []
+        func append(_ node: UserNode, group: ReviewerCandidate.Group) {
+            guard let login = node.login, !login.isEmpty else { return }
+            let key = login.lowercased()
+            guard seen.insert(key).inserted else { return }
+            let trimmedName = node.name?.trimmingCharacters(in: .whitespacesAndNewlines)
+            out.append(
+                ReviewerCandidate(
+                    login: login,
+                    name: trimmedName?.isEmpty == true ? nil : trimmedName,
+                    avatarURL: node.avatarUrl,
+                    group: group
+                )
+            )
+        }
+        for user in assignable { append(user, group: .org) }
+        for user in orgMembers { append(user, group: .org) }
+        for user in participants { append(user, group: .participant) }
+        return out
+    }
+
     /// People whose login matches `query`: those who can be assigned in `repos` first, as they are the
     /// likely authors there, then anyone on GitHub.
     public func peopleSuggestions(_ query: String, repos: [String]) async throws -> [String] {
         guard !query.isEmpty else { return [] }
-        struct Login: Decodable, Sendable { var login: String? }
-        struct Nodes: Decodable, Sendable { var nodes: [Login] }
-        struct Repo: Decodable, Sendable { var assignableUsers: Nodes }
-        let aliases = repoAliases(repos)
-        let lookups = repos.indices.map {
-            "r\($0): repository(owner: $o\($0), name: $n\($0)) { assignableUsers(first: 8, query: $q) { nodes { login } } }"
-        }
-        let text = """
-            query($q: String!, $search: String!\(aliases.declarations.map { ", \($0)" }.joined())) {
-              \(lookups.joined(separator: "\n"))
-              search(type: USER, query: $search, first: 8) { nodes { ... on User { login } } }
-            }
-            """
-        var variables = aliases.variables
-        variables["q"] = .string(query)
-        variables["search"] = .string("\(query) in:login")
-        let response = try await graphql(text, variables: variables, as: Aliased<Repo, Nodes>.self, allowMissing: true)
-        let assignable = repos.indices.flatMap { response.repos["r\($0)"]??.assignableUsers.nodes ?? [] }
-        return (assignable + (response.search?.nodes ?? [])).compactMap(\.login)
+        async let repoPeople = (try? await repoPeopleCandidates(repos)) ?? []
+        async let globalPeople = (try? await searchGitHubUsers(query)) ?? []
+        let combined = await repoPeople + globalPeople
+        return combined.map(\.login)
     }
 
-    /// The labels defined in `repos`, leaving out any repository GitHub cannot find.
-    public func labelSuggestions(_ repos: [String]) async throws -> [String] {
+    /// The labels defined in `repos` (with their GitHub hex colors), leaving out any repository GitHub cannot find.
+    public func repoLabels(_ repos: [String]) async throws -> [PullLabel] {
         guard !repos.isEmpty else { return [] }
-        struct Name: Decodable, Sendable { var name: String }
-        struct Labels: Decodable, Sendable { var nodes: [Name] }
+        struct LabelNode: Decodable, Sendable {
+            var name: String
+            var color: String?
+        }
+        struct Labels: Decodable, Sendable { var nodes: [LabelNode] }
         struct Repo: Decodable, Sendable { var labels: Labels }
         let aliases = repoAliases(repos)
         let lookups = repos.indices.map {
-            "r\($0): repository(owner: $o\($0), name: $n\($0)) { labels(first: 100) { nodes { name } } }"
+            "r\($0): repository(owner: $o\($0), name: $n\($0)) { labels(first: 100) { nodes { name color } } }"
         }
         let text = """
             query(\(aliases.declarations.joined(separator: ", "))) {
@@ -129,7 +230,20 @@ extension GitHubClient {
             """
         let response = try await graphql(
             text, variables: aliases.variables, as: Aliased<Repo, Labels>.self, allowMissing: true)
-        return repos.indices.flatMap { response.repos["r\($0)"]??.labels.nodes.map(\.name) ?? [] }
+        var seen: Set<String> = []
+        var out: [PullLabel] = []
+        for idx in repos.indices {
+            for node in response.repos["r\(idx)"]??.labels.nodes ?? [] {
+                guard seen.insert(node.name.lowercased()).inserted else { continue }
+                out.append(PullLabel(name: node.name, color: node.color))
+            }
+        }
+        return out
+    }
+
+    /// The label names defined in `repos`, leaving out any repository GitHub cannot find.
+    public func labelSuggestions(_ repos: [String]) async throws -> [String] {
+        try await repoLabels(repos).map(\.name)
     }
 
     /// Variables and declarations for looking up each `owner/name` under an alias of its own.

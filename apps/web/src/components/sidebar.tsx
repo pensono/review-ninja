@@ -6,6 +6,7 @@ import {
   ChevronRight,
   CircleDot,
   Cloud,
+  Inbox,
   LogOut,
   MessageSquare,
   Monitor,
@@ -69,7 +70,7 @@ function pullHaystack(pull: PullSummary): string {
 }
 
 /** Approved or changes requested; nothing while a review is still needed. */
-function ReviewBadge({ decision, active }: { decision: ReviewDecision; active: boolean }) {
+export function ReviewBadge({ decision, active }: { decision: ReviewDecision; active: boolean }) {
   if (decision !== "APPROVED" && decision !== "CHANGES_REQUESTED") return null;
   const approved = decision === "APPROVED";
   return (
@@ -85,7 +86,7 @@ function ReviewBadge({ decision, active }: { decision: ReviewDecision; active: b
 }
 
 /** Checks that need attention, failing or still running; passing checks stay quiet. */
-function ChecksBadge({ state, active }: { state: CheckState; active: boolean }) {
+export function ChecksBadge({ state, active }: { state: CheckState; active: boolean }) {
   if (!state || state === "SUCCESS") return null;
   const failing = state === "FAILURE" || state === "ERROR";
   const Icon = failing ? X : CircleDot;
@@ -101,7 +102,7 @@ function ChecksBadge({ state, active }: { state: CheckState; active: boolean }) 
 }
 
 /** Unresolved review threads that need attention; resolved pull requests stay quiet. */
-function CommentsBadge({ count, active }: { count: number | undefined; active: boolean }) {
+export function CommentsBadge({ count, active }: { count: number | undefined; active: boolean }) {
   if (!count) return null;
   const label = `${count} unresolved ${count === 1 ? "comment" : "comments"}`;
   return (
@@ -611,6 +612,7 @@ export function Sidebar({ session }: { session: Session }) {
 
   // Pull request routes may carry a trailing GitHub tab such as /files.
   const activeHref = pathname.split("/").slice(0, 5).join("/");
+  const triageActive = pathname === "/triage";
   const sessionRow = (session: CursorSession): SectionRow => ({
     key: sessionSavedId(session.id),
     haystack: `${session.name} ${session.project ?? ""} ${session.branch ?? ""}`,
@@ -751,6 +753,23 @@ export function Sidebar({ session }: { session: Session }) {
             onClose={closeEmptyMenu}
           />
         )}
+        <div className="mb-2.5 border-b border-line-soft pb-2">
+          <Link
+            href="/triage"
+            aria-current={triageActive ? "page" : undefined}
+            className={cn(
+              "flex items-center gap-2 rounded-lg px-2 py-1.5 text-[13px] transition-colors",
+              triageActive ? "bg-accent font-medium text-accent-fg" : "text-fg hover:bg-hover",
+            )}
+          >
+            <Inbox
+              size={14}
+              className={cn("shrink-0", triageActive ? "text-accent-fg" : "text-fg-2")}
+              aria-hidden
+            />
+            <span className="min-w-0 flex-1 truncate">Triage</span>
+          </Link>
+        </div>
         {shownSections.map((section) => (
           <Section
             key={section.id}
