@@ -660,11 +660,11 @@ function ActivityItem({
                     </span>
                     <button
                       type="button"
-                      title="Open comments in the Comments tab"
+                      title="Open comments in the Reviews tab"
                       onClick={() => onOpenComments(inline.map((item) => item.threadId))}
                       className="inline-flex h-6 shrink-0 items-center gap-1 rounded border border-line bg-bg px-2 text-[11.5px] font-medium text-fg hover:bg-hover"
                     >
-                      <span>Open in Comments</span>
+                      <span>Open in Reviews</span>
                       <ArrowUpRight size={11} aria-hidden />
                     </button>
                   </div>

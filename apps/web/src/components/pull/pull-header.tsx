@@ -452,7 +452,7 @@ export function PullHeader({
           [
             { id: "overview", label: "Overview", count: null, title: "Overview (G)" },
             { id: "changes", label: "Changes", count: pull.changedFiles, title: "Changes (G)" },
-            { id: "comments", label: "Comments", count: null, title: "Comments on the code (M)" },
+            { id: "comments", label: "Reviews", count: null, title: "Reviews (M)" },
             ...((hasPreview ?? pull.previewPages.length > 0)
               ? [{ id: "preview", label: "Preview", count: null, title: "Preview a deployment or MCP server (B)" } as const]
               : []),

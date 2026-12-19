@@ -955,7 +955,7 @@ function PullWorkspace({
       },
       {
         id: "comments",
-        title: tab === "comments" ? "Show changes" : "Show comments",
+        title: tab === "comments" ? "Show changes" : "Show reviews",
         group: "Navigate",
         shortcut: key("m"),
         run: () => showTab(tab === "comments" ? "changes" : "comments"),

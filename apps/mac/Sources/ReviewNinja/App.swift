@@ -84,7 +84,7 @@ enum KeyCommand: String, CaseIterable {
         case .previousChange: "Previous Change"
         case .toggleTab: "Switch Between Overview and Changes"
         case .toggleAgent: "Switch Between Agent and Changes"
-        case .toggleComments: "Switch Between Comments and Changes"
+        case .toggleComments: "Switch Between Reviews and Changes"
         case .filterFiles: "Filter Files"
         case .toggleViewed: "Mark as Viewed and Continue"
         case .markViewed: "Mark as Viewed"

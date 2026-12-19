@@ -980,7 +980,7 @@ struct ActivityRow: View {
                     .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
                 Spacer(minLength: 8)
-                drawerActionButton("Open in Comments", help: "Open comments in the Comments tab") {
+                drawerActionButton("Open in Reviews", help: "Open comments in the Reviews tab") {
                     onOpenComments(inline)
                 }
             }

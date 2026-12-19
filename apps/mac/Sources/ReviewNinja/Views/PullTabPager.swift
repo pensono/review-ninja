@@ -9,7 +9,7 @@ extension PullTab {
         case .overview: "Overview"
         case .agent: "Agent"
         case .changes: "Changes"
-        case .comments: "Comments"
+        case .comments: "Reviews"
         case .preview: "Preview"
         }
     }

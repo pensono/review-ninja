@@ -659,7 +659,7 @@ private struct PullView: View {
             tabs: availableTabs,
             disabled: model.orderedFiles.isEmpty,
             compact: fold.compactTabs,
-            help: "Overview, changes, comments on the code, or browser and MCP preview (G, M, B)"
+            help: "Overview, changes, reviews, or browser and MCP preview (G, M, B)"
         )
         if fold.compactTabs {
             ToolbarItem(placement: .primaryAction) { tabsView }
