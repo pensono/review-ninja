@@ -31,6 +31,7 @@ public struct BotPost: Sendable {
 }
 
 public let codexLogin = "chatgpt-codex-connector"
+public let greptileLogin = "greptile-apps"
 
 private struct Reading {
     var status: BotStatus
@@ -47,6 +48,9 @@ private struct Reading {
 
 private struct BotContext: Sendable {
     let openCodexFindings: Int
+    let openGreptileFindings: Int
+    let greptileApproved: Bool
+    let greptileThumbsUp: Bool
     let cleanCodeOid: String?
 }
 
@@ -342,11 +346,89 @@ private func readCodex(_ body: String, _ context: BotContext) -> Reading? {
     return Reading(status: .neutral, text: "Code review: findings resolved", handled: false)
 }
 
+// MARK: Greptile
+
+/// Greptile keeps one summary comment up to date with a confidence score, last reviewed commit,
+/// and optionally reacts with 👍 on the pull request.
+private func readGreptile(_ body: String, _ context: BotContext) -> Reading? {
+    let scorePair: (score: Int, outOf: Int)? = {
+        if let match = body.firstMatch(of: #/Confidence Score:\s*(\d+)\s*/\s*(\d+)/#.ignoresCase()),
+            let score = Int(match.output.1),
+            let outOf = Int(match.output.2),
+            outOf > 0
+        {
+            return (score, outOf)
+        }
+        if let match = body.firstMatch(of: #/<!--\s*greptile_confidence_score:(\d+)\s*-->/#.ignoresCase()),
+            let score = Int(match.output.1)
+        {
+            return (score, 5)
+        }
+        return nil
+    }()
+    let isSummary = body.contains("<!-- greptile_summary -->") || scorePair != nil
+    guard isSummary else { return nil }
+
+    let reviewedOid = body.firstMatch(
+        of: #/Last reviewed commit:.*?/commit/([a-f0-9]{7,40})/#.ignoresCase()
+    ).map { String($0.output.1) }
+
+    var links: [BotLink] = []
+    if let match = body.firstMatch(
+        of: #/<a\s+href="(https://app\.greptile\.com/[^"]+)"[^>]*>[\s\S]*?View in Greptile/#.ignoresCase()
+    ) {
+        let rawURL = String(match.output.1).replacingOccurrences(of: "&amp;", with: "&")
+        if let url = URL(string: rawURL) {
+            links.append(BotLink(label: "View in Greptile", url: url))
+        }
+    }
+
+    let status: BotStatus
+    if context.openGreptileFindings > 0 {
+        status = .warning
+    } else if context.greptileApproved {
+        status = .success
+    } else if let (score, _) = scorePair {
+        if score <= 1 {
+            status = .failure
+        } else if score <= 3 {
+            status = .warning
+        } else {
+            status = .neutral
+        }
+    } else {
+        status = .neutral
+    }
+
+    var parts: [String] = []
+    let thumbsPrefix = status == .neutral && context.greptileThumbsUp ? "👍 " : ""
+    if let (score, outOf) = scorePair {
+        parts.append("\(thumbsPrefix)\(score)/\(outOf) Confidence")
+    } else if !thumbsPrefix.isEmpty {
+        parts.append("👍 Reviewed")
+    } else {
+        parts.append("Reviewed")
+    }
+    if context.openGreptileFindings > 0 {
+        parts.append(plural(context.openGreptileFindings, "open finding"))
+    }
+
+    return Reading(
+        status: status,
+        text: parts.joined(separator: " · "),
+        links: links,
+        authoritative: true,
+        handled: false,
+        reviewedOids: reviewedOid.map { [$0] }
+    )
+}
+
 private let bots: [Bot] = [
     Bot(login: "vercel", name: "Vercel", read: readVercel),
     Bot(login: "supabase", name: "Supabase", read: readSupabase),
     Bot(login: "testerarmy", name: "TesterArmy", read: readTesterArmy),
     Bot(login: codexLogin, name: "Codex", read: readCodex),
+    Bot(login: greptileLogin, name: "Greptile", read: readGreptile),
 ]
 
 /// True for the services whose activity is summarized rather than listed.
@@ -362,12 +444,24 @@ public func botDisplayName(_ login: String) -> String? {
 /// Sorts out the status reports of known services from the people's comments
 /// and reviews, keeping one summary per service: its most telling post.
 /// `handled` contains only IDs of special status comments replaced by dedicated UI.
-public func summarizeBots(_ posts: [BotPost], openCodexFindings: Int) -> (
+public func summarizeBots(
+    _ posts: [BotPost],
+    openCodexFindings: Int,
+    openGreptileFindings: Int = 0,
+    greptileApproved: Bool = false,
+    greptileThumbsUp: Bool = false
+) -> (
     bots: [BotSummary], handled: Set<String>, previews: [Preview]
 ) {
     var handled: Set<String> = []
     var best: [String: (reading: Reading, post: BotPost)] = [:]
-    let context = BotContext(openCodexFindings: openCodexFindings, cleanCodeOid: latestCleanCodeOid(posts))
+    let context = BotContext(
+        openCodexFindings: openCodexFindings,
+        openGreptileFindings: openGreptileFindings,
+        greptileApproved: greptileApproved,
+        greptileThumbsUp: greptileThumbsUp,
+        cleanCodeOid: latestCleanCodeOid(posts)
+    )
     for post in posts {
         guard let bot = bots.first(where: { $0.login == post.login }),
             let reading = bot.read(post.body, context)
@@ -383,11 +477,33 @@ public func summarizeBots(_ posts: [BotPost], openCodexFindings: Int) -> (
         best[bot.login] = (reading, post)
     }
     let summaries = bots.compactMap { bot -> BotSummary? in
-        guard let (reading, post) = best[bot.login] else { return nil }
-        let reviewedOids = reading.reviewedOids ?? (reviewedOid(post).map { [$0] } ?? [])
-        return BotSummary(
-            id: post.id, name: bot.name, avatarURL: post.avatarURL, status: reading.status, text: reading.text,
-            links: reading.links, url: post.url, date: post.date, reviewedOids: reviewedOids)
+        if let (reading, post) = best[bot.login] {
+            let reviewedOids = reading.reviewedOids ?? (reviewedOid(post).map { [$0] } ?? [])
+            return BotSummary(
+                id: post.id, name: bot.name, avatarURL: post.avatarURL, status: reading.status, text: reading.text,
+                links: reading.links, url: post.url, date: post.date, reviewedOids: reviewedOids)
+        }
+        if bot.login == greptileLogin && (greptileApproved || greptileThumbsUp) {
+            let status: BotStatus =
+                openGreptileFindings > 0 ? .warning : (greptileApproved ? .success : .neutral)
+            let base = greptileApproved ? "Approved" : "👍"
+            let text =
+                openGreptileFindings > 0
+                ? "\(base) · \(plural(openGreptileFindings, "open finding"))"
+                : base
+            return BotSummary(
+                id: "greptile-thumbs-up",
+                name: bot.name,
+                avatarURL: URL(string: "https://github.com/apps/\(greptileLogin).png?size=64"),
+                status: status,
+                text: text,
+                links: [],
+                url: nil,
+                date: .distantPast,
+                reviewedOids: []
+            )
+        }
+        return nil
     }
     return (summaries, handled, bots.flatMap { best[$0.login]?.reading.previews ?? [] })
 }

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { botReviewStatus } from "../review";
-import { botDisplayName, CODEX_LOGIN, summarizeBots, type BotPost } from "./bots";
+import { botDisplayName, CODEX_LOGIN, GREPTILE_LOGIN, summarizeBots, type BotPost } from "./bots";
 
 const post = (login: string, body: string, extra: Partial<BotPost> = {}): BotPost => ({
   id: `${login}:${extra.at ?? "1"}`,
@@ -396,6 +396,82 @@ it("lists services in a fixed order and ignores people", () => {
 
 it("maps known bot logins to friendly display names", () => {
   expect(botDisplayName(CODEX_LOGIN)).toBe("Codex");
+  expect(botDisplayName(GREPTILE_LOGIN)).toBe("Greptile");
   expect(botDisplayName("vercel")).toBe("Vercel");
   expect(botDisplayName("someone")).toBeNull();
+});
+
+describe("Greptile", () => {
+  const greptileSummary = (score: number, sha = "3ebe815041b2b9b9b4dffed1a590ecd17cecf653") => `<!-- greptile_summary -->
+
+<h2>Confidence Score: ${score}/5<a href="https://app.greptile.com/-/switch-tenant?tenant=regbase&amp;next=%2Fregbase%2Fregbase-research%2Fpull%2F1682"><picture><img alt="View in Greptile" src="https://example.com/badge.svg"></picture></a></h2>
+
+**[Low impact]** This PR appears safe to merge.
+
+<!-- greptile_confidence_score:${score} -->
+
+<sub>Reviews (1) · Last reviewed commit: ["Remove unused dep"](https://github.com/regbase/regbase-research/commit/${sha}) · [Reviewed by Greptile v5](https://www.greptile.com/)</sub>`;
+
+  it("reads confidence score, thumbs up, commit sha, and Greptile link", () => {
+    const comment = post(GREPTILE_LOGIN, greptileSummary(5));
+    const { bots, handled } = summarizeBots([comment], 0, {
+      openGreptileFindings: 0,
+      greptileApproved: false,
+      greptileThumbsUp: true,
+    });
+    expect(bots).toHaveLength(1);
+    expect(bots[0]).toMatchObject({
+      name: "Greptile",
+      status: "neutral",
+      text: "👍 5/5 Confidence",
+      reviewedOids: ["3ebe815041b2b9b9b4dffed1a590ecd17cecf653"],
+      links: [
+        {
+          label: "View in Greptile",
+          url: "https://app.greptile.com/-/switch-tenant?tenant=regbase&next=%2Fregbase%2Fregbase-research%2Fpull%2F1682",
+        },
+      ],
+    });
+    expect([...handled]).toEqual([]);
+
+    const approved = summarizeBots([comment], 0, {
+      openGreptileFindings: 0,
+      greptileApproved: true,
+      greptileThumbsUp: true,
+    });
+    expect(approved.bots[0]).toMatchObject({
+      status: "success",
+      text: "5/5 Confidence",
+    });
+  });
+
+  it("warns on open findings or lower confidence scores", () => {
+    const withFinding = summarizeBots([post(GREPTILE_LOGIN, greptileSummary(4))], 0, {
+      openGreptileFindings: 1,
+      greptileThumbsUp: true,
+    });
+    expect(withFinding.bots[0]).toMatchObject({
+      status: "warning",
+      text: "4/5 Confidence · 1 open finding",
+    });
+
+    const lowScore = summarizeBots([post(GREPTILE_LOGIN, greptileSummary(3))], 0, {
+      openGreptileFindings: 0,
+      greptileThumbsUp: false,
+    });
+    expect(lowScore.bots[0]).toMatchObject({
+      status: "warning",
+      text: "3/5 Confidence",
+    });
+  });
+
+  it("synthesizes a Greptile reviewer entry when only the 👍 reaction exists", () => {
+    const { bots } = summarizeBots([], 0, { openGreptileFindings: 0, greptileThumbsUp: true });
+    expect(bots).toHaveLength(1);
+    expect(bots[0]).toMatchObject({
+      name: "Greptile",
+      status: "neutral",
+      text: "👍",
+    });
+  });
 });

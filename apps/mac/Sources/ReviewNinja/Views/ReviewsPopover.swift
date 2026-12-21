@@ -2,7 +2,7 @@ import ReviewCore
 import SwiftUI
 
 /// Automations that review code, which are shown among the reviewers rather than on their own.
-let reviewingBots: Set<String> = ["Codex"]
+let reviewingBots: Set<String> = ["Codex", "Greptile"]
 
 extension PullDetail {
     var reviewBots: [BotSummary] { bots.filter { reviewingBots.contains($0.name) } }
@@ -110,12 +110,15 @@ private struct BotReviewRow: View {
 
     var body: some View {
         let stale = bot.status == .success && status != .success
+        let text = reviewText(bot.text)
         let label = HStack(spacing: 8) {
             BotFace(bot: bot, size: 20)
             Text(bot.name).fontWeight(.medium)
             Spacer(minLength: 8)
-            BotStatusIcon(status: status).font(.system(size: 10, weight: .bold))
-            Text(reviewText(bot.text)).foregroundStyle(.secondary).lineLimit(2).multilineTextAlignment(.trailing)
+            if !(status == .neutral && text.hasPrefix("👍")) {
+                BotStatusIcon(status: status).font(.system(size: 10, weight: .bold))
+            }
+            Text(text).foregroundStyle(.secondary).lineLimit(2).multilineTextAlignment(.trailing)
         }
         .padding(.horizontal, 8)
         .frame(minHeight: 30)

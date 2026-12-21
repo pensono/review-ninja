@@ -29,6 +29,9 @@ interface Reading {
 
 interface BotContext {
   openCodexFindings: number;
+  openGreptileFindings: number;
+  greptileApproved: boolean;
+  greptileThumbsUp: boolean;
   cleanCodeOid?: string;
 }
 
@@ -40,6 +43,7 @@ interface Bot {
 }
 
 export const CODEX_LOGIN = "chatgpt-codex-connector";
+export const GREPTILE_LOGIN = "greptile-apps";
 
 const RANK: Record<BotStatus, number> = { failure: 4, pending: 3, warning: 2, success: 1, neutral: 0 };
 
@@ -301,11 +305,78 @@ function readCodex(body: string, { openCodexFindings, cleanCodeOid }: BotContext
   return { status: "neutral", text: "Code review: findings resolved", handled: false };
 }
 
+/**
+ * Greptile keeps one summary comment up to date with a confidence score, last reviewed commit,
+ * and optionally reacts with 👍 on the pull request.
+ */
+function readGreptile(
+  body: string,
+  { openGreptileFindings, greptileApproved, greptileThumbsUp }: BotContext,
+): Reading | null {
+  let scorePair: { score: number; outOf: number } | null = null;
+  const headingMatch = body.match(/Confidence Score:\s*(\d+)\s*\/\s*(\d+)/i);
+  if (headingMatch) {
+    const score = Number.parseInt(headingMatch[1], 10);
+    const outOf = Number.parseInt(headingMatch[2], 10);
+    if (outOf > 0) scorePair = { score, outOf };
+  } else {
+    const commentMatch = body.match(/<!--\s*greptile_confidence_score:(\d+)\s*-->/i);
+    if (commentMatch) {
+      scorePair = { score: Number.parseInt(commentMatch[1], 10), outOf: 5 };
+    }
+  }
+  const isSummary = body.includes("<!-- greptile_summary -->") || scorePair !== null;
+  if (!isSummary) return null;
+
+  const commitSha = body.match(/Last reviewed commit:.*?\/commit\/([a-f0-9]{7,40})/i)?.[1];
+  const links: BotLink[] = [];
+  const linkMatch = body.match(/<a\s+href="(https:\/\/app\.greptile\.com\/[^"]+)"[^>]*>[\s\S]*?View in Greptile/i);
+  if (linkMatch) {
+    links.push({ label: "View in Greptile", url: linkMatch[1].replace(/&amp;/g, "&") });
+  }
+
+  let status: BotStatus;
+  if (openGreptileFindings > 0) {
+    status = "warning";
+  } else if (greptileApproved) {
+    status = "success";
+  } else if (scorePair) {
+    if (scorePair.score <= 1) status = "failure";
+    else if (scorePair.score <= 3) status = "warning";
+    else status = "neutral";
+  } else {
+    status = "neutral";
+  }
+
+  const parts: string[] = [];
+  const thumbsPrefix = status === "neutral" && greptileThumbsUp ? "👍 " : "";
+  if (scorePair) {
+    parts.push(`${thumbsPrefix}${scorePair.score}/${scorePair.outOf} Confidence`);
+  } else if (thumbsPrefix) {
+    parts.push("👍 Reviewed");
+  } else {
+    parts.push("Reviewed");
+  }
+  if (openGreptileFindings > 0) {
+    parts.push(plural(openGreptileFindings, "open finding"));
+  }
+
+  return {
+    status,
+    text: parts.join(" · "),
+    links,
+    authoritative: true,
+    handled: false,
+    ...(commitSha ? { reviewedOids: [commitSha] } : {}),
+  };
+}
+
 const BOTS: Bot[] = [
   { login: "vercel", name: "Vercel", read: readVercel },
   { login: "supabase", name: "Supabase", read: readSupabase },
   { login: "testerarmy", name: "TesterArmy", read: readTesterArmy },
   { login: CODEX_LOGIN, name: "Codex", read: readCodex },
+  { login: GREPTILE_LOGIN, name: "Greptile", read: readGreptile },
 ];
 
 /** True for the services whose activity is summarized rather than listed. */
@@ -322,10 +393,20 @@ export const botDisplayName = (login: string): string | null => BOTS.find((bot) 
 export function summarizeBots(
   posts: BotPost[],
   openCodexFindings: number,
+  options?: { openGreptileFindings?: number; greptileApproved?: boolean; greptileThumbsUp?: boolean },
 ): { bots: BotSummary[]; handled: Set<string>; previews: Preview[] } {
+  const openGreptileFindings = options?.openGreptileFindings ?? 0;
+  const greptileApproved = options?.greptileApproved ?? false;
+  const greptileThumbsUp = options?.greptileThumbsUp ?? false;
   const handled = new Set<string>();
   const best = new Map<Bot, { reading: Reading; post: BotPost }>();
-  const context = { openCodexFindings, cleanCodeOid: latestCleanCodeOid(posts) };
+  const context: BotContext = {
+    openCodexFindings,
+    openGreptileFindings,
+    greptileApproved,
+    greptileThumbsUp,
+    cleanCodeOid: latestCleanCodeOid(posts),
+  };
   for (const post of posts) {
     const bot = BOTS.find((b) => b.login === post.login);
     const reading = bot?.read(post.body, context);
@@ -339,25 +420,44 @@ export function summarizeBots(
       (rank(reading) === rank(current.reading) && post.at > current.post.at);
     if (outranks) best.set(bot, { reading, post });
   }
-  const bots = BOTS.flatMap((bot) => {
+  const bots: BotSummary[] = BOTS.flatMap<BotSummary>((bot) => {
     const found = best.get(bot);
-    if (!found) return [];
-    const { reading, post } = found;
-    const oid = reviewedOid(post);
-    const reviewedOids = reading.reviewedOids ?? (oid ? [oid] : []);
-    return [
-      {
-        id: post.id,
-        name: bot.name,
-        avatarUrl: post.avatarUrl,
-        status: reading.status,
-        text: reading.text,
-        links: reading.links ?? [],
-        url: post.url,
-        at: post.at,
-        reviewedOids,
-      },
-    ];
+    if (found) {
+      const { reading, post } = found;
+      const oid = reviewedOid(post);
+      const reviewedOids = reading.reviewedOids ?? (oid ? [oid] : []);
+      return [
+        {
+          id: post.id,
+          name: bot.name,
+          avatarUrl: post.avatarUrl,
+          status: reading.status,
+          text: reading.text,
+          links: reading.links ?? [],
+          url: post.url,
+          at: post.at,
+          reviewedOids,
+        },
+      ];
+    }
+    if (bot.login === GREPTILE_LOGIN && (greptileApproved || greptileThumbsUp)) {
+      const status: BotStatus = openGreptileFindings > 0 ? "warning" : greptileApproved ? "success" : "neutral";
+      const base = greptileApproved ? "Approved" : "👍";
+      return [
+        {
+          id: "greptile-thumbs-up",
+          name: bot.name,
+          avatarUrl: `https://github.com/apps/${GREPTILE_LOGIN}.png?size=64`,
+          status,
+          text: openGreptileFindings > 0 ? `${base} · ${plural(openGreptileFindings, "open finding")}` : base,
+          links: [],
+          url: null,
+          at: "",
+          reviewedOids: [],
+        },
+      ];
+    }
+    return [];
   });
   const previews = BOTS.flatMap((bot) => best.get(bot)?.reading.previews ?? []);
   return { bots, handled, previews };

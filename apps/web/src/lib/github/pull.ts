@@ -3,7 +3,7 @@ import { mergeTriageSearches, triageQueries, type TriageList } from "@/lib/triag
 import type { DirectoryEntry } from "@/lib/tree";
 
 import { buildActivity, hiddenReason, type TimelineCommit, withoutStatusReports } from "./activity";
-import { CODEX_LOGIN, isSummarizedBot, summarizeBots } from "./bots";
+import { CODEX_LOGIN, GREPTILE_LOGIN, isSummarizedBot, summarizeBots } from "./bots";
 import { gotoQueries, sortGotoResults } from "./goto";
 import { previewPages } from "./previews";
 import { encodePath, GitHubError, graphql, rest, restRaw } from "./client";
@@ -967,6 +967,16 @@ export async function fetchPull(token: string, ref: PullRef): Promise<PullDetail
   const openCodexFindings = threads.filter(
     (t) => !t.isResolved && t.comments[0]?.author?.login === CODEX_LOGIN,
   ).length;
+  const openGreptileFindings = threads.filter(
+    (t) => !t.isResolved && t.comments[0]?.author?.login === GREPTILE_LOGIN,
+  ).length;
+  const greptileApproved = (pull.latestReviews?.nodes ?? []).some(
+    (r) => r.author?.login === GREPTILE_LOGIN && r.state === "APPROVED",
+  );
+  const pullReactions = reactionsOf(pull.reactionGroups);
+  const greptileThumbsUp = pullReactions.some(
+    (r) => r.content === "THUMBS_UP" && (r.users ?? []).some((u) => u.toLowerCase() === GREPTILE_LOGIN),
+  );
   const { bots, handled, previews } = summarizeBots(
     [
       ...pull.comments.nodes.map((c) => ({
@@ -989,6 +999,7 @@ export async function fetchPull(token: string, ref: PullRef): Promise<PullDetail
       })),
     ],
     openCodexFindings,
+    { openGreptileFindings, greptileApproved, greptileThumbsUp },
   );
 
   const lastViewerReview = pull.reviews.nodes.findLast((r) => r.viewerDidAuthor && r.commit);
@@ -1000,7 +1011,7 @@ export async function fetchPull(token: string, ref: PullRef): Promise<PullDetail
     deletions: pull.deletions,
     changedFiles: pull.changedFiles,
     bodyHTML: pull.bodyHTML,
-    reactions: reactionsOf(pull.reactionGroups),
+    reactions: pullReactions,
     viewerCanReact: pull.viewerCanReact ?? false,
     baseRefName: pull.baseRefName,
     baseRefOid: pull.baseRefOid,

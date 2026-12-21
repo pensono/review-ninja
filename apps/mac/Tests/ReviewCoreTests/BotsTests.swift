@@ -357,6 +357,74 @@ private func one(_ posts: [BotPost], openFindings: Int = 0) throws -> BotSummary
 
 @Test func mapsKnownBotLoginsToFriendlyDisplayNames() {
     #expect(botDisplayName(codexLogin) == "Codex")
+    #expect(botDisplayName(greptileLogin) == "Greptile")
     #expect(botDisplayName("vercel") == "Vercel")
     #expect(botDisplayName("someone") == nil)
+}
+
+@Suite struct GreptileBotTests {
+    private func greptileSummary(score: Int, sha: String = "3ebe815041b2b9b9b4dffed1a590ecd17cecf653") -> String {
+        """
+        <!-- greptile_summary -->
+
+        <h2>Confidence Score: \(score)/5<a href="https://app.greptile.com/-/switch-tenant?tenant=regbase&amp;next=%2Fregbase%2Fregbase-research%2Fpull%2F1682"><picture><img alt="View in Greptile" src="https://example.com/badge.svg"></picture></a></h2>
+
+        **[Low impact]** This PR appears safe to merge.
+
+        <!-- greptile_confidence_score:\(score) -->
+
+        <sub>Reviews (1) · Last reviewed commit: ["Remove unused dep"](https://github.com/regbase/regbase-research/commit/\(sha)) · [Reviewed by Greptile v5](https://www.greptile.com/)</sub>
+        """
+    }
+
+    @Test func readsConfidenceScoreThumbsUpCommitAndLink() throws {
+        let comment = post(greptileLogin, greptileSummary(score: 5))
+        let thumbsOnly = summarizeBots(
+            [comment], openCodexFindings: 0, openGreptileFindings: 0, greptileApproved: false, greptileThumbsUp: true)
+        let bot = try #require(thumbsOnly.bots.first)
+        #expect(bot.name == "Greptile")
+        #expect(bot.status == .neutral)
+        #expect(bot.text == "👍 5/5 Confidence")
+        #expect(bot.reviewedOids == ["3ebe815041b2b9b9b4dffed1a590ecd17cecf653"])
+        #expect(bot.links.map(\.label) == ["View in Greptile"])
+        #expect(
+            bot.links.first?.url.absoluteString
+                == "https://app.greptile.com/-/switch-tenant?tenant=regbase&next=%2Fregbase%2Fregbase-research%2Fpull%2F1682"
+        )
+        #expect(thumbsOnly.handled.isEmpty)
+
+        // When Greptile formally approved, show checkmark (.success) and omit redundant 👍.
+        let approved = summarizeBots(
+            [comment], openCodexFindings: 0, openGreptileFindings: 0, greptileApproved: true, greptileThumbsUp: true)
+        #expect(approved.bots.first?.status == .success)
+        #expect(approved.bots.first?.text == "5/5 Confidence")
+    }
+
+    @Test func warnsOnOpenFindingsOrLowConfidence() throws {
+        let withFinding = summarizeBots(
+            [post(greptileLogin, greptileSummary(score: 4))],
+            openCodexFindings: 0,
+            openGreptileFindings: 1,
+            greptileThumbsUp: true
+        )
+        #expect(withFinding.bots.first?.status == .warning)
+        #expect(withFinding.bots.first?.text == "4/5 Confidence · 1 open finding")
+
+        let lowScore = summarizeBots(
+            [post(greptileLogin, greptileSummary(score: 3))],
+            openCodexFindings: 0,
+            openGreptileFindings: 0,
+            greptileThumbsUp: false
+        )
+        #expect(lowScore.bots.first?.status == .warning)
+        #expect(lowScore.bots.first?.text == "3/5 Confidence")
+    }
+
+    @Test func synthesizesGreptileSummaryWhenOnlyThumbsUpReactionExists() throws {
+        let result = summarizeBots([], openCodexFindings: 0, openGreptileFindings: 0, greptileThumbsUp: true)
+        let bot = try #require(result.bots.first)
+        #expect(bot.name == "Greptile")
+        #expect(bot.status == .neutral)
+        #expect(bot.text == "👍")
+    }
 }

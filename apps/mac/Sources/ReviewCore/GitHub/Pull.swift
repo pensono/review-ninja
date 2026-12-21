@@ -868,6 +868,15 @@ extension GitHubClient {
         }
         let timeline = pull.timelineItems.nodes + (try await moreTimeline)
         let openCodexFindings = threads.filter { !$0.isResolved && $0.comments.first?.author?.login == codexLogin }.count
+        let openGreptileFindings = threads.filter { !$0.isResolved && $0.comments.first?.author?.login == greptileLogin }.count
+        let greptileApproved = (pull.latestReviews?.nodes ?? []).contains {
+            $0.author?.login == greptileLogin && $0.state == "APPROVED"
+        }
+        let pullReactions = (pull.reactionGroups ?? []).compactMap(\.group)
+        let greptileThumbsUp = pullReactions.contains {
+            $0.content == .thumbsUp
+                && $0.users.contains { $0.caseInsensitiveCompare(greptileLogin) == .orderedSame }
+        }
         let posts =
             pull.comments.nodes.map {
                 // Services edit one comment as they go, so its last edit is the news.
@@ -880,7 +889,13 @@ extension GitHubClient {
                     id: $0.id, login: $0.author?.login ?? "", avatarURL: $0.author?.avatarUrl, body: $0.body,
                     url: $0.url, date: $0.submittedAt ?? .distantPast, commitOid: $0.commit?.oid)
             }
-        let (bots, handled, previews) = summarizeBots(posts, openCodexFindings: openCodexFindings)
+        let (bots, handled, previews) = summarizeBots(
+            posts,
+            openCodexFindings: openCodexFindings,
+            openGreptileFindings: openGreptileFindings,
+            greptileApproved: greptileApproved,
+            greptileThumbsUp: greptileThumbsUp
+        )
 
         var summary = combined.summary.summary
         summary.openThreadCount = threads.filter { !$0.isResolved }.count

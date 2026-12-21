@@ -1228,12 +1228,13 @@ export function Overview({
                         reviewReadyRules.bots,
                       );
                       const stale = bot.status === "success" && status !== "success";
+                      const text = reviewText(bot.text);
                       const content = (
                         <>
                           <BotFace bot={bot} size={18} />
                           <span className="font-medium">{bot.name}</span>
-                          <BotStatusIcon status={status} />
-                          <span className="truncate text-fg-2">{reviewText(bot.text)}</span>
+                          {!(status === "neutral" && text.startsWith("👍")) && <BotStatusIcon status={status} />}
+                          <span className="truncate text-fg-2">{text}</span>
                         </>
                       );
                       return bot.url ? (

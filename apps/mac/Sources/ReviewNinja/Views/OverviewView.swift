@@ -275,11 +275,14 @@ struct OverviewView: View {
                                             rule: app.botReviewReadyRule
                                         )
                                         let stale = bot.status == .success && status != .success
+                                        let text = reviewText(bot.text)
                                         let pill = HStack(spacing: 6) {
                                             BotFace(bot: bot, size: 18)
                                             Text(bot.name).fontWeight(.medium)
-                                            BotStatusIcon(status: status).font(.system(size: 10, weight: .bold))
-                                            Text(reviewText(bot.text))
+                                            if !(status == .neutral && text.hasPrefix("👍")) {
+                                                BotStatusIcon(status: status).font(.system(size: 10, weight: .bold))
+                                            }
+                                            Text(text)
                                                 .foregroundStyle(.secondary)
                                                 .lineLimit(1)
                                         }

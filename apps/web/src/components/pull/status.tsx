@@ -176,7 +176,7 @@ export function BotDetail({ bot, onOpenInPreview }: { bot: BotSummary; onOpenInP
 }
 
 /** Automations that review code, which are shown among the reviewers rather than on their own. */
-export const REVIEWING_BOTS = new Set(["Codex"]);
+export const REVIEWING_BOTS = new Set(["Codex", "Greptile"]);
 
 const REVIEW_LABEL: Record<ReviewState, string> = {
   APPROVED: "Approved",
@@ -189,7 +189,7 @@ const REVIEW_LABEL: Record<ReviewState, string> = {
 /** A reviewing bot's summary without the "Code review:" its row already implies. */
 export function reviewText(text: string): string {
   const rest = text.replace(/^Code review: /, "");
-  return rest.charAt(0).toUpperCase() + rest.slice(1);
+  return rest.replace(/^[a-z]/, (c) => c.toUpperCase());
 }
 
 /** Right-click / Ctrl-click menu items for a human or team reviewer. */
@@ -603,13 +603,14 @@ export function ReviewsDetail({
         {bots.map((bot) => {
           const status = botReviewStatus(bot, pull.headRefOid, pull.reviewDecision, reviewReadyRules.bots);
           const stale = bot.status === "success" && status !== "success";
+          const text = reviewText(bot.text);
           const row = (
             <>
               <BotFace bot={bot} size={20} />
               <span className="shrink-0 font-medium">{bot.name}</span>
               <span className="ml-auto flex min-w-0 items-center gap-1.5 text-right text-fg-2">
-                <BotStatusIcon status={status} />
-                <span className="selectable">{reviewText(bot.text)}</span>
+                {!(status === "neutral" && text.startsWith("👍")) && <BotStatusIcon status={status} />}
+                <span className="selectable">{text}</span>
               </span>
             </>
           );
