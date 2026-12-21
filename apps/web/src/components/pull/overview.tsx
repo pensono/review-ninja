@@ -39,6 +39,7 @@ import {
   Ago,
   Avatar,
   Badge,
+  CheckIcon,
   ContextMenu,
   DiffStat,
   type MenuItem,
@@ -48,6 +49,7 @@ import {
   Spinner,
   useAnchoredMenu,
 } from "@/components/ui";
+import { normalizeLabelHex } from "@/components/token-selector";
 import { collapsedByDefault } from "@/lib/github/activity";
 import { botDisplayName, CODEX_LOGIN } from "@/lib/github/bots";
 import type {
@@ -55,11 +57,13 @@ import type {
   ActivityKind,
   CommentKind,
   PullDetail,
+  PullSummary,
   ReactionContent,
   ReviewerState,
   ReviewState,
   ReviewThread,
 } from "@/lib/github/types";
+import { useDelayed } from "@/lib/use-delayed";
 import {
   botReviewStatus,
   DEFAULT_REVIEW_READY_RULES,
@@ -111,7 +115,7 @@ const REVIEWER_LABEL: Record<ReviewState, string> = {
   PENDING: "Pending",
 };
 
-function stateLabel(pull: PullDetail): string {
+function stateLabel(pull: Pick<PullSummary, "state" | "isDraft">): string {
   if (pull.state === "MERGED") return "Merged";
   if (pull.state === "CLOSED") return "Closed";
   return pull.isDraft ? "Draft" : "Open";
@@ -993,14 +997,35 @@ export function Overview({
     if (trimmed && onRename && trimmed !== pull.title) void onRename(trimmed).catch(() => {});
   };
 
+  const partial = Boolean(pull.isPartial);
+  const partialSpinner = useDelayed(partial, 150);
   const reviewBots = pull.bots.filter((bot) => REVIEWING_BOTS.has(bot.name));
   const otherBots = pull.bots.filter((bot) => !REVIEWING_BOTS.has(bot.name));
   const commentsByReviewer = reviewerComments(pull.reviewers, pull.activity, pull.threads);
-  const canEditReviewers = pull.state === "OPEN" && Boolean(onRequestReviewer && onRemoveReviewer);
-  const hasSide = pull.reviewers.length > 0 || pull.checks.length > 0 || pull.bots.length > 0 || canEditReviewers;
-  const showReviewers = pull.reviewers.length > 0 || reviewBots.length > 0 || canEditReviewers;
+  const canEditReviewers = !partial && pull.state === "OPEN" && Boolean(onRequestReviewer && onRemoveReviewer);
+  const hasSide =
+    partial
+      ? pull.state === "OPEN"
+      : pull.reviewers.length > 0 || pull.checks.length > 0 || pull.bots.length > 0 || canEditReviewers;
+  const showReviewers = !partial && (pull.reviewers.length > 0 || reviewBots.length > 0 || canEditReviewers);
   const noReviewersYet = pull.reviewers.length === 0 && reviewBots.length === 0;
-  const showPullReactions = (pull.reactions?.length ?? 0) > 0 || Boolean(pull.viewerCanReact && onReact);
+  const showPullReactions = !partial && ((pull.reactions?.length ?? 0) > 0 || Boolean(pull.viewerCanReact && onReact));
+  const partialReview =
+    pull.reviewDecision === "APPROVED"
+      ? { label: "Approved", color: "text-add" }
+      : pull.reviewDecision === "CHANGES_REQUESTED"
+        ? { label: "Changes requested", color: "text-del" }
+        : pull.reviewDecision === "REVIEW_REQUIRED"
+          ? { label: "Review required", color: "text-fg-2" }
+          : null;
+  const partialChecks =
+    pull.checkState === "SUCCESS"
+      ? { label: "Checks passing", color: "text-add" }
+      : pull.checkState === "FAILURE" || pull.checkState === "ERROR"
+        ? { label: "Checks failing", color: "text-del" }
+        : pull.checkState === "PENDING" || pull.checkState === "EXPECTED"
+          ? { label: "Checks running", color: "text-warn" }
+          : null;
   return (
     <div className="@container h-full overflow-y-auto bg-bg">
       <div className={cn("mx-auto px-8 pt-8 pb-[50vh]", hasSide ? "max-w-[1276px]" : "max-w-[944px]")}>
@@ -1075,33 +1100,96 @@ export function Overview({
         <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-fg-2">
           {pull.author && <Avatar src={pull.author.avatarUrl} name={pull.author.login} size={16} />}
           <span className="font-medium text-fg">{pull.author?.login ?? "ghost"}</span>
-          <span>wants to merge</span>
-          <code className="selectable rounded bg-hover px-1.5 py-px font-mono text-xs">{pull.headLabel}</code>
-          <ArrowRight size={12} />
-          <code className="selectable rounded bg-hover px-1.5 py-px font-mono text-xs">{pull.baseRefName}</code>
-          <span className="text-fg-3">·</span>
-          <span>
-            {pull.commitCount} {pull.commitCount === 1 ? "commit" : "commits"}
-          </span>
-          <span className="text-fg-3">·</span>
-          <span>
-            {pull.changedFiles} {pull.changedFiles === 1 ? "file" : "files"}
-          </span>
-          <DiffStat additions={pull.additions} deletions={pull.deletions} />
-          <span className="text-fg-3">·</span>
-          <span title={new Date(pull.updatedAt).toLocaleString()}>updated <Ago at={pull.updatedAt} phrase /></span>
-          {showPullReactions && (
+          {partial ? (
             <>
+              {pull.headLabel && (
+                <>
+                  <span>from</span>
+                  <code className="selectable rounded bg-hover px-1.5 py-px font-mono text-xs">{pull.headLabel}</code>
+                </>
+              )}
               <span className="text-fg-3">·</span>
-              <ReactionsBar
-                reactions={pull.reactions ?? []}
-                canReact={Boolean(pull.viewerCanReact && onReact)}
-                compact
-                onToggle={onReact ? (content, reacted) => void onReact(pull.id, content, reacted) : undefined}
-              />
+              <span title={new Date(pull.updatedAt).toLocaleString()}>
+                updated <Ago at={pull.updatedAt} phrase />
+              </span>
+              {partialReview && (
+                <>
+                  <span className="text-fg-3">·</span>
+                  <span className={cn("inline-flex items-center gap-1", partialReview.color)}>
+                    {partialReview.label}
+                  </span>
+                </>
+              )}
+              {partialChecks && pull.checkState && (
+                <>
+                  <span className="text-fg-3">·</span>
+                  <span className={cn("inline-flex items-center gap-1", partialChecks.color)}>
+                    <CheckIcon state={pull.checkState} size={12} />
+                    {partialChecks.label}
+                  </span>
+                </>
+              )}
+              {pull.openThreadCount != null && pull.openThreadCount > 0 && (
+                <>
+                  <span className="text-fg-3">·</span>
+                  <span className="inline-flex items-center gap-1">
+                    <MessageSquare size={12} />
+                    {pull.openThreadCount} open {pull.openThreadCount === 1 ? "comment" : "comments"}
+                  </span>
+                </>
+              )}
+            </>
+          ) : (
+            <>
+              <span>wants to merge</span>
+              <code className="selectable rounded bg-hover px-1.5 py-px font-mono text-xs">{pull.headLabel}</code>
+              <ArrowRight size={12} />
+              <code className="selectable rounded bg-hover px-1.5 py-px font-mono text-xs">{pull.baseRefName}</code>
+              <span className="text-fg-3">·</span>
+              <span>
+                {pull.commitCount} {pull.commitCount === 1 ? "commit" : "commits"}
+              </span>
+              <span className="text-fg-3">·</span>
+              <span>
+                {pull.changedFiles} {pull.changedFiles === 1 ? "file" : "files"}
+              </span>
+              <DiffStat additions={pull.additions} deletions={pull.deletions} />
+              <span className="text-fg-3">·</span>
+              <span title={new Date(pull.updatedAt).toLocaleString()}>updated <Ago at={pull.updatedAt} phrase /></span>
+              {showPullReactions && (
+                <>
+                  <span className="text-fg-3">·</span>
+                  <ReactionsBar
+                    reactions={pull.reactions ?? []}
+                    canReact={Boolean(pull.viewerCanReact && onReact)}
+                    compact
+                    onToggle={onReact ? (content, reacted) => void onReact(pull.id, content, reacted) : undefined}
+                  />
+                </>
+              )}
             </>
           )}
         </div>
+
+        {partial && pull.labels && pull.labels.length > 0 && (
+          <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+            {pull.labels.map((label) => {
+              const hex = normalizeLabelHex(label.color);
+              return (
+                <span
+                  key={label.name}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-line bg-panel px-2 py-0.5 text-[11px] font-medium text-fg-2"
+                >
+                  <span
+                    className="size-[7px] shrink-0 rounded-full"
+                    style={{ backgroundColor: hex ?? "var(--fg-3)" }}
+                  />
+                  {label.name}
+                </span>
+              );
+            })}
+          </div>
+        )}
 
         <div
           className={cn(
@@ -1111,14 +1199,26 @@ export function Overview({
           )}
         >
           <div className="min-w-0 rounded-lg border border-line p-4 @[996px]:col-start-1 @[996px]:row-start-1">
-            {pull.bodyHTML ? (
+            {partial ? (
+              <>
+                <div className="flex items-center gap-2 text-xs text-fg-2">
+                  {partialSpinner && <Spinner size={12} />}
+                  <span>Loading description and changes…</span>
+                </div>
+                <div className="mt-4 space-y-2.5">
+                  <div className="h-3 w-3/5 rounded bg-hover/80" />
+                  <div className="h-3 w-4/5 rounded bg-hover/60" />
+                  <div className="h-3 w-2/5 rounded bg-hover/40" />
+                </div>
+              </>
+            ) : pull.bodyHTML ? (
               <Markdown html={pull.bodyHTML} />
             ) : (
               <span className="text-fg-3">No description provided.</span>
             )}
           </div>
 
-          {hasSide && (
+          {!partial && hasSide && (
             <div className="flex min-w-0 flex-col gap-7 @[996px]:col-start-2 @[996px]:row-start-1 @[996px]:row-span-2">
               {showReviewers && (
                 <Section title="Reviewers">
@@ -1319,6 +1419,7 @@ export function Overview({
             </div>
           )}
 
+          {!partial && (
           <div className="min-w-0 @[996px]:col-start-1 @[996px]:row-start-2">
             <Section title="Timeline">
               <div className="flex flex-col">
@@ -1350,6 +1451,7 @@ export function Overview({
               </div>
             </Section>
           </div>
+          )}
         </div>
       </div>
     </div>

@@ -704,7 +704,9 @@ extension GitHubClient {
         let response = try await graphql(
             Queries.pullSummaries, variables: ["ids": .array(ids.prefix(100).map { .string($0) })],
             as: Response.self, allowMissing: true)
-        return response.nodes.compactMap { $0.value?.summary }
+        let list = response.nodes.compactMap { $0.value?.summary }
+        cache?.recordSummaries(list)
+        return list
     }
 
     func searchPulls(_ query: String) async throws -> (total: Int, pulls: [PullSummary]) {
@@ -717,7 +719,9 @@ extension GitHubClient {
         }
         let search = try await graphql(Queries.inboxSection, variables: ["query": .string(query)], as: Response.self)
             .search
-        return (search.issueCount, search.nodes.compactMap { $0.value?.summary })
+        let pulls = search.nodes.compactMap { $0.value?.summary }
+        cache?.recordSummaries(pulls)
+        return (search.issueCount, pulls)
     }
 
     private func filePage(_ ref: PullRef, _ page: Int) async throws -> [RestFile] {
@@ -950,7 +954,7 @@ extension GitHubClient {
         MarkdownImageMap.shared.register(body: pull.body, bodyHTML: pull.bodyHTML)
         MarkdownReferenceMap.shared.register(bodyHTML: pull.bodyHTML)
 
-        return PullDetail(
+        let detail = PullDetail(
             summary: summary,
             additions: pull.additions,
             deletions: pull.deletions,
@@ -984,6 +988,8 @@ extension GitHubClient {
                 comments: pull.comments.nodes.filter { !handled.contains($0.id) }.map(\.body)
             )
         )
+        cache?.recordPull(detail)
+        return detail
     }
 
     /// Lists the files changed from `base` to `head`, where `base` is an ancestor

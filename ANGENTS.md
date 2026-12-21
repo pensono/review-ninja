@@ -5,3 +5,4 @@
 - Use a shared comment action row on each platform. Keep Edit, Delete, and React in that order and brighten only the hovered icon, without a background.
 - Keep the reaction picker available on collapsed timeline comments, even when they already have reactions.
 - While a comment deletion is pending, collapse just that comment and show a spinner in place of its trash icon until the request finishes.
+- Hydrate known PR state (cached details and partial details seeded from sidebar/triage summaries) in the sync engine layer rather than duplicating loading/summary views in UI components.

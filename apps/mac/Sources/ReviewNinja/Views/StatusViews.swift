@@ -425,52 +425,81 @@ struct StatusItems: View {
     let model: PullModel
     let detail: PullDetail
 
+    private var summaryChecksTone: BotStatus? {
+        switch detail.summary.checkState {
+        case .success: .success
+        case .failure, .error: .failure
+        case .pending, .expected: .warning
+        case nil: nil
+        }
+    }
+
+    private var summaryChecksHelp: String {
+        switch detail.summary.checkState {
+        case .success: "Checks passing"
+        case .failure, .error: "Checks failed"
+        case .pending, .expected: "Checks running"
+        case nil: "Checks"
+        }
+    }
+
     var body: some View {
         HStack(spacing: 2) {
             SyncSpinner(
-                active: !model.isSession && model.isLoading,
-                delay: .milliseconds(300),
+                active: !model.isSession && (model.isLoading || detail.isPartial),
+                delay: detail.isPartial ? .milliseconds(150) : .milliseconds(300),
                 immediate: model.reloadAsked,
                 keepsSpace: false
             )
-            .help("Refreshing")
-            if !detail.checks.isEmpty {
-                StatusItem(
-                    model: model,
-                    id: PullModel.checksStatus,
-                    label: "Checks: \(detail.passingChecks) of \(detail.checks.count) passing",
-                    help: "Checks (I)"
-                ) {
+            .help(detail.isPartial ? "Loading pull request" : "Refreshing")
+            if detail.isPartial {
+                if let tone = summaryChecksTone {
                     Image(systemName: "flask")
                         .font(.system(size: 13))
-                        .foregroundStyle(.primary)
-                        .cornerBadge(detail.checksBadge.tone, count: detail.checksBadge.count)
-                        // Leaves room for the badge, which hangs past the icon's edge.
-                        .padding(.trailing, detail.checksBadge.count == nil ? 0 : 6)
-                } details: {
-                    ChecksPopover(checks: detail.checks)
+                        .foregroundStyle(.secondary)
+                        .cornerBadge(tone, count: nil)
+                        .frame(width: 26, height: 22)
+                        .help(summaryChecksHelp)
                 }
-            }
-            StatusItem(model: model, id: PullModel.reviewsStatus, label: "Reviews", help: "Reviews") {
-                let featured = detail.featured(rules: app.reviewReadyRules)
-                ReviewFaces(featured: featured).cornerBadge(featured.tone)
-            } details: {
-                ReviewsPopover(model: model, detail: detail, rules: app.reviewReadyRules)
-            }
-            ForEach(detail.bots.filter { !reviewingBots.contains($0.name) }, id: \.name) { bot in
-                StatusItem(model: model, id: bot.name, label: "\(bot.name): \(bot.text)", help: bot.name) {
-                    Group {
-                        if let logo = BrandLogo.bots[bot.name] {
-                            logo.fill(.primary).frame(width: 14, height: 14)
-                        } else {
-                            Text(bot.name)
-                        }
+            } else {
+                if !detail.checks.isEmpty {
+                    StatusItem(
+                        model: model,
+                        id: PullModel.checksStatus,
+                        label: "Checks: \(detail.passingChecks) of \(detail.checks.count) passing",
+                        help: "Checks (I)"
+                    ) {
+                        Image(systemName: "flask")
+                            .font(.system(size: 13))
+                            .foregroundStyle(.primary)
+                            .cornerBadge(detail.checksBadge.tone, count: detail.checksBadge.count)
+                            // Leaves room for the badge, which hangs past the icon's edge.
+                            .padding(.trailing, detail.checksBadge.count == nil ? 0 : 6)
+                    } details: {
+                        ChecksPopover(checks: detail.checks)
                     }
-                    .cornerBadge(bot.status == .failure || bot.status == .warning ? bot.status : nil)
+                }
+                StatusItem(model: model, id: PullModel.reviewsStatus, label: "Reviews", help: "Reviews") {
+                    let featured = detail.featured(rules: app.reviewReadyRules)
+                    ReviewFaces(featured: featured).cornerBadge(featured.tone)
                 } details: {
-                    BotDetail(
-                        bot: bot,
-                        onOpenInPreview: previewableBots.contains(bot.name) ? { model.openInPreview($0) } : nil)
+                    ReviewsPopover(model: model, detail: detail, rules: app.reviewReadyRules)
+                }
+                ForEach(detail.bots.filter { !reviewingBots.contains($0.name) }, id: \.name) { bot in
+                    StatusItem(model: model, id: bot.name, label: "\(bot.name): \(bot.text)", help: bot.name) {
+                        Group {
+                            if let logo = BrandLogo.bots[bot.name] {
+                                logo.fill(.primary).frame(width: 14, height: 14)
+                            } else {
+                                Text(bot.name)
+                            }
+                        }
+                        .cornerBadge(bot.status == .failure || bot.status == .warning ? bot.status : nil)
+                    } details: {
+                        BotDetail(
+                            bot: bot,
+                            onOpenInPreview: previewableBots.contains(bot.name) ? { model.openInPreview($0) } : nil)
+                    }
                 }
             }
         }

@@ -200,37 +200,137 @@ struct OverviewView: View {
                 HStack(spacing: 6) {
                     Avatar(actor: summary.author, size: 16)
                     Text(summary.author?.login ?? "ghost").fontWeight(.medium)
-                    Text("wants to merge").foregroundStyle(.secondary)
-                    branch(detail.headLabel)
-                    Image(systemName: "arrow.right").font(.system(size: 10)).foregroundStyle(.secondary)
-                    branch(detail.baseRefName)
+                    if detail.isPartial {
+                        if !detail.headLabel.isEmpty {
+                            Text("from").foregroundStyle(.secondary)
+                            branch(detail.headLabel)
+                        }
+                    } else {
+                        Text("wants to merge").foregroundStyle(.secondary)
+                        branch(detail.headLabel)
+                        Image(systemName: "arrow.right").font(.system(size: 10)).foregroundStyle(.secondary)
+                        branch(detail.baseRefName)
+                    }
                 }
                 .padding(.top, 8)
 
-                HStack(alignment: .center, spacing: 6) {
+                if detail.isPartial {
                     HStack(spacing: 6) {
-                        Text("\(detail.commitCount) \(detail.commitCount == 1 ? "commit" : "commits")")
-                        Text("·").foregroundStyle(.tertiary)
-                        Text("\(detail.changedFiles) \(detail.changedFiles == 1 ? "file" : "files")")
-                        DiffStat(additions: detail.additions, deletions: detail.deletions)
-                        Text("·").foregroundStyle(.tertiary)
                         Ago(summary.updatedAt, phrase: true) { Text("updated \($0)") }
-                    }
-                    .foregroundStyle(.secondary)
-                    if !detail.reactions.isEmpty || (detail.viewerCanReact && !model.isSession) {
-                        Text("·").foregroundStyle(.tertiary)
-                        ReactionsBar(
-                            reactions: detail.reactions,
-                            canReact: detail.viewerCanReact && !model.isSession,
-                            compact: true,
-                            onToggle: { content, reacted in
-                                model.setReaction(subjectID: detail.summary.id, content: content, reacted)
+                            .foregroundStyle(.secondary)
+                        if let decision = summary.reviewDecision {
+                            Text("·").foregroundStyle(.tertiary)
+                            switch decision {
+                            case .approved:
+                                HStack(spacing: 4) {
+                                    Image(systemName: "checkmark.circle.fill").font(.system(size: 11))
+                                    Text("Approved")
+                                }
+                                .foregroundStyle(Color.diffAdd)
+                            case .changesRequested:
+                                HStack(spacing: 4) {
+                                    Image(systemName: "exclamationmark.circle.fill").font(.system(size: 11))
+                                    Text("Changes requested")
+                                }
+                                .foregroundStyle(Color.diffDel)
+                            case .reviewRequired:
+                                HStack(spacing: 4) {
+                                    Image(systemName: "circle.dotted").font(.system(size: 11))
+                                    Text("Review required")
+                                }
+                                .foregroundStyle(.secondary)
                             }
-                        )
+                        }
+                        if let checkState = summary.checkState {
+                            Text("·").foregroundStyle(.tertiary)
+                            HStack(spacing: 4) {
+                                CheckStateIcon(state: checkState).font(.system(size: 10, weight: .bold))
+                                Text(
+                                    checkState == .success
+                                        ? "Checks passing"
+                                        : checkState.isFailing ? "Checks failing" : "Checks running"
+                                )
+                            }
+                            .foregroundStyle(
+                                checkState == .success ? Color.diffAdd : checkState.isFailing ? Color.diffDel : Color.warning
+                            )
+                        }
+                        if let openThreads = summary.openThreadCount, openThreads > 0 {
+                            Text("·").foregroundStyle(.tertiary)
+                            HStack(spacing: 4) {
+                                Image(systemName: "text.bubble").font(.system(size: 11))
+                                Text("\(openThreads) open \(openThreads == 1 ? "comment" : "comments")")
+                            }
+                            .foregroundStyle(.secondary)
+                        }
                     }
-                }
-                .padding(.top, 6)
+                    .padding(.top, 6)
 
+                    if let labels = summary.labels, !labels.isEmpty {
+                        HStack(spacing: 6) {
+                            ForEach(labels, id: \.name) { label in
+                                let tint = labelSwatchColor(label.color) ?? Color.secondary
+                                HStack(spacing: 5) {
+                                    Circle().fill(tint).frame(width: 7, height: 7)
+                                    Text(label.name)
+                                        .font(.system(size: 11, weight: .medium))
+                                        .foregroundStyle(.primary.opacity(0.85))
+                                }
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2)
+                                .background(tint.opacity(0.12), in: Capsule())
+                            }
+                        }
+                        .padding(.top, 10)
+                    }
+                } else {
+                    HStack(alignment: .center, spacing: 6) {
+                        HStack(spacing: 6) {
+                            Text("\(detail.commitCount) \(detail.commitCount == 1 ? "commit" : "commits")")
+                            Text("·").foregroundStyle(.tertiary)
+                            Text("\(detail.changedFiles) \(detail.changedFiles == 1 ? "file" : "files")")
+                            DiffStat(additions: detail.additions, deletions: detail.deletions)
+                            Text("·").foregroundStyle(.tertiary)
+                            Ago(summary.updatedAt, phrase: true) { Text("updated \($0)") }
+                        }
+                        .foregroundStyle(.secondary)
+                        if !detail.reactions.isEmpty || (detail.viewerCanReact && !model.isSession) {
+                            Text("·").foregroundStyle(.tertiary)
+                            ReactionsBar(
+                                reactions: detail.reactions,
+                                canReact: detail.viewerCanReact && !model.isSession,
+                                compact: true,
+                                onToggle: { content, reacted in
+                                    model.setReaction(subjectID: detail.summary.id, content: content, reacted)
+                                }
+                            )
+                        }
+                    }
+                    .padding(.top, 6)
+                }
+
+                if detail.isPartial {
+                    VStack(alignment: .leading, spacing: 14) {
+                        HStack(spacing: 8) {
+                            SyncSpinner(active: true, delay: .milliseconds(150), immediate: model.reloadAsked)
+                            Text("Loading description and changes…")
+                                .font(.system(size: 12))
+                                .foregroundStyle(.secondary)
+                        }
+                        VStack(alignment: .leading, spacing: 8) {
+                            RoundedRectangle(cornerRadius: 4)
+                                .fill(Color.primary.opacity(0.05))
+                                .frame(maxWidth: 460, minHeight: 12, maxHeight: 12)
+                            RoundedRectangle(cornerRadius: 4)
+                                .fill(Color.primary.opacity(0.04))
+                                .frame(maxWidth: 620, minHeight: 12, maxHeight: 12)
+                            RoundedRectangle(cornerRadius: 4)
+                                .fill(Color.primary.opacity(0.03))
+                                .frame(maxWidth: 340, minHeight: 12, maxHeight: 12)
+                        }
+                    }
+                    .padding(.top, 36)
+                } else {
                 OverviewColumns {
                     Group {
                         if detail.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -377,6 +477,7 @@ struct OverviewView: View {
                     }
                 }
                 .padding(.top, 36)
+                }
             }
             .font(.system(size: 13))
             .padding(32)

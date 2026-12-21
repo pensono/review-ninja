@@ -44,8 +44,9 @@ import type {
   ReviewEvent,
   ReviewThread,
 } from "@/lib/github/types";
-import { renameSavedPull } from "@/lib/saved-pulls";
+import { renameSavedPull, savedPullsOnly, useSavedPulls } from "@/lib/saved-pulls";
 import { inOrder, sendOptimistic, toggle, useSlow, withUnsent } from "@/lib/send";
+import { readCachedQuery, seedPullDetail } from "@/lib/sync";
 import { showToast } from "@/lib/toast";
 
 const PULL_STALE_MS = 30_000;
@@ -62,7 +63,16 @@ export function pullQueryOptions(ref: PullRef) {
 const PULL_REFRESH_MS = 2 * 60_000;
 
 export function usePull(ref: PullRef) {
-  return useQuery({ ...pullQueryOptions(ref), refetchInterval: PULL_REFRESH_MS });
+  const client = useQueryClient();
+  const saved = useSavedPulls();
+  const cached = readCachedQuery<PullDetail>(keys.pull(ref));
+  return useQuery({
+    ...pullQueryOptions(ref),
+    refetchInterval: PULL_REFRESH_MS,
+    ...(cached ? { initialData: cached.data, initialDataUpdatedAt: cached.updatedAt } : {}),
+    placeholderData: () =>
+      seedPullDetail(client, ref, [...savedPullsOnly(saved.pinned), ...savedPullsOnly(saved.recent)]),
+  });
 }
 
 /** GitHub doesn't count an answer that nothing changed, so asking this often costs nothing until something does. */
@@ -95,6 +105,7 @@ export function useWatchPull(ref: PullRef, head: string) {
       }
       return { head, tags };
     },
+    enabled: Boolean(head),
     refetchInterval: WATCH_MS,
     staleTime: 0,
     retry: false,

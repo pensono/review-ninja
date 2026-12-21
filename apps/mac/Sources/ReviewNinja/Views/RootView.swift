@@ -344,6 +344,9 @@ private struct PullView: View {
         let pinCost: CGFloat = 34
         let statusCost: CGFloat = {
             guard let detail = model.detail else { return 0 }
+            if detail.isPartial {
+                return (statusWidth > 0 ? statusWidth + 24 : 44) + 18
+            }
             let pill: CGFloat
             if statusWidth > 0 {
                 pill = statusWidth + 24
@@ -477,8 +480,8 @@ private struct PullView: View {
             tabTransition.reset()
             statusWidth = 0
         }
-        .task(id: "\(toolbarFold.primaryAction):\(model.detail?.showsMergeInPopover == true):\(model.detail?.headOid ?? "")") {
-            if toolbarFold.primaryAction, model.detail?.showsMergeInPopover == true {
+        .task(id: "\(toolbarFold.primaryAction):\(model.detail?.isPartial == false && model.detail?.showsMergeInPopover == true):\(model.detail?.headOid ?? "")") {
+            if toolbarFold.primaryAction, model.detail?.isPartial == false, model.detail?.showsMergeInPopover == true {
                 await model.loadMergeOptions()
             }
         }
@@ -782,7 +785,7 @@ private struct PullView: View {
                     } label: {
                         HeaderActionButton.menuLabel(for: model.detail, mergeOptions: model.mergeOptions)
                     }
-                    .disabled(model.detail == nil)
+                    .disabled(model.detail == nil || model.detail?.isPartial == true)
                 }
             }
             if fold.tabControls {
@@ -806,7 +809,7 @@ private struct PullView: View {
                     }
                 }
             }
-            if fold.status, let detail = model.detail {
+            if fold.status, let detail = model.detail, !detail.isPartial {
                 Section {
                     if !detail.checks.isEmpty {
                         Button(

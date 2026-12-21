@@ -372,6 +372,25 @@ final class PullModel {
         self.ref = ref
         self.app = app
         session = nil
+        if let hydrated = app.cache.pull(
+            for: ref,
+            viewerLogin: app.viewer?.login,
+            fallbackSummary: app.summary(for: ref)
+        ) {
+            if hydrated.isPartial {
+                detail = hydrated
+            } else {
+                restoreCached(hydrated)
+            }
+        }
+    }
+
+    private func restoreCached(_ cached: PullDetail) {
+        seenThreads = Set(cached.threads.map(\.id))
+        detail = cached
+        viewedPaths = Set(cached.files.filter(\.viewed).map(\.path))
+        listFiles()
+        restorePlace()
     }
 
     /// Shows a Cursor session's changes rather than a pull request's. Viewing a file stages it; nothing goes to
@@ -775,7 +794,10 @@ final class PullModel {
             await loadSession(session)
             return
         }
-        if detail == nil, let kept = try? await app.keptClient.pull(ref), detail == nil {
+        if detail == nil || detail?.isPartial == true,
+            let kept = try? await app.keptClient.pull(ref),
+            detail == nil || detail?.isPartial == true
+        {
             Logger.pull.debug("Showing \(self.ref) as it was kept")
             apply(kept)
         }
@@ -797,7 +819,8 @@ final class PullModel {
         } catch {
             Logger.pull.error("Could not load \(self.ref): \(error)")
             app.handleAuthFailure(error)
-            if detail == nil {
+            if detail == nil || detail?.isPartial == true {
+                detail = nil
                 loadError = error.localizedDescription
             } else {
                 app.showToast(error.localizedDescription)
@@ -855,7 +878,7 @@ final class PullModel {
     @ObservationIgnored private var pendingRestorePreview = false
 
     private func restorePlace() {
-        guard !isSession, !restoredPlace, let detail else { return }
+        guard !isSession, !restoredPlace, let detail, !detail.isPartial else { return }
         restoredPlace = true
         guard selection == .overview, commitRange == nil, let place = app.place(for: ref) else { return }
         if let oids = place.commits, oids.allSatisfy({ oid in detail.commits.contains { $0.oid == oid } }),

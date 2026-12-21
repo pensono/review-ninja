@@ -28,6 +28,31 @@ export interface Stored {
   updatedAt: number;
 }
 
+/** Bounded synchronous mirror of recently read/written entries so repeat visits render on frame 1. */
+const MEMORY_LIMIT = 100;
+const memory = new Map<string, Stored>();
+
+function remember(key: string, stored: Stored) {
+  memory.delete(key);
+  memory.set(key, stored);
+  while (memory.size > MEMORY_LIMIT) {
+    const oldest = memory.keys().next().value;
+    if (oldest === undefined) break;
+    memory.delete(oldest);
+  }
+}
+
+export function readSync(key: string): Stored | undefined {
+  const hit = memory.get(key);
+  if (!hit) return undefined;
+  if (Date.now() - hit.updatedAt >= MAX_AGE_MS) {
+    memory.delete(key);
+    return undefined;
+  }
+  remember(key, hit);
+  return hit;
+}
+
 let opening: Promise<IDBDatabase | null> | undefined;
 
 function database(): Promise<IDBDatabase | null> {
@@ -77,7 +102,9 @@ export async function read(key: string): Promise<Stored | undefined> {
     const now = Date.now();
     if (!entry || !usable(entry, now) || data === undefined) return undefined;
     if (now - entry.usedAt > TOUCH_MS) void touch(db, { ...entry, usedAt: now });
-    return { data, updatedAt: entry.updatedAt };
+    const stored = { data, updatedAt: entry.updatedAt };
+    remember(key, stored);
+    return stored;
   } catch {
     return undefined;
   }
@@ -94,8 +121,10 @@ async function touch(db: IDBDatabase, entry: Entry) {
 }
 
 export async function write(key: string, data: unknown, updatedAt = Date.now()) {
+  if (data === undefined) return;
+  remember(key, { data, updatedAt });
   const db = await database();
-  if (!db || data === undefined) return;
+  if (!db) return;
   try {
     const size = JSON.stringify(data).length;
     if (size > LIMIT_BYTES / 4) return;
@@ -111,6 +140,9 @@ export async function write(key: string, data: unknown, updatedAt = Date.now()) 
 
 /** Removes every entry whose key starts with `prefix`. */
 export async function removeMatching(prefix: string) {
+  for (const key of memory.keys()) {
+    if (key.startsWith(prefix)) memory.delete(key);
+  }
   const db = await database();
   if (!db) return;
   try {
@@ -125,6 +157,7 @@ async function remove(db: IDBDatabase, keys: IDBValidKey[]) {
   if (keys.length === 0) return;
   const transaction = db.transaction([ENTRIES, VALUES], "readwrite");
   for (const key of keys) {
+    memory.delete(String(key));
     transaction.objectStore(ENTRIES).delete(key);
     transaction.objectStore(VALUES).delete(key);
   }
@@ -132,6 +165,7 @@ async function remove(db: IDBDatabase, keys: IDBValidKey[]) {
 }
 
 export async function clear() {
+  memory.clear();
   const db = await database();
   if (!db) return;
   try {

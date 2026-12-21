@@ -11,15 +11,67 @@ public actor ResponseCache {
         var body: Data
     }
 
+    private struct MemoryState: Sendable {
+        var details: [PullRef: PullDetail] = [:]
+        var detailOrder: [PullRef] = []
+        var summaries: [PullRef: PullSummary] = [:]
+    }
+
     private let directory: URL
     private let limit: Int
     private let maxAge: TimeInterval
     private var pruneScheduled = false
+    private let memory = OSAllocatedUnfairLock(initialState: MemoryState())
+    private static let detailMemoryLimit = 30
 
     public init(directory: URL, limit: Int = 300 << 20, maxAge: TimeInterval = 30 * 86_400) {
         self.directory = directory
         self.limit = limit
         self.maxAge = maxAge
+    }
+
+    /// Indexes synced summaries in memory so opening a known PR can hydrate immediately before full detail loads.
+    public nonisolated func recordSummaries(_ summaries: [PullSummary]) {
+        guard !summaries.isEmpty else { return }
+        memory.withLock { state in
+            for summary in summaries {
+                state.summaries[summary.ref] = summary
+            }
+        }
+    }
+
+    /// Keeps a full `PullDetail` in memory so revisiting an opened PR renders synchronously with zero loading flash.
+    public nonisolated func recordPull(_ detail: PullDetail) {
+        guard !detail.isPartial else { return }
+        let ref = detail.summary.ref
+        memory.withLock { state in
+            state.details[ref] = detail
+            state.summaries[ref] = detail.summary
+            state.detailOrder.removeAll { $0 == ref }
+            state.detailOrder.append(ref)
+            while state.detailOrder.count > Self.detailMemoryLimit {
+                let evicted = state.detailOrder.removeFirst()
+                state.details.removeValue(forKey: evicted)
+            }
+        }
+    }
+
+    /// Synchronously returns the best known state for `ref`: the full cached `PullDetail` if already synced,
+    /// otherwise a partial `PullDetail` seeded from a synced `PullSummary`, or `nil` if unknown.
+    public nonisolated func pull(
+        for ref: PullRef,
+        viewerLogin: String? = nil,
+        fallbackSummary: PullSummary? = nil
+    ) -> PullDetail? {
+        memory.withLock { state in
+            if let cached = state.details[ref] {
+                return cached
+            }
+            if let summary = state.summaries[ref] ?? fallbackSummary {
+                return .partial(from: summary, viewerLogin: viewerLogin)
+            }
+            return nil
+        }
     }
 
     /// The app's cache. The folder name carries a format version: bump it when what is kept changes shape.
@@ -77,6 +129,7 @@ public actor ResponseCache {
     }
 
     public func removeAll() {
+        memory.withLock { $0 = MemoryState() }
         try? FileManager.default.removeItem(at: directory)
         Logger.cache.notice("Removed everything kept")
     }

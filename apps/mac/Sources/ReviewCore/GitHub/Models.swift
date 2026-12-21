@@ -875,8 +875,50 @@ public struct PullDetail: Sendable, Equatable {
     public var previewPages: [PreviewPage]
     /// Web UI sessions for AI coding agents linked from the PR description or comments (empty hides the Agent tab).
     public var agentSessions: [AgentSessionLink] = []
+    /// True when hydrated synchronously from a synced `PullSummary` before full detail arrives from disk or GitHub.
+    public var isPartial: Bool = false
 
     public var ref: PullRef { summary.ref }
+
+    /// Builds a partial `PullDetail` from an already-synced `PullSummary` so views can render known state
+    /// immediately while the sync engine loads the full pull request in the background.
+    public static func partial(from summary: PullSummary, viewerLogin: String? = nil) -> PullDetail {
+        let viewerDidAuthor: Bool = {
+            guard let author = summary.author?.login, let viewerLogin else { return false }
+            return author.caseInsensitiveCompare(viewerLogin) == .orderedSame
+        }()
+        return PullDetail(
+            summary: summary,
+            additions: 0,
+            deletions: 0,
+            changedFiles: 0,
+            body: "",
+            reactions: [],
+            viewerCanReact: false,
+            baseRefName: "",
+            baseOid: "",
+            headLabel: summary.headRefName ?? "",
+            headOid: "",
+            commitCount: 0,
+            commits: [],
+            viewerDidAuthor: viewerDidAuthor,
+            pendingReviewID: nil,
+            viewerHasReviewed: false,
+            viewerLatestReview: nil,
+            viewerReviewedOid: nil,
+            viewerReviewedAt: nil,
+            files: [],
+            filesTruncated: false,
+            threads: [],
+            activity: [],
+            bots: [],
+            reviewers: [],
+            checks: [],
+            previewPages: [],
+            agentSessions: [],
+            isPartial: true
+        )
+    }
 
     public var pendingCommentCount: Int {
         threads.reduce(0) { $0 + $1.comments.filter(\.isPending).count }

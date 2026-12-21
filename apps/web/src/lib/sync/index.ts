@@ -1,6 +1,9 @@
-import type { QueryClient, QueryKey, QueryPersister } from "@tanstack/react-query";
+import { hashKey, type QueryClient, type QueryKey, type QueryPersister } from "@tanstack/react-query";
 
-import { clear, read, removeMatching, write } from "./store";
+import { keys, type Session } from "@/lib/api";
+import type { InboxSection, PullDetail, PullRef, PullSummary } from "@/lib/github/types";
+
+import { clear, read, readSync, removeMatching, write } from "./store";
 
 declare module "@tanstack/react-query" {
   interface Register {
@@ -27,9 +30,80 @@ export const syncPersister: QueryPersister = async (queryFn, context, query) => 
     }
   }
   const data = await queryFn(context);
-  void write(query.queryHash, data);
+  if (!(data && typeof data === "object" && (data as { isPartial?: boolean }).isPartial)) {
+    void write(query.queryHash, data);
+  }
   return data;
 };
+
+/** Synchronously reads a recently synced query value from the in-memory store mirror, if present. */
+export function readCachedQuery<T>(key: QueryKey): { data: T; updatedAt: number } | undefined {
+  const stored = readSync(hashKey(key));
+  return stored ? { data: stored.data as T, updatedAt: stored.updatedAt } : undefined;
+}
+
+/** Builds a partial `PullDetail` from an already-synced `PullSummary` for immediate frame-1 rendering. */
+export function partialPullDetail(summary: PullSummary, viewerLogin?: string): PullDetail {
+  const viewerDidAuthor = Boolean(
+    summary.author?.login && viewerLogin && summary.author.login.toLowerCase() === viewerLogin.toLowerCase(),
+  );
+  return {
+    ...summary,
+    additions: 0,
+    deletions: 0,
+    changedFiles: 0,
+    bodyHTML: "",
+    reactions: [],
+    viewerCanReact: false,
+    baseRefName: "",
+    baseRefOid: "",
+    headRefName: summary.headRefName ?? "",
+    headRefOid: "",
+    headLabel: summary.headRefName ?? "",
+    commitCount: 0,
+    commits: [],
+    viewerDidAuthor,
+    pendingReviewId: null,
+    viewerHasReviewed: false,
+    viewerLatestReview: null,
+    files: [],
+    filesTruncated: false,
+    threads: [],
+    reviewers: [],
+    activity: [],
+    bots: [],
+    checks: [],
+    previewPages: [],
+    isPartial: true,
+  };
+}
+
+/**
+ * Looks up a pull request summary already synced in the sidebar inbox, triage lists, or saved pulls,
+ * returning a partial `PullDetail` that the sync layer can surface while full detail loads.
+ */
+export function seedPullDetail(
+  client: QueryClient,
+  ref: PullRef,
+  extraSummaries: readonly PullSummary[] = [],
+): PullDetail | undefined {
+  const owner = ref.owner.toLowerCase();
+  const repo = ref.repo.toLowerCase();
+  const matches = (pull: PullSummary) =>
+    pull.number === ref.number && pull.owner.toLowerCase() === owner && pull.repo.toLowerCase() === repo;
+  const viewerLogin = client.getQueryData<Session>(keys.session)?.viewer?.login;
+
+  for (const key of [keys.inbox, keys.triage]) {
+    for (const [, data] of client.getQueriesData<InboxSection | PullSummary[]>({ queryKey: key })) {
+      if (!data) continue;
+      const pulls = Array.isArray(data) ? data : data.pulls;
+      const found = pulls.find(matches);
+      if (found) return partialPullDetail(found, viewerLogin);
+    }
+  }
+  const extra = extraSummaries.find(matches);
+  return extra ? partialPullDetail(extra, viewerLogin) : undefined;
+}
 
 /** Forgets the local copies of every query whose key starts with `prefix`. */
 export function forgetQueries(prefix: QueryKey) {

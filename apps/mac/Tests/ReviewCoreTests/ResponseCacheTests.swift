@@ -87,4 +87,54 @@ struct ResponseCacheTests {
         _ = try? await online.graphql("mutation { doSomething }", as: Ignored.self)
         await #expect(throws: NotKept.self) { try await kept.graphql("mutation { doSomething }", as: Ignored.self) }
     }
+
+    @Test func hydratesPartialPullFromSyncedSummaryAndUpgradesToFullDetail() async {
+        let cache = ResponseCache(directory: directory)
+        let ref = PullRef(owner: "acme", repo: "app", number: 42)
+        let summary = PullSummary(
+            id: "PR_42",
+            ref: ref,
+            title: "Ship sync hydration",
+            url: URL(string: "https://github.com/acme/app/pull/42"),
+            state: .open,
+            isDraft: false,
+            author: Actor(login: "octocat", avatarURL: nil),
+            createdAt: .now,
+            updatedAt: .now,
+            reviewDecision: .approved,
+            checkState: .success,
+            viewerCanUpdate: true,
+            headRefName: "feat/sync",
+            openThreadCount: 2,
+            labels: [PullLabel(name: "sync", color: "0e8a16")]
+        )
+
+        #expect(cache.pull(for: ref, viewerLogin: "octocat") == nil)
+
+        cache.recordSummaries([summary])
+        let partial = cache.pull(for: ref, viewerLogin: "octocat")
+        #expect(partial?.isPartial == true)
+        #expect(partial?.summary.title == "Ship sync hydration")
+        #expect(partial?.headLabel == "feat/sync")
+        #expect(partial?.viewerDidAuthor == true)
+        #expect(partial?.headerAction == .merge)
+
+        // Recording a partial detail must not overwrite or masquerade as full detail.
+        if let partial { cache.recordPull(partial) }
+        #expect(cache.pull(for: ref, viewerLogin: "octocat")?.isPartial == true)
+
+        var full = PullDetail.partial(from: summary, viewerLogin: "octocat")
+        full.isPartial = false
+        full.body = "Full body"
+        full.baseRefName = "main"
+        cache.recordPull(full)
+
+        let hydrated = cache.pull(for: ref, viewerLogin: "octocat")
+        #expect(hydrated?.isPartial == false)
+        #expect(hydrated?.body == "Full body")
+        #expect(hydrated?.baseRefName == "main")
+
+        await cache.removeAll()
+        #expect(cache.pull(for: ref, viewerLogin: "octocat") == nil)
+    }
 }

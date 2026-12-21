@@ -32,7 +32,7 @@ final class AppModel {
         didSet { MarkdownImageLoader.shared.setClient(client) }
     }
     @ObservationIgnored private let githubAPIURL: URL
-    @ObservationIgnored private let cache: ResponseCache
+    @ObservationIgnored let cache: ResponseCache
     /// Answers only from what was kept of GitHub's answers, to show the last known state straight away.
     var keptClient: GitHubClient { .kept(cache, api: githubAPIURL) }
     var signInError: String?

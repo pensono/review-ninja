@@ -422,6 +422,8 @@ export interface PullDetail extends PullSummary {
   checks: CheckItem[];
   /** Empty when nothing is deployed, which hides the Preview tab. */
   previewPages: PreviewPage[];
+  /** True when hydrated synchronously from a synced `PullSummary` before full detail arrives from storage or GitHub. */
+  isPartial?: boolean;
 }
 
 export interface FileContent {

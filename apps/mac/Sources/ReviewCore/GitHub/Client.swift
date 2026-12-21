@@ -84,7 +84,7 @@ public struct GitHubClient: Sendable {
 
     private let token: String
     private let session: URLSession
-    private let cache: ResponseCache?
+    let cache: ResponseCache?
     public private(set) var policy: CachePolicy = .network
     private let api: URL
     let uploads: URL

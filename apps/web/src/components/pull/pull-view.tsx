@@ -119,22 +119,10 @@ export function PullView({ pullRef }: { pullRef: PullRef }) {
   }, [query.data, pullRef]);
 
   useEffect(() => {
-    if (query.data) visitPull(query.data);
+    if (query.data && !query.data.isPartial) visitPull(query.data);
   }, [query.data]);
 
-  if (query.data) {
-    return (
-      <PullWorkspace
-        // A different pull request starts from a clean slate.
-        key={query.data.id}
-        pullRef={pullRef}
-        pull={query.data}
-        refreshing={query.isFetching}
-      />
-    );
-  }
-
-  if (query.error) {
+  if (query.error && (!query.data || query.data.isPartial)) {
     const status = query.error instanceof ApiFailure ? query.error.status : 0;
     return (
       <div className="flex h-full flex-col items-center justify-center gap-3 p-8 text-center">
@@ -148,6 +136,18 @@ export function PullView({ pullRef }: { pullRef: PullRef }) {
         </div>
         <Button onClick={() => void query.refetch()}>Try again</Button>
       </div>
+    );
+  }
+
+  if (query.data) {
+    return (
+      <PullWorkspace
+        // A different pull request starts from a clean slate.
+        key={query.data.id}
+        pullRef={pullRef}
+        pull={query.data}
+        refreshing={query.isFetching}
+      />
     );
   }
 
@@ -189,6 +189,9 @@ function initialPlace(
   turns: TurnSelection | null;
   wantsPreview: boolean;
 } {
+  if (pull.isPartial) {
+    return { path: OVERVIEW, lastFile: null, commits: null, turns: null, wantsPreview: false };
+  }
   const params = new URLSearchParams(window.location.search);
   const hasPreview = pull.previewPages.length > 0;
   const shown = sessionShownFromParams(params);
@@ -234,11 +237,13 @@ function PullWorkspace({
   const client = useQueryClient();
   const actions = usePullActions(pullRef);
   const pinned = usePinned(pull.id);
-  const mergeOptions = useMergeOptions(pullRef, showsMergeInPopover(pull));
-  useWatchPull(pullRef, pull.headRefOid);
+  const partial = Boolean(pull.isPartial);
+  const mergeOptions = useMergeOptions(pullRef, !partial && showsMergeInPopover(pull));
+  useWatchPull(pullRef, partial ? "" : pull.headRefOid);
 
   const [initial] = useState(() => initialPlace(pullRef, pull));
   const [target, setTarget] = useState<Target>({ path: initial.path, position: null });
+  const [wasPartial, setWasPartial] = useState(partial);
   const [reviewing, setReviewing] = useState(false);
   const [reviewSummary, setReviewSummary] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
@@ -471,7 +476,16 @@ function PullWorkspace({
 
   const { owner, repo, number } = pullRef;
   const rememberedCommits = range ? commitsParam : null;
+  if (wasPartial && !partial) {
+    setWasPartial(false);
+    const restored = initialPlace(pullRef, pull);
+    if (restored.commits) setCommitsParam(restored.commits);
+    if (restored.turns) setTurnShown(restored.turns);
+    if (restored.path !== OVERVIEW) setTarget({ path: restored.path, position: null });
+  }
+
   useEffect(() => {
+    if (partial) return;
     const url = new URL(window.location.href);
     url.searchParams.delete("file");
     url.searchParams.delete("view");
@@ -490,7 +504,7 @@ function PullWorkspace({
     } else if (commitsParam) url.searchParams.set("commits", commitsParam);
     window.history.replaceState(null, "", url);
     rememberPlace({ owner, repo, number }, { tab, file: lastFile.current, commits: rememberedCommits });
-  }, [target.path, commitsParam, activeTurns, rememberedCommits, owner, repo, number]);
+  }, [partial, target.path, commitsParam, activeTurns, rememberedCommits, owner, repo, number]);
 
   const showCommits = useCallback(
     (next: CommitRange | null) => {

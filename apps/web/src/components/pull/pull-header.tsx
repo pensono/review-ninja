@@ -280,6 +280,33 @@ function StatusItems({
   onRequestReviewer?: (login: string, isTeam?: boolean) => Promise<void>;
   onRemoveReviewer?: (login: string, isTeam?: boolean) => Promise<void>;
 }) {
+  if (pull.isPartial) {
+    const checksTone =
+      pull.checkState === "SUCCESS"
+        ? "success"
+        : pull.checkState === "FAILURE" || pull.checkState === "ERROR"
+          ? "failure"
+          : pull.checkState === "PENDING" || pull.checkState === "EXPECTED"
+            ? "warning"
+            : null;
+    const checksTitle =
+      pull.checkState === "SUCCESS"
+        ? "Checks passing"
+        : pull.checkState === "FAILURE" || pull.checkState === "ERROR"
+          ? "Checks failed"
+          : pull.checkState === "PENDING" || pull.checkState === "EXPECTED"
+            ? "Checks running"
+            : null;
+    if (!checksTone || !checksTitle) return null;
+    return (
+      <span title={checksTitle} aria-label={checksTitle} className="inline-flex h-7 items-center px-1.5 text-fg-2">
+        <CornerBadge tone={checksTone}>
+          <Beaker size={14} />
+        </CornerBadge>
+      </span>
+    );
+  }
+
   const toggle = (item: string) => (next: boolean) => onOpenChange(next ? item : open === item ? null : open);
   const reviewing = pull.bots.filter((bot) => REVIEWING_BOTS.has(bot.name));
   const others = pull.bots.filter((bot) => !REVIEWING_BOTS.has(bot.name));
@@ -439,10 +466,18 @@ export function PullHeader({
           <span className="text-fg-3">·</span>
           {pull.author && <Avatar src={pull.author.avatarUrl} name={pull.author.login} size={12} />}
           <span className="shrink-0">{pull.author?.login ?? "ghost"}</span>
-          <span className="text-fg-3">·</span>
-          <span className="truncate font-mono">{pull.headLabel}</span>
-          <ArrowRight size={10} className="shrink-0 text-fg-3" />
-          <span className="shrink-0 font-mono">{pull.baseRefName}</span>
+          {pull.headLabel && (
+            <>
+              <span className="text-fg-3">·</span>
+              <span className="truncate font-mono">{pull.headLabel}</span>
+            </>
+          )}
+          {pull.baseRefName && (
+            <>
+              <ArrowRight size={10} className="shrink-0 text-fg-3" />
+              <span className="shrink-0 font-mono">{pull.baseRefName}</span>
+            </>
+          )}
         </>
       }
     >
@@ -450,7 +485,7 @@ export function PullHeader({
         {(
           [
             { id: "overview", label: "Overview", count: null, title: "Overview (G)" },
-            { id: "changes", label: "Changes", count: pull.changedFiles, title: "Changes (G)" },
+            { id: "changes", label: "Changes", count: pull.isPartial ? null : pull.changedFiles, title: "Changes (G)" },
             { id: "comments", label: "Reviews", count: null, title: "Reviews (M)" },
             ...((hasPreview ?? pull.previewPages.length > 0)
               ? [{ id: "preview", label: "Preview", count: null, title: "Preview a deployment or MCP server (B)" } as const]
@@ -462,7 +497,7 @@ export function PullHeader({
             type="button"
             aria-pressed={tab === id}
             title={title}
-            disabled={id === "changes" && pull.files.length === 0}
+            disabled={(pull.isPartial && id !== "overview") || (id === "changes" && pull.files.length === 0)}
             onClick={() => onShowTab(id)}
             className={cn(
               "flex h-6 items-center gap-1.5 rounded px-2.5 text-xs font-medium disabled:opacity-50",
@@ -520,6 +555,7 @@ export function PullHeader({
         {action.type === "review" && (
           <Button
             variant="primary"
+            disabled={Boolean(pull.isPartial)}
             aria-expanded={reviewOpen}
             aria-haspopup="dialog"
             onClick={() => onReviewOpenChange(!reviewOpen)}
@@ -534,6 +570,7 @@ export function PullHeader({
         {action.type === "approved" && (
           <Button
             variant="merge"
+            disabled={Boolean(pull.isPartial)}
             aria-expanded={reviewOpen}
             aria-haspopup="dialog"
             onClick={() => onReviewOpenChange(!reviewOpen)}
@@ -553,6 +590,7 @@ export function PullHeader({
                     ? "merge"
                     : "default"
             }
+            disabled={Boolean(pull.isPartial)}
             aria-expanded={reviewOpen}
             aria-haspopup="dialog"
             onClick={() => onReviewOpenChange(!reviewOpen)}
@@ -583,6 +621,7 @@ export function PullHeader({
         {action.type === "merged" && (
           <Button
             variant="merged"
+            disabled={Boolean(pull.isPartial)}
             aria-expanded={reviewOpen}
             aria-haspopup="dialog"
             onClick={() => onReviewOpenChange(!reviewOpen)}
@@ -592,7 +631,7 @@ export function PullHeader({
             Merged
           </Button>
         )}
-        {reviewOpen && (
+        {reviewOpen && !pull.isPartial && (
           <div
             role="dialog"
             aria-label={

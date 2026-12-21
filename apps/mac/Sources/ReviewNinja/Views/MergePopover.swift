@@ -10,8 +10,9 @@ struct HeaderActionButton: View {
 
     var body: some View {
         let detail = model.detail
+        let isReady = detail != nil && detail?.isPartial == false
         let action = detail?.headerAction ?? .review(update: false)
-        let showsMerge = detail?.showsMergeInPopover == true
+        let showsMerge = isReady && detail?.showsMergeInPopover == true
         let button = mergeButton(options: model.mergeOptions, isDraft: detail?.summary.isDraft == true)
         styled(
             Button {
@@ -23,12 +24,12 @@ struct HeaderActionButton: View {
             action: action, merge: button
         )
         .help(help(action, merge: button))
-        .disabled(detail == nil)
+        .disabled(!isReady)
         .task(id: "\(showsMerge):\(detail?.headOid ?? "")") {
             if showsMerge { await model.loadMergeOptions() }
         }
         .popover(
-            isPresented: Binding(get: { app.showReview && detail != nil }, set: { app.showReview = $0 }),
+            isPresented: Binding(get: { app.showReview && isReady }, set: { app.showReview = $0 }),
             arrowEdge: .bottom
         ) {
             HeaderActionPopoverContent(app: app, model: model)
