@@ -185,13 +185,43 @@ public struct ReactionGroup: Identifiable, Hashable, Codable, Sendable {
     public var content: ReactionContent
     public var count: Int
     public var viewerHasReacted: Bool
+    /// Logins of people who reacted (up to the first 10 returned by GitHub).
+    public var users: [String]
 
     public var id: ReactionContent { content }
 
-    public init(content: ReactionContent, count: Int, viewerHasReacted: Bool = false) {
+    public init(content: ReactionContent, count: Int, viewerHasReacted: Bool = false, users: [String] = []) {
         self.content = content
         self.count = count
         self.viewerHasReacted = viewerHasReacted
+        self.users = users
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case content, count, viewerHasReacted, users
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        content = try container.decode(ReactionContent.self, forKey: .content)
+        count = try container.decode(Int.self, forKey: .count)
+        viewerHasReacted = try container.decode(Bool.self, forKey: .viewerHasReacted)
+        users = try container.decodeIfPresent([String].self, forKey: .users) ?? []
+    }
+
+    /// Human-readable summary of who reacted (e.g. `"alice and bob"` or `"alice, bob, and 3 more"`),
+    /// falling back to `"\(content.label) (\(count))"` when reactor logins are unavailable.
+    public var reactorsTooltip: String {
+        guard !users.isEmpty else { return "\(content.label) (\(count))" }
+        let remaining = max(0, count - users.count)
+        if remaining > 0 {
+            return "\(users.joined(separator: ", ")), and \(remaining) more"
+        }
+        switch users.count {
+        case 1: return users[0]
+        case 2: return "\(users[0]) and \(users[1])"
+        default: return "\(users.dropLast().joined(separator: ", ")), and \(users.last!)"
+        }
     }
 }
 
@@ -199,9 +229,12 @@ public struct ReactionGroup: Identifiable, Hashable, Codable, Sendable {
 public func togglingReaction(
     _ content: ReactionContent,
     on: Bool,
+    viewer: String? = nil,
     in groups: [ReactionGroup]
 ) -> [ReactionGroup] {
     var updated = groups
+    let trimmedViewer = viewer?.trimmingCharacters(in: .whitespacesAndNewlines)
+    let viewerLogin = trimmedViewer?.isEmpty == false ? trimmedViewer : nil
     if let index = updated.firstIndex(where: { $0.content == content }) {
         guard updated[index].viewerHasReacted != on else { return updated }
         let nextCount = updated[index].count + (on ? 1 : -1)
@@ -210,6 +243,19 @@ public func togglingReaction(
         } else {
             updated[index].count = nextCount
             updated[index].viewerHasReacted = on
+            if let viewerLogin {
+                if on {
+                    if !updated[index].users.contains(where: {
+                        $0.caseInsensitiveCompare(viewerLogin) == .orderedSame
+                    }) {
+                        updated[index].users.append(viewerLogin)
+                    }
+                } else {
+                    updated[index].users.removeAll {
+                        $0.caseInsensitiveCompare(viewerLogin) == .orderedSame
+                    }
+                }
+            }
         }
         return updated
     }
@@ -217,7 +263,14 @@ public func togglingReaction(
     let order = Dictionary(uniqueKeysWithValues: ReactionContent.allCases.enumerated().map { ($1, $0) })
     let newRank = order[content] ?? ReactionContent.allCases.count
     let insertAt = updated.firstIndex { (order[$0.content] ?? ReactionContent.allCases.count) > newRank } ?? updated.endIndex
-    updated.insert(ReactionGroup(content: content, count: 1, viewerHasReacted: true), at: insertAt)
+    updated.insert(
+        ReactionGroup(
+            content: content,
+            count: 1,
+            viewerHasReacted: true,
+            users: viewerLogin.map { [$0] } ?? []
+        ),
+        at: insertAt)
     return updated
 }
 

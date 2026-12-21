@@ -11,6 +11,18 @@ enum Queries {
         fragment ReactionGroupFields on ReactionGroup {
           content
           viewerHasReacted
+          reactors(first: 10) {
+            totalCount
+            nodes { ... on Actor { login } }
+          }
+        }
+        """
+
+    /// Count-only variant for `reviewThreads` (100×100 nested comments), avoiding a 100k-node GraphQL cost spike.
+    private static let reactionGroupCounts = """
+        fragment ReactionGroupCountFields on ReactionGroup {
+          content
+          viewerHasReacted
           reactors { totalCount }
         }
         """
@@ -78,7 +90,7 @@ enum Queries {
               viewerCanUpdate
               viewerDidAuthor
               viewerCanReact
-              reactionGroups { ...ReactionGroupFields }
+              reactionGroups { ...ReactionGroupCountFields }
               author { ...ActorFields }
             }
           }
@@ -319,6 +331,7 @@ enum Queries {
     static let pull = """
         \(actor)
         \(reactionGroup)
+        \(reactionGroupCounts)
         \(pullSummary)
         \(thread)
         \(timelineItemFields)
@@ -444,7 +457,7 @@ enum Queries {
 
     static let pullThreadsPage = """
         \(actor)
-        \(reactionGroup)
+        \(reactionGroupCounts)
         \(thread)
         query PullThreadsPage($owner: String!, $repo: String!, $number: Int!, $cursor: String!) {
           repository(owner: $owner, name: $repo) {
@@ -453,6 +466,18 @@ enum Queries {
                 pageInfo { hasNextPage endCursor }
                 nodes { ...ThreadFields }
               }
+            }
+          }
+        }
+        """
+
+    static let commentReactors = """
+        \(reactionGroup)
+        query CommentReactors($ids: [ID!]!) {
+          nodes(ids: $ids) {
+            ... on PullRequestReviewComment {
+              id
+              reactionGroups { ...ReactionGroupFields }
             }
           }
         }

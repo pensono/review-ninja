@@ -98,8 +98,10 @@ export function togglingReaction(
   groups: readonly ReactionGroup[] | undefined,
   content: ReactionContent,
   on: boolean,
+  viewer?: string | null,
 ): ReactionGroup[] {
   const list = groups ? [...groups] : [];
+  const viewerLogin = viewer?.trim() || null;
   const index = list.findIndex((g) => g.content === content);
   if (index !== -1) {
     const existing = list[index];
@@ -108,21 +110,40 @@ export function togglingReaction(
     if (count <= 0) {
       list.splice(index, 1);
     } else {
-      list[index] = { ...existing, count, viewerHasReacted: on };
+      let users = existing.users ? [...existing.users] : undefined;
+      if (viewerLogin && users) {
+        const lower = viewerLogin.toLowerCase();
+        if (on) {
+          if (!users.some((u) => u.toLowerCase() === lower)) users.push(viewerLogin);
+        } else {
+          users = users.filter((u) => u.toLowerCase() !== lower);
+        }
+      }
+      list[index] = {
+        ...existing,
+        count,
+        viewerHasReacted: on,
+        ...(users !== undefined ? { users } : {}),
+      };
     }
     return list;
   }
   if (!on) return list;
   const rank = REACTION_RANK.get(content) ?? REACTION_CONTENTS.length;
   const insertAt = list.findIndex((g) => (REACTION_RANK.get(g.content) ?? REACTION_CONTENTS.length) > rank);
-  const created: ReactionGroup = { content, count: 1, viewerHasReacted: true };
+  const created: ReactionGroup = {
+    content,
+    count: 1,
+    viewerHasReacted: true,
+    ...(viewerLogin ? { users: [viewerLogin] } : {}),
+  };
   if (insertAt === -1) list.push(created);
   else list.splice(insertAt, 0, created);
   return list;
 }
 
 /** The pull request as it is with `toggle` made. */
-export function withToggle(pull: PullDetail, toggle: PullToggle): PullDetail {
+export function withToggle(pull: PullDetail, toggle: PullToggle, viewer?: string | null): PullDetail {
   switch (toggle.type) {
     case "viewed":
       return {
@@ -152,11 +173,11 @@ export function withToggle(pull: PullDetail, toggle: PullToggle): PullDetail {
       const { subjectId, content, reacted } = toggle;
       return {
         ...pull,
-        ...(pull.id === subjectId ? { reactions: togglingReaction(pull.reactions, content, reacted) } : {}),
+        ...(pull.id === subjectId ? { reactions: togglingReaction(pull.reactions, content, reacted, viewer) } : {}),
         activity: pull.activity.map((entry) => {
           let next = entry;
           if (entry.id === subjectId) {
-            next = { ...next, reactions: togglingReaction(next.reactions, content, reacted) };
+            next = { ...next, reactions: togglingReaction(next.reactions, content, reacted, viewer) };
           }
           if (next.kind.type === "review" && next.kind.inline.some((item) => item.comment.id === subjectId)) {
             next = {
@@ -169,7 +190,7 @@ export function withToggle(pull: PullDetail, toggle: PullToggle): PullDetail {
                         ...item,
                         comment: {
                           ...item.comment,
-                          reactions: togglingReaction(item.comment.reactions, content, reacted),
+                          reactions: togglingReaction(item.comment.reactions, content, reacted, viewer),
                         },
                       }
                     : item,
@@ -184,7 +205,7 @@ export function withToggle(pull: PullDetail, toggle: PullToggle): PullDetail {
             ? {
                 ...thread,
                 comments: thread.comments.map((c) =>
-                  c.id === subjectId ? { ...c, reactions: togglingReaction(c.reactions, content, reacted) } : c,
+                  c.id === subjectId ? { ...c, reactions: togglingReaction(c.reactions, content, reacted, viewer) } : c,
                 ),
               }
             : thread,

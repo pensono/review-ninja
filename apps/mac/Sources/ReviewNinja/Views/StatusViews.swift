@@ -524,6 +524,8 @@ private struct ReactionPill: View {
     let compact: Bool
     let action: () -> Void
     @State private var hovering = false
+    @State private var anchorView: NSView?
+    @State private var tooltipTask: Task<Void, Never>?
 
     var body: some View {
         let content = HStack(spacing: compact ? 3 : 4) {
@@ -548,17 +550,169 @@ private struct ReactionPill: View {
                     ? Color.accentColor.opacity(0.45)
                     : Color(nsColor: .separatorColor))
         }
+        .background(ReactionTooltipAnchor { anchorView = $0 })
         .contentShape(Capsule())
 
-        if canReact {
-            Button(action: action) { content }
+        Group {
+            if canReact {
+                Button {
+                    dismissTooltip()
+                    action()
+                } label: {
+                    content
+                }
                 .buttonStyle(.plain)
-                .onHover { hovering = $0 }
                 .handCursor()
-                .help("\(group.content.label) (\(group.count))")
-        } else {
-            content.help("\(group.content.label) (\(group.count))")
+            } else {
+                content
+            }
         }
+        .accessibilityLabel("\(group.content.label): \(group.reactorsTooltip)")
+        .onHover { inside in
+            hovering = inside
+            if inside {
+                scheduleTooltip()
+            } else {
+                dismissTooltip()
+            }
+        }
+        .onChange(of: group) { _, updated in
+            if hovering {
+                showTooltip(for: updated)
+            }
+        }
+        .onDisappear { dismissTooltip() }
+    }
+
+    private func scheduleTooltip() {
+        tooltipTask?.cancel()
+        let snapshot = group
+        tooltipTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(160))
+            guard !Task.isCancelled, hovering else { return }
+            showTooltip(for: snapshot)
+        }
+    }
+
+    private func showTooltip(for group: ReactionGroup) {
+        guard let anchorView, let window = anchorView.window else { return }
+        let windowRect = anchorView.convert(anchorView.bounds, to: nil)
+        let screenRect = window.convertToScreen(windowRect)
+        ReactionTooltipPanel.shared.show(group: group, anchorScreenRect: screenRect, in: window)
+    }
+
+    private func dismissTooltip() {
+        tooltipTask?.cancel()
+        tooltipTask = nil
+        ReactionTooltipPanel.shared.hide()
+    }
+}
+
+private struct ReactionTooltipAnchor: NSViewRepresentable {
+    var onAttach: (NSView) -> Void
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        DispatchQueue.main.async { onAttach(view) }
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        DispatchQueue.main.async { onAttach(nsView) }
+    }
+}
+
+/// Non-activating floating tooltip showing who reacted when hovering a reaction pill.
+@MainActor
+private final class ReactionTooltipPanel {
+    static let shared = ReactionTooltipPanel()
+
+    private var panel: NSPanel?
+    private weak var parentWindow: NSWindow?
+
+    private init() {}
+
+    func show(group: ReactionGroup, anchorScreenRect: NSRect, in parent: NSWindow) {
+        hide()
+
+        let remaining = max(0, group.count - group.users.count)
+        let bubble = VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 5) {
+                Text(group.content.emoji)
+                    .font(.system(size: 12))
+                Text(group.users.isEmpty ? "\(group.content.label) (\(group.count))" : group.content.label)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.secondary)
+            }
+            if !group.users.isEmpty {
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(group.users, id: \.self) { login in
+                        Text(login)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.primary)
+                    }
+                    if remaining > 0 {
+                        Text("and \(remaining) more")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .fixedSize()
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.75)
+        )
+
+        let content = NSHostingView(rootView: bubble)
+        content.sizingOptions = .intrinsicContentSize
+        content.layoutSubtreeIfNeeded()
+        let fitting = content.fittingSize
+        let size = NSSize(width: ceil(fitting.width), height: ceil(fitting.height))
+        content.frame = NSRect(origin: .zero, size: size)
+        let screenFrame = parent.screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? .zero
+
+        var originX = anchorScreenRect.minX
+        if screenFrame != .zero {
+            originX = min(max(originX, screenFrame.minX + 4), screenFrame.maxX - size.width - 4)
+        }
+        let gap: CGFloat = 4
+        var originY = anchorScreenRect.minY - size.height - gap
+        if screenFrame != .zero, originY < screenFrame.minY + 4 {
+            originY = min(screenFrame.maxY - size.height - 4, anchorScreenRect.maxY + gap)
+        }
+
+        let panel = NSPanel(
+            contentRect: NSRect(origin: NSPoint(x: originX, y: originY), size: size),
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = true
+        panel.ignoresMouseEvents = true
+        panel.level = .floating
+        panel.collectionBehavior = [.transient, .ignoresCycle]
+        panel.contentView = content
+        parent.addChildWindow(panel, ordered: .above)
+        panel.orderFront(nil)
+
+        self.panel = panel
+        self.parentWindow = parent
+    }
+
+    func hide() {
+        if let panel {
+            parentWindow?.removeChildWindow(panel)
+            panel.orderOut(nil)
+        }
+        panel = nil
+        parentWindow = nil
     }
 }
 
@@ -606,17 +760,21 @@ struct AddReactionButton: View {
             Button {
                 picking.toggle()
             } label: {
+                let buttonSize: CGFloat = compact ? 20 : 24
+                let iconSize: CGFloat = compact ? 12 : 14
                 Image(systemName: "face.smiling")
-                    .font(.system(size: compact ? 10.5 : 11.5))
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: iconSize, height: iconSize)
                     .foregroundStyle(hovering || picking ? .primary : .secondary)
-                    .frame(width: compact ? 22 : 26, height: compact ? 20 : 24)
+                    .frame(width: buttonSize, height: buttonSize)
                     .background {
-                        Capsule().fill(hovering || picking ? Color.primary.opacity(0.06) : Color.clear)
+                        Circle().fill(hovering || picking ? Color.primary.opacity(0.06) : Color.clear)
                     }
                     .overlay {
-                        Capsule().strokeBorder(Color(nsColor: .separatorColor))
+                        Circle().strokeBorder(Color(nsColor: .separatorColor))
                     }
-                    .contentShape(Capsule())
+                    .contentShape(Circle())
             }
             .buttonStyle(.plain)
             .onHover { hovering = $0 }

@@ -207,31 +207,36 @@ struct OverviewView: View {
                 }
                 .padding(.top, 8)
 
-                HStack(spacing: 6) {
-                    Text("\(detail.commitCount) \(detail.commitCount == 1 ? "commit" : "commits")")
-                    Text("·").foregroundStyle(.tertiary)
-                    Text("\(detail.changedFiles) \(detail.changedFiles == 1 ? "file" : "files")")
-                    DiffStat(additions: detail.additions, deletions: detail.deletions)
-                    Text("·").foregroundStyle(.tertiary)
-                    Ago(summary.updatedAt, phrase: true) { Text("updated \($0)") }
+                HStack(alignment: .center, spacing: 6) {
+                    HStack(spacing: 6) {
+                        Text("\(detail.commitCount) \(detail.commitCount == 1 ? "commit" : "commits")")
+                        Text("·").foregroundStyle(.tertiary)
+                        Text("\(detail.changedFiles) \(detail.changedFiles == 1 ? "file" : "files")")
+                        DiffStat(additions: detail.additions, deletions: detail.deletions)
+                        Text("·").foregroundStyle(.tertiary)
+                        Ago(summary.updatedAt, phrase: true) { Text("updated \($0)") }
+                    }
+                    .foregroundStyle(.secondary)
+                    if !detail.reactions.isEmpty || (detail.viewerCanReact && !model.isSession) {
+                        Text("·").foregroundStyle(.tertiary)
+                        ReactionsBar(
+                            reactions: detail.reactions,
+                            canReact: detail.viewerCanReact && !model.isSession,
+                            compact: true,
+                            onToggle: { content, reacted in
+                                model.setReaction(subjectID: detail.summary.id, content: content, reacted)
+                            }
+                        )
+                    }
                 }
-                .foregroundStyle(.secondary)
                 .padding(.top, 6)
 
                 OverviewColumns {
-                    VStack(alignment: .leading, spacing: 12) {
+                    Group {
                         if detail.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                             Text("No description provided.").foregroundStyle(.tertiary)
                         } else {
                             MarkdownView(source: detail.body, size: 14)
-                        }
-                        if !detail.reactions.isEmpty || (detail.viewerCanReact && !model.isSession) {
-                            ReactionsBar(
-                                reactions: detail.reactions,
-                                canReact: detail.viewerCanReact && !model.isSession,
-                                onToggle: { content, reacted in
-                                    model.setReaction(subjectID: detail.summary.id, content: content, reacted)
-                                })
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)

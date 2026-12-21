@@ -9,6 +9,7 @@ import { previewPages } from "./previews";
 import { encodePath, GitHubError, graphql, rest, restRaw } from "./client";
 import { threadExcerpt } from "./excerpt";
 import {
+  COMMENT_REACTORS_QUERY,
   INBOX_SECTION_QUERY,
   PULL_SUMMARIES_QUERY,
   PULL_FILES_PAGE_QUERY,
@@ -58,7 +59,7 @@ interface GqlActor {
 interface GqlReactionGroup {
   content: string;
   viewerHasReacted: boolean;
-  reactors: { totalCount: number };
+  reactors: { totalCount: number; nodes?: ({ login?: string | null } | null)[] };
 }
 
 const VALID_REACTION_CONTENTS = new Set<string>(REACTION_CONTENTS);
@@ -68,10 +69,14 @@ function reactionsOf(groups?: GqlReactionGroup[] | null): ReactionGroup[] {
   const out: ReactionGroup[] = [];
   for (const group of groups) {
     if (group.reactors.totalCount > 0 && VALID_REACTION_CONTENTS.has(group.content)) {
+      const users = (group.reactors.nodes ?? [])
+        .map((n) => n?.login)
+        .filter((login): login is string => Boolean(login));
       out.push({
         content: group.content as ReactionContent,
         count: group.reactors.totalCount,
         viewerHasReacted: group.viewerHasReacted,
+        ...(users.length > 0 ? { users } : {}),
       });
     }
   }
@@ -882,6 +887,22 @@ async function fetchRemainingTimelineItems(
   return out;
 }
 
+async function fetchCommentReactors(token: string, ids: readonly string[]): Promise<Map<string, ReactionGroup[]>> {
+  const byId = new Map<string, ReactionGroup[]>();
+  for (let i = 0; i < ids.length; i += 100) {
+    const batch = ids.slice(i, i + 100);
+    const data = await graphql<{
+      nodes: ({ id?: string; reactionGroups?: GqlReactionGroup[] } | null)[];
+    }>(token, COMMENT_REACTORS_QUERY, { ids: batch }, { allowMissing: true }).catch(() => null);
+    for (const node of data?.nodes ?? []) {
+      if (node?.id && node.reactionGroups) {
+        byId.set(node.id, reactionsOf(node.reactionGroups));
+      }
+    }
+  }
+  return byId;
+}
+
 export async function fetchPull(token: string, ref: PullRef): Promise<PullDetail> {
   // The first page of files does not depend on the GraphQL result, so start both together.
   const firstFilesPage = fetchFilePage(token, ref, 1);
@@ -928,6 +949,20 @@ export async function fetchPull(token: string, ref: PullRef): Promise<PullDetail
   const contexts = pull.checkCommit.nodes[0]?.commit.statusCheckRollup?.contexts.nodes ?? [];
 
   const threads = [...pull.reviewThreads.nodes, ...moreThreads].map(thread);
+  const reactedCommentIds = threads.flatMap((t) =>
+    t.comments.filter((c) => (c.reactions?.length ?? 0) > 0).map((c) => c.id),
+  );
+  if (reactedCommentIds.length > 0) {
+    const reactorsByComment = await fetchCommentReactors(token, reactedCommentIds);
+    if (reactorsByComment.size > 0) {
+      for (const t of threads) {
+        for (const c of t.comments) {
+          const hydrated = reactorsByComment.get(c.id);
+          if (hydrated) c.reactions = hydrated;
+        }
+      }
+    }
+  }
   const timeline = [...pull.timelineItems.nodes, ...moreTimeline];
   const openCodexFindings = threads.filter(
     (t) => !t.isResolved && t.comments[0]?.author?.login === CODEX_LOGIN,

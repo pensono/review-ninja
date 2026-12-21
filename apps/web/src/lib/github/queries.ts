@@ -10,6 +10,21 @@ const REACTION_GROUP = /* GraphQL */ `
   fragment ReactionGroupFields on ReactionGroup {
     content
     viewerHasReacted
+    reactors(first: 10) {
+      totalCount
+      nodes {
+        ... on Actor {
+          login
+        }
+      }
+    }
+  }
+`;
+
+const REACTION_GROUP_COUNTS = /* GraphQL */ `
+  fragment ReactionGroupCountFields on ReactionGroup {
+    content
+    viewerHasReacted
     reactors {
       totalCount
     }
@@ -143,7 +158,7 @@ const THREAD = /* GraphQL */ `
         viewerDidAuthor
         viewerCanReact
         reactionGroups {
-          ...ReactionGroupFields
+          ...ReactionGroupCountFields
         }
         author {
           ...ActorFields
@@ -444,6 +459,7 @@ const TIMELINE_ITEM_FIELDS = /* GraphQL */ `
 export const PULL_QUERY = /* GraphQL */ `
   ${ACTOR}
   ${REACTION_GROUP}
+  ${REACTION_GROUP_COUNTS}
   ${PULL_SUMMARY}
   ${THREAD}
   ${TIMELINE_ITEM_FIELDS}
@@ -637,7 +653,7 @@ export const PULL_FILES_PAGE_QUERY = /* GraphQL */ `
 
 export const PULL_THREADS_PAGE_QUERY = /* GraphQL */ `
   ${ACTOR}
-  ${REACTION_GROUP}
+  ${REACTION_GROUP_COUNTS}
   ${THREAD}
   query PullThreadsPage($owner: String!, $repo: String!, $number: Int!, $cursor: String!) {
     repository(owner: $owner, name: $repo) {
@@ -650,6 +666,20 @@ export const PULL_THREADS_PAGE_QUERY = /* GraphQL */ `
           nodes {
             ...ThreadFields
           }
+        }
+      }
+    }
+  }
+`;
+
+export const COMMENT_REACTORS_QUERY = /* GraphQL */ `
+  ${REACTION_GROUP}
+  query CommentReactors($ids: [ID!]!) {
+    nodes(ids: $ids) {
+      ... on PullRequestReviewComment {
+        id
+        reactionGroups {
+          ...ReactionGroupFields
         }
       }
     }

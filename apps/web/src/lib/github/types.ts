@@ -135,6 +135,26 @@ export interface ReactionGroup {
   content: ReactionContent;
   count: number;
   viewerHasReacted: boolean;
+  /** Logins of people who reacted (up to the first 10 returned by GitHub). */
+  users?: string[];
+}
+
+/**
+ * Human-readable summary of who reacted (e.g. `"alice and bob"` or `"alice, bob, and 3 more"`),
+ * falling back to `"{Label} ({count})"` when reactor logins are unavailable.
+ */
+export function formatReactionTooltip(group: ReactionGroup): string {
+  const users = group.users ?? [];
+  if (users.length === 0) {
+    return `${REACTION_META[group.content].label} (${group.count})`;
+  }
+  const remaining = Math.max(0, group.count - users.length);
+  if (remaining > 0) {
+    return `${users.join(", ")}, and ${remaining} more`;
+  }
+  if (users.length === 1) return users[0];
+  if (users.length === 2) return `${users[0]} and ${users[1]}`;
+  return `${users.slice(0, -1).join(", ")}, and ${users[users.length - 1]}`;
 }
 
 export type CommentKind = "review-comment" | "issue-comment" | "review";

@@ -2991,21 +2991,23 @@ final class PullModel {
     func setReaction(subjectID: String, content: ReactionContent, _ reacted: Bool) {
         guard !isSession, let detail else { return }
         let current = hasReacted(subjectID: subjectID, content: content, in: detail)
+        let viewerLogin = app.viewer?.login
         send(.react(subjectID: subjectID, content: content, reacted), current: current) { [weak self] on in
             guard let self, var currentDetail = self.detail else { return }
             if currentDetail.summary.id == subjectID {
-                currentDetail.reactions = togglingReaction(content, on: on, in: currentDetail.reactions)
+                currentDetail.reactions = togglingReaction(
+                    content, on: on, viewer: viewerLogin, in: currentDetail.reactions)
             }
             for i in currentDetail.activity.indices {
                 if currentDetail.activity[i].id == subjectID {
                     currentDetail.activity[i].reactions = togglingReaction(
-                        content, on: on, in: currentDetail.activity[i].reactions)
+                        content, on: on, viewer: viewerLogin, in: currentDetail.activity[i].reactions)
                 }
                 if case .review(let state, let count, var inline) = currentDetail.activity[i].kind {
                     var inlineChanged = false
                     for j in inline.indices where inline[j].comment.id == subjectID {
                         inline[j].comment.reactions = togglingReaction(
-                            content, on: on, in: inline[j].comment.reactions)
+                            content, on: on, viewer: viewerLogin, in: inline[j].comment.reactions)
                         inlineChanged = true
                     }
                     if inlineChanged {
@@ -3017,7 +3019,7 @@ final class PullModel {
                 for j in currentDetail.threads[i].comments.indices
                 where currentDetail.threads[i].comments[j].id == subjectID {
                     currentDetail.threads[i].comments[j].reactions = togglingReaction(
-                        content, on: on, in: currentDetail.threads[i].comments[j].reactions)
+                        content, on: on, viewer: viewerLogin, in: currentDetail.threads[i].comments[j].reactions)
                 }
             }
             self.detail = currentDetail

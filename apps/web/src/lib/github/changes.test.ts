@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { parseAction } from "./actions";
 import { affects, isOnIn, toggleKey, togglingReaction, turned, withToggle, type PullToggle } from "./changes";
-import type { PullDetail } from "./types";
+import { formatReactionTooltip, type PullDetail } from "./types";
 
 const pull = {
   id: "PR_1",
@@ -224,5 +224,35 @@ describe("reactions", () => {
     expect(parseAction({ type: "delete-comment", commentId: "  " })).toBeNull();
     expect(parseAction({ type: "delete-comment", commentId: "IC_1", kind: "unknown" })).toBeNull();
     expect(affects({ type: "delete-comment", commentId: "IC_1", kind: "issue-comment" })).toEqual(["pull"]);
+  });
+
+  it("formats reactor tooltips and updates viewer login optimistically", () => {
+    expect(formatReactionTooltip({ content: "THUMBS_UP", count: 2, viewerHasReacted: false })).toBe("Thumbs up (2)");
+    expect(formatReactionTooltip({ content: "THUMBS_UP", count: 1, viewerHasReacted: false, users: ["alice"] })).toBe(
+      "alice",
+    );
+    expect(
+      formatReactionTooltip({ content: "THUMBS_UP", count: 2, viewerHasReacted: false, users: ["alice", "bob"] }),
+    ).toBe("alice and bob");
+    expect(
+      formatReactionTooltip({
+        content: "THUMBS_UP",
+        count: 3,
+        viewerHasReacted: false,
+        users: ["alice", "bob", "carol"],
+      }),
+    ).toBe("alice, bob, and carol");
+    expect(
+      formatReactionTooltip({ content: "THUMBS_UP", count: 5, viewerHasReacted: false, users: ["alice", "bob"] }),
+    ).toBe("alice, bob, and 3 more");
+
+    const added = togglingReaction(
+      [{ content: "HEART", count: 1, viewerHasReacted: false, users: ["alice"] }],
+      "HEART",
+      true,
+      "ethan",
+    );
+    expect(added[0].users).toEqual(["alice", "ethan"]);
+    expect(togglingReaction(added, "HEART", false, "ethan")[0].users).toEqual(["alice"]);
   });
 });

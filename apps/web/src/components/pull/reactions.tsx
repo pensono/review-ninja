@@ -6,6 +6,7 @@ import { createPortal } from "react-dom";
 
 import { IconButton } from "@/components/ui";
 import {
+  formatReactionTooltip,
   REACTION_CONTENTS,
   REACTION_META,
   type ReactionContent,
@@ -22,6 +23,147 @@ interface ReactionsBarProps {
   className?: string;
 }
 
+function ReactionPill({
+  group,
+  compact,
+  interactive,
+  onToggle,
+}: {
+  group: ReactionGroup;
+  compact: boolean;
+  interactive: boolean;
+  onToggle?: (content: ReactionContent, reacted: boolean) => void;
+}) {
+  const meta = REACTION_META[group.content];
+  const reactorsText = formatReactionTooltip(group);
+  const label = `${meta.label}: ${reactorsText}`;
+  const pillRef = useRef<HTMLElement | null>(null);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [tooltip, setTooltip] = useState<{ left: number; top: number; below: boolean } | null>(null);
+
+  const clearTimer = () => {
+    if (timerRef.current !== null) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+  };
+
+  const openTooltip = () => {
+    const el = pillRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const usersCount = group.users?.length ?? 0;
+    const estimatedHeight = 36 + usersCount * 18 + (group.count > usersCount ? 18 : 0);
+    const above = rect.bottom + 4 + estimatedHeight > window.innerHeight - 8 && rect.top > estimatedHeight + 12;
+    const left = Math.min(Math.max(8, rect.left), window.innerWidth - 200);
+    setTooltip({ left, top: above ? rect.top - 4 : rect.bottom + 4, below: !above });
+  };
+
+  const scheduleTooltip = () => {
+    clearTimer();
+    timerRef.current = setTimeout(openTooltip, 150);
+  };
+
+  const hideTooltip = () => {
+    clearTimer();
+    setTooltip(null);
+  };
+
+  useEffect(() => clearTimer, []);
+
+  const pillClass = cn(
+    "inline-flex items-center rounded-full border leading-none transition-colors",
+    compact ? "h-5 gap-1 px-1.5 text-[11px]" : "h-6 gap-1.5 px-2 text-[11.5px]",
+    group.viewerHasReacted ? "border-accent/45 bg-accent-soft text-accent" : "border-line bg-bg text-fg-2",
+    interactive &&
+      (group.viewerHasReacted ? "hover:border-accent/70 hover:bg-accent-soft/80" : "hover:bg-hover hover:text-fg"),
+  );
+
+  const content = (
+    <>
+      <span className={compact ? "text-[11px]" : "text-[12px]"} aria-hidden>
+        {meta.emoji}
+      </span>
+      <span className={cn("tabular-nums", group.viewerHasReacted ? "font-semibold" : "font-medium")}>
+        {group.count}
+      </span>
+    </>
+  );
+
+  return (
+    <>
+      {interactive && onToggle ? (
+        <button
+          ref={(node) => {
+            pillRef.current = node;
+          }}
+          type="button"
+          aria-label={label}
+          aria-pressed={group.viewerHasReacted}
+          onMouseEnter={scheduleTooltip}
+          onMouseLeave={hideTooltip}
+          onFocus={openTooltip}
+          onBlur={hideTooltip}
+          onClick={(event) => {
+            event.stopPropagation();
+            hideTooltip();
+            onToggle(group.content, !group.viewerHasReacted);
+          }}
+          className={pillClass}
+        >
+          {content}
+        </button>
+      ) : (
+        <span
+          ref={(node) => {
+            pillRef.current = node;
+          }}
+          aria-label={label}
+          onMouseEnter={scheduleTooltip}
+          onMouseLeave={hideTooltip}
+          className={pillClass}
+        >
+          {content}
+        </span>
+      )}
+      {tooltip &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            role="tooltip"
+            style={{
+              position: "fixed",
+              left: tooltip.left,
+              top: tooltip.top,
+              transform: tooltip.below ? "none" : "translateY(-100%)",
+            }}
+            className="pointer-events-none z-50 flex min-w-[112px] max-w-[240px] flex-col gap-1 rounded-lg border border-line bg-bg px-2.5 py-2 text-[11.5px] leading-snug text-fg shadow-lg"
+          >
+            <div className="flex items-center gap-1.5 text-[11px] font-medium text-fg-2">
+              <span className="shrink-0 text-[12px]" aria-hidden>
+                {meta.emoji}
+              </span>
+              <span>{(group.users?.length ?? 0) === 0 ? `${meta.label} (${group.count})` : meta.label}</span>
+            </div>
+            {(group.users?.length ?? 0) > 0 && (
+              <ul className="flex flex-col gap-0.5">
+                {group.users!.map((login) => (
+                  <li key={login} className="truncate text-fg">
+                    {login}
+                  </li>
+                ))}
+                {group.count > group.users!.length && (
+                  <li className="text-[11px] text-fg-2">and {group.count - group.users!.length} more</li>
+                )}
+              </ul>
+            )}
+          </div>,
+          document.body,
+        )}
+    </>
+  );
+}
+
 /** Emoji reaction pills with an optional picker popover to add or toggle reactions. */
 export function ReactionsBar({
   reactions,
@@ -34,54 +176,15 @@ export function ReactionsBar({
   const interactive = canReact && Boolean(onToggle);
   return (
     <div className={cn("flex flex-wrap items-center", compact ? "gap-1" : "gap-1.5", className)}>
-      {reactions.map((group) => {
-        const meta = REACTION_META[group.content];
-        const title = `${meta.label} (${group.count})`;
-        const pillClass = cn(
-          "inline-flex items-center rounded-full border leading-none transition-colors",
-          compact ? "h-5 gap-1 px-1.5 text-[11px]" : "h-6 gap-1.5 px-2 text-[11.5px]",
-          group.viewerHasReacted
-            ? "border-accent/45 bg-accent-soft text-accent"
-            : "border-line bg-bg text-fg-2",
-          interactive &&
-            (group.viewerHasReacted ? "hover:border-accent/70 hover:bg-accent-soft/80" : "hover:bg-hover hover:text-fg"),
-        );
-
-        if (!interactive || !onToggle) {
-          return (
-            <span key={group.content} title={title} className={pillClass}>
-              <span className={compact ? "text-[11px]" : "text-[12px]"} aria-hidden>
-                {meta.emoji}
-              </span>
-              <span className={cn("tabular-nums", group.viewerHasReacted ? "font-semibold" : "font-medium")}>
-                {group.count}
-              </span>
-            </span>
-          );
-        }
-
-        return (
-          <button
-            key={group.content}
-            type="button"
-            title={title}
-            aria-label={title}
-            aria-pressed={group.viewerHasReacted}
-            onClick={(event) => {
-              event.stopPropagation();
-              onToggle(group.content, !group.viewerHasReacted);
-            }}
-            className={pillClass}
-          >
-            <span className={compact ? "text-[11px]" : "text-[12px]"} aria-hidden>
-              {meta.emoji}
-            </span>
-            <span className={cn("tabular-nums", group.viewerHasReacted ? "font-semibold" : "font-medium")}>
-              {group.count}
-            </span>
-          </button>
-        );
-      })}
+      {reactions.map((group) => (
+        <ReactionPill
+          key={group.content}
+          group={group}
+          compact={compact}
+          interactive={interactive}
+          onToggle={onToggle}
+        />
+      ))}
       {interactive && showAddButton && onToggle && (
         <AddReactionButton reactions={reactions} compact={compact} onToggle={onToggle} />
       )}
@@ -173,7 +276,7 @@ export function AddReactionButton({
           aria-label="Add reaction"
           className={cn(
             "inline-flex shrink-0 items-center justify-center rounded-full border border-line transition-colors hover:bg-hover hover:text-fg",
-            compact ? "h-5 w-6" : "h-6 w-7",
+            compact ? "h-5 w-5" : "h-6 w-6",
             open ? "bg-hover text-fg" : "bg-bg text-fg-3",
           )}
         >

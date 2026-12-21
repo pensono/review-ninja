@@ -17,14 +17,20 @@ private struct WireActor: Decodable, Sendable {
 }
 
 private struct WireReactionGroup: Decodable, Sendable {
-    struct Reactors: Decodable, Sendable { var totalCount: Int }
+    struct Reactor: Decodable, Sendable { var login: String? }
+    struct Reactors: Decodable, Sendable {
+        var totalCount: Int
+        var nodes: [Reactor?]?
+    }
     var content: String
     var viewerHasReacted: Bool
     var reactors: Reactors
 
     var group: ReactionGroup? {
         guard reactors.totalCount > 0, let kind = ReactionContent(rawValue: content) else { return nil }
-        return ReactionGroup(content: kind, count: reactors.totalCount, viewerHasReacted: viewerHasReacted)
+        let users = (reactors.nodes ?? []).compactMap { $0?.login }.filter { !$0.isEmpty }
+        return ReactionGroup(
+            content: kind, count: reactors.totalCount, viewerHasReacted: viewerHasReacted, users: users)
     }
 }
 
@@ -718,6 +724,33 @@ extension GitHubClient {
         try await rest("/repos/\(ref.owner)/\(ref.repo)/pulls/\(ref.number)/files?per_page=\(pageSize)&page=\(page)")
     }
 
+    private func fetchCommentReactors(ids: [String]) async -> [String: [ReactionGroup]] {
+        struct Node: Decodable, Sendable {
+            var id: String?
+            var reactionGroups: [WireReactionGroup]?
+        }
+        struct Response: Decodable, Sendable { var nodes: [Node?] }
+
+        var byID: [String: [ReactionGroup]] = [:]
+        var offset = 0
+        while offset < ids.count {
+            let batch = Array(ids[offset..<min(offset + 100, ids.count)])
+            offset += 100
+            guard
+                let data: Response = try? await graphql(
+                    Queries.commentReactors,
+                    variables: ["ids": .array(batch.map { .string($0) })],
+                    allowMissing: true
+                )
+            else { continue }
+            for node in data.nodes {
+                guard let id = node?.id, let groups = node?.reactionGroups else { continue }
+                byID[id] = groups.compactMap(\.group)
+            }
+        }
+        return byID
+    }
+
     private func remainingViewedStates(_ ref: PullRef, after first: PageInfo?) async throws -> [WireViewedFile] {
         struct Files: Decodable, Sendable { var files: Page<WireViewedFile> }
         var out: [WireViewedFile] = []
@@ -819,7 +852,20 @@ extension GitHubClient {
                 viewed: viewed[file.filename] ?? false)
         }
 
-        let threads = (pull.reviewThreads.nodes + (try await moreThreads)).map(\.thread)
+        var threads = (pull.reviewThreads.nodes + (try await moreThreads)).map(\.thread)
+        let reactedCommentIDs = threads.flatMap { $0.comments }.compactMap { $0.reactions.isEmpty ? nil : $0.id }
+        if !reactedCommentIDs.isEmpty {
+            let reactorsByComment = await fetchCommentReactors(ids: reactedCommentIDs)
+            if !reactorsByComment.isEmpty {
+                for t in threads.indices {
+                    for c in threads[t].comments.indices {
+                        if let hydrated = reactorsByComment[threads[t].comments[c].id] {
+                            threads[t].comments[c].reactions = hydrated
+                        }
+                    }
+                }
+            }
+        }
         let timeline = pull.timelineItems.nodes + (try await moreTimeline)
         let openCodexFindings = threads.filter { !$0.isResolved && $0.comments.first?.author?.login == codexLogin }.count
         let posts =

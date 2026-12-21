@@ -511,6 +511,7 @@ function invalidate(client: QueryClient, ref: PullRef, records: PullRecord[]) {
 async function sendToggle(client: QueryClient, ref: PullRef, action: PullToggle) {
   const queryKey = keys.pull(ref);
   const pull = client.getQueryData<PullDetail>(queryKey);
+  const viewerLogin = client.getQueryData<{ signedIn: boolean; viewer?: { login: string } }>(keys.session)?.viewer?.login;
   const on = isOn(action);
   try {
     const changed = await toggle<PullDetail>(client, {
@@ -518,7 +519,7 @@ async function sendToggle(client: QueryClient, ref: PullRef, action: PullToggle)
       key: toggleKey(action),
       on,
       current: pull ? isOnIn(pull, action) : !on,
-      show: (pull, on) => withToggle(pull, turned(action, on)),
+      show: (pull, on) => withToggle(pull, turned(action, on), viewerLogin),
       send: (on) => api.act(ref, turned(action, on)),
     });
     if (changed) await invalidate(client, ref, affects(action));

@@ -54,4 +54,24 @@ import Testing
         #expect(togglingReaction(.heart, on: false, in: hearted)[1] == ReactionGroup(content: .heart, count: 1, viewerHasReacted: false))
         #expect(togglingReaction(.thumbsUp, on: false, in: added) == start)
     }
+
+    @Test func reactionTooltipFormatsReactorsAndUpdatesOptimistically() {
+        #expect(ReactionGroup(content: .thumbsUp, count: 2).reactorsTooltip == "Thumbs up (2)")
+        #expect(ReactionGroup(content: .thumbsUp, count: 1, users: ["alice"]).reactorsTooltip == "alice")
+        #expect(ReactionGroup(content: .thumbsUp, count: 2, users: ["alice", "bob"]).reactorsTooltip == "alice and bob")
+        #expect(
+            ReactionGroup(content: .thumbsUp, count: 3, users: ["alice", "bob", "carol"]).reactorsTooltip
+                == "alice, bob, and carol")
+        #expect(
+            ReactionGroup(content: .thumbsUp, count: 5, users: ["alice", "bob"]).reactorsTooltip
+                == "alice, bob, and 3 more")
+
+        let initial = [ReactionGroup(content: .heart, count: 1, viewerHasReacted: false, users: ["alice"])]
+        let added = togglingReaction(.heart, on: true, viewer: "ethan", in: initial)
+        #expect(added[0].users == ["alice", "ethan"])
+        #expect(added[0].reactorsTooltip == "alice and ethan")
+
+        let removed = togglingReaction(.heart, on: false, viewer: "ethan", in: added)
+        #expect(removed[0].users == ["alice"])
+    }
 }

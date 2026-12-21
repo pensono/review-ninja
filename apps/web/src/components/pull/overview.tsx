@@ -998,6 +998,7 @@ export function Overview({
   const hasSide = pull.reviewers.length > 0 || pull.checks.length > 0 || pull.bots.length > 0 || canEditReviewers;
   const showReviewers = pull.reviewers.length > 0 || reviewBots.length > 0 || canEditReviewers;
   const noReviewersYet = pull.reviewers.length === 0 && reviewBots.length === 0;
+  const showPullReactions = (pull.reactions?.length ?? 0) > 0 || Boolean(pull.viewerCanReact && onReact);
   return (
     <div className="@container h-full overflow-y-auto bg-bg">
       <div className={cn("mx-auto px-8 pt-8 pb-[50vh]", hasSide ? "max-w-[1276px]" : "max-w-[944px]")}>
@@ -1087,6 +1088,17 @@ export function Overview({
           <DiffStat additions={pull.additions} deletions={pull.deletions} />
           <span className="text-fg-3">·</span>
           <span title={new Date(pull.updatedAt).toLocaleString()}>updated <Ago at={pull.updatedAt} phrase /></span>
+          {showPullReactions && (
+            <>
+              <span className="text-fg-3">·</span>
+              <ReactionsBar
+                reactions={pull.reactions ?? []}
+                canReact={Boolean(pull.viewerCanReact && onReact)}
+                compact
+                onToggle={onReact ? (content, reacted) => void onReact(pull.id, content, reacted) : undefined}
+              />
+            </>
+          )}
         </div>
 
         <div
@@ -1101,14 +1113,6 @@ export function Overview({
               <Markdown html={pull.bodyHTML} />
             ) : (
               <span className="text-fg-3">No description provided.</span>
-            )}
-            {((pull.reactions?.length ?? 0) > 0 || (pull.viewerCanReact && onReact)) && (
-              <ReactionsBar
-                reactions={pull.reactions ?? []}
-                canReact={Boolean(pull.viewerCanReact && onReact)}
-                onToggle={onReact ? (content, reacted) => void onReact(pull.id, content, reacted) : undefined}
-                className="mt-3"
-              />
             )}
           </div>
 
