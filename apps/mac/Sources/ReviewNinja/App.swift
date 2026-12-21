@@ -9,7 +9,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Run from the command line there is no bundle to say this is a regular app.
         NSApp.setActivationPolicy(.regular)
-        NSApp.activate(ignoringOtherApps: true)
+        #if DEBUG
+        let activate = DevReload.shouldActivateOnLaunch
+        #else
+        let activate = true
+        #endif
+        if activate {
+            NSApp.activate(ignoringOtherApps: true)
+        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -31,12 +38,7 @@ struct ReviewNinjaApp: App {
 
     var body: some Scene {
         Window("Review Ninja", id: "main") {
-            RootView(app: app, quickOpen: quickOpen)
-                .task {
-                    delegate.onTerminate = { [app] in app.flushPlaces() }
-                    keys.install(app: app, quickOpen: quickOpen)
-                    await app.start()
-                }
+            MainWindowRoot(app: app, quickOpen: quickOpen, delegate: delegate, keys: keys)
         }
         .defaultSize(width: 1440, height: 900)
         .commands { AppCommands(app: app, keys: keys, updater: updater) }
@@ -49,6 +51,41 @@ struct ReviewNinjaApp: App {
         Settings {
             SettingsView(app: app)
         }
+    }
+}
+
+private struct MainWindowRoot: View {
+    let app: AppModel
+    let quickOpen: QuickOpenModel
+    let delegate: AppDelegate
+    let keys: KeyCommands
+    @Environment(\.openSettings) private var openSettings
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        RootView(app: app, quickOpen: quickOpen)
+            .task {
+                delegate.onTerminate = { [app] in
+                    #if DEBUG
+                    DevReload.shared.saveSnapshot(app: app)
+                    #endif
+                    app.flushPlaces()
+                }
+                keys.install(app: app, quickOpen: quickOpen)
+                #if DEBUG
+                DevReload.shared.installSignalHandler(app: app)
+                if let snapshot = DevReload.shared.consumeSnapshotAndPrepare(app: app) {
+                    Task {
+                        await DevReload.shared.restoreWindows(
+                            snapshot,
+                            openSettings: openSettings,
+                            openWindow: openWindow
+                        )
+                    }
+                }
+                #endif
+                await app.start()
+            }
     }
 }
 

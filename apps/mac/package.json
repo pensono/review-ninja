@@ -8,6 +8,7 @@
     "build": "./scripts/bundle.sh",
     "start": "./scripts/bundle.sh && open \"dist/Review Ninja.app\"",
     "dev": "./scripts/dev.sh",
+    "watch": "node ./scripts/dev-watch.mjs",
     "test": "./scripts/test.sh",
     "signing-secrets": "node scripts/export-signing-secrets.ts",
     "signing-secrets:upload": "node scripts/export-signing-secrets.ts --upload"

@@ -1537,7 +1537,13 @@ final class AppModel {
             )
             refreshInbox()
             refreshSaved()
-            if let pull { pull.reload() } else { restoreLastPull() }
+            if showingTriage {
+                refreshTriage()
+            } else if let pull {
+                pull.reload()
+            } else {
+                restoreLastPull()
+            }
         } catch {
             let rejected = (error as? GitHubError)?.status == 401
             if rejected {
@@ -1563,7 +1569,13 @@ final class AppModel {
         self.client = client
         refreshInbox()
         refreshSaved()
-        if let pull { pull.reload() } else { restoreLastPull() }
+        if showingTriage {
+            refreshTriage()
+        } else if let pull {
+            pull.reload()
+        } else {
+            restoreLastPull()
+        }
         do {
             let viewer = try await client.viewer()
             guard viewer.login != shown.login else {
@@ -2023,7 +2035,7 @@ final class AppModel {
     }
 
     private func restoreLastPull() {
-        guard pull == nil, let saved = defaults.string(forKey: "lastPull") else { return }
+        guard !showingTriage, pull == nil, let saved = defaults.string(forKey: "lastPull") else { return }
         open(PullRef(parsing: saved))
     }
 

@@ -43,11 +43,88 @@ else
   export REVIEW_NINJA_APPSTORE=0
 fi
 
-swift build -c "$config" --product ReviewNinja
+if [[ "${SKIP_SWIFT_BUILD:-0}" != "1" ]]; then
+  swift build -c "$config" --product ReviewNinja
+fi
 build="$(swift build -c "$config" --show-bin-path)"
 
 name="Review Ninja"
 app="$dir/$name.app"
+stamp="$dir/.dev-bundle-stamp"
+
+detect_dev_identity() {
+  local identities
+  identities="$(security find-identity -v -p codesigning 2>/dev/null || true)"
+  if grep -Fq '"Review Ninja Development"' <<< "$identities"; then
+    echo "Review Ninja Development"
+    return 0
+  fi
+  local apple_dev
+  apple_dev="$(sed -n 's/.*"\(Apple Development:[^"]*\)".*/\1/p' <<< "$identities" | head -n 1)"
+  if [[ -n "$apple_dev" ]]; then
+    echo "$apple_dev"
+    return 0
+  fi
+  echo "-"
+}
+
+dev_local_signing="false"
+if [[ -n "${CODESIGN_IDENTITY+x}" ]]; then
+  identity="${CODESIGN_IDENTITY:-"-"}"
+elif [[ "$config" == "debug" ]]; then
+  identity="$(detect_dev_identity)"
+  if [[ "$identity" == "-" && -z "${CI:-}" ]]; then
+    echo "No local dev signing certificate found; running ./scripts/setup-dev-cert.sh…"
+    ./scripts/setup-dev-cert.sh
+    identity="$(detect_dev_identity)"
+  fi
+  if [[ "$identity" != "-" ]]; then
+    dev_local_signing="true"
+  fi
+else
+  identity="-"
+fi
+
+expected_stamp="identity=${identity};appstore=${is_appstore};skip_fx=${SKIP_EMBEDDED_FX:-0}"
+
+can_incremental_debug() {
+  [[ "$config" == "debug" ]] || return 1
+  [[ "${FULL_BUNDLE:-0}" != "1" ]] || return 1
+  [[ "$is_appstore" == "false" ]] || return 1
+  [[ -z "${PROVISIONING_PROFILE:-}" && -z "${MARKETING_VERSION:-}" && -z "${BUILD_NUMBER:-}" ]] || return 1
+  [[ -x "$app/Contents/MacOS/$name" ]] || return 1
+  [[ -f "$app/Contents/Info.plist" && ! "Resources/Info.plist" -nt "$app/Contents/Info.plist" ]] || return 1
+  [[ -d "$app/Contents/Resources/Highlightr_Highlightr.bundle" ]] || return 1
+  [[ -d "$app/Contents/Frameworks/Sparkle.framework" ]] || return 1
+  [[ -f "$stamp" && "$(cat "$stamp")" == "$expected_stamp" ]] || return 1
+  return 0
+}
+
+sync_if_newer() {
+  local src="$1" dst="$2"
+  if [[ ! -e "$dst" || "$src" -nt "$dst" ]]; then
+    cp "$src" "$dst"
+  fi
+}
+
+if can_incremental_debug; then
+  sync_if_newer Resources/AppIcon.icns "$app/Contents/Resources/AppIcon.icns"
+  sync_if_newer Resources/mermaid.min.js "$app/Contents/Resources/mermaid.min.js"
+  sync_if_newer ../web/src/lib/browser-mcp.js "$app/Contents/Resources/browser-mcp.js"
+  sync_if_newer ../web/src/lib/mcp-page.html "$app/Contents/Resources/mcp-page.html"
+  sync_if_newer ../web/src/lib/mcp-streamdown.bundle.js "$app/Contents/Resources/mcp-streamdown.bundle.js"
+
+  tmp_bin="$app/Contents/MacOS/$name.tmp.$$"
+  cp "$build/ReviewNinja" "$tmp_bin"
+  if ! otool -l "$tmp_bin" | grep -q "@executable_path/../Frameworks"; then
+    install_name_tool -add_rpath "@executable_path/../Frameworks" "$tmp_bin"
+  fi
+  mv -f "$tmp_bin" "$app/Contents/MacOS/$name"
+  codesign --force --sign "$identity" "$app"
+  echo "Updated $(pwd)/$app (incremental)"
+  exit 0
+fi
+
 staging="$dir/$name.app.new"
 rm -rf "$staging"
 mkdir -p "$staging/Contents/MacOS" "$staging/Contents/Resources"
@@ -88,6 +165,16 @@ embed_fx() {
   esac
 
   local version="${FX_VERSION:-}"
+  if [[ -z "$version" && "$config" == "debug" && "${FORCE_FX_CHECK:-0}" != "1" ]]; then
+    local existing_cached
+    existing_cached="$(ls -td .build/fx-cache/*-"${fx_arch}"/fx 2>/dev/null | head -n 1 || true)"
+    if [[ -n "$existing_cached" && -x "$existing_cached" ]]; then
+      mkdir -p "$staging/Contents/Helpers"
+      cp "$existing_cached" "$target"
+      chmod 755 "$target"
+      return 0
+    fi
+  fi
   if [[ -z "$version" ]]; then
     version="$(curl -fsSL --connect-timeout 5 --max-time 15 https://releases.fx.sh/latest.txt 2>/dev/null | tr -d '[:space:]' || true)"
   fi
@@ -194,39 +281,6 @@ sign_helpers() {
   codesign "$@" "$helper"
 }
 
-detect_dev_identity() {
-  local identities
-  identities="$(security find-identity -v -p codesigning 2>/dev/null || true)"
-  if grep -Fq '"Review Ninja Development"' <<< "$identities"; then
-    echo "Review Ninja Development"
-    return 0
-  fi
-  local apple_dev
-  apple_dev="$(sed -n 's/.*"\(Apple Development:[^"]*\)".*/\1/p' <<< "$identities" | head -n 1)"
-  if [[ -n "$apple_dev" ]]; then
-    echo "$apple_dev"
-    return 0
-  fi
-  echo "-"
-}
-
-dev_local_signing="false"
-if [[ -n "${CODESIGN_IDENTITY+x}" ]]; then
-  identity="${CODESIGN_IDENTITY:-"-"}"
-elif [[ "$config" == "debug" ]]; then
-  identity="$(detect_dev_identity)"
-  if [[ "$identity" == "-" && -z "${CI:-}" ]]; then
-    echo "No local dev signing certificate found; running ./scripts/setup-dev-cert.sh…"
-    ./scripts/setup-dev-cert.sh
-    identity="$(detect_dev_identity)"
-  fi
-  if [[ "$identity" != "-" ]]; then
-    dev_local_signing="true"
-  fi
-else
-  identity="-"
-fi
-
 if [[ "$identity" == "-" ]]; then
   # An ad-hoc signature covering Sparkle, helpers, and the whole bundle. Without one a
   # downloaded copy is reported as damaged rather than from an unidentified developer.
@@ -330,4 +384,7 @@ fi
 
 rm -rf "$app"
 mv "$staging" "$app"
+if [[ "$config" == "debug" ]]; then
+  printf '%s\n' "$expected_stamp" > "$stamp"
+fi
 echo "Built $(pwd)/$app"

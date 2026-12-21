@@ -1,7 +1,7 @@
 import ReviewCore
 import SwiftUI
 
-enum SettingsTab: Hashable {
+enum SettingsTab: String, Hashable, Codable {
     case diff, review, search, sidebar, triage, logins
 }
 
@@ -30,6 +30,17 @@ struct SettingsView: View {
         }
         .onAppear(perform: openEditingSection)
         .onChange(of: app.editingSectionID) { openEditingSection() }
+        #if DEBUG
+        .onAppear {
+            DevReload.shared.settingsDidAppear(
+                expandedSections: &expanded,
+                expandedTriage: &expandedTriage
+            )
+        }
+        .onDisappear { DevReload.shared.settingsDidDisappear() }
+        .onChange(of: expanded) { _, value in DevReload.shared.settingsExpandedSections = value }
+        .onChange(of: expandedTriage) { _, value in DevReload.shared.settingsExpandedTriage = value }
+        #endif
     }
 
     /// A tab with its symbol drawn as a plain image. The toolbar draws symbols larger when Settings opens than after

@@ -8,6 +8,11 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+if [[ "${1:-}" == "--watch" || "${1:-}" == "-w" ]]; then
+  shift
+  exec node ./scripts/dev-watch.mjs "$@"
+fi
+
 ./scripts/bundle.sh debug
 # Copies the app's unified log messages (info and above) to stderr, unredacted.
 export OS_ACTIVITY_DT_MODE=YES

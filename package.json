@@ -12,6 +12,7 @@
     "typecheck": "pnpm --filter @review-ninja/web typecheck",
     "test": "pnpm --filter @review-ninja/web test",
     "mac:dev": "pnpm --filter @review-ninja/mac dev",
+    "mac:watch": "pnpm --filter @review-ninja/mac watch",
     "mac:build": "pnpm --filter @review-ninja/mac build",
     "mac:run": "pnpm --filter @review-ninja/mac start",
     "mac:test": "pnpm --filter @review-ninja/mac test",
