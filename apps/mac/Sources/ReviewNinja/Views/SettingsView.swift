@@ -10,6 +10,9 @@ struct SettingsView: View {
     @State private var expanded: Set<String> = []
     @State private var drag: SectionDrag?
     @State private var rowHeights: [String: CGFloat] = [:]
+    @State private var expandedTriage: Set<String> = []
+    @State private var triageDrag: SectionDrag?
+    @State private var triageRowHeights: [String: CGFloat] = [:]
     @State private var githubTokenInput = ""
     @State private var editingGitHubToken = false
     @State private var waitingForCLILogin = false
@@ -53,7 +56,7 @@ struct SettingsView: View {
     private func pane(_ content: some View) -> some View {
         Form { content }
             .formStyle(.grouped)
-            .frame(width: 460)
+            .frame(width: 540)
             .fixedSize(horizontal: false, vertical: true)
     }
 
@@ -745,7 +748,32 @@ struct SettingsView: View {
         editingCursorKey = false
     }
 
+    private func toggleTriage(_ id: String) {
+        if expandedTriage.remove(id) == nil { expandedTriage.insert(id) }
+    }
+
     @ViewBuilder private var triage: some View {
+        Section {
+            if app.triageLists.isEmpty {
+                Text("No triage lists yet.")
+                    .foregroundStyle(.secondary)
+            } else {
+                triageSectionList
+            }
+        } header: {
+            Text("Lists")
+        } footer: {
+            VStack(alignment: .leading, spacing: 8) {
+                Button("New List") {
+                    let list = app.addTriageList(TriageList())
+                    withAnimation(.snappy(duration: 0.2)) { _ = expandedTriage.insert(list.id) }
+                }
+                Text("Top to bottom, as Triage lists them; drag the handles to reorder them.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+
         Section {
             Picker(
                 "Row layout",
@@ -758,6 +786,8 @@ struct SettingsView: View {
                 "Hide pinned pull requests",
                 isOn: Binding(get: { app.triageHidePinned }, set: { app.setTriageHidePinned($0) })
             )
+        } header: {
+            Text("Display")
         } footer: {
             Text(
                 "Comfortable shows two-line rows with full metadata and labels. "
@@ -765,6 +795,143 @@ struct SettingsView: View {
             )
             .font(.caption)
             .foregroundStyle(.secondary)
+        }
+    }
+
+    private static let triageListSpace = "triage-lists"
+
+    private var triageSectionList: some View {
+        let ids = app.triageLists.map(\.id)
+        let order = triageDrag?.order ?? ids
+        let byID = Dictionary(uniqueKeysWithValues: app.triageLists.map { ($0.id, $0) })
+        return VStack(spacing: 0) {
+            ForEach(Array(order.enumerated()), id: \.element) { index, id in
+                if let list = byID[id] {
+                    let dragging = triageDrag?.id == id
+                    let belowDragged = index > 0 && triageDrag.map { $0.order[index - 1] == $0.id } == true
+                    triageRow(list, ids: ids)
+                        .padding(.vertical, 7)
+                        .background {
+                            GeometryReader { geometry in
+                                Color.clear.preference(key: TriageRowHeights.self, value: [id: geometry.size.height])
+                            }
+                        }
+                        .overlay(alignment: .top) {
+                            if index > 0 && !dragging && !belowDragged { Divider() }
+                        }
+                        .background {
+                            RoundedRectangle(cornerRadius: 6)
+                                .fill(Color(nsColor: .controlBackgroundColor))
+                                .shadow(color: .black.opacity(0.25), radius: 6, y: 2)
+                                .padding(.horizontal, -6)
+                                .opacity(dragging ? 1 : 0)
+                        }
+                        .offset(y: triageDrag.map { dragging ? triageOffset(of: $0) : 0 } ?? 0)
+                        .zIndex(dragging ? 1 : 0)
+                }
+            }
+        }
+        .coordinateSpace(name: Self.triageListSpace)
+        .onPreferenceChange(TriageRowHeights.self) { triageRowHeights = $0 }
+        .padding(.vertical, -8)
+    }
+
+    private func triageTop(of id: String, in order: [String]) -> CGFloat {
+        order.prefix { $0 != id }.reduce(0) { $0 + (triageRowHeights[$1] ?? 0) }
+    }
+
+    private func triageOffset(of drag: SectionDrag) -> CGFloat {
+        let total = drag.start.reduce(0) { $0 + (triageRowHeights[$1] ?? 0) }
+        let wanted = triageTop(of: drag.id, in: drag.start) + drag.translation
+        let clamped = min(max(wanted, 0), total - (triageRowHeights[drag.id] ?? 0))
+        return clamped - triageTop(of: drag.id, in: drag.order)
+    }
+
+    private func reorderTriage(_ id: String, ids: [String]) -> some Gesture {
+        DragGesture(minimumDistance: 2, coordinateSpace: .named(Self.triageListSpace))
+            .onChanged { value in
+                var current = triageDrag ?? SectionDrag(id: id, start: ids, order: ids, translation: 0)
+                current.translation = value.translation.height
+                let center =
+                    triageTop(of: id, in: current.start) + current.translation + (triageRowHeights[id] ?? 0) / 2
+                let order = dragOrder(
+                    current.start, moving: id, center: center, heights: triageRowHeights.mapValues(Double.init))
+                if order == current.order {
+                    triageDrag = current
+                } else {
+                    current.order = order
+                    withAnimation(Self.reorderAnimation) { triageDrag = current }
+                }
+            }
+            .onEnded { _ in
+                guard let current = triageDrag else { return }
+                if current.order != current.start { app.setTriageListOrder(current.order) }
+                withAnimation(Self.reorderAnimation) { triageDrag = nil }
+            }
+    }
+
+    private func triageRow(_ list: TriageList, ids: [String]) -> some View {
+        let open = expandedTriage.contains(list.id)
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                HStack(spacing: 6) {
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .rotationEffect(.degrees(open ? 90 : 0))
+                        .frame(width: 12)
+                    Text(list.displayName).fontWeight(open ? .semibold : .regular)
+                    if !list.isConfigured {
+                        Text("No filters yet").font(.caption).foregroundStyle(.tertiary)
+                    } else if list.useRawQuery {
+                        Text("GitHub query").font(.caption).foregroundStyle(.tertiary)
+                    }
+                    Spacer()
+                }
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    withAnimation(.snappy(duration: 0.2)) { toggleTriage(list.id) }
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityAddTraits(.isButton)
+                .help(open ? "Click to close" : "Click to configure")
+
+                Image(systemName: "line.3.horizontal")
+                    .foregroundStyle(triageDrag?.id == list.id ? .secondary : .tertiary)
+                    .frame(width: 22, height: 22)
+                    .contentShape(Rectangle())
+                    .onHover { inside in inside ? NSCursor.openHand.push() : NSCursor.pop() }
+                    .gesture(reorderTriage(list.id, ids: ids))
+                    .help("Drag to reorder")
+                    .accessibilityLabel("Reorder \(list.displayName)")
+            }
+            .contextMenu {
+                if let up = moveSection(ids, list.id, by: -1) { Button("Move Up") { app.setTriageListOrder(up) } }
+                if let down = moveSection(ids, list.id, by: 1) {
+                    Button("Move Down") { app.setTriageListOrder(down) }
+                }
+                Divider()
+                Button("Delete", role: .destructive) { app.removeTriageList(list.id) }
+            }
+
+            if open {
+                TriageListEditor(
+                    app: app,
+                    list: list,
+                    showNameField: true,
+                    onDelete: {
+                        expandedTriage.remove(list.id)
+                        app.removeTriageList(list.id)
+                    }
+                ) {
+                    withAnimation(.snappy(duration: 0.2)) { toggleTriage(list.id) }
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(0.08))
+                }
+            }
         }
     }
 
@@ -978,381 +1145,205 @@ private struct RowHeights: PreferenceKey {
     }
 }
 
-/// A custom section's name and rules, laid out within the section's own row.
+private struct TriageRowHeights: PreferenceKey {
+    static let defaultValue: [String: CGFloat] = [:]
+
+    static func reduce(value: inout [String: CGFloat], nextValue: () -> [String: CGFloat]) {
+        value.merge(nextValue()) { $1 }
+    }
+}
+
+/// A custom section's name and rules, matching the Triage configure panel's single-spine pill editor.
 private struct SectionEditor: View {
     let app: AppModel
     let section: CustomSection
     let onDone: () -> Void
 
-    private static let labelWidth: CGFloat = 110
+    private static let labelWidth: CGFloat = 82
+
+    @State private var nameDraft: String
+    @State private var queryDraft: String
+    @State private var doneHovered = false
+    @FocusState private var focusedField: Field?
+
+    private enum Field: Hashable { case name, query }
+
+    init(app: AppModel, section: CustomSection, onDone: @escaping () -> Void) {
+        self.app = app
+        self.section = section
+        self.onDone = onDone
+        _nameDraft = State(initialValue: section.name)
+        _queryDraft = State(initialValue: section.rules.query)
+    }
 
     private func setRules(_ change: @escaping (inout PriorityRules) -> Void) {
         app.updateCustomSection(section.id) { change(&$0.rules) }
     }
 
-    private func row(_ label: String, help: String, @ViewBuilder field: () -> some View) -> some View {
-        HStack(alignment: .top, spacing: 8) {
-            Text(label)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .frame(width: Self.labelWidth, alignment: .trailing)
-                .padding(.top, 5)
-                .help(help)
-            field()
+    private func commitName() {
+        let trimmed = nameDraft.trimmingCharacters(in: .whitespaces)
+        if trimmed.isEmpty {
+            nameDraft = section.name
+        } else if trimmed != section.name {
+            app.updateCustomSection(section.id) { $0.name = trimmed }
         }
     }
 
-    private func note(@ViewBuilder content: () -> some View) -> some View {
-        content().padding(.leading, Self.labelWidth + 8)
+    private func commitQuery() {
+        let trimmed = queryDraft.trimmingCharacters(in: .whitespaces)
+        if trimmed != section.rules.query {
+            setRules { $0.query = trimmed }
+        }
+    }
+
+    private func commitAll() {
+        commitName()
+        commitQuery()
+    }
+
+    private func rowLabel(_ title: String, help: String, topPadding: CGFloat = 0) -> some View {
+        Text(title)
+            .font(.system(size: 12))
+            .foregroundStyle(.secondary)
+            .frame(width: Self.labelWidth, alignment: .trailing)
+            .padding(.top, topPadding)
+            .help(help)
     }
 
     var body: some View {
         let rules = section.rules
-        VStack(alignment: .leading, spacing: 10) {
-            VStack(alignment: .leading, spacing: 8) {
-                row("Name", help: "The section's title in the sidebar.") {
-                    RuleField(app: app, label: "Name", prompt: "High Priority", value: section.name) { text in
-                        let name = text.trimmingCharacters(in: .whitespaces)
-                        if !name.isEmpty { app.updateCustomSection(section.id) { $0.name = name } }
-                    }
+        VStack(alignment: .leading, spacing: 0) {
+            Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 11) {
+                GridRow(alignment: .center) {
+                    rowLabel("Name", help: "The section's title in the sidebar.")
+                    TextField("Name", text: $nameDraft, prompt: Text("High Priority"))
+                        .labelsHidden()
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 12.5))
+                        .focused($focusedField, equals: .name)
+                        .onSubmit(commitName)
                 }
-                note {
-                    Text("Lists open pull requests matching any of these:")
-                        .foregroundStyle(.secondary)
-                        .padding(.top, 2)
+
+                GridRow(alignment: .center) {
+                    Color.clear.frame(width: Self.labelWidth, height: 1)
+                    Text("Matches open pull requests matching any of these:")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.tertiary)
                 }
-                row("From people", help: "Every open pull request one of them wrote, drafts included.") {
-                    TokenSelector(
+
+                GridRow(alignment: .top) {
+                    rowLabel("Repositories", help: "Every open pull request in one of them, drafts included.", topPadding: 4)
+                    TogglePillPicker(
+                        app: app,
+                        kind: .repos,
+                        placeholder: "Filter or type owner/repo…",
+                        values: rules.repos
+                    ) { next in setRules { $0.repos = next } }
+                }
+
+                GridRow(alignment: .top) {
+                    rowLabel("People", help: "Every open pull request one of them wrote, drafts included.", topPadding: 4)
+                    TogglePillPicker(
                         app: app,
                         kind: .people,
-                        label: "From people",
-                        placeholder: "Select or type username…",
+                        placeholder: "Filter or type username…",
                         values: rules.people,
                         listedRepos: rules.repos
                     ) { next in setRules { $0.people = next } }
                 }
-                row("In repositories", help: "Every open pull request in one of them, drafts included.") {
-                    TokenSelector(
-                        app: app,
-                        kind: .repos,
-                        label: "In repositories",
-                        placeholder: "Select or type owner/repo…",
-                        values: rules.repos
-                    ) { next in setRules { $0.repos = next } }
-                }
-                row("With labels", help: "Waiting for your review and carrying one of them.") {
-                    TokenSelector(
+
+                GridRow(alignment: .top) {
+                    rowLabel("Labels", help: "Waiting for your review and carrying one of them.", topPadding: 4)
+                    TogglePillPicker(
                         app: app,
                         kind: .labels,
-                        label: "With labels",
-                        placeholder: "Select or type label…",
+                        placeholder: "Filter or type label…",
                         values: rules.labels,
                         listedRepos: rules.repos
                     ) { next in setRules { $0.labels = next } }
                 }
-                row("Matching search", help: "Any GitHub search, limited to open pull requests.") {
-                    RuleField(app: app, label: "Matching search", prompt: "org:acme label:hotfix", value: rules.query) {
-                        text in setRules { $0.query = text.trimmingCharacters(in: .whitespaces) }
-                    }
-                }
-                note {
+
+                GridRow(alignment: .center) {
+                    rowLabel("Review", help: "Your review was requested directly, not through a team.")
                     Toggle(
                         "Asked for your review by name",
                         isOn: Binding(
                             get: { rules.requestedByName },
-                            set: { value in setRules { $0.requestedByName = value } })
+                            set: { value in setRules { $0.requestedByName = value } }
+                        )
                     )
                     .toggleStyle(.checkbox)
+                    .font(.system(size: 12))
                     .help("Your review was requested directly, not through a team.")
                 }
+
+                GridRow(alignment: .center) {
+                    rowLabel("Search", help: "Any GitHub search, limited to open pull requests.")
+                    TextField("Search", text: $queryDraft, prompt: Text("org:acme label:hotfix"))
+                        .labelsHidden()
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 12, design: .monospaced))
+                        .focused($focusedField, equals: .query)
+                        .onSubmit(commitQuery)
+                }
             }
-            HStack {
-                Button("Delete Section", role: .destructive) { app.deleteCustomSection(section.id) }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+
+            Rectangle().fill(Color.primary.opacity(0.07)).frame(height: 1)
+
+            HStack(spacing: 10) {
+                Button {
+                    app.deleteCustomSection(section.id)
+                } label: {
+                    Text("Delete Section")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Color.diffDel)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .handCursor()
+
                 Spacer()
-                Button("Done", action: onDone)
+
+                Button {
+                    commitAll()
+                    onDone()
+                } label: {
+                    Text("Done")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 12)
+                        .frame(height: 22)
+                        .background(
+                            Color.accentColor.opacity(doneHovered ? 0.9 : 1),
+                            in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        )
+                        .shadow(color: Color.black.opacity(0.18), radius: 1, y: 0.5)
+                }
+                .buttonStyle(.plain)
+                .onHover { doneHovered = $0 }
+                .handCursor()
             }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 9)
         }
-        .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.quinary, in: RoundedRectangle(cornerRadius: 8))
-    }
-}
-
-/// A text field that applies its value on Return or when left, rather than on every keystroke, and can
-/// offer completions for the comma-separated entry being typed.
-private struct RuleField: View {
-    let app: AppModel
-    let label: String
-    let prompt: String
-    let value: String
-    var suggest: SuggestionKind?
-    var repos: [String] = []
-    let onCommit: (String) -> Void
-    @State private var text: String
-    @State private var focused = false
-    @State private var dismissed = false
-    @State private var highlight = 0
-    @State private var suggestions: [String] = []
-
-    init(
-        app: AppModel, label: String, prompt: String, value: String, suggest: SuggestionKind? = nil,
-        repos: [String] = [], onCommit: @escaping (String) -> Void
-    ) {
-        self.app = app
-        self.label = label
-        self.prompt = prompt
-        self.value = value
-        self.suggest = suggest
-        self.repos = repos
-        self.onCommit = onCommit
-        _text = State(initialValue: value)
-    }
-
-    private struct Lookup: Equatable {
-        var text: String
-        var focused: Bool
-        var repos: [String]
-    }
-
-    private var open: Bool { focused && !dismissed && !suggestions.isEmpty }
-    private var active: Int { min(highlight, suggestions.count - 1) }
-
-    var body: some View {
-        KeyedTextField(
-            text: Binding(get: { text }, set: { edit($0) }), label: label, prompt: prompt,
-            suggestions: open ? suggestions : [], highlight: active,
-            onFocus: { isFocused in
-                focused = isFocused
-                if !isFocused { commit() }
-            },
-            onKey: handle, onPick: accept)
-        .frame(maxWidth: .infinity)
-        // Shows the saved value once parsed, such as without entries that were not valid.
-        .onChange(of: value) { text = value }
-        .task(id: Lookup(text: text, focused: focused, repos: repos)) {
-            guard let suggest, focused else { return suggestions = [] }
-            try? await Task.sleep(for: .milliseconds(150))
-            guard !Task.isCancelled else { return }
-            let found = await app.suggestions(suggest, for: text, listedRepos: repos)
-            if !Task.isCancelled { suggestions = found }
+        .background(Color.primary.opacity(0.028), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.08))
         }
-    }
-
-    private func edit(_ next: String) {
-        text = next
-        dismissed = false
-        highlight = 0
-    }
-
-    private func accept(_ suggestion: String) {
-        edit(completeEntry(text, with: suggestion))
-    }
-
-    private func handle(_ key: KeyedTextField.Key) -> Bool {
-        switch key {
-        case .up, .down:
-            guard open else { return false }
-            highlight = (active + (key == .down ? 1 : -1) + suggestions.count) % suggestions.count
-            return true
-        case .tab:
-            guard open, !typedEntry(text).isEmpty else { return false }
-            accept(suggestions[active])
-            return true
-        case .submit:
-            if open {
-                accept(suggestions[active])
-                return true
-            }
-            commit()
-            return false
-        case .cancel:
-            guard open else { return false }
-            dismissed = true
-            return true
+        .onChange(of: focusedField) { previous, _ in
+            if previous == .name { commitName() }
+            if previous == .query { commitQuery() }
         }
-    }
-
-    private func commit() {
-        if text != value { onCommit(text) }
-    }
-}
-
-/// The suggestions shown under a rule field.
-private struct SuggestionList: View {
-    let suggestions: [String]
-    let highlight: Int
-    let width: CGFloat
-    let onPick: (String) -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(suggestions.enumerated()), id: \.element) { index, suggestion in
-                Text(suggestion)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .foregroundStyle(index == highlight ? Color.white : Color.primary)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 3)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(
-                        index == highlight ? Color.accentColor : Color.clear, in: RoundedRectangle(cornerRadius: 4)
-                    )
-                    .contentShape(Rectangle())
-                    .onTapGesture { onPick(suggestion) }
-            }
+        .onChange(of: section.name) { _, next in
+            if focusedField != .name && nameDraft != next { nameDraft = next }
         }
-        .padding(4)
-        .frame(width: width)
-        .background(Color(nsColor: .windowBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
-        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(.separator))
-    }
-}
-
-/// An AppKit text field, so the arrows, Return, Tab and Escape can be handled before the field editor's
-/// own use of them, and focus is known as soon as it arrives rather than on the first keystroke. Its
-/// suggestions float under it in a panel of their own, leaving the layout around it alone.
-private struct KeyedTextField: NSViewRepresentable {
-    enum Key { case up, down, tab, submit, cancel }
-
-    @Binding var text: String
-    let label: String
-    let prompt: String
-    let suggestions: [String]
-    let highlight: Int
-    let onFocus: (Bool) -> Void
-    /// Whether the key was handled, keeping the field from acting on it too.
-    let onKey: (Key) -> Bool
-    let onPick: (String) -> Void
-
-    func makeNSView(context: Context) -> FocusReportingField {
-        let field = FocusReportingField()
-        field.bezelStyle = .roundedBezel
-        field.placeholderString = prompt
-        field.setAccessibilityLabel(label)
-        field.lineBreakMode = .byTruncatingTail
-        field.cell?.isScrollable = true
-        field.cell?.wraps = false
-        field.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        field.delegate = context.coordinator
-        field.stringValue = text
-        return field
-    }
-
-    func updateNSView(_ field: FocusReportingField, context: Context) {
-        context.coordinator.parent = self
-        field.onFocus = { onFocus(true) }
-        if field.stringValue != text {
-            field.stringValue = text
-            field.currentEditor()?.selectedRange = NSRange(location: (text as NSString).length, length: 0)
+        .onChange(of: section.rules.query) { _, next in
+            if focusedField != .query && queryDraft != next { queryDraft = next }
         }
-        if suggestions.isEmpty {
-            context.coordinator.hideSuggestions()
-        } else {
-            context.coordinator.showSuggestions(below: field) { width in
-                SuggestionList(suggestions: suggestions, highlight: highlight, width: width, onPick: onPick)
-            }
-        }
-    }
-
-    static func dismantleNSView(_ field: FocusReportingField, coordinator: Coordinator) {
-        coordinator.hideSuggestions()
-    }
-
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: FocusReportingField, context: Context) -> CGSize? {
-        let width = proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? 200
-        return CGSize(width: width, height: nsView.intrinsicContentSize.height)
-    }
-
-    func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
-
-    final class Coordinator: NSObject, NSTextFieldDelegate {
-        var parent: KeyedTextField
-        private var panel: SuggestionPanel?
-        private var host: FirstMouseHostingView<SuggestionList>?
-
-        init(parent: KeyedTextField) { self.parent = parent }
-
-        func showSuggestions(below field: NSTextField, content: (CGFloat) -> SuggestionList) {
-            guard let window = field.window else { return }
-            let width = field.bounds.width
-            let list = content(width)
-            let host = self.host ?? FirstMouseHostingView(rootView: list)
-            host.rootView = list
-            let panel = self.panel ?? SuggestionPanel(content: host)
-            self.host = host
-            self.panel = panel
-            let height = host.fittingSize.height
-            let anchor = window.convertToScreen(field.convert(field.bounds, to: nil))
-            panel.setFrame(
-                NSRect(x: anchor.minX, y: anchor.minY - 4 - height, width: width, height: height), display: true)
-            if panel.parent !== window {
-                panel.parent?.removeChildWindow(panel)
-                window.addChildWindow(panel, ordered: .above)
-            }
-            panel.orderFront(nil)
-        }
-
-        func hideSuggestions() {
-            guard let panel, panel.isVisible else { return }
-            panel.parent?.removeChildWindow(panel)
-            panel.orderOut(nil)
-        }
-
-        func controlTextDidChange(_ notification: Notification) {
-            guard let field = notification.object as? NSTextField else { return }
-            parent.text = field.stringValue
-        }
-
-        func controlTextDidBeginEditing(_ notification: Notification) {
-            parent.onFocus(true)
-        }
-
-        func controlTextDidEndEditing(_ notification: Notification) {
-            parent.onFocus(false)
-        }
-
-        func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
-            switch selector {
-            case #selector(NSResponder.moveUp(_:)): parent.onKey(.up)
-            case #selector(NSResponder.moveDown(_:)): parent.onKey(.down)
-            case #selector(NSResponder.insertTab(_:)): parent.onKey(.tab)
-            case #selector(NSResponder.insertNewline(_:)): parent.onKey(.submit)
-            case #selector(NSResponder.cancelOperation(_:)): parent.onKey(.cancel)
-            default: false
-            }
-        }
-    }
-
-    final class FocusReportingField: NSTextField {
-        var onFocus: (() -> Void)?
-
-        override func becomeFirstResponder() -> Bool {
-            let became = super.becomeFirstResponder()
-            if became { onFocus?() }
-            return became
-        }
-    }
-
-    /// Never key, so typing stays in the field while the suggestions show.
-    final class SuggestionPanel: NSPanel {
-        init(content: NSView) {
-            super.init(
-                contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
-            contentView = content
-            isOpaque = false
-            backgroundColor = .clear
-            hasShadow = true
-            isReleasedWhenClosed = false
-            hidesOnDeactivate = true
-        }
-
-        override var canBecomeKey: Bool { false }
-        override var canBecomeMain: Bool { false }
-    }
-
-    /// Takes the click that picks a suggestion even though its panel is never key.
-    final class FirstMouseHostingView<Content: View>: NSHostingView<Content> {
-        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+        .onDisappear(perform: commitAll)
     }
 }

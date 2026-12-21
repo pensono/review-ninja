@@ -1977,8 +1977,15 @@ final class AppModel {
     func moveTriageList(_ id: String, by delta: Int) {
         let ids = triageLists.map(\.id)
         guard let reordered = moveSection(ids, id, by: delta) else { return }
+        setTriageListOrder(reordered)
+    }
+
+    func setTriageListOrder(_ ids: [String]) {
         let byID = Dictionary(uniqueKeysWithValues: triageLists.map { ($0.id, $0) })
-        setTriageLists(reordered.compactMap { byID[$0] })
+        let ordered = ids.compactMap { byID[$0] }
+        let seen = Set(ordered.map(\.id))
+        let remaining = triageLists.filter { !seen.contains($0.id) }
+        setTriageLists(ordered + remaining)
     }
 
     private func setTriageLists(_ lists: [TriageList]) {

@@ -753,7 +753,7 @@ export function Sidebar({ session }: { session: Session }) {
             onClose={closeEmptyMenu}
           />
         )}
-        <div className="mb-2.5 border-b border-line-soft pb-2">
+        <div className="mb-2">
           <Link
             href="/triage"
             aria-current={triageActive ? "page" : undefined}

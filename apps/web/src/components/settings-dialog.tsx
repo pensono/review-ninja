@@ -16,9 +16,10 @@ import {
   Search,
   Upload,
 } from "lucide-react";
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 
-import { TokenSelector } from "@/components/token-selector";
+import { TogglePillPicker } from "@/components/token-selector";
+import { TriageListEditor } from "@/components/triage/triage-view";
 import { Button, Dialog } from "@/components/ui";
 import { ApiFailure, api, keys, type GitHubLoginMethod } from "@/lib/api";
 import {
@@ -41,7 +42,6 @@ import { MAX_CONTEXT_LINES } from "@/lib/search";
 import type { CommentDisplayStyle } from "@/lib/diff/layout";
 import { MAX_STICKY_MAX_LINES, MIN_STICKY_MAX_LINES, type StickyModel } from "@/lib/diff/sticky-scopes";
 import { moveSection, newSection, sidebarSections, type CustomSection } from "@/lib/sections";
-import { completeEntry, type SuggestionKind, typedEntry } from "@/lib/suggestions";
 import {
   chosenTheme,
   DEFAULT_DARK_THEME,
@@ -51,8 +51,13 @@ import {
   type SyntaxKind,
   type SyntaxTheme,
 } from "@/lib/syntax-theme";
-import { useSuggestions } from "@/lib/use-suggestions";
-import type { TriageRowStyle } from "@/lib/triage";
+import {
+  createTriageList,
+  isTriageListConfigured,
+  triageDisplayName,
+  type TriageList,
+  type TriageRowStyle,
+} from "@/lib/triage";
 import { cn } from "@/lib/util";
 
 /** Where the dialog opens: a tab, and in the Sidebar tab a custom section to edit. */
@@ -115,123 +120,6 @@ function setRules(id: string, patch: Partial<PriorityRules>) {
   updateSection(id, (section) => ({ ...section, rules: { ...section.rules, ...patch } }));
 }
 
-/**
- * A text field that applies its value on Enter or when left, rather than on every keystroke, and can offer
- * completions for the comma-separated entry being typed.
- */
-function RuleField({
-  label,
-  detail,
-  placeholder,
-  value,
-  onCommit,
-  suggest,
-  repos = [],
-  mono = false,
-}: {
-  label: string;
-  detail: string;
-  placeholder: string;
-  value: string;
-  onCommit: (text: string) => void;
-  suggest?: SuggestionKind;
-  repos?: readonly string[];
-  mono?: boolean;
-}) {
-  const [text, setText] = useState(value);
-  const [seen, setSeen] = useState(value);
-  const [focused, setFocused] = useState(false);
-  const [dismissed, setDismissed] = useState(false);
-  const [highlight, setHighlight] = useState(0);
-  const listId = useId();
-  // Follows the saved value when it changes from elsewhere, such as parsing away invalid entries.
-  if (value !== seen) {
-    setSeen(value);
-    setText(value);
-  }
-  const suggestions = useSuggestions(suggest, text, repos, focused);
-  const open = focused && !dismissed && suggestions.length > 0;
-  const active = Math.min(highlight, suggestions.length - 1);
-
-  const commit = () => {
-    if (text !== value) onCommit(text);
-  };
-  const edit = (next: string) => {
-    setText(next);
-    setDismissed(false);
-    setHighlight(0);
-  };
-  const onKeyDown = (event: React.KeyboardEvent) => {
-    if (open && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
-      event.preventDefault();
-      const step = event.key === "ArrowDown" ? 1 : -1;
-      setHighlight((active + step + suggestions.length) % suggestions.length);
-    } else if (open && (event.key === "Enter" || (event.key === "Tab" && typedEntry(text)))) {
-      event.preventDefault();
-      edit(completeEntry(text, suggestions[active]));
-    } else if (open && event.key === "Escape") {
-      event.stopPropagation();
-      setDismissed(true);
-    } else if (event.key === "Enter") {
-      commit();
-    }
-  };
-
-  return (
-    <label className="contents" title={detail}>
-      <span className="text-right text-fg-2">{label}</span>
-      <div className="relative min-w-0">
-        <input
-          value={text}
-          placeholder={placeholder}
-          spellCheck={false}
-          autoComplete="off"
-          role={suggest && "combobox"}
-          aria-expanded={suggest && open}
-          aria-controls={suggest && listId}
-          aria-activedescendant={open ? `${listId}-${active}` : undefined}
-          onChange={(event) => edit(event.target.value)}
-          onFocus={() => setFocused(true)}
-          onBlur={() => {
-            setFocused(false);
-            commit();
-          }}
-          onKeyDown={onKeyDown}
-          className={cn(
-            "selectable h-7 w-full rounded-md border border-line bg-bg px-2 outline-none placeholder:text-fg-3 focus:border-accent",
-            mono && "font-mono text-[12px]",
-          )}
-        />
-        {open && (
-          <ul
-            id={listId}
-            role="listbox"
-            aria-label={label}
-            className="absolute top-full right-0 left-0 z-20 mt-1 max-h-60 overflow-auto rounded-md border border-line bg-raised py-1 shadow-popover"
-          >
-            {suggestions.map((suggestion, index) => (
-              <li
-                key={suggestion}
-                id={`${listId}-${index}`}
-                role="option"
-                aria-selected={index === active}
-                onMouseDown={(event) => {
-                  event.preventDefault();
-                  edit(completeEntry(text, suggestion));
-                }}
-                onMouseEnter={() => setHighlight(index)}
-                className={cn("truncate px-2 py-1", index === active && "bg-active")}
-              >
-                {suggestion}
-              </li>
-            ))}
-          </ul>
-        )}
-      </div>
-    </label>
-  );
-}
-
 const CONTEXT_CHOICES = Array.from({ length: MAX_CONTEXT_LINES + 1 }, (_, n) => n);
 
 const TABS = [
@@ -265,7 +153,7 @@ export function SettingsDialog({ target, onClose }: { target: SettingsTarget; on
   const tabs = useRef<HTMLDivElement>(null);
 
   return (
-    <Dialog onClose={onClose} label="Settings" align="top" className="max-w-[530px]">
+    <Dialog onClose={onClose} label="Settings" align="top" className="max-w-[560px]">
       <div
         ref={tabs}
         role="tablist"
@@ -1623,32 +1511,196 @@ function FxLoginSetting() {
 
 function TriageSettings() {
   const prefs = usePrefs();
+  const lists = prefs.triageLists;
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
+  const [drag, setDrag] = useState<{ id: string; order: string[] } | null>(null);
+  const listRef = useRef<HTMLUListElement>(null);
+
+  const byId = new Map(lists.map((item) => [item.id, item]));
+  const order = drag?.order ?? lists.map((item) => item.id);
+
+  const toggle = (id: string) =>
+    setExpanded((current) => {
+      const next = new Set(current);
+      if (!next.delete(id)) next.add(id);
+      return next;
+    });
+
+  const applyOrder = (ids: string[]) => {
+    const map = new Map(lists.map((item) => [item.id, item]));
+    const ordered = ids.map((id) => map.get(id)).filter((item): item is TriageList => item !== undefined);
+    setPrefs({ triageLists: ordered });
+  };
+
+  const add = () => {
+    const next = createTriageList();
+    setPrefs({ triageLists: [...lists, next] });
+    setExpanded((current) => new Set([...current, next.id]));
+  };
+
+  const update = (next: TriageList) => {
+    setPrefs({ triageLists: lists.map((item) => (item.id === next.id ? next : item)) });
+  };
+
+  const remove = (id: string) => {
+    setExpanded((current) => {
+      const next = new Set(current);
+      next.delete(id);
+      return next;
+    });
+    setPrefs({ triageLists: lists.filter((item) => item.id !== id) });
+  };
+
+  const startDrag = (id: string, event: React.PointerEvent) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    const initial = lists.map((item) => item.id);
+    let current = initial;
+    setDrag({ id, order: current });
+    const onMove = (move: PointerEvent) => {
+      let index = 0;
+      for (const row of listRef.current?.children ?? []) {
+        if (!(row instanceof HTMLElement) || row.dataset.triageList === id) continue;
+        const rect = row.getBoundingClientRect();
+        if (move.clientY > rect.top + rect.height / 2) index++;
+      }
+      const rest = current.filter((other) => other !== id);
+      const next = [...rest.slice(0, index), id, ...rest.slice(index)];
+      if (next.join("\n") !== current.join("\n")) {
+        current = next;
+        setDrag({ id, order: next });
+      }
+    };
+    const onEnd = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onEnd);
+      window.removeEventListener("pointercancel", onEnd);
+      setDrag(null);
+      if (current.join("\n") !== initial.join("\n")) applyOrder(current);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onEnd);
+    window.addEventListener("pointercancel", onEnd);
+  };
+
   return (
-    <div className="divide-y divide-line-soft">
-      <Setting
-        label="Row layout"
-        detail="Comfortable shows two-line rows with full metadata and labels. Compact fits more pull requests on screen in a single line."
-      >
-        <select
-          aria-label="Row layout"
-          value={prefs.triageRowStyle}
-          onChange={(event) => setPrefs({ triageRowStyle: event.target.value as TriageRowStyle })}
-          className="h-7 rounded-md border border-line bg-bg px-2 text-[13px]"
+    <div className="flex flex-col">
+      <p className="pt-2 text-xs text-fg-2">
+        Triage lists, top to bottom. Drag to reorder them, or click a list to configure its filters.
+      </p>
+      {order.length > 0 ? (
+        <ul
+          ref={listRef}
+          className={cn("mt-2 flex flex-col rounded-md border border-line-soft", drag && "cursor-grabbing")}
+          aria-label="Triage lists"
         >
-          <option value="comfortable">Comfortable (two-line)</option>
-          <option value="compact">Compact (single-line)</option>
-        </select>
-      </Setting>
-      <Setting
-        label="Hide pinned pull requests"
-        detail="Hide pull requests that are already pinned in the sidebar."
-      >
-        <Toggle
+          {order.map((id, index) => {
+            const item = byId.get(id);
+            if (!item) return null;
+            const open = expanded.has(id);
+            const title = triageDisplayName(item);
+            const configured = isTriageListConfigured(item);
+            return (
+              <li
+                key={id}
+                data-triage-list={id}
+                className={cn(
+                  "border-line-soft",
+                  index > 0 && "border-t",
+                  drag?.id === id && "relative z-10 rounded-md bg-raised shadow-popover",
+                )}
+              >
+                <div className="flex h-8 items-center gap-1 pr-1 pl-1">
+                  <button
+                    type="button"
+                    onClick={() => toggle(id)}
+                    aria-expanded={open}
+                    className="flex h-full min-w-0 flex-1 items-center gap-1 rounded text-left"
+                  >
+                    {open ? (
+                      <ChevronDown size={14} className="w-6 shrink-0 text-fg-3" />
+                    ) : (
+                      <ChevronRight size={14} className="w-6 shrink-0 text-fg-3" />
+                    )}
+                    <span className={cn("min-w-0 truncate", open && "font-medium")}>{title}</span>
+                    {!configured ? (
+                      <span className="ml-1 shrink-0 text-[11px] text-fg-3">No filters yet</span>
+                    ) : (
+                      item.useRawQuery && <span className="ml-1 shrink-0 text-[11px] text-fg-3">GitHub query</span>
+                    )}
+                    <span className="flex-1" />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`Reorder ${title}`}
+                    title="Drag to reorder, or use the arrow keys"
+                    onPointerDown={(event) => startDrag(id, event)}
+                    onKeyDown={(event) => {
+                      if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+                      event.preventDefault();
+                      const moved = moveSection(order, id, event.key === "ArrowUp" ? -1 : 1);
+                      if (moved) applyOrder(moved);
+                    }}
+                    className={cn(
+                      "flex size-6 shrink-0 touch-none items-center justify-center rounded text-fg-3 hover:bg-hover hover:text-fg-2",
+                      drag ? "cursor-grabbing" : "cursor-grab",
+                    )}
+                  >
+                    <GripVertical size={14} />
+                  </button>
+                </div>
+                {open && (
+                  <TriageListEditor
+                    list={item}
+                    showNameField
+                    onChange={update}
+                    onDelete={() => remove(id)}
+                    onDone={() => toggle(id)}
+                    className="border-t border-line-soft"
+                  />
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      ) : (
+        <p className="mt-2 rounded-md border border-dashed border-line-soft px-3 py-2.5 text-xs text-fg-3">
+          No triage lists yet.
+        </p>
+      )}
+      <div>
+        <Button size="sm" className="mt-2 mb-3" onClick={add}>
+          <Plus size={13} />
+          New list
+        </Button>
+      </div>
+
+      <div className="divide-y divide-line-soft border-t border-line-soft">
+        <Setting
+          label="Row layout"
+          detail="Comfortable shows two-line rows with full metadata and labels. Compact fits more pull requests on screen in a single line."
+        >
+          <select
+            aria-label="Row layout"
+            value={prefs.triageRowStyle}
+            onChange={(event) => setPrefs({ triageRowStyle: event.target.value as TriageRowStyle })}
+            className="h-7 rounded-md border border-line bg-bg px-2 text-[13px]"
+          >
+            <option value="comfortable">Comfortable (two-line)</option>
+            <option value="compact">Compact (single-line)</option>
+          </select>
+        </Setting>
+        <Setting
           label="Hide pinned pull requests"
-          checked={prefs.triageHidePinned}
-          onChange={(triageHidePinned) => setPrefs({ triageHidePinned })}
-        />
-      </Setting>
+          detail="Hide pull requests that are already pinned in the sidebar."
+        >
+          <Toggle
+            label="Hide pinned pull requests"
+            checked={prefs.triageHidePinned}
+            onChange={(triageHidePinned) => setPrefs({ triageHidePinned })}
+          />
+        </Setting>
+      </div>
     </div>
   );
 }
@@ -1853,62 +1905,111 @@ function SectionEditor({
   onDone: () => void;
 }) {
   const { id, rules } = section;
+  const [nameDraft, setNameDraft] = useState(section.name);
+  const [seenName, setSeenName] = useState(section.name);
+  if (section.name !== seenName) {
+    setSeenName(section.name);
+    setNameDraft(section.name);
+  }
+
+  const [queryDraft, setQueryDraft] = useState(rules.query);
+  const [seenQuery, setSeenQuery] = useState(rules.query);
+  if (rules.query !== seenQuery) {
+    setSeenQuery(rules.query);
+    setQueryDraft(rules.query);
+  }
+
+  const commitName = () => {
+    const trimmed = nameDraft.trim();
+    if (!trimmed) {
+      setNameDraft(section.name);
+    } else if (trimmed !== section.name) {
+      updateSection(id, (current) => ({ ...current, name: trimmed }));
+    }
+  };
+
+  const commitQuery = () => {
+    const trimmed = queryDraft.trim();
+    if (trimmed !== rules.query) {
+      setRules(id, { query: trimmed });
+    }
+  };
+
+  const commitAll = () => {
+    commitName();
+    commitQuery();
+  };
+
   return (
-    <div className="border-t border-line-soft bg-bg/40 px-3 py-2.5">
-      <div className="grid grid-cols-[auto_1fr] items-start gap-x-3 gap-y-2">
-        <RuleField
-          label="Name"
-          detail="The section's title in the sidebar."
+    <div className="border-t border-line-soft bg-sidebar/30 text-xs">
+      <div className="grid grid-cols-1 gap-x-3 gap-y-2.5 px-4 py-3.5 sm:grid-cols-[88px_1fr] sm:items-center">
+        <label htmlFor={`section-name-${id}`} className="text-fg-2 sm:text-right" title="The section's title in the sidebar.">
+          Name
+        </label>
+        <input
+          id={`section-name-${id}`}
+          value={nameDraft}
           placeholder="High Priority"
-          value={section.name}
-          onCommit={(text) => {
-            const name = text.trim();
-            if (name) updateSection(id, (current) => ({ ...current, name }));
+          spellCheck={false}
+          autoComplete="off"
+          onChange={(event) => setNameDraft(event.target.value)}
+          onBlur={commitName}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") {
+              event.preventDefault();
+              commitName();
+            }
           }}
+          className="selectable h-7 w-full rounded-md border border-line bg-bg px-2 text-xs text-fg outline-none placeholder:text-fg-3 focus:border-accent"
         />
-        <span />
-        <span className="pt-1.5 text-fg-3">Lists open pull requests matching any of these:</span>
-        <span className="pt-1 text-right text-fg-2" title="Every open pull request one of them wrote, drafts included.">
-          From people
+
+        <span className="hidden sm:block" />
+        <span className="text-[11.5px] text-fg-3">Matches open pull requests matching any of these:</span>
+
+        <span
+          className="text-fg-2 sm:self-start sm:pt-1 sm:text-right"
+          title="Every open pull request in one of them, drafts included."
+        >
+          Repositories
         </span>
-        <TokenSelector
+        <TogglePillPicker
+          kind="repos"
+          placeholder="Filter or type owner/repo…"
+          values={rules.repos}
+          onChange={(repos) => setRules(id, { repos })}
+        />
+
+        <span
+          className="text-fg-2 sm:self-start sm:pt-1 sm:text-right"
+          title="Every open pull request one of them wrote, drafts included."
+        >
+          People
+        </span>
+        <TogglePillPicker
           kind="people"
-          label="From people"
-          placeholder="Select or type username…"
+          placeholder="Filter or type username…"
           values={rules.people}
           listedRepos={rules.repos}
           onChange={(people) => setRules(id, { people })}
         />
-        <span className="pt-1 text-right text-fg-2" title="Every open pull request in one of them, drafts included.">
-          In repositories
+
+        <span
+          className="text-fg-2 sm:self-start sm:pt-1 sm:text-right"
+          title="Waiting for your review and carrying one of them."
+        >
+          Labels
         </span>
-        <TokenSelector
-          kind="repos"
-          label="In repositories"
-          placeholder="Select or type owner/repo…"
-          values={rules.repos}
-          onChange={(repos) => setRules(id, { repos })}
-        />
-        <span className="pt-1 text-right text-fg-2" title="Waiting for your review and carrying one of them.">
-          With labels
-        </span>
-        <TokenSelector
+        <TogglePillPicker
           kind="labels"
-          label="With labels"
-          placeholder="Select or type label…"
+          placeholder="Filter or type label…"
           values={rules.labels}
           listedRepos={rules.repos}
           onChange={(labels) => setRules(id, { labels })}
         />
-        <RuleField
-          label="Matching search"
-          detail="Any GitHub search, limited to open pull requests."
-          placeholder="org:acme label:hotfix"
-          value={rules.query}
-          onCommit={(query) => setRules(id, { query: query.trim() })}
-          mono
-        />
-        <span />
+
+        <span className="text-fg-2 sm:text-right" title="Your review was requested directly, not through a team.">
+          Review
+        </span>
         <label
           className="flex items-center gap-2 text-fg-2"
           title="Your review was requested directly, not through a team."
@@ -1921,12 +2022,50 @@ function SectionEditor({
           />
           Asked for your review by name
         </label>
+
+        <label
+          htmlFor={`section-query-${id}`}
+          className="text-fg-2 sm:text-right"
+          title="Any GitHub search, limited to open pull requests."
+        >
+          Search
+        </label>
+        <input
+          id={`section-query-${id}`}
+          value={queryDraft}
+          placeholder="org:acme label:hotfix"
+          spellCheck={false}
+          autoComplete="off"
+          onChange={(event) => setQueryDraft(event.target.value)}
+          onBlur={commitQuery}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") {
+              event.preventDefault();
+              commitQuery();
+            }
+          }}
+          className="selectable h-7 w-full rounded-md border border-line bg-bg px-2 font-mono text-xs text-fg outline-none placeholder:text-fg-3 focus:border-accent"
+        />
       </div>
-      <div className="mt-2.5 flex justify-between">
-        <Button size="sm" variant="ghost" className="text-del" onClick={onDelete}>
+
+      <div className="flex items-center justify-between border-t border-line-soft px-4 py-2">
+        <button
+          type="button"
+          onClick={onDelete}
+          className="text-xs text-del transition-opacity hover:opacity-80"
+        >
           Delete section
-        </Button>
-        <Button size="sm" onClick={onDone}>
+        </button>
+
+        <Button
+          variant="primary"
+          size="sm"
+          onClick={() => {
+            commitAll();
+            onDone();
+          }}
+          className="px-3"
+        >
           Done
         </Button>
       </div>

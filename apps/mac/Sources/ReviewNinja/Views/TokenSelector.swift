@@ -797,3 +797,403 @@ private struct InlineTokenTextField: NSViewRepresentable {
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     }
 }
+
+/// Direct one-click toggle pills for recent workspace repos, people, and labels, with a searchable `+ More` popover.
+struct TogglePillPicker: View {
+    let app: AppModel
+    let kind: SuggestionKind
+    let placeholder: String
+    let values: [String]
+    var listedRepos: [String] = []
+    let onChange: ([String]) -> Void
+
+    @State private var quickSuggestions: [AppModel.SuggestionItem] = []
+    @State private var popoverOpen = false
+    @State private var searchText = ""
+    @State private var popoverSuggestions: [AppModel.SuggestionItem] = []
+    @State private var hoveredValue: String?
+    @State private var hoveredPopoverID: String?
+    @FocusState private var searchFocused: Bool
+
+    private var selectedKeys: Set<String> {
+        Set(values.map { $0.lowercased() })
+    }
+
+    private var inlineItems: [(value: String, selected: Bool, item: AppModel.SuggestionItem?)] {
+        let byKey = Dictionary(
+            quickSuggestions.map { ($0.value.lowercased(), $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        var result: [(value: String, selected: Bool, item: AppModel.SuggestionItem?)] = values.map { value in
+            (value, true, byKey[value.lowercased()])
+        }
+        let unselectedCap = max(2, min(4, 5 - values.count))
+        var added = 0
+        for item in quickSuggestions {
+            guard added < unselectedCap else { break }
+            if !selectedKeys.contains(item.value.lowercased()) {
+                result.append((item.value, false, item))
+                added += 1
+            }
+        }
+        return result
+    }
+
+    private var shareSingleOwner: Bool {
+        guard kind == .repos else { return false }
+        let owners = Set(inlineItems.compactMap { entry -> String? in
+            let parts = entry.value.split(separator: "/", maxSplits: 1)
+            return parts.count == 2 ? String(parts[0]).lowercased() : nil
+        })
+        return owners.count == 1
+    }
+
+    private func toggle(_ value: String) {
+        if let existingIndex = values.firstIndex(where: { $0.caseInsensitiveCompare(value) == .orderedSame }) {
+            var next = values
+            next.remove(at: existingIndex)
+            onChange(next)
+        } else {
+            onChange(values + [value])
+        }
+    }
+
+    private func parse(_ text: String) -> [String] {
+        switch kind {
+        case .repos: parseRepos(text)
+        case .people: parsePeople(text)
+        case .labels: parseLabels(text)
+        }
+    }
+
+    private func commitSearchInput() {
+        let trimmed = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        if let exact = popoverSuggestions.first(where: { $0.value.caseInsensitiveCompare(trimmed) == .orderedSame }) {
+            toggle(exact.value)
+            searchText = ""
+            return
+        }
+        let parsed = parse(trimmed)
+        if !parsed.isEmpty, kind != .labels || popoverSuggestions.isEmpty {
+            var next = values
+            for item in parsed where !next.contains(where: { $0.caseInsensitiveCompare(item) == .orderedSame }) {
+                next.append(item)
+            }
+            onChange(next)
+            searchText = ""
+            return
+        }
+        if let first = popoverSuggestions.first {
+            toggle(first.value)
+            searchText = ""
+        }
+    }
+
+    private func sectionTitle(for group: ReviewerCandidate.Group?) -> String? {
+        switch group {
+        case .org: "YOUR TEAM"
+        case .participant: "REPO PARTICIPANTS"
+        case .github: "OTHER GITHUB USERS"
+        case nil: nil
+        }
+    }
+
+    var body: some View {
+        let items = inlineItems
+        FlowRow(spacing: 6, verticalAlignment: .center) {
+            ForEach(items, id: \.value) { entry in
+                pillButton(value: entry.value, selected: entry.selected, item: entry.item)
+            }
+
+            Button {
+                popoverOpen.toggle()
+            } label: {
+                Text(items.isEmpty ? "+ Add" : "+ More")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 9)
+                    .frame(height: 24)
+                    .background(
+                        popoverOpen ? Color.primary.opacity(0.06) : Color.clear,
+                        in: Capsule()
+                    )
+                    .overlay {
+                        Capsule()
+                            .strokeBorder(
+                                Color.primary.opacity(popoverOpen ? 0.22 : 0.14),
+                                style: StrokeStyle(lineWidth: 1, dash: popoverOpen ? [] : [3, 2.5])
+                            )
+                    }
+            }
+            .buttonStyle(.plain)
+            .handCursor()
+            .popover(isPresented: $popoverOpen, arrowEdge: .bottom) {
+                popoverContent
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .task(id: listedRepos) {
+            if kind == .labels {
+                await app.ensureRepoLabels(listedRepos: listedRepos)
+            }
+            quickSuggestions = await app.suggestionItems(kind, for: "", listedRepos: listedRepos)
+        }
+    }
+
+    @ViewBuilder
+    private func pillButton(value: String, selected: Bool, item: AppModel.SuggestionItem?) -> some View {
+        let isHovered = hoveredValue == value
+        let labelSwatch: Color? =
+            kind == .labels
+            ? labelSwatchColor(item?.color ?? app.labelColor(for: value, listedRepos: listedRepos))
+            : nil
+        let selectedTint: Color = kind == .labels ? (labelSwatch ?? Color.accentColor) : Color.accentColor
+
+        Button {
+            toggle(value)
+        } label: {
+            HStack(spacing: 5) {
+                switch kind {
+                case .repos:
+                    if shareSingleOwner, let short = value.split(separator: "/", maxSplits: 1).last {
+                        Text(String(short))
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(selected ? Color.accentColor : Color.secondary)
+                            .lineLimit(1)
+                    } else {
+                        RepoLabel(repo: value, accented: selected, highlighted: false, fontSize: 12)
+                            .opacity(selected ? 1 : 0.72)
+                    }
+                case .people:
+                    Avatar(
+                        actor: Actor(login: value, avatarURL: item?.avatarURL ?? app.avatarURL(for: value)),
+                        size: 16
+                    )
+                    Text(value)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(selected ? Color.accentColor : Color.secondary)
+                        .lineLimit(1)
+                case .labels:
+                    Circle()
+                        .fill(labelSwatch ?? (selected ? Color.accentColor : Color.secondary.opacity(0.45)))
+                        .frame(width: 7, height: 7)
+                    Text(value)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(
+                            selected
+                                ? (labelSwatch != nil ? Color.primary : Color.accentColor)
+                                : Color.secondary
+                        )
+                        .lineLimit(1)
+                }
+            }
+            .padding(.leading, kind == .people ? 4 : 9)
+            .padding(.trailing, 9)
+            .frame(height: 24)
+            .background(
+                selected
+                    ? selectedTint.opacity(isHovered ? 0.22 : (labelSwatch != nil ? 0.18 : 0.15))
+                    : (isHovered ? Color.primary.opacity(0.055) : Color.clear),
+                in: Capsule()
+            )
+            .overlay {
+                Capsule()
+                    .strokeBorder(
+                        selected
+                            ? selectedTint.opacity(labelSwatch != nil ? 0.46 : 0.42)
+                            : Color.primary.opacity(isHovered ? 0.18 : 0.12)
+                    )
+            }
+        }
+        .buttonStyle(.plain)
+        .help(kind == .repos ? value : (selected ? "Remove \(value)" : "Select \(value)"))
+        .onHover { inside in
+            if inside { hoveredValue = value } else if hoveredValue == value { hoveredValue = nil }
+        }
+        .handCursor()
+    }
+
+    private var popoverContent: some View {
+        let trimmed = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let customCandidates: [String] = {
+            guard !trimmed.isEmpty else { return [] }
+            let parsed = parse(trimmed)
+            return parsed.filter { candidate in
+                !popoverSuggestions.contains { $0.value.caseInsensitiveCompare(candidate) == .orderedSame }
+            }
+        }()
+        let showGroups = kind == .people && popoverSuggestions.contains { $0.group != nil }
+
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.tertiary)
+                TextField(placeholder, text: $searchText)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 12.5))
+                    .focused($searchFocused)
+                    .onSubmit(commitSearchInput)
+                    .onExitCommand { popoverOpen = false }
+                if !searchText.isEmpty {
+                    Button {
+                        searchText = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.tertiary)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 6)
+            .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .padding(.horizontal, 10)
+            .padding(.top, 10)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(customCandidates, id: \.self) { candidate in
+                        let rowID = "add:\(candidate)"
+                        let isHovered = hoveredPopoverID == rowID
+                        Button {
+                            toggle(candidate)
+                            searchText = ""
+                        } label: {
+                            HStack(spacing: 7) {
+                                Image(systemName: "plus")
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                    .foregroundStyle(.secondary)
+                                Text("Add \"\(candidate)\"")
+                                    .font(.system(size: 12.5, weight: .medium))
+                                    .foregroundStyle(.primary)
+                                Spacer(minLength: 0)
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 5)
+                            .background(
+                                isHovered ? Color.primary.opacity(0.08) : Color.clear,
+                                in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            )
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .onHover { inside in
+                            hoveredPopoverID = inside ? rowID : (hoveredPopoverID == rowID ? nil : hoveredPopoverID)
+                        }
+                        .handCursor()
+                    }
+
+                    if popoverSuggestions.isEmpty && customCandidates.isEmpty {
+                        Text("No matches")
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(.tertiary)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 10)
+                    } else {
+                        ForEach(Array(popoverSuggestions.enumerated()), id: \.element.id) { index, suggestion in
+                            if showGroups {
+                                let prevGroup = index > 0 ? popoverSuggestions[index - 1].group : nil
+                                if index == 0 || suggestion.group != prevGroup,
+                                   let title = sectionTitle(for: suggestion.group)
+                                {
+                                    if index > 0 {
+                                        Divider().padding(.vertical, 5).padding(.horizontal, 8)
+                                    }
+                                    Text(title)
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                        .foregroundStyle(.tertiary)
+                                        .padding(.horizontal, 8)
+                                        .padding(.top, index == 0 ? 2 : 0)
+                                        .padding(.bottom, 2)
+                                }
+                            }
+
+                            let isSelected = selectedKeys.contains(suggestion.value.lowercased())
+                            let rowID = suggestion.id
+                            let isHovered = hoveredPopoverID == rowID
+                            Button {
+                                toggle(suggestion.value)
+                            } label: {
+                                HStack(spacing: 8) {
+                                    switch kind {
+                                    case .repos:
+                                        RepoLabel(repo: suggestion.value, fontSize: 12.5)
+                                            .lineLimit(1)
+                                            .truncationMode(.middle)
+                                        Spacer(minLength: 0)
+                                    case .people:
+                                        PersonCandidateRow(
+                                            login: suggestion.value,
+                                            name: suggestion.name,
+                                            avatarURL: suggestion.avatarURL ?? app.avatarURL(for: suggestion.value),
+                                            showAtPrefix: false,
+                                            avatarSize: 20
+                                        )
+                                    case .labels:
+                                        let swatch = labelSwatchColor(suggestion.color)
+                                        Circle()
+                                            .fill(swatch ?? Color.secondary.opacity(0.45))
+                                            .frame(width: 8, height: 8)
+                                        Text(suggestion.value)
+                                            .font(.system(size: 12.5, weight: .medium))
+                                            .foregroundStyle(.primary)
+                                            .lineLimit(1)
+                                        Spacer(minLength: 0)
+                                    }
+
+                                    if isSelected {
+                                        Image(systemName: "checkmark")
+                                            .font(.system(size: 11, weight: .semibold))
+                                            .foregroundStyle(Color.accentColor)
+                                    }
+                                }
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 5)
+                                .background(
+                                    isHovered
+                                        ? Color.primary.opacity(0.08)
+                                        : (isSelected ? Color.primary.opacity(0.045) : Color.clear),
+                                    in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                )
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .onHover { inside in
+                                hoveredPopoverID = inside ? rowID : (hoveredPopoverID == rowID ? nil : hoveredPopoverID)
+                            }
+                            .handCursor()
+                        }
+                    }
+                }
+                .padding(.horizontal, 6)
+                .padding(.bottom, 8)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .frame(width: 320, height: 340)
+        .onAppear {
+            searchText = ""
+            hoveredPopoverID = nil
+            if popoverSuggestions.isEmpty {
+                popoverSuggestions = quickSuggestions
+            }
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(30))
+                searchFocused = true
+            }
+        }
+        .task(id: "\(searchText)|\(listedRepos.joined(separator: ","))") {
+            if !searchText.isEmpty {
+                try? await Task.sleep(for: .milliseconds(120))
+                guard !Task.isCancelled else { return }
+            }
+            let found = await app.suggestionItems(kind, for: searchText, listedRepos: listedRepos)
+            if !Task.isCancelled {
+                popoverSuggestions = found
+            }
+        }
+    }
+}

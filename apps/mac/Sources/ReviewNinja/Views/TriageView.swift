@@ -13,24 +13,6 @@ struct TriageView: View {
     @State private var selectedOnboardingRepos: [String] = []
     @State private var hoveredPullKey: String?
 
-    private var subtitle: String {
-        let lists = app.triageLists.filter(\.isConfigured)
-        guard !lists.isEmpty else { return "Watch pull requests across repositories" }
-        var totalIDs = Set<String>()
-        var unpinnedIDs = Set<String>()
-        for list in lists {
-            guard let section = app.triageResults[list.id] else { continue }
-            for pull in section.pulls {
-                totalIDs.insert(pull.id)
-                if !app.saved.isPinned(pull.id) { unpinnedIDs.insert(pull.id) }
-            }
-        }
-        if totalIDs.isEmpty {
-            return app.triageLoading ? "Loading…" : "\(lists.count) \(lists.count == 1 ? "list" : "lists")"
-        }
-        return "\(totalIDs.count) open · \(unpinnedIDs.count) unpinned"
-    }
-
     /// Repos offered for one-click setup: known active repos first, then GitHub's recent repos.
     private var quickRepos: [String] {
         var seen = Set<String>()
@@ -107,7 +89,7 @@ struct TriageView: View {
         }
         .background(Color(nsColor: Theme.background))
         .navigationTitle("Triage")
-        .navigationSubtitle(subtitle)
+        .navigationSubtitle("")
         .toolbar { NavigationHistoryToolbarItems(app: app) }
         .task {
             if suggestedRepos.isEmpty {
@@ -827,23 +809,45 @@ private struct TriagePullRow: View {
     }
 }
 
-/// Inline configuration editor for a single `TriageList`.
-private struct TriageListEditor: View {
+/// Inline configuration editor for a single `TriageList`, shared by the Triage page and Settings → Triage.
+struct TriageListEditor: View {
     let app: AppModel
     let list: TriageList
+    var showNameField: Bool = false
+    var onDelete: (() -> Void)? = nil
     let onDone: () -> Void
 
     private static let modePickerWidth: CGFloat = 90
 
+    @State private var nameDraft: String
     @State private var rawQueryDraft: String
     @State private var doneHovered = false
+    @FocusState private var nameFocused: Bool
     @FocusState private var rawQueryFocused: Bool
 
-    init(app: AppModel, list: TriageList, onDone: @escaping () -> Void) {
+    init(
+        app: AppModel,
+        list: TriageList,
+        showNameField: Bool = false,
+        onDelete: (() -> Void)? = nil,
+        onDone: @escaping () -> Void
+    ) {
         self.app = app
         self.list = list
+        self.showNameField = showNameField
+        self.onDelete = onDelete
         self.onDone = onDone
+        _nameDraft = State(initialValue: list.name)
         _rawQueryDraft = State(initialValue: list.rawQuery.isEmpty ? list.seedRawQuery : list.rawQuery)
+    }
+
+    private func commitName() {
+        let trimmed = nameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed != list.name {
+            app.updateTriageList(list.id) { item in
+                item.name = trimmed
+            }
+        }
     }
 
     private func commitRawQuery() {
@@ -854,6 +858,11 @@ private struct TriageListEditor: View {
                 item.rawQuery = trimmed
             }
         }
+    }
+
+    private func commitAll() {
+        if showNameField { commitName() }
+        commitRawQuery()
     }
 
     private func toggleQueryMode() {
@@ -880,6 +889,7 @@ private struct TriageListEditor: View {
 
     private func rowLabel(_ text: String, topPadding: CGFloat = 0) -> some View {
         Text(text)
+            .font(.system(size: 12))
             .foregroundStyle(.secondary)
             .lineLimit(1)
             .padding(.top, topPadding)
@@ -889,31 +899,65 @@ private struct TriageListEditor: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if list.useRawQuery {
-                VStack(alignment: .leading, spacing: 6) {
-                    TextField(
-                        "",
-                        text: $rawQueryDraft,
-                        prompt: Text("is:pr is:open archived:false repo:owner/repo sort:updated-desc"),
-                        axis: .vertical
-                    )
-                    .labelsHidden()
-                    .textFieldStyle(.roundedBorder)
-                    .font(.system(size: 12, design: .monospaced))
-                    .lineLimit(2...5)
-                    .focused($rawQueryFocused)
-                    .onSubmit(commitRawQuery)
-                    .onChange(of: rawQueryFocused) { wasFocused, nowFocused in
-                        if wasFocused && !nowFocused { commitRawQuery() }
+                VStack(alignment: .leading, spacing: 10) {
+                    if showNameField {
+                        HStack(spacing: 12) {
+                            Text("Name")
+                                .font(.system(size: 12))
+                                .foregroundStyle(.secondary)
+                            TextField("Name", text: $nameDraft, prompt: Text(list.displayName))
+                                .labelsHidden()
+                                .textFieldStyle(.roundedBorder)
+                                .font(.system(size: 12.5))
+                                .focused($nameFocused)
+                                .onSubmit(commitName)
+                                .onChange(of: nameFocused) { wasFocused, nowFocused in
+                                    if wasFocused && !nowFocused { commitName() }
+                                }
+                        }
                     }
 
-                    Text("Edit is:pr, is:open, sort:, or any GitHub qualifier directly.")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.tertiary)
+                    VStack(alignment: .leading, spacing: 6) {
+                        TextField(
+                            "",
+                            text: $rawQueryDraft,
+                            prompt: Text("is:pr is:open archived:false repo:owner/repo sort:updated-desc"),
+                            axis: .vertical
+                        )
+                        .labelsHidden()
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 12, design: .monospaced))
+                        .lineLimit(2...5)
+                        .focused($rawQueryFocused)
+                        .onSubmit(commitRawQuery)
+                        .onChange(of: rawQueryFocused) { wasFocused, nowFocused in
+                            if wasFocused && !nowFocused { commitRawQuery() }
+                        }
+
+                        Text("Edit is:pr, is:open, sort:, or any GitHub qualifier directly.")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.tertiary)
+                    }
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 14)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
             } else {
                 Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 11) {
+                    if showNameField {
+                        GridRow(alignment: .center) {
+                            rowLabel("Name")
+                            TextField("Name", text: $nameDraft, prompt: Text(list.displayName))
+                                .labelsHidden()
+                                .textFieldStyle(.roundedBorder)
+                                .font(.system(size: 12.5))
+                                .focused($nameFocused)
+                                .onSubmit(commitName)
+                                .onChange(of: nameFocused) { wasFocused, nowFocused in
+                                    if wasFocused && !nowFocused { commitName() }
+                                }
+                        }
+                    }
+
                     GridRow(alignment: .top) {
                         rowLabel("Repositories", topPadding: 4)
                         TogglePillPicker(
@@ -958,6 +1002,7 @@ private struct TriageListEditor: View {
                                     Text(option.label).tag(option)
                                 }
                             }
+                            .pickerStyle(.menu)
                             .labelsHidden()
                             .frame(width: Self.modePickerWidth)
 
@@ -987,6 +1032,7 @@ private struct TriageListEditor: View {
                                     Text(option.label).tag(option)
                                 }
                             }
+                            .pickerStyle(.menu)
                             .labelsHidden()
                             .frame(width: Self.modePickerWidth)
 
@@ -1038,13 +1084,13 @@ private struct TriageListEditor: View {
                         .fixedSize()
                     }
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 14)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
             }
 
             Rectangle().fill(Color.primary.opacity(0.07)).frame(height: 1)
 
-            HStack(spacing: 10) {
+            HStack(spacing: 14) {
                 Button(action: toggleQueryMode) {
                     Text(list.useRawQuery ? "← Use visual filters" : "Use GitHub query…")
                         .font(.system(size: 12))
@@ -1054,10 +1100,21 @@ private struct TriageListEditor: View {
                 .buttonStyle(.plain)
                 .handCursor()
 
+                if let onDelete {
+                    Button(action: onDelete) {
+                        Text("Delete List")
+                            .font(.system(size: 12))
+                            .foregroundStyle(Color.diffDel)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .handCursor()
+                }
+
                 Spacer()
 
                 Button {
-                    commitRawQuery()
+                    commitAll()
                     onDone()
                 } label: {
                     Text("Done")
@@ -1075,413 +1132,16 @@ private struct TriageListEditor: View {
                 .onHover { doneHovered = $0 }
                 .handCursor()
             }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, 14)
             .padding(.vertical, 9)
         }
         .background(Color.primary.opacity(0.028), in: Rectangle())
+        .onChange(of: list.name) { _, next in
+            if !nameFocused && nameDraft != next { nameDraft = next }
+        }
         .onChange(of: list.rawQuery) { _, next in
             if !rawQueryFocused && rawQueryDraft != next { rawQueryDraft = next }
         }
-        .onDisappear(perform: commitRawQuery)
-    }
-}
-
-/// Direct one-click toggle pills for recent workspace repos, people, and labels, with a searchable `+ More…` popover.
-private struct TogglePillPicker: View {
-    let app: AppModel
-    let kind: SuggestionKind
-    let placeholder: String
-    let values: [String]
-    var listedRepos: [String] = []
-    let onChange: ([String]) -> Void
-
-    @State private var quickSuggestions: [AppModel.SuggestionItem] = []
-    @State private var popoverOpen = false
-    @State private var searchText = ""
-    @State private var popoverSuggestions: [AppModel.SuggestionItem] = []
-    @State private var hoveredValue: String?
-    @State private var hoveredPopoverID: String?
-    @FocusState private var searchFocused: Bool
-
-    private var selectedKeys: Set<String> {
-        Set(values.map { $0.lowercased() })
-    }
-
-    private var inlineItems: [(value: String, selected: Bool, item: AppModel.SuggestionItem?)] {
-        let byKey = Dictionary(
-            quickSuggestions.map { ($0.value.lowercased(), $0) },
-            uniquingKeysWith: { first, _ in first }
-        )
-        var result: [(value: String, selected: Bool, item: AppModel.SuggestionItem?)] = values.map { value in
-            (value, true, byKey[value.lowercased()])
-        }
-        let unselectedCap = max(2, min(4, 5 - values.count))
-        var added = 0
-        for item in quickSuggestions {
-            guard added < unselectedCap else { break }
-            if !selectedKeys.contains(item.value.lowercased()) {
-                result.append((item.value, false, item))
-                added += 1
-            }
-        }
-        return result
-    }
-
-    private var shareSingleOwner: Bool {
-        guard kind == .repos else { return false }
-        let owners = Set(inlineItems.compactMap { entry -> String? in
-            let parts = entry.value.split(separator: "/", maxSplits: 1)
-            return parts.count == 2 ? String(parts[0]).lowercased() : nil
-        })
-        return owners.count == 1
-    }
-
-    private func toggle(_ value: String) {
-        if let existingIndex = values.firstIndex(where: { $0.caseInsensitiveCompare(value) == .orderedSame }) {
-            var next = values
-            next.remove(at: existingIndex)
-            onChange(next)
-        } else {
-            onChange(values + [value])
-        }
-    }
-
-    private func parse(_ text: String) -> [String] {
-        switch kind {
-        case .repos: parseRepos(text)
-        case .people: parsePeople(text)
-        case .labels: parseLabels(text)
-        }
-    }
-
-    private func commitSearchInput() {
-        let trimmed = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        if let exact = popoverSuggestions.first(where: { $0.value.caseInsensitiveCompare(trimmed) == .orderedSame }) {
-            toggle(exact.value)
-            searchText = ""
-            return
-        }
-        let parsed = parse(trimmed)
-        if !parsed.isEmpty, kind != .labels || popoverSuggestions.isEmpty {
-            var next = values
-            for item in parsed where !next.contains(where: { $0.caseInsensitiveCompare(item) == .orderedSame }) {
-                next.append(item)
-            }
-            onChange(next)
-            searchText = ""
-            return
-        }
-        if let first = popoverSuggestions.first {
-            toggle(first.value)
-            searchText = ""
-        }
-    }
-
-    private func sectionTitle(for group: ReviewerCandidate.Group?) -> String? {
-        switch group {
-        case .org: "YOUR TEAM"
-        case .participant: "REPO PARTICIPANTS"
-        case .github: "OTHER GITHUB USERS"
-        case nil: nil
-        }
-    }
-
-    var body: some View {
-        let items = inlineItems
-        FlowRow(spacing: 6, verticalAlignment: .center) {
-            ForEach(items, id: \.value) { entry in
-                pillButton(value: entry.value, selected: entry.selected, item: entry.item)
-            }
-
-            Button {
-                popoverOpen.toggle()
-            } label: {
-                Text(items.isEmpty ? "+ Add" : "+ More")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 9)
-                    .frame(height: 24)
-                    .background(
-                        popoverOpen ? Color.primary.opacity(0.06) : Color.clear,
-                        in: Capsule()
-                    )
-                    .overlay {
-                        Capsule()
-                            .strokeBorder(
-                                Color.primary.opacity(popoverOpen ? 0.22 : 0.14),
-                                style: StrokeStyle(lineWidth: 1, dash: popoverOpen ? [] : [3, 2.5])
-                            )
-                    }
-            }
-            .buttonStyle(.plain)
-            .handCursor()
-            .popover(isPresented: $popoverOpen, arrowEdge: .bottom) {
-                popoverContent
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .task(id: listedRepos) {
-            if kind == .labels {
-                await app.ensureRepoLabels(listedRepos: listedRepos)
-            }
-            quickSuggestions = await app.suggestionItems(kind, for: "", listedRepos: listedRepos)
-        }
-    }
-
-    @ViewBuilder
-    private func pillButton(value: String, selected: Bool, item: AppModel.SuggestionItem?) -> some View {
-        let isHovered = hoveredValue == value
-        let labelSwatch: Color? =
-            kind == .labels
-            ? labelSwatchColor(item?.color ?? app.labelColor(for: value, listedRepos: listedRepos))
-            : nil
-        let selectedTint: Color = kind == .labels ? (labelSwatch ?? Color.accentColor) : Color.accentColor
-
-        Button {
-            toggle(value)
-        } label: {
-            HStack(spacing: 5) {
-                switch kind {
-                case .repos:
-                    if shareSingleOwner, let short = value.split(separator: "/", maxSplits: 1).last {
-                        Text(String(short))
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(selected ? Color.accentColor : Color.secondary)
-                            .lineLimit(1)
-                    } else {
-                        RepoLabel(repo: value, accented: selected, highlighted: false, fontSize: 12)
-                            .opacity(selected ? 1 : 0.72)
-                    }
-                case .people:
-                    Avatar(
-                        actor: Actor(login: value, avatarURL: item?.avatarURL ?? app.avatarURL(for: value)),
-                        size: 16
-                    )
-                    Text(value)
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(selected ? Color.accentColor : Color.secondary)
-                        .lineLimit(1)
-                case .labels:
-                    Circle()
-                        .fill(labelSwatch ?? (selected ? Color.accentColor : Color.secondary.opacity(0.45)))
-                        .frame(width: 7, height: 7)
-                    Text(value)
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(
-                            selected
-                                ? (labelSwatch != nil ? Color.primary : Color.accentColor)
-                                : Color.secondary
-                        )
-                        .lineLimit(1)
-                }
-            }
-            .padding(.leading, kind == .people ? 4 : 9)
-            .padding(.trailing, 9)
-            .frame(height: 24)
-            .background(
-                selected
-                    ? selectedTint.opacity(isHovered ? 0.22 : (labelSwatch != nil ? 0.18 : 0.15))
-                    : (isHovered ? Color.primary.opacity(0.055) : Color.clear),
-                in: Capsule()
-            )
-            .overlay {
-                Capsule()
-                    .strokeBorder(
-                        selected
-                            ? selectedTint.opacity(labelSwatch != nil ? 0.46 : 0.42)
-                            : Color.primary.opacity(isHovered ? 0.18 : 0.12)
-                    )
-            }
-        }
-        .buttonStyle(.plain)
-        .help(kind == .repos ? value : (selected ? "Remove \(value)" : "Select \(value)"))
-        .onHover { inside in
-            if inside { hoveredValue = value } else if hoveredValue == value { hoveredValue = nil }
-        }
-        .handCursor()
-    }
-
-    private var popoverContent: some View {
-        let trimmed = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        let customCandidates: [String] = {
-            guard !trimmed.isEmpty else { return [] }
-            let parsed = parse(trimmed)
-            return parsed.filter { candidate in
-                !popoverSuggestions.contains { $0.value.caseInsensitiveCompare(candidate) == .orderedSame }
-            }
-        }()
-        let showGroups = kind == .people && popoverSuggestions.contains { $0.group != nil }
-
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.tertiary)
-                TextField(placeholder, text: $searchText)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 12.5))
-                    .focused($searchFocused)
-                    .onSubmit(commitSearchInput)
-                    .onExitCommand { popoverOpen = false }
-                if !searchText.isEmpty {
-                    Button {
-                        searchText = ""
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 12))
-                            .foregroundStyle(.tertiary)
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(.horizontal, 9)
-            .padding(.vertical, 6)
-            .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-            .padding(.horizontal, 10)
-            .padding(.top, 10)
-
-            ScrollView {
-                VStack(alignment: .leading, spacing: 2) {
-                    ForEach(customCandidates, id: \.self) { candidate in
-                        let rowID = "add:\(candidate)"
-                        let isHovered = hoveredPopoverID == rowID
-                        Button {
-                            toggle(candidate)
-                            searchText = ""
-                        } label: {
-                            HStack(spacing: 7) {
-                                Image(systemName: "plus")
-                                    .font(.system(size: 10.5, weight: .semibold))
-                                    .foregroundStyle(.secondary)
-                                Text("Add \"\(candidate)\"")
-                                    .font(.system(size: 12.5, weight: .medium))
-                                    .foregroundStyle(.primary)
-                                Spacer(minLength: 0)
-                            }
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 5)
-                            .background(
-                                isHovered ? Color.primary.opacity(0.08) : Color.clear,
-                                in: RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            )
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .onHover { inside in
-                            hoveredPopoverID = inside ? rowID : (hoveredPopoverID == rowID ? nil : hoveredPopoverID)
-                        }
-                        .handCursor()
-                    }
-
-                    if popoverSuggestions.isEmpty && customCandidates.isEmpty {
-                        Text("No matches")
-                            .font(.system(size: 12.5))
-                            .foregroundStyle(.tertiary)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 10)
-                    } else {
-                        ForEach(Array(popoverSuggestions.enumerated()), id: \.element.id) { index, suggestion in
-                            if showGroups {
-                                let prevGroup = index > 0 ? popoverSuggestions[index - 1].group : nil
-                                if index == 0 || suggestion.group != prevGroup,
-                                   let title = sectionTitle(for: suggestion.group)
-                                {
-                                    if index > 0 {
-                                        Divider().padding(.vertical, 5).padding(.horizontal, 8)
-                                    }
-                                    Text(title)
-                                        .font(.system(size: 10.5, weight: .semibold))
-                                        .foregroundStyle(.tertiary)
-                                        .padding(.horizontal, 8)
-                                        .padding(.top, index == 0 ? 2 : 0)
-                                        .padding(.bottom, 2)
-                                }
-                            }
-
-                            let isSelected = selectedKeys.contains(suggestion.value.lowercased())
-                            let rowID = suggestion.id
-                            let isHovered = hoveredPopoverID == rowID
-                            Button {
-                                toggle(suggestion.value)
-                            } label: {
-                                HStack(spacing: 8) {
-                                    switch kind {
-                                    case .repos:
-                                        RepoLabel(repo: suggestion.value, fontSize: 12.5)
-                                            .lineLimit(1)
-                                            .truncationMode(.middle)
-                                        Spacer(minLength: 0)
-                                    case .people:
-                                        PersonCandidateRow(
-                                            login: suggestion.value,
-                                            name: suggestion.name,
-                                            avatarURL: suggestion.avatarURL ?? app.avatarURL(for: suggestion.value),
-                                            showAtPrefix: false,
-                                            avatarSize: 20
-                                        )
-                                    case .labels:
-                                        let swatch = labelSwatchColor(suggestion.color)
-                                        Circle()
-                                            .fill(swatch ?? Color.secondary.opacity(0.45))
-                                            .frame(width: 8, height: 8)
-                                        Text(suggestion.value)
-                                            .font(.system(size: 12.5, weight: .medium))
-                                            .foregroundStyle(.primary)
-                                            .lineLimit(1)
-                                        Spacer(minLength: 0)
-                                    }
-
-                                    if isSelected {
-                                        Image(systemName: "checkmark")
-                                            .font(.system(size: 11, weight: .semibold))
-                                            .foregroundStyle(Color.accentColor)
-                                    }
-                                }
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 5)
-                                .background(
-                                    isHovered
-                                        ? Color.primary.opacity(0.08)
-                                        : (isSelected ? Color.primary.opacity(0.045) : Color.clear),
-                                    in: RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                )
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .onHover { inside in
-                                hoveredPopoverID = inside ? rowID : (hoveredPopoverID == rowID ? nil : hoveredPopoverID)
-                            }
-                            .handCursor()
-                        }
-                    }
-                }
-                .padding(.horizontal, 6)
-                .padding(.bottom, 8)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
-        .frame(width: 320, height: 340)
-        .onAppear {
-            searchText = ""
-            hoveredPopoverID = nil
-            if popoverSuggestions.isEmpty {
-                popoverSuggestions = quickSuggestions
-            }
-            Task { @MainActor in
-                try? await Task.sleep(for: .milliseconds(30))
-                searchFocused = true
-            }
-        }
-        .task(id: "\(searchText)|\(listedRepos.joined(separator: ","))") {
-            if !searchText.isEmpty {
-                try? await Task.sleep(for: .milliseconds(120))
-                guard !Task.isCancelled else { return }
-            }
-            let found = await app.suggestionItems(kind, for: searchText, listedRepos: listedRepos)
-            if !Task.isCancelled {
-                popoverSuggestions = found
-            }
-        }
+        .onDisappear(perform: commitAll)
     }
 }

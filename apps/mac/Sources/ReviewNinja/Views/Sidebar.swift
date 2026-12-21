@@ -823,13 +823,7 @@ struct Sidebar: View {
         // ScrollView rather than List: on macOS, List ignores SwiftUI row animations and jumps rows in and out.
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                VStack(alignment: .leading, spacing: 10) {
-                    triageRow
-                    Rectangle()
-                        .fill(Color.primary.opacity(0.06))
-                        .frame(height: 1)
-                        .padding(.horizontal, 6)
-                }
+                triageRow
                 ForEach(shownSections) { section in
                     if shows(section) {
                         sectionView(
