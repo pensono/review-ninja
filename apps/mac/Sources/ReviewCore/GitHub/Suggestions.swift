@@ -54,17 +54,27 @@ public func suggestionRepos(_ listed: [String], seen: [String], limit: Int = 5) 
 }
 
 extension GitHubClient {
-    /// The repositories the viewer can reach, most recently pushed first.
+    /// The organizations (`"org/*"`) and repositories (`"owner/repo"`) the viewer can reach, most recently pushed first.
     public func repoSuggestions() async throws -> [String] {
         struct Response: Decodable, Sendable {
             struct Viewer: Decodable, Sendable {
+                struct OrgNodes: Decodable, Sendable {
+                    struct Org: Decodable, Sendable { var login: String }
+                    var nodes: [Org]
+                }
                 struct Repositories: Decodable, Sendable {
+                    struct Owner: Decodable, Sendable {
+                        var __typename: String
+                        var login: String
+                    }
                     struct Repo: Decodable, Sendable {
                         var nameWithOwner: String
                         var isArchived: Bool
+                        var owner: Owner?
                     }
                     var nodes: [Repo]
                 }
+                var organizations: OrgNodes
                 var repositories: Repositories
             }
             var viewer: Viewer
@@ -72,19 +82,38 @@ extension GitHubClient {
         let query = """
             query {
               viewer {
+                organizations(first: 100) {
+                  nodes { login }
+                }
                 repositories(
                   first: 100
                   affiliations: [OWNER, COLLABORATOR, ORGANIZATION_MEMBER]
                   ownerAffiliations: [OWNER, COLLABORATOR, ORGANIZATION_MEMBER]
                   orderBy: { field: PUSHED_AT, direction: DESC }
                 ) {
-                  nodes { nameWithOwner isArchived }
+                  nodes { nameWithOwner isArchived owner { __typename login } }
                 }
               }
             }
             """
         let response = try await graphql(query, as: Response.self)
-        return response.viewer.repositories.nodes.filter { !$0.isArchived }.map(\.nameWithOwner)
+        let activeRepos = response.viewer.repositories.nodes.filter { !$0.isArchived }
+        var seenOrgs = Set<String>()
+        var orgs: [String] = []
+        // Orgs seen on recently pushed repos first (most active orgs at top), then remaining viewer orgs.
+        for repo in activeRepos {
+            if let owner = repo.owner, owner.__typename == "Organization",
+                seenOrgs.insert(owner.login.lowercased()).inserted
+            {
+                orgs.append("\(owner.login)/*")
+            }
+        }
+        for org in response.viewer.organizations.nodes {
+            if seenOrgs.insert(org.login.lowercased()).inserted {
+                orgs.append("\(org.login)/*")
+            }
+        }
+        return orgs + activeRepos.map(\.nameWithOwner)
     }
 
     /// People associated with `repos`, unified on `ReviewerCandidate`: assignable collaborators and members
@@ -205,7 +234,7 @@ extension GitHubClient {
     public func peopleSuggestions(_ query: String, repos: [String]) async throws -> [String] {
         guard !query.isEmpty else { return [] }
         async let repoPeople = (try? await repoPeopleCandidates(repos)) ?? []
-        async let globalPeople = (try? await searchGitHubUsers(query)) ?? []
+        async let globalPeople = (try? await searchGitHubUsers(query, includeBots: true)) ?? []
         let combined = await repoPeople + globalPeople
         return combined.map(\.login)
     }

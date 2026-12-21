@@ -109,8 +109,10 @@ public enum TriageRowStyle: String, Codable, CaseIterable, Sendable, Identifiabl
 public struct TriageList: Codable, Equatable, Identifiable, Sendable {
     public var id: String
     public var name: String
-    /// `owner/repo` names to include. Empty scopes to `authors` / `people` / `query`.
+    /// `owner/repo` names to include or exclude. Empty (or exclude mode) scopes across all repositories.
     public var repos: [String]
+    /// Whether `repos` includes or excludes those repositories.
+    public var reposMode: TriageFilterMode
     /// Optional author logins; included logins run separate merged searches, excluded logins add `-author:`.
     public var people: [String]
     /// Whether `people` includes or excludes those authors.
@@ -133,6 +135,7 @@ public struct TriageList: Codable, Equatable, Identifiable, Sendable {
         id: String = "triage-\(UUID().uuidString)",
         name: String = "",
         repos: [String] = [],
+        reposMode: TriageFilterMode = .include,
         people: [String] = [],
         peopleMode: TriageFilterMode = .include,
         labels: [String] = [],
@@ -147,6 +150,7 @@ public struct TriageList: Codable, Equatable, Identifiable, Sendable {
         self.id = id
         self.name = name
         self.repos = repos
+        self.reposMode = reposMode
         self.people = people
         self.peopleMode = peopleMode
         self.labels = labels
@@ -160,7 +164,8 @@ public struct TriageList: Codable, Equatable, Identifiable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, repos, people, peopleMode, labels, labelsMode, drafts, authors, sort, query, useRawQuery, rawQuery
+        case id, name, repos, reposMode, people, peopleMode, labels, labelsMode, drafts, authors, sort, query,
+            useRawQuery, rawQuery
     }
 
     public init(from decoder: any Decoder) throws {
@@ -168,6 +173,7 @@ public struct TriageList: Codable, Equatable, Identifiable, Sendable {
         id = try container.decode(String.self, forKey: .id)
         name = try container.decodeIfPresent(String.self, forKey: .name) ?? ""
         repos = try container.decodeIfPresent([String].self, forKey: .repos) ?? []
+        reposMode = try container.decodeIfPresent(TriageFilterMode.self, forKey: .reposMode) ?? .include
         people = try container.decodeIfPresent([String].self, forKey: .people) ?? []
         peopleMode = try container.decodeIfPresent(TriageFilterMode.self, forKey: .peopleMode) ?? .include
         labels = try container.decodeIfPresent([String].self, forKey: .labels) ?? []
@@ -185,7 +191,9 @@ public struct TriageList: Codable, Equatable, Identifiable, Sendable {
         if useRawQuery {
             return !rawQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }
-        return !repos.isEmpty || (!people.isEmpty && peopleMode == .include) || authors != .anyone
+        return (!repos.isEmpty && reposMode == .include)
+            || (!people.isEmpty && peopleMode == .include)
+            || authors != .anyone
             || !query.trimmingCharacters(in: .whitespaces).isEmpty
     }
 
@@ -197,8 +205,11 @@ public struct TriageList: Codable, Equatable, Identifiable, Sendable {
             let trimmedRaw = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
             return trimmedRaw.isEmpty ? "Custom query" : trimmedRaw
         }
-        if !repos.isEmpty {
-            let short = repos.map { $0.split(separator: "/").last.map(String.init) ?? $0 }
+        if !repos.isEmpty && reposMode == .include {
+            let short = repos.map { entry -> String in
+                if let org = orgScopeName(entry) { return org }
+                return entry.split(separator: "/").last.map(String.init) ?? entry
+            }
             if short.count <= 5 {
                 return short.joined(separator: ", ")
             }
@@ -233,7 +244,7 @@ public struct TriageList: Codable, Equatable, Identifiable, Sendable {
         let hasCustomSort = trimmedQuery.range(of: #"\bsort:"#, options: .regularExpression) != nil
 
         var shared: [String] = ["is:pr", "is:open", "archived:false"]
-        shared.append(contentsOf: repos.map { "repo:\($0)" })
+        shared.append(contentsOf: repos.map { repoSearchQualifier($0, exclude: reposMode == .exclude) })
         if let draft = drafts.qualifier { shared.append(draft) }
         if people.isEmpty || peopleMode == .exclude {
             if let author = authors.qualifier { shared.append(author) }

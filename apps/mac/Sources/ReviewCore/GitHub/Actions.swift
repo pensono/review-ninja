@@ -450,7 +450,9 @@ extension GitHubClient {
     }
 
     /// Searches all of GitHub for user accounts matching `query`.
-    public func searchGitHubUsers(_ query: String) async throws -> [ReviewerCandidate] {
+    /// When `includeBots` is true, also checks for a matching GitHub App bot (`<slug>[bot]`) via REST,
+    /// since GraphQL `search(type: USER)` never returns GitHub App bot accounts.
+    public func searchGitHubUsers(_ query: String, includeBots: Bool = false) async throws -> [ReviewerCandidate] {
         struct SearchUser: Decodable, Sendable {
             var login: String?
             var name: String?
@@ -458,15 +460,43 @@ extension GitHubClient {
         }
         struct Nodes: Decodable, Sendable { var nodes: [SearchUser] }
         struct Response: Decodable, Sendable { var search: Nodes }
+        struct RestBot: Decodable, Sendable {
+            var login: String?
+            var type: String?
+            var avatar_url: URL?
+        }
 
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
+
+        let botSlug: String? =
+            includeBots
+            ? {
+                let candidate =
+                    trimmed.lowercased().hasSuffix("[bot]") ? String(trimmed.dropLast(5)) : trimmed
+                return candidate.range(
+                    of: #"^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$"#, options: .regularExpression) != nil
+                    ? candidate : nil
+            }()
+            : nil
+
+        async let botLookup: ReviewerCandidate? = {
+            guard let botSlug else { return nil }
+            guard let bot = try? await rest("/users/\(botSlug)%5Bbot%5D", as: RestBot.self),
+                bot.type == "Bot", let login = bot.login
+            else { return nil }
+            return ReviewerCandidate(login: login, name: nil, avatarURL: bot.avatar_url, group: .github)
+        }()
+
         let data = try await graphql(
             Queries.searchGitHubUsers,
             variables: ["search": .string("\(trimmed) type:user")],
             as: Response.self)
         var seen: Set<String> = []
         var out: [ReviewerCandidate] = []
+        if let bot = await botLookup, seen.insert(bot.login.lowercased()).inserted {
+            out.append(bot)
+        }
         for node in data.search.nodes {
             guard let login = node.login, seen.insert(login.lowercased()).inserted else { continue }
             out.append(

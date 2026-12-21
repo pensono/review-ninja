@@ -3,10 +3,30 @@ import Foundation
 public struct Actor: Hashable, Codable, Sendable {
     public var login: String
     public var avatarURL: URL?
+    public var isBot: Bool
 
-    public init(login: String, avatarURL: URL? = nil) {
+    public init(login: String, avatarURL: URL? = nil, isBot: Bool = false) {
         self.login = login
         self.avatarURL = avatarURL
+        self.isBot = isBot
+    }
+
+    /// The login GitHub's search API (`author:`) expects. GraphQL strips `[bot]` from `Bot` logins,
+    /// while `author:` requires the `[bot]` suffix to match PRs opened by a GitHub App.
+    public var searchLogin: String {
+        guard isBot, !login.lowercased().hasSuffix("[bot]") else { return login }
+        return "\(login)[bot]"
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case login, avatarURL, isBot
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        login = try container.decode(String.self, forKey: .login)
+        avatarURL = try container.decodeIfPresent(URL.self, forKey: .avatarURL)
+        isBot = try container.decodeIfPresent(Bool.self, forKey: .isBot) ?? false
     }
 }
 

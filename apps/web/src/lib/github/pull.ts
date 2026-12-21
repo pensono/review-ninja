@@ -50,6 +50,7 @@ const PAGE_SIZE = 100;
 const MAX_TEXT_BYTES = 2 * 1024 * 1024;
 
 interface GqlActor {
+  __typename?: string;
   login: string;
   avatarUrl: string;
 }
@@ -369,7 +370,8 @@ interface RestFile {
 }
 
 function actor(a: GqlActor | null): Actor | null {
-  return a ? { login: a.login, avatarUrl: a.avatarUrl } : null;
+  if (!a) return null;
+  return a.__typename === "Bot" ? { login: a.login, avatarUrl: a.avatarUrl, isBot: true } : { login: a.login, avatarUrl: a.avatarUrl };
 }
 
 function summary(p: GqlPullSummary): PullSummary {

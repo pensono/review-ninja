@@ -44,7 +44,7 @@ export function priorityQueries(rules: PriorityRules): string[] {
   if (rules.requestedByName) queries.push(`${BASE} user-review-requested:@me ${SORT}`);
   for (const person of rules.people) queries.push(`${BASE} author:${person} ${SORT}`);
   if (rules.repos.length > 0) {
-    queries.push(`${BASE} ${rules.repos.map((repo) => `repo:${repo}`).join(" ")} ${SORT}`);
+    queries.push(`${BASE} ${rules.repos.map((repo) => repoSearchQualifier(repo)).join(" ")} ${SORT}`);
   }
   if (rules.labels.length > 0) {
     queries.push(`${WAITING} label:${rules.labels.map((label) => `"${label}"`).join(",")} ${SORT}`);
@@ -64,9 +64,34 @@ export function parsePeople(text: string): string[] {
   );
 }
 
-/** `owner/repo` names from text, ignoring anything else. */
+/** Whether a repository entry represents all repositories in an organization (`"owner/*"`). */
+export function isOrgScope(entry: string): boolean {
+  return entry.endsWith("/*") && entry.length > 2;
+}
+
+/** The organization login for an `"owner/*"` entry, or `null` for a single repository. */
+export function orgScopeName(entry: string): string | null {
+  return isOrgScope(entry) ? entry.slice(0, -2) : null;
+}
+
+/** GitHub search qualifier for a repository (`repo:owner/name`) or organization (`org:owner`), optionally negated. */
+export function repoSearchQualifier(entry: string, exclude = false): string {
+  const prefix = exclude ? "-" : "";
+  const org = orgScopeName(entry);
+  return org ? `${prefix}org:${org}` : `${prefix}repo:${entry}`;
+}
+
+/** `owner/repo` or `owner/*` (or `org:owner`) entries from text, ignoring anything else. */
 export function parseRepos(text: string): string[] {
-  return unique(text.split(/[\s,]+/).filter((word) => /^[\w.-]+\/[\w.-]+$/.test(word)));
+  const parsed: string[] = [];
+  for (const word of text.split(/[\s,]+/)) {
+    if (/^org:[\w.-]+$/i.test(word)) {
+      parsed.push(`${word.slice(4)}/*`);
+    } else if (/^[\w.-]+\/\*$/.test(word) || /^[\w.-]+\/[\w.-]+$/.test(word)) {
+      parsed.push(word);
+    }
+  }
+  return unique(parsed);
 }
 
 /** Labels from comma-separated text; a label may contain spaces but not quotes. */

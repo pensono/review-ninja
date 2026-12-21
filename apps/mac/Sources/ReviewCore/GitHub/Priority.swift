@@ -40,7 +40,7 @@ public struct PriorityRules: Codable, Equatable, Sendable {
         if requestedByName { queries.append("\(base) user-review-requested:@me \(sort)") }
         for person in people { queries.append("\(base) author:\(person) \(sort)") }
         if !repos.isEmpty {
-            queries.append("\(base) \(repos.map { "repo:\($0)" }.joined(separator: " ")) \(sort)")
+            queries.append("\(base) \(repos.map { repoSearchQualifier($0) }.joined(separator: " ")) \(sort)")
         }
         if !labels.isEmpty {
             queries.append("\(waiting) label:\(labels.map { "\"\($0)\"" }.joined(separator: ",")) \(sort)")
@@ -62,9 +62,38 @@ public func parsePeople(_ text: String) -> [String] {
             .filter { $0.wholeMatch(#"[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\[bot\])?"#) })
 }
 
-/// `owner/repo` names from text, ignoring anything else.
+/// Whether a repository entry represents all repositories in an organization (`"owner/*"`).
+public func isOrgScope(_ entry: String) -> Bool {
+    entry.hasSuffix("/*") && entry.count > 2
+}
+
+/// The organization login for an `"owner/*"` entry, or `nil` for a single repository.
+public func orgScopeName(_ entry: String) -> String? {
+    isOrgScope(entry) ? String(entry.dropLast(2)) : nil
+}
+
+/// GitHub search qualifier for a repository (`repo:owner/name`) or organization (`org:owner`), optionally negated.
+public func repoSearchQualifier(_ entry: String, exclude: Bool = false) -> String {
+    let prefix = exclude ? "-" : ""
+    if let org = orgScopeName(entry) {
+        return "\(prefix)org:\(org)"
+    }
+    return "\(prefix)repo:\(entry)"
+}
+
+/// `owner/repo` or `owner/*` (or `org:owner`) entries from text, ignoring anything else.
 public func parseRepos(_ text: String) -> [String] {
-    unique(words(text).filter { $0.wholeMatch(#"[\w.-]+/[\w.-]+"#) })
+    unique(
+        words(text).compactMap { word -> String? in
+            if word.lowercased().hasPrefix("org:") {
+                let org = String(word.dropFirst(4))
+                return org.wholeMatch(#"[\w.-]+"#) ? "\(org)/*" : nil
+            }
+            if word.wholeMatch(#"[\w.-]+/\*"#) || word.wholeMatch(#"[\w.-]+/[\w.-]+"#) {
+                return word
+            }
+            return nil
+        })
 }
 
 /// Labels from comma-separated text; a label may contain spaces but not quotes.

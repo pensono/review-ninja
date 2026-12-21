@@ -36,6 +36,7 @@ import {
 import { api, keys } from "@/lib/api";
 import type { InboxSection, PullSummary } from "@/lib/github/types";
 import { setPrefs, usePrefs } from "@/lib/prefs";
+import { isOrgScope } from "@/lib/priority";
 import { pullQueryOptions } from "@/lib/pull-hooks";
 import { savedPullsOnly, togglePin, useSavedPulls } from "@/lib/saved-pulls";
 import {
@@ -266,12 +267,25 @@ export function TriageListEditor({
           )}
 
           <span className="text-fg-2 sm:self-start sm:pt-1 sm:text-right">Repositories</span>
-          <TogglePillPicker
-            kind="repos"
-            placeholder="Filter or type owner/repo…"
-            values={list.repos}
-            onChange={(repos) => onChange({ ...list, repos })}
-          />
+          <div className="flex items-start gap-2">
+            <select
+              aria-label="Repositories filter mode"
+              value={list.reposMode}
+              onChange={(event) =>
+                onChange({ ...list, reposMode: event.target.value as TriageFilterMode })
+              }
+              className="h-6 w-[88px] shrink-0 rounded-md border border-line bg-bg px-2 text-xs text-fg outline-none focus:border-accent"
+            >
+              <option value="include">Include</option>
+              <option value="exclude">Exclude</option>
+            </select>
+            <TogglePillPicker
+              kind="repos"
+              placeholder="Filter or type owner/repo…"
+              values={list.repos}
+              onChange={(repos) => onChange({ ...list, repos })}
+            />
+          </div>
 
           <span className="text-fg-2 sm:text-right">Authors</span>
           <div>
@@ -300,7 +314,7 @@ export function TriageListEditor({
               kind="people"
               placeholder="Filter or type username…"
               values={list.people}
-              listedRepos={list.repos}
+              listedRepos={list.reposMode === "include" ? list.repos : []}
               onChange={(people) => onChange({ ...list, people })}
             />
           </div>
@@ -322,7 +336,7 @@ export function TriageListEditor({
               kind="labels"
               placeholder="Filter or type label…"
               values={list.labels}
-              listedRepos={list.repos}
+              listedRepos={list.reposMode === "include" ? list.repos : []}
               onChange={(labels) => onChange({ ...list, labels })}
             />
           </div>
@@ -600,13 +614,22 @@ function TriageListCard({
     return hidePinned ? pulls.filter((p) => !pinnedIds.has(p.id)) : pulls;
   }, [data?.pulls, hidePinned, pinnedIds]);
   const prefixStyle: RepoPrefixStyle = useMemo(() => {
-    if (list.repos.length === 1) return "none";
+    const singleConcreteRepo =
+      list.reposMode === "include" && list.repos.length === 1 && !isOrgScope(list.repos[0]);
+    if (singleConcreteRepo) return "none";
     const owners = new Set(allPulls.map((p) => p.owner));
     if (owners.size > 1) return "owner-repo";
     const repos = new Set(allPulls.map((p) => p.repo));
-    if (repos.size <= 1 && list.repos.length <= 1) return "none";
+    if (
+      repos.size <= 1 &&
+      list.reposMode === "include" &&
+      list.repos.every((r) => !isOrgScope(r)) &&
+      list.repos.length <= 1
+    ) {
+      return "none";
+    }
     return "repo";
-  }, [list.repos.length, allPulls]);
+  }, [list.reposMode, list.repos, allPulls]);
   const [renaming, setRenaming] = useState(false);
   const [renameDraft, setRenameDraft] = useState("");
   const renameInputRef = useRef<HTMLInputElement>(null);
@@ -693,7 +716,6 @@ function TriageListCard({
               <ChevronDown size={13} className="shrink-0 text-fg-3" />
             )}
             <span className="truncate text-[13px] font-semibold text-fg">{triageDisplayName(list)}</span>
-            {data && <span className="text-xs tabular-nums text-fg-3">{allPulls.length}</span>}
           </button>
         )}
 
@@ -810,7 +832,9 @@ export function TriageView() {
     for (const pull of [...savedPullsOnly(saved.pinned), ...savedPullsOnly(saved.recent), ...cachedInbox]) {
       add(`${pull.owner}/${pull.repo}`);
     }
-    for (const repo of remoteRepos.data ?? []) add(repo);
+    for (const repo of remoteRepos.data ?? []) {
+      if (!isOrgScope(repo)) add(repo);
+    }
     return out;
   }, [client, saved.pinned, saved.recent, remoteRepos.data]);
 

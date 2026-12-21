@@ -983,7 +983,7 @@ final class AppModel {
             var seen = Set<String>()
             return seenRepos.filter { seen.insert($0.lowercased()).inserted }
         }()
-        let scope = listedRepos.isEmpty ? Array(recentUniqueRepos.prefix(5)) : Array(listedRepos.prefix(5))
+        let scope = concreteScope(listedRepos: listedRepos, fallback: recentUniqueRepos)
         switch kind {
         case .people:
             let query = typedEntry(text)
@@ -997,7 +997,7 @@ final class AppModel {
                 stripped.isEmpty
                 ? []
                 : remoteGitHubUsers(stripped.lowercased()) {
-                    try await $0.searchGitHubUsers(stripped)
+                    try await $0.searchGitHubUsers(stripped, includeBots: true)
                 }
             let (repoCandidates, globalCandidates) = await (repoTask, globalTask)
 
@@ -1007,7 +1007,7 @@ final class AppModel {
             var localAuthors: [String: Actor] = [:]
             for pull in recent {
                 guard let author = pull.author else { continue }
-                let key = author.login.lowercased()
+                let key = author.searchLogin.lowercased()
                 if recencyRank[key] == nil {
                     recencyRank[key] = recencyRank.count
                     localAuthors[key] = author
@@ -1050,7 +1050,7 @@ final class AppModel {
                     // Local PR authors already in `.org` stay in `.org`; otherwise `.participant`.
                     merge(
                         ReviewerCandidate(
-                            login: author.login, avatarURL: author.avatarURL, group: .participant))
+                            login: author.searchLogin, avatarURL: author.avatarURL, group: .participant))
                 }
             }
             for candidate in globalCandidates { merge(candidate) }
@@ -1084,8 +1084,15 @@ final class AppModel {
                     let fallbackAvatar =
                         c.avatarURL
                         ?? localAuthors[c.login.lowercased()]?.avatarURL
-                        ?? (c.login.contains("[")
-                            ? nil : URL(string: "https://github.com/\(c.login).png?size=64"))
+                        ?? {
+                            if c.login.lowercased().hasSuffix("[bot]") {
+                                let appName = String(c.login.dropLast(5))
+                                return appName.isEmpty
+                                    ? nil : URL(string: "https://github.com/apps/\(appName).png?size=64")
+                            }
+                            return c.login.contains("[")
+                                ? nil : URL(string: "https://github.com/\(c.login).png?size=64")
+                        }()
                     return SuggestionItem(
                         value: c.login,
                         name: c.name,
@@ -1100,10 +1107,31 @@ final class AppModel {
             let githubItems = hasQuery ? rankGroup(.github, limit: 6) : []
             return orgItems + participantItems + githubItems
         case .repos:
-            let candidates =
-                recentUniqueRepos + (await remoteSuggestions("repos") { try await $0.repoSuggestions() })
+            let remote = await remoteSuggestions("repos") { try await $0.repoSuggestions() }
+            let remoteOrgs = remote.filter { isOrgScope($0) }
+            let remoteRepos = remote.filter { !isOrgScope($0) }
+
+            // Order organizations by recency of repos in `recentUniqueRepos`, then remote order.
+            let knownOrgSet = Set(remoteOrgs.map { $0.lowercased() })
+            var orderedOrgs: [String] = []
+            var seenOrgs = Set<String>()
+            for repo in recentUniqueRepos {
+                if let owner = repo.split(separator: "/", maxSplits: 1).first {
+                    let orgEntry = "\(owner)/*"
+                    let key = orgEntry.lowercased()
+                    if knownOrgSet.contains(key), seenOrgs.insert(key).inserted {
+                        orderedOrgs.append(orgEntry)
+                    }
+                }
+            }
+            for org in remoteOrgs where seenOrgs.insert(org.lowercased()).inserted {
+                orderedOrgs.append(org)
+            }
+
             let combinedText = excluding.isEmpty ? text : "\(excluding.joined(separator: ", ")), \(text)"
-            return matchSuggestions(candidates, text: combinedText, limit: 12).map { SuggestionItem(value: $0) }
+            let matchedOrgs = matchSuggestions(orderedOrgs, text: combinedText, limit: 12)
+            let matchedRepos = matchSuggestions(recentUniqueRepos + remoteRepos, text: combinedText, limit: 18)
+            return (matchedOrgs + matchedRepos).map { SuggestionItem(value: $0) }
         case .labels:
             let scopeKey = scope.map { $0.lowercased() }.joined(separator: ",")
             let remote = await remoteRepoLabels(scopeKey) { try await $0.repoLabels(scope) }
@@ -1139,7 +1167,10 @@ final class AppModel {
             return url
         }
         for pull in pullsByRecency {
-            if let author = pull.author, author.login.lowercased() == key, let url = author.avatarURL {
+            if let author = pull.author,
+                author.searchLogin.lowercased() == key || author.login.lowercased() == key,
+                let url = author.avatarURL
+            {
                 return url
             }
         }
@@ -1186,14 +1217,28 @@ final class AppModel {
         _ = await remoteRepoLabels(scopeKey) { try await $0.repoLabels(scope) }
     }
 
-    private func labelScope(listedRepos: [String]) -> [String] {
-        if !listedRepos.isEmpty { return Array(listedRepos.prefix(5)) }
+    private func concreteScope(listedRepos: [String], fallback: [String]) -> [String] {
+        var resolved: [String] = []
         var seen = Set<String>()
-        return pullsByRecency
+        for entry in listedRepos {
+            if let org = orgScopeName(entry) {
+                let prefix = "\(org.lowercased())/"
+                for repo in fallback where repo.lowercased().hasPrefix(prefix) {
+                    if seen.insert(repo.lowercased()).inserted { resolved.append(repo) }
+                }
+            } else if seen.insert(entry.lowercased()).inserted {
+                resolved.append(entry)
+            }
+        }
+        return Array((resolved.isEmpty ? fallback : resolved).prefix(5))
+    }
+
+    private func labelScope(listedRepos: [String]) -> [String] {
+        var seen = Set<String>()
+        let recent = pullsByRecency
             .map { "\($0.ref.owner)/\($0.ref.repo)" }
             .filter { seen.insert($0.lowercased()).inserted }
-            .prefix(5)
-            .map { $0 }
+        return concreteScope(listedRepos: listedRepos, fallback: recent)
     }
 
     func suggestions(
@@ -1922,7 +1967,7 @@ final class AppModel {
             let repo = "\(pull.ref.owner)/\(pull.ref.repo)"
             if seen.insert(repo.lowercased()).inserted { out.append(repo) }
         }
-        for repo in customSections.flatMap(\.rules.repos) {
+        for repo in customSections.flatMap(\.rules.repos) where !isOrgScope(repo) {
             if seen.insert(repo.lowercased()).inserted { out.append(repo) }
         }
         return Array(out.prefix(12))

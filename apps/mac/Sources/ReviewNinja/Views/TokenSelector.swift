@@ -829,8 +829,18 @@ struct TogglePillPicker: View {
         }
         let unselectedCap = max(2, min(4, 5 - values.count))
         var added = 0
+        if kind == .repos {
+            // Surface only the top organization in the inline chips; all organizations live in `+ More`.
+            if let topOrg = quickSuggestions.first(where: {
+                isOrgScope($0.value) && !selectedKeys.contains($0.value.lowercased())
+            }) {
+                result.append((topOrg.value, false, topOrg))
+                added += 1
+            }
+        }
         for item in quickSuggestions {
             guard added < unselectedCap else { break }
+            if kind == .repos && isOrgScope(item.value) { continue }
             if !selectedKeys.contains(item.value.lowercased()) {
                 result.append((item.value, false, item))
                 added += 1
@@ -956,7 +966,15 @@ struct TogglePillPicker: View {
             HStack(spacing: 5) {
                 switch kind {
                 case .repos:
-                    if shareSingleOwner, let short = value.split(separator: "/", maxSplits: 1).last {
+                    if let org = orgScopeName(value) {
+                        Image(systemName: "building.2")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(selected ? Color.accentColor : Color.secondary)
+                        Text(org)
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(selected ? Color.accentColor : Color.secondary)
+                            .lineLimit(1)
+                    } else if shareSingleOwner, let short = value.split(separator: "/", maxSplits: 1).last {
                         Text(String(short))
                             .font(.system(size: 12, weight: .medium))
                             .foregroundStyle(selected ? Color.accentColor : Color.secondary)
@@ -1007,7 +1025,11 @@ struct TogglePillPicker: View {
             }
         }
         .buttonStyle(.plain)
-        .help(kind == .repos ? value : (selected ? "Remove \(value)" : "Select \(value)"))
+        .help(
+            kind == .repos
+                ? (orgScopeName(value).map { "All repositories in \($0)" } ?? value)
+                : (selected ? "Remove \(value)" : "Select \(value)")
+        )
         .onHover { inside in
             if inside { hoveredValue = value } else if hoveredValue == value { hoveredValue = nil }
         }
@@ -1023,7 +1045,8 @@ struct TogglePillPicker: View {
                 !popoverSuggestions.contains { $0.value.caseInsensitiveCompare(candidate) == .orderedSame }
             }
         }()
-        let showGroups = kind == .people && popoverSuggestions.contains { $0.group != nil }
+        let showPeopleGroups = kind == .people && popoverSuggestions.contains { $0.group != nil }
+        let showRepoGroups = kind == .repos && popoverSuggestions.contains { isOrgScope($0.value) }
 
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
@@ -1094,7 +1117,7 @@ struct TogglePillPicker: View {
                             .padding(.vertical, 10)
                     } else {
                         ForEach(Array(popoverSuggestions.enumerated()), id: \.element.id) { index, suggestion in
-                            if showGroups {
+                            if showPeopleGroups {
                                 let prevGroup = index > 0 ? popoverSuggestions[index - 1].group : nil
                                 if index == 0 || suggestion.group != prevGroup,
                                    let title = sectionTitle(for: suggestion.group)
@@ -1103,6 +1126,20 @@ struct TogglePillPicker: View {
                                         Divider().padding(.vertical, 5).padding(.horizontal, 8)
                                     }
                                     Text(title)
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                        .foregroundStyle(.tertiary)
+                                        .padding(.horizontal, 8)
+                                        .padding(.top, index == 0 ? 2 : 0)
+                                        .padding(.bottom, 2)
+                                }
+                            } else if showRepoGroups {
+                                let isOrg = isOrgScope(suggestion.value)
+                                let prevIsOrg = index > 0 ? isOrgScope(popoverSuggestions[index - 1].value) : nil
+                                if index == 0 || isOrg != prevIsOrg {
+                                    if index > 0 {
+                                        Divider().padding(.vertical, 5).padding(.horizontal, 8)
+                                    }
+                                    Text(isOrg ? "ORGANIZATIONS" : "REPOSITORIES")
                                         .font(.system(size: 10.5, weight: .semibold))
                                         .foregroundStyle(.tertiary)
                                         .padding(.horizontal, 8)
@@ -1120,10 +1157,24 @@ struct TogglePillPicker: View {
                                 HStack(spacing: 8) {
                                     switch kind {
                                     case .repos:
-                                        RepoLabel(repo: suggestion.value, fontSize: 12.5)
-                                            .lineLimit(1)
-                                            .truncationMode(.middle)
-                                        Spacer(minLength: 0)
+                                        if let org = orgScopeName(suggestion.value) {
+                                            Image(systemName: "building.2")
+                                                .font(.system(size: 11.5))
+                                                .foregroundStyle(.secondary)
+                                            Text(org)
+                                                .font(.system(size: 12.5, weight: .medium))
+                                                .foregroundStyle(.primary)
+                                                .lineLimit(1)
+                                            Text("All repos")
+                                                .font(.system(size: 11))
+                                                .foregroundStyle(.tertiary)
+                                            Spacer(minLength: 0)
+                                        } else {
+                                            RepoLabel(repo: suggestion.value, fontSize: 12.5)
+                                                .lineLimit(1)
+                                                .truncationMode(.middle)
+                                            Spacer(minLength: 0)
+                                        }
                                     case .people:
                                         PersonCandidateRow(
                                             login: suggestion.value,

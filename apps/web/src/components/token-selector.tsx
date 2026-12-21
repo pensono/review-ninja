@@ -1,12 +1,12 @@
 "use client";
 
-import { Check, ChevronDown, Plus, Search, Users, X } from "lucide-react";
+import { Building2, Check, ChevronDown, Plus, Search, Users, X } from "lucide-react";
 import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import { Avatar } from "@/components/ui";
 import type { ReviewerCandidate } from "@/lib/github/types";
-import { parseLabels, parsePeople, parseRepos } from "@/lib/priority";
+import { isOrgScope, orgScopeName, parseLabels, parsePeople, parseRepos } from "@/lib/priority";
 import type { SuggestionKind } from "@/lib/suggestions";
 import { type SuggestionItem, useLabelColors, useSuggestionItems } from "@/lib/use-suggestions";
 import { cn } from "@/lib/util";
@@ -520,15 +520,25 @@ export function TogglePillPicker({
     }));
     const unselectedCap = Math.max(2, Math.min(4, 5 - values.length));
     let added = 0;
+    if (kind === "repos") {
+      const topOrg = quickSuggestions.find(
+        (item) => isOrgScope(item.value) && !selectedKeys.has(item.value.toLowerCase()),
+      );
+      if (topOrg) {
+        result.push({ value: topOrg.value, selected: false, item: topOrg });
+        added += 1;
+      }
+    }
     for (const item of quickSuggestions) {
       if (added >= unselectedCap) break;
+      if (kind === "repos" && isOrgScope(item.value)) continue;
       if (!selectedKeys.has(item.value.toLowerCase())) {
         result.push({ value: item.value, selected: false, item });
         added += 1;
       }
     }
     return result;
-  }, [quickSuggestions, selectedKeys, values]);
+  }, [kind, quickSuggestions, selectedKeys, values]);
 
   const shareSingleOwner = useMemo(() => {
     if (kind !== "repos") return false;
@@ -590,7 +600,8 @@ export function TogglePillPicker({
     if (group === "github") return "Other GitHub users";
     return null;
   };
-  const showGroups = kind === "people" && popoverSuggestions.some((s) => s.group !== undefined);
+  const showPeopleGroups = kind === "people" && popoverSuggestions.some((s) => s.group !== undefined);
+  const showRepoGroups = kind === "repos" && popoverSuggestions.some((s) => isOrgScope(s.value));
 
   const popover =
     popoverOpen && coords && typeof document !== "undefined"
@@ -656,13 +667,22 @@ export function TogglePillPicker({
                 <div className="px-2.5 py-3 text-xs text-fg-3">No matches</div>
               ) : (
                 popoverSuggestions.map((suggestion, index) => {
-                  const prevGroup = index > 0 ? popoverSuggestions[index - 1].group : undefined;
-                  const heading =
-                    showGroups && (index === 0 || suggestion.group !== prevGroup)
-                      ? groupHeading(suggestion.group)
-                      : null;
+                  let heading: string | null = null;
+                  if (showPeopleGroups) {
+                    const prevGroup = index > 0 ? popoverSuggestions[index - 1].group : undefined;
+                    if (index === 0 || suggestion.group !== prevGroup) {
+                      heading = groupHeading(suggestion.group);
+                    }
+                  } else if (showRepoGroups) {
+                    const isOrg = isOrgScope(suggestion.value);
+                    const prevIsOrg = index > 0 ? isOrgScope(popoverSuggestions[index - 1].value) : undefined;
+                    if (index === 0 || isOrg !== prevIsOrg) {
+                      heading = isOrg ? "Organizations" : "Repositories";
+                    }
+                  }
                   const isSelected = selectedKeys.has(suggestion.value.toLowerCase());
                   const hex = kind === "labels" ? normalizeLabelHex(suggestion.color) : null;
+                  const orgName = kind === "repos" ? orgScopeName(suggestion.value) : null;
                   return (
                     <div key={suggestion.value}>
                       {heading && (
@@ -681,11 +701,18 @@ export function TogglePillPicker({
                           isSelected && "bg-fg/[0.04]",
                         )}
                       >
-                        {kind === "repos" && (
-                          <span className="min-w-0 flex-1 truncate">
-                            <RepoLabel repo={suggestion.value} />
-                          </span>
-                        )}
+                        {kind === "repos" &&
+                          (orgName ? (
+                            <span className="flex min-w-0 flex-1 items-center gap-2">
+                              <Building2 size={13} className="shrink-0 text-fg-2" />
+                              <span className="truncate font-medium text-fg">{orgName}</span>
+                              <span className="shrink-0 text-[11px] text-fg-3">All repos</span>
+                            </span>
+                          ) : (
+                            <span className="min-w-0 flex-1 truncate">
+                              <RepoLabel repo={suggestion.value} />
+                            </span>
+                          ))}
                         {kind === "people" && (
                           <span className="min-w-0 flex-1">
                             <PersonCandidateRow
@@ -724,12 +751,13 @@ export function TogglePillPicker({
         const labelHex =
           kind === "labels" ? normalizeLabelHex(item?.color ?? labelColors.get(value.toLowerCase())) : null;
         const coloredLabel = selected && kind === "labels" && labelHex !== null;
+        const orgName = kind === "repos" ? orgScopeName(value) : null;
         return (
           <button
             key={value}
             type="button"
             aria-pressed={selected}
-            title={kind === "repos" ? value : undefined}
+            title={kind === "repos" ? (orgName ? `All repositories in ${orgName}` : value) : undefined}
             onClick={() => toggle(value)}
             style={
               coloredLabel
@@ -747,7 +775,12 @@ export function TogglePillPicker({
             )}
           >
             {kind === "repos" &&
-              (shareSingleOwner && value.includes("/") ? (
+              (orgName ? (
+                <>
+                  <Building2 size={11} className="shrink-0" />
+                  <span className="truncate">{orgName}</span>
+                </>
+              ) : shareSingleOwner && value.includes("/") ? (
                 <span className="truncate">{value.split("/")[1]}</span>
               ) : (
                 <RepoLabel repo={value} accented={selected} />

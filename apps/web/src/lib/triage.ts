@@ -1,4 +1,4 @@
-import { parseLabels, parsePeople, parseRepos } from "@/lib/priority";
+import { orgScopeName, parseLabels, parsePeople, parseRepos, repoSearchQualifier } from "@/lib/priority";
 
 /** Whether draft pull requests appear in a triage list. */
 export type TriageDraftFilter = "include" | "readyOnly" | "draftsOnly";
@@ -20,6 +20,7 @@ export interface TriageList {
   id: string;
   name: string;
   repos: string[];
+  reposMode: TriageFilterMode;
   people: string[];
   peopleMode: TriageFilterMode;
   labels: string[];
@@ -38,6 +39,7 @@ export function createTriageList(partial: Partial<TriageList> = {}): TriageList 
     id: partial.id ?? (typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `triage-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`),
     name: partial.name ?? "",
     repos: partial.repos ?? [],
+    reposMode: isTriageFilterMode(partial.reposMode) ? partial.reposMode : "include",
     people: partial.people ?? [],
     peopleMode: isTriageFilterMode(partial.peopleMode) ? partial.peopleMode : "include",
     labels: partial.labels ?? [],
@@ -74,7 +76,7 @@ export function isTriageListConfigured(list: TriageList): boolean {
     return list.rawQuery.trim() !== "";
   }
   return (
-    list.repos.length > 0 ||
+    (list.repos.length > 0 && list.reposMode !== "exclude") ||
     (list.people.length > 0 && list.peopleMode !== "exclude") ||
     list.authors !== "anyone" ||
     list.query.trim() !== ""
@@ -89,8 +91,8 @@ export function triageDisplayName(list: TriageList): string {
     const raw = list.rawQuery.trim();
     return raw || "Custom query";
   }
-  if (list.repos.length > 0) {
-    const short = list.repos.map((r) => r.split("/").pop() ?? r);
+  if (list.repos.length > 0 && list.reposMode !== "exclude") {
+    const short = list.repos.map((r) => orgScopeName(r) ?? r.split("/").pop() ?? r);
     if (short.length <= 5) return short.join(", ");
     return `${short.slice(0, 5).join(", ")} + ${short.length - 5} more`;
   }
@@ -130,6 +132,8 @@ export function triageQueries(list: TriageList): string[] {
   }
   if (!isTriageListConfigured(list)) return [];
 
+  const excludingRepos = list.reposMode === "exclude";
+  const repoTerms = list.repos.map((r) => repoSearchQualifier(r, excludingRepos));
   const excludingPeople = list.peopleMode === "exclude";
   const labelTerms = labelQualifiers(list.labels, list.labelsMode ?? "include");
   const trimmedQuery = list.query.trim();
@@ -141,7 +145,7 @@ export function triageQueries(list: TriageList): string[] {
       : "sort:updated-desc";
 
   if (list.people.length > 0 && !excludingPeople) {
-    const baseParts = [BASE, ...list.repos.map((r) => `repo:${r}`)];
+    const baseParts = [BASE, ...repoTerms];
     const tailParts: string[] = [];
     if (list.drafts === "readyOnly") tailParts.push("draft:false");
     else if (list.drafts === "draftsOnly") tailParts.push("draft:true");
@@ -152,8 +156,7 @@ export function triageQueries(list: TriageList): string[] {
     return list.people.map((person) => [...baseParts, `author:${person}`, ...tailParts].join(" "));
   }
 
-  const shared: string[] = [BASE];
-  for (const repo of list.repos) shared.push(`repo:${repo}`);
+  const shared: string[] = [BASE, ...repoTerms];
 
   if (list.drafts === "readyOnly") shared.push("draft:false");
   else if (list.drafts === "draftsOnly") shared.push("draft:true");
@@ -197,6 +200,7 @@ export function triageParams(list: TriageList): URLSearchParams {
     return params;
   }
   for (const repo of list.repos) params.append("repo", repo);
+  if (list.reposMode === "exclude") params.set("reposMode", "exclude");
   for (const person of list.people) params.append("person", person);
   if (list.peopleMode === "exclude") params.set("peopleMode", "exclude");
   for (const label of list.labels) params.append("label", label);
@@ -220,11 +224,13 @@ export function triageFromParams(params: URLSearchParams): TriageList {
   const drafts = params.get("drafts");
   const authors = params.get("authors");
   const sort = params.get("sort");
+  const reposMode = params.get("reposMode");
   const peopleMode = params.get("peopleMode");
   const labelsMode = params.get("labelsMode");
   return createTriageList({
     id: "triage",
     repos: parseRepos(params.getAll("repo").join(",")),
+    reposMode: isTriageFilterMode(reposMode) ? reposMode : "include",
     people: parsePeople(params.getAll("person").join(",")),
     peopleMode: isTriageFilterMode(peopleMode) ? peopleMode : "include",
     labels: parseLabels(params.getAll("label").join(",")),

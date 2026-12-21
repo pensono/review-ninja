@@ -1,5 +1,6 @@
 const ACTOR = /* GraphQL */ `
   fragment ActorFields on Actor {
+    __typename
     login
     avatarUrl(size: 64)
   }

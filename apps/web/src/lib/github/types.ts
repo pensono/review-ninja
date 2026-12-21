@@ -6,6 +6,18 @@
 export interface Actor {
   login: string;
   avatarUrl: string;
+  isBot?: boolean;
+}
+
+/**
+ * The login GitHub's search API (`author:`) expects. GraphQL strips `[bot]` from `Bot` logins,
+ * while `author:` requires the `[bot]` suffix to match PRs opened by a GitHub App.
+ */
+export function actorSearchLogin(actor: Pick<Actor, "login" | "isBot">): string {
+  if (actor.isBot && !actor.login.toLowerCase().endsWith("[bot]")) {
+    return `${actor.login}[bot]`;
+  }
+  return actor.login;
 }
 
 export interface Viewer extends Actor {

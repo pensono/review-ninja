@@ -17,7 +17,7 @@ struct TriageView: View {
     private var quickRepos: [String] {
         var seen = Set<String>()
         var out: [String] = []
-        for repo in app.knownRepos + suggestedRepos {
+        for repo in app.knownRepos + suggestedRepos where !isOrgScope(repo) {
             let key = repo.lowercased()
             if seen.insert(key).inserted { out.append(repo) }
         }
@@ -277,11 +277,16 @@ private struct TriageListCard: View {
     }
 
     private var repoPrefixStyle: RepoPrefixStyle {
-        if list.repos.count == 1 { return .none }
+        let singleConcreteRepo = list.reposMode == .include && list.repos.count == 1 && !isOrgScope(list.repos[0])
+        if singleConcreteRepo { return .none }
         let owners = Set(allPulls.map(\.ref.owner))
         if owners.count > 1 { return .ownerAndRepo }
         let repos = Set(allPulls.map(\.ref.repo))
-        if repos.count <= 1 && list.repos.count <= 1 { return .none }
+        if repos.count <= 1 && list.reposMode == .include && list.repos.allSatisfy({ !isOrgScope($0) })
+            && list.repos.count <= 1
+        {
+            return .none
+        }
         return .repoOnly
     }
 
@@ -377,12 +382,6 @@ private struct TriageListCard: View {
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(.primary)
                             .lineLimit(1)
-                        if section != nil {
-                            Text("\(allPulls.count)")
-                                .font(.system(size: 12))
-                                .monospacedDigit()
-                                .foregroundStyle(.tertiary)
-                        }
                     }
                     .contentShape(Rectangle())
                 }
@@ -958,15 +957,34 @@ struct TriageListEditor: View {
                         }
                     }
 
+                    let activeListedRepos = list.reposMode == .include ? list.repos : []
+
                     GridRow(alignment: .top) {
                         rowLabel("Repositories", topPadding: 4)
-                        TogglePillPicker(
-                            app: app,
-                            kind: .repos,
-                            placeholder: "Filter or type owner/repo…",
-                            values: list.repos
-                        ) { next in
-                            app.updateTriageList(list.id) { $0.repos = next }
+                        HStack(alignment: .top, spacing: 8) {
+                            Picker(
+                                "Repositories filter mode",
+                                selection: Binding(
+                                    get: { list.reposMode },
+                                    set: { mode in app.updateTriageList(list.id) { $0.reposMode = mode } }
+                                )
+                            ) {
+                                ForEach(TriageFilterMode.allCases) { option in
+                                    Text(option.label).tag(option)
+                                }
+                            }
+                            .pickerStyle(.menu)
+                            .labelsHidden()
+                            .frame(width: Self.modePickerWidth)
+
+                            TogglePillPicker(
+                                app: app,
+                                kind: .repos,
+                                placeholder: "Filter or type owner/repo…",
+                                values: list.repos
+                            ) { next in
+                                app.updateTriageList(list.id) { $0.repos = next }
+                            }
                         }
                     }
 
@@ -1011,7 +1029,7 @@ struct TriageListEditor: View {
                                 kind: .people,
                                 placeholder: "Filter or type username…",
                                 values: list.people,
-                                listedRepos: list.repos
+                                listedRepos: activeListedRepos
                             ) { next in
                                 app.updateTriageList(list.id) { $0.people = next }
                             }
@@ -1041,7 +1059,7 @@ struct TriageListEditor: View {
                                 kind: .labels,
                                 placeholder: "Filter or type label…",
                                 values: list.labels,
-                                listedRepos: list.repos
+                                listedRepos: activeListedRepos
                             ) { next in
                                 app.updateTriageList(list.id) { $0.labels = next }
                             }

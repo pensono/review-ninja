@@ -5,23 +5,54 @@ import type { PullLabel, ReviewerCandidate } from "./types";
 
 const REPOS_QUERY = `query {
   viewer {
+    organizations(first: 100) {
+      nodes { login }
+    }
     repositories(
       first: 100
       affiliations: [OWNER, COLLABORATOR, ORGANIZATION_MEMBER]
       ownerAffiliations: [OWNER, COLLABORATOR, ORGANIZATION_MEMBER]
       orderBy: { field: PUSHED_AT, direction: DESC }
     ) {
-      nodes { nameWithOwner isArchived }
+      nodes {
+        nameWithOwner
+        isArchived
+        owner { __typename login }
+      }
     }
   }
 }`;
 
-/** The repositories the viewer can reach, most recently pushed first. */
+/** The organizations (`"org/*"`) and repositories (`"owner/repo"`) the viewer can reach, most recently pushed first. */
 export async function fetchRepoSuggestions(token: string): Promise<string[]> {
   const data = await graphql<{
-    viewer: { repositories: { nodes: { nameWithOwner: string; isArchived: boolean }[] } };
+    viewer: {
+      organizations: { nodes: { login: string }[] };
+      repositories: {
+        nodes: { nameWithOwner: string; isArchived: boolean; owner?: { __typename: string; login: string } | null }[];
+      };
+    };
   }>(token, REPOS_QUERY);
-  return data.viewer.repositories.nodes.filter((repo) => !repo.isArchived).map((repo) => repo.nameWithOwner);
+  const activeRepos = data.viewer.repositories.nodes.filter((repo) => !repo.isArchived);
+  const seenOrgs = new Set<string>();
+  const orgs: string[] = [];
+  for (const repo of activeRepos) {
+    if (repo.owner?.__typename === "Organization") {
+      const key = repo.owner.login.toLowerCase();
+      if (!seenOrgs.has(key)) {
+        seenOrgs.add(key);
+        orgs.push(`${repo.owner.login}/*`);
+      }
+    }
+  }
+  for (const org of data.viewer.organizations.nodes) {
+    const key = org.login.toLowerCase();
+    if (!seenOrgs.has(key)) {
+      seenOrgs.add(key);
+      orgs.push(`${org.login}/*`);
+    }
+  }
+  return [...orgs, ...activeRepos.map((repo) => repo.nameWithOwner)];
 }
 
 /** Variables and declarations for looking up each `owner/name` under an alias of its own. */
@@ -48,7 +79,7 @@ export async function fetchPeopleSuggestions(
 ): Promise<ReviewerCandidate[]> {
   const trimmed = query.trim();
   if (trimmed) {
-    return searchGitHubUsers(token, trimmed);
+    return searchGitHubUsers(token, trimmed, { includeBots: true });
   }
   if (repos.length === 0) return [];
 

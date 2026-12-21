@@ -79,12 +79,66 @@ struct TriageTests {
         #expect(list.displayName == "Untitled list")
     }
 
+    @Test func excludingReposAloneDoesNotConfigureList() {
+        let list = TriageList(repos: ["acme/noisy"], reposMode: .exclude)
+        #expect(!list.isConfigured)
+        #expect(list.queries.isEmpty)
+        #expect(list.displayName == "Untitled list")
+    }
+
+    @Test func excludesReposAcrossAllRepositories() {
+        let list = TriageList(
+            repos: ["acme/noisy", "acme/archive"],
+            reposMode: .exclude,
+            authors: .reviewRequested
+        )
+        #expect(list.isConfigured)
+        #expect(list.displayName == "Review requested")
+        #expect(
+            list.queries == [
+                "is:pr is:open archived:false -repo:acme/noisy -repo:acme/archive review-requested:@me sort:updated-desc"
+            ])
+
+        let perPerson = TriageList(
+            repos: ["acme/noisy"],
+            reposMode: .exclude,
+            people: ["alice", "bob"]
+        )
+        #expect(perPerson.displayName == "alice, bob")
+        #expect(
+            perPerson.queries == [
+                "is:pr is:open archived:false -repo:acme/noisy author:alice sort:updated-desc",
+                "is:pr is:open archived:false -repo:acme/noisy author:bob sort:updated-desc",
+            ])
+    }
+
+    @Test func supportsOrganizationScopeInRepos() {
+        let included = TriageList(repos: ["acme/*", "other/web"])
+        #expect(included.isConfigured)
+        #expect(included.displayName == "acme, web")
+        #expect(
+            included.queries == [
+                "is:pr is:open archived:false org:acme repo:other/web sort:updated-desc"
+            ])
+
+        let excluded = TriageList(repos: ["legacy/*"], reposMode: .exclude, authors: .reviewRequested)
+        #expect(excluded.isConfigured)
+        #expect(excluded.displayName == "Review requested")
+        #expect(
+            excluded.queries == [
+                "is:pr is:open archived:false -org:legacy review-requested:@me sort:updated-desc"
+            ])
+
+        #expect(parseRepos("org:acme, foo/*, bar/baz") == ["acme/*", "foo/*", "bar/baz"])
+    }
+
     @Test func decodesLegacyListWithoutFilterModes() throws {
         let json = """
             {"id":"legacy-1","name":"Team","repos":["acme/web"],"people":["alice"],"labels":["bug"],"drafts":"include","authors":"anyone","sort":"updated","query":""}
             """
         let decoded = try JSONDecoder().decode(TriageList.self, from: Data(json.utf8))
         #expect(decoded.id == "legacy-1")
+        #expect(decoded.reposMode == .include)
         #expect(decoded.peopleMode == .include)
         #expect(decoded.labelsMode == .include)
         #expect(!decoded.useRawQuery)
@@ -149,5 +203,27 @@ struct TriageTests {
 
         let byCreated = mergeTriageSearches([(2, [older, newer])], sort: .created)
         #expect(byCreated.pulls.map(\.id) == ["2", "1"])
+    }
+
+    @Test func botActorsExposeBracketedSearchLogin() throws {
+        let bot = Actor(login: "dependabot", isBot: true)
+        #expect(bot.login == "dependabot")
+        #expect(bot.searchLogin == "dependabot[bot]")
+
+        let alreadyBracketed = Actor(login: "dependabot[bot]", isBot: true)
+        #expect(alreadyBracketed.searchLogin == "dependabot[bot]")
+
+        let human = Actor(login: "alice")
+        #expect(human.searchLogin == "alice")
+
+        // Cached Actor JSON written before `isBot` existed still decodes cleanly.
+        let decoded = try JSONDecoder().decode(Actor.self, from: Data(#"{"login":"alice"}"#.utf8))
+        #expect(decoded == Actor(login: "alice", avatarURL: nil, isBot: false))
+
+        let list = TriageList(people: [bot.searchLogin])
+        #expect(
+            list.queries == [
+                "is:pr is:open archived:false author:dependabot[bot] sort:updated-desc"
+            ])
     }
 }

@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 
+import { actorSearchLogin } from "./github/types";
+import { parseRepos } from "./priority";
 import {
   createTriageList,
   isTriageListConfigured,
@@ -89,6 +91,60 @@ describe("triage", () => {
     expect(triageDisplayName(list)).toBe("Untitled list");
   });
 
+  it("does not treat excluded repositories alone as configured", () => {
+    const list = createTriageList({ repos: ["acme/noisy"], reposMode: "exclude" });
+    expect(isTriageListConfigured(list)).toBe(false);
+    expect(triageQueries(list)).toEqual([]);
+    expect(triageDisplayName(list)).toBe("Untitled list");
+  });
+
+  it("excludes repositories across all repos when scoped by authors or people", () => {
+    const list = createTriageList({
+      repos: ["acme/noisy", "acme/archive"],
+      reposMode: "exclude",
+      authors: "reviewRequested",
+    });
+    expect(isTriageListConfigured(list)).toBe(true);
+    expect(triageDisplayName(list)).toBe("Review requested");
+    expect(triageQueries(list)).toEqual([
+      "is:pr is:open archived:false -repo:acme/noisy -repo:acme/archive review-requested:@me sort:updated-desc",
+    ]);
+
+    const perPerson = createTriageList({
+      repos: ["acme/noisy"],
+      reposMode: "exclude",
+      people: ["alice", "bob"],
+    });
+    expect(triageDisplayName(perPerson)).toBe("alice, bob");
+    expect(triageQueries(perPerson)).toEqual([
+      "is:pr is:open archived:false -repo:acme/noisy author:alice sort:updated-desc",
+      "is:pr is:open archived:false -repo:acme/noisy author:bob sort:updated-desc",
+    ]);
+  });
+
+  it("supports organization entries (owner/*) in repos", () => {
+    const included = createTriageList({ repos: ["acme/*", "other/web"] });
+    expect(isTriageListConfigured(included)).toBe(true);
+    expect(triageDisplayName(included)).toBe("acme, web");
+    expect(triageQueries(included)).toEqual([
+      "is:pr is:open archived:false org:acme repo:other/web sort:updated-desc",
+    ]);
+
+    const excluded = createTriageList({
+      repos: ["legacy/*"],
+      reposMode: "exclude",
+      authors: "reviewRequested",
+    });
+    expect(isTriageListConfigured(excluded)).toBe(true);
+    expect(triageDisplayName(excluded)).toBe("Review requested");
+    expect(triageQueries(excluded)).toEqual([
+      "is:pr is:open archived:false -org:legacy review-requested:@me sort:updated-desc",
+    ]);
+
+    expect(parseRepos("org:acme, foo/*, bar/baz")).toEqual(["acme/*", "foo/*", "bar/baz"]);
+    expect(triageFromParams(triageParams(included)).repos).toEqual(["acme/*", "other/web"]);
+  });
+
   it("derives readable fallback display names", () => {
     expect(triageDisplayName(createTriageList({ name: "My Board", repos: ["acme/web"] }))).toBe("My Board");
     expect(triageDisplayName(createTriageList({ repos: ["acme/web"] }))).toBe("web");
@@ -121,6 +177,7 @@ describe("triage", () => {
   it("round-trips query params cleanly", () => {
     const list = createTriageList({
       repos: ["acme/web", "acme/api"],
+      reposMode: "exclude",
       people: ["alice"],
       peopleMode: "exclude",
       labels: ["urgent"],
@@ -133,6 +190,7 @@ describe("triage", () => {
     const parsed = triageFromParams(triageParams(list));
     expect({
       repos: parsed.repos,
+      reposMode: parsed.reposMode,
       people: parsed.people,
       peopleMode: parsed.peopleMode,
       labels: parsed.labels,
@@ -143,6 +201,7 @@ describe("triage", () => {
       query: parsed.query,
     }).toEqual({
       repos: ["acme/web", "acme/api"],
+      reposMode: "exclude",
       people: ["alice"],
       peopleMode: "exclude",
       labels: ["urgent"],
@@ -174,5 +233,16 @@ describe("triage", () => {
     const emptyRaw = createTriageList({ repos: ["acme/web"], useRawQuery: true, rawQuery: "  " });
     expect(isTriageListConfigured(emptyRaw)).toBe(false);
     expect(triageQueries(emptyRaw)).toEqual([]);
+  });
+
+  it("formats bot actors with [bot] for GitHub search queries", () => {
+    expect(actorSearchLogin({ login: "dependabot", isBot: true })).toBe("dependabot[bot]");
+    expect(actorSearchLogin({ login: "dependabot[bot]", isBot: true })).toBe("dependabot[bot]");
+    expect(actorSearchLogin({ login: "alice" })).toBe("alice");
+
+    const list = createTriageList({ people: [actorSearchLogin({ login: "dependabot", isBot: true })] });
+    expect(triageQueries(list)).toEqual([
+      "is:pr is:open archived:false author:dependabot[bot] sort:updated-desc",
+    ]);
   });
 });

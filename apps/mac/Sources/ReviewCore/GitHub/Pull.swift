@@ -9,10 +9,11 @@ private let maxTextBytes = 2 * 1024 * 1024
 // MARK: - Wire types
 
 private struct WireActor: Decodable, Sendable {
+    var __typename: String?
     var login: String
     var avatarUrl: URL?
 
-    var actor: Actor { Actor(login: login, avatarURL: avatarUrl) }
+    var actor: Actor { Actor(login: login, avatarURL: avatarUrl, isBot: __typename == "Bot") }
 }
 
 private struct WireReactionGroup: Decodable, Sendable {
@@ -252,7 +253,7 @@ private struct WirePull: Decodable, Sendable {
         var login: String
         var avatarUrl: URL?
 
-        var actor: Actor { Actor(login: login, avatarURL: avatarUrl) }
+        var actor: Actor { Actor(login: login, avatarURL: avatarUrl, isBot: __typename == "Bot") }
     }
     struct Review: Decodable, Sendable {
         struct Comments: Decodable, Sendable {
@@ -285,7 +286,7 @@ private struct WirePull: Decodable, Sendable {
             var login: String
             var avatarUrl: URL?
 
-            var actor: Actor { Actor(login: login, avatarURL: avatarUrl) }
+            var actor: Actor { Actor(login: login, avatarURL: avatarUrl, isBot: __typename == "Bot") }
         }
         var state: String
         var commit: Review.Commit?

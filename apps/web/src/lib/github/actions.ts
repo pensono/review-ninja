@@ -432,15 +432,48 @@ export async function fetchReviewerCandidates(token: string, ref: PullRef): Prom
   return out;
 }
 
-/** Searches all of GitHub for user accounts matching `query`. */
-export async function searchGitHubUsers(token: string, query: string): Promise<ReviewerCandidate[]> {
+/**
+ * Searches all of GitHub for user accounts matching `query`.
+ * When `includeBots` is true, also checks for a matching GitHub App bot (`<slug>[bot]`) via REST,
+ * since GraphQL `search(type: USER)` never returns GitHub App bot accounts.
+ */
+export async function searchGitHubUsers(
+  token: string,
+  query: string,
+  options?: { includeBots?: boolean },
+): Promise<ReviewerCandidate[]> {
   const trimmed = query.trim();
   if (!trimmed) return [];
-  const data = await graphql<{
-    search: { nodes: { login?: string; name?: string | null; avatarUrl?: string | null }[] };
-  }>(token, SEARCH_GITHUB_USERS_QUERY, { search: `${trimmed} type:user` });
+
+  const botSlug = (() => {
+    if (!options?.includeBots) return null;
+    const candidate = trimmed.toLowerCase().endsWith("[bot]") ? trimmed.slice(0, -5) : trimmed;
+    return /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$/.test(candidate) ? candidate : null;
+  })();
+
+  const [data, bot] = await Promise.all([
+    graphql<{
+      search: { nodes: { login?: string; name?: string | null; avatarUrl?: string | null }[] };
+    }>(token, SEARCH_GITHUB_USERS_QUERY, { search: `${trimmed} type:user` }),
+    botSlug
+      ? rest<{ login?: string; type?: string; avatar_url?: string | null }>(
+          token,
+          `/users/${botSlug}%5Bbot%5D`,
+        ).catch(() => null)
+      : Promise.resolve(null),
+  ]);
+
   const seen = new Set<string>();
   const out: ReviewerCandidate[] = [];
+  if (bot?.type === "Bot" && bot.login) {
+    seen.add(bot.login.toLowerCase());
+    out.push({
+      login: bot.login,
+      name: null,
+      avatarUrl: bot.avatar_url ?? null,
+      group: "github",
+    });
+  }
   for (const node of data.search.nodes) {
     if (!node.login) continue;
     const key = node.login.toLowerCase();

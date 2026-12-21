@@ -4,7 +4,8 @@ import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-quer
 import { useEffect, useState } from "react";
 
 import { api, keys } from "@/lib/api";
-import type { InboxSection, PullSummary, ReviewerCandidate, Viewer } from "@/lib/github/types";
+import { actorSearchLogin, type InboxSection, type PullSummary, type ReviewerCandidate, type Viewer } from "@/lib/github/types";
+import { isOrgScope, orgScopeName } from "@/lib/priority";
 import { reviewerMatchScore } from "@/lib/review";
 import { savedPullsOnly, useSavedPulls } from "@/lib/saved-pulls";
 import { matchSuggestions, type SuggestionKind, typedEntry } from "@/lib/suggestions";
@@ -18,6 +19,33 @@ export type SuggestionItem = {
   color?: string | null;
   group?: ReviewerCandidate["group"];
 };
+
+function concreteRepoScope(listedRepos: readonly string[], fallback: readonly string[]): string[] {
+  const resolved: string[] = [];
+  const seen = new Set<string>();
+  for (const entry of listedRepos) {
+    const org = orgScopeName(entry);
+    if (org) {
+      const prefix = `${org.toLowerCase()}/`;
+      for (const repo of fallback) {
+        if (repo.toLowerCase().startsWith(prefix)) {
+          const key = repo.toLowerCase();
+          if (!seen.has(key)) {
+            seen.add(key);
+            resolved.push(repo);
+          }
+        }
+      }
+    } else {
+      const key = entry.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        resolved.push(entry);
+      }
+    }
+  }
+  return (resolved.length > 0 ? resolved : fallback).slice(0, 5);
+}
 
 /**
  * Rich suggestion items for a rule or triage token field while it is focused:
@@ -76,7 +104,7 @@ export function useSuggestionItems(
       recentUniqueRepos.push(repo);
     }
   }
-  const scope = listedRepos.length > 0 ? listedRepos.slice(0, 5) : recentUniqueRepos.slice(0, 5);
+  const scope = concreteRepoScope(listedRepos, recentUniqueRepos);
 
   const repos = useQuery({
     queryKey: keys.suggestions("repos", "", []),
@@ -112,7 +140,7 @@ export function useSuggestionItems(
     const localAvatars = new Map<string, string>();
     for (const pull of recentPulls) {
       if (!pull.author) continue;
-      const key = pull.author.login.toLowerCase();
+      const key = actorSearchLogin(pull.author).toLowerCase();
       if (!recencyRank.has(key)) {
         recencyRank.set(key, recencyRank.size);
         if (pull.author.avatarUrl) localAvatars.set(key, pull.author.avatarUrl);
@@ -153,7 +181,7 @@ export function useSuggestionItems(
     for (const pull of recentPulls) {
       if (pull.author) {
         merge({
-          login: pull.author.login,
+          login: actorSearchLogin(pull.author),
           name: null,
           avatarUrl: pull.author.avatarUrl,
           group: "participant",
@@ -193,7 +221,11 @@ export function useSuggestionItems(
         avatarUrl:
           candidate.avatarUrl ??
           localAvatars.get(candidate.login.toLowerCase()) ??
-          (candidate.login.includes("[") ? null : `https://github.com/${candidate.login}.png?size=64`),
+          (candidate.login.toLowerCase().endsWith("[bot]")
+            ? `https://github.com/apps/${encodeURIComponent(candidate.login.slice(0, -5))}.png?size=64`
+            : candidate.login.includes("[")
+              ? null
+              : `https://github.com/${encodeURIComponent(candidate.login)}.png?size=64`),
         group: candidate.group,
       }));
     };
@@ -227,9 +259,36 @@ export function useSuggestionItems(
     }));
   }
 
-  const candidates = [...recentUniqueRepos, ...(repos.data ?? [])];
+  const remote = repos.data ?? [];
+  const remoteOrgs = remote.filter((entry) => isOrgScope(entry));
+  const remoteRepos = remote.filter((entry) => !isOrgScope(entry));
+
+  const knownOrgSet = new Set(remoteOrgs.map((org) => org.toLowerCase()));
+  const orderedOrgs: string[] = [];
+  const seenOrgs = new Set<string>();
+  for (const repo of recentUniqueRepos) {
+    const slash = repo.indexOf("/");
+    if (slash > 0) {
+      const orgEntry = `${repo.slice(0, slash)}/*`;
+      const key = orgEntry.toLowerCase();
+      if (knownOrgSet.has(key) && !seenOrgs.has(key)) {
+        seenOrgs.add(key);
+        orderedOrgs.push(orgEntry);
+      }
+    }
+  }
+  for (const org of remoteOrgs) {
+    const key = org.toLowerCase();
+    if (!seenOrgs.has(key)) {
+      seenOrgs.add(key);
+      orderedOrgs.push(org);
+    }
+  }
+
   const combinedText = excluding.length > 0 ? `${excluding.join(", ")}, ${text}` : text;
-  return matchSuggestions(candidates, combinedText, 12).map((value) => ({ value }));
+  const matchedOrgs = matchSuggestions(orderedOrgs, combinedText, 12);
+  const matchedRepos = matchSuggestions([...recentUniqueRepos, ...remoteRepos], combinedText, 18);
+  return [...matchedOrgs, ...matchedRepos].map((value) => ({ value }));
 }
 
 /**
@@ -251,10 +310,8 @@ export function useLabelColors(listedRepos: readonly string[], enabled: boolean)
     }
   }
 
-  const scope =
-    listedRepos.length > 0
-      ? listedRepos.slice(0, 5)
-      : [...new Set(knownPulls.map((p) => `${p.owner}/${p.repo}`))].slice(0, 5);
+  const fallbackRepos = [...new Set(knownPulls.map((p) => `${p.owner}/${p.repo}`))];
+  const scope = concreteRepoScope(listedRepos, fallbackRepos);
 
   const labels = useQuery({
     queryKey: keys.suggestions("labels", "", scope),
