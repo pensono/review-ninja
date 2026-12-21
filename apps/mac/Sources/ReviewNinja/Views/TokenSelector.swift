@@ -70,10 +70,12 @@ struct RepoLabel: View {
                     )
             }
             .font(.system(size: fontSize))
+            .lineLimit(1)
         } else {
             Text(repo)
                 .font(.system(size: fontSize, weight: .medium))
                 .foregroundStyle(highlighted ? Color.white : accented ? Color.accentColor : Color.primary)
+                .lineLimit(1)
         }
     }
 }
@@ -1246,5 +1248,176 @@ struct TogglePillPicker: View {
                 popoverSuggestions = found
             }
         }
+    }
+}
+
+/// Shared editor card shell used by Sidebar custom sections (`SectionEditor`) and Triage lists (`TriageListEditor`).
+struct FilterEditorCard<Content: View, LeadingFooter: View>: View {
+    static var labelWidth: CGFloat { 82 }
+
+    var bordered: Bool = true
+    var deleteTitle: String? = nil
+    var onDelete: (() -> Void)? = nil
+    let onDone: () -> Void
+    @ViewBuilder let leadingFooter: () -> LeadingFooter
+    @ViewBuilder let content: () -> Content
+
+    @State private var doneHovered = false
+
+    init(
+        bordered: Bool = true,
+        deleteTitle: String? = nil,
+        onDelete: (() -> Void)? = nil,
+        onDone: @escaping () -> Void,
+        @ViewBuilder leadingFooter: @escaping () -> LeadingFooter,
+        @ViewBuilder content: @escaping () -> Content
+    ) {
+        self.bordered = bordered
+        self.deleteTitle = deleteTitle
+        self.onDelete = onDelete
+        self.onDone = onDone
+        self.leadingFooter = leadingFooter
+        self.content = content
+    }
+
+    init(
+        bordered: Bool = true,
+        deleteTitle: String? = nil,
+        onDelete: (() -> Void)? = nil,
+        onDone: @escaping () -> Void,
+        @ViewBuilder content: @escaping () -> Content
+    ) where LeadingFooter == EmptyView {
+        self.init(
+            bordered: bordered,
+            deleteTitle: deleteTitle,
+            onDelete: onDelete,
+            onDone: onDone,
+            leadingFooter: { EmptyView() },
+            content: content
+        )
+    }
+
+    static func rowLabel(_ title: String, help: String? = nil, topPadding: CGFloat = 0) -> some View {
+        Text(title)
+            .font(.system(size: 12))
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .frame(width: labelWidth, alignment: .trailing)
+            .padding(.top, topPadding)
+            .help(help ?? "")
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            content()
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+
+            Rectangle().fill(Color.primary.opacity(0.07)).frame(height: 1)
+
+            HStack(spacing: 14) {
+                leadingFooter()
+
+                if let deleteTitle, let onDelete {
+                    Button(action: onDelete) {
+                        Text(deleteTitle)
+                            .font(.system(size: 12))
+                            .foregroundStyle(Color.diffDel)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .handCursor()
+                }
+
+                Spacer()
+
+                Button(action: onDone) {
+                    Text("Done")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 12)
+                        .frame(height: 22)
+                        .background(
+                            Color.accentColor.opacity(doneHovered ? 0.9 : 1),
+                            in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        )
+                        .shadow(color: Color.black.opacity(0.18), radius: 1, y: 0.5)
+                }
+                .buttonStyle(.plain)
+                .onHover { doneHovered = $0 }
+                .handCursor()
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 9)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background {
+            if bordered {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(Color.primary.opacity(0.028))
+            } else {
+                Rectangle()
+                    .fill(Color.primary.opacity(0.028))
+            }
+        }
+        .overlay {
+            if bordered {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.08))
+            }
+        }
+    }
+}
+
+/// Content-sized segmented control whose segments size to their own labels rather than stretching every segment
+/// to the widest label (which overflows narrow settings panes when options vary in length).
+struct CompactSegmentedPicker<Option: Hashable & Identifiable>: View {
+    let options: [Option]
+    let selection: Option
+    let label: (Option) -> String
+    let onSelect: (Option) -> Void
+
+    @State private var hoveredID: Option.ID?
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(options) { option in
+                let active = option == selection
+                let hovered = hoveredID == option.id
+                Button {
+                    if !active { onSelect(option) }
+                } label: {
+                    Text(label(option))
+                        .font(.system(size: 12, weight: active ? .medium : .regular))
+                        .foregroundStyle(active ? Color.white : (hovered ? Color.primary : Color.secondary))
+                        .lineLimit(1)
+                        .padding(.horizontal, 9)
+                        .frame(height: 22)
+                        .background(
+                            active
+                                ? Color.accentColor
+                                : (hovered ? Color.primary.opacity(0.06) : Color.clear),
+                            in: RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        )
+                        .contentShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .onHover { inside in
+                    if inside {
+                        hoveredID = option.id
+                    } else if hoveredID == option.id {
+                        hoveredID = nil
+                    }
+                }
+                .handCursor()
+            }
+        }
+        .padding(2)
+        .background(Color.primary.opacity(0.065), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.07))
+        }
+        .fixedSize()
     }
 }

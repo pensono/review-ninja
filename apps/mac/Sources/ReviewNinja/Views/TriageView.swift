@@ -7,11 +7,13 @@ struct TriageView: View {
     let app: AppModel
 
     @State private var editingListID: String?
-    @State private var collapsedLists: Set<String> = []
     @State private var expandedLimits: [String: Int] = [:]
     @State private var suggestedRepos: [String] = []
     @State private var selectedOnboardingRepos: [String] = []
     @State private var hoveredPullKey: String?
+    @State private var tabTransition = PullTabTransition()
+    @State private var detailWidth: CGFloat = 0
+    @State private var tabBarWidth: CGFloat = 0
 
     /// Repos offered for one-click setup: known active repos first, then GitHub's recent repos.
     private var quickRepos: [String] {
@@ -24,76 +26,178 @@ struct TriageView: View {
         return Array(out.prefix(12))
     }
 
-    var body: some View {
-        ScrollView {
-            if app.triageLists.isEmpty {
-                emptyOnboarding
-                    .frame(maxWidth: 660, alignment: .leading)
-                    .frame(maxWidth: .infinity, alignment: .center)
-                    .padding(.horizontal, 28)
-                    .padding(.top, 52)
-                    .padding(.bottom, 32)
-            } else {
-                VStack(alignment: .leading, spacing: 18) {
-                    ForEach(Array(app.triageLists.enumerated()), id: \.element.id) { index, list in
-                        TriageListCard(
-                            app: app,
-                            list: list,
-                            index: index,
-                            totalLists: app.triageLists.count,
-                            isEditing: editingListID == list.id,
-                            isCollapsed: collapsedLists.contains(list.id),
-                            visibleLimit: expandedLimits[list.id] ?? 25,
-                            hoveredPullKey: $hoveredPullKey,
-                            onToggleCollapse: {
-                                withAnimation(.snappy(duration: 0.18)) {
-                                    if collapsedLists.remove(list.id) == nil { collapsedLists.insert(list.id) }
-                                }
-                            },
-                            onToggleEdit: {
-                                withAnimation(.snappy(duration: 0.2)) {
-                                    editingListID = editingListID == list.id ? nil : list.id
-                                }
-                            },
-                            onShowMore: {
-                                expandedLimits[list.id] = (expandedLimits[list.id] ?? 25) + 25
-                            }
-                        )
-                    }
+    private var compactTabs: Bool {
+        guard detailWidth > 0, app.triageLists.count > 1 else { return false }
+        let width = tabBarWidth > 0 ? tabBarWidth : CGFloat(app.triageLists.count) * 104
+        return width > detailWidth - 280
+    }
 
-                    Button {
-                        let list = app.addTriageList(TriageList())
-                        withAnimation(.snappy(duration: 0.2)) {
-                            editingListID = list.id
-                        }
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: "plus")
-                                .font(.system(size: 11, weight: .semibold))
-                            Text("New List")
-                                .font(.system(size: 12, weight: .medium))
-                        }
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .handCursor()
+    private func list(for id: String) -> TriageList? {
+        app.triageLists.first { $0.id == id }
+    }
+
+    var body: some View {
+        Group {
+            if app.triageLists.isEmpty {
+                ScrollView {
+                    emptyOnboarding
+                        .frame(maxWidth: 660, alignment: .leading)
+                        .frame(maxWidth: .infinity, alignment: .center)
+                        .padding(.horizontal, 28)
+                        .padding(.top, 52)
+                        .padding(.bottom, 32)
                 }
-                .frame(maxWidth: 980, alignment: .leading)
-                .frame(maxWidth: .infinity, alignment: .center)
-                .padding(.horizontal, 28)
-                .padding(.vertical, 22)
+            } else if let activeID = app.activeTriageListID {
+                let tabIDs = app.triageLists.map(\.id)
+                LiquidTabPager(
+                    tabs: tabIDs,
+                    selection: activeID,
+                    enabled: tabIDs.count > 1,
+                    transition: tabTransition,
+                    onSelect: { app.selectTriageList($0) }
+                ) { id in
+                    if let list = list(for: id) {
+                        ScrollView {
+                            TriageListCard(
+                                app: app,
+                                list: list,
+                                isEditing: editingListID == list.id,
+                                visibleLimit: expandedLimits[list.id] ?? 25,
+                                hoveredPullKey: $hoveredPullKey,
+                                onToggleEdit: {
+                                    withAnimation(.snappy(duration: 0.2)) {
+                                        editingListID = editingListID == list.id ? nil : list.id
+                                    }
+                                },
+                                onShowMore: {
+                                    expandedLimits[list.id] = (expandedLimits[list.id] ?? 25) + 25
+                                }
+                            )
+                            .frame(maxWidth: 980, alignment: .leading)
+                            .frame(maxWidth: .infinity, alignment: .center)
+                            .padding(.horizontal, 28)
+                            .padding(.vertical, 22)
+                        }
+                    }
+                }
             }
         }
+        .measureWidth { detailWidth = $0 }
         .background(Color(nsColor: Theme.background))
         .navigationTitle("Triage")
         .navigationSubtitle("")
-        .toolbar { NavigationHistoryToolbarItems(app: app) }
+        .toolbar { triageToolbar }
+        .onChange(of: app.triageLists.map(\.tabTitle)) { _, _ in
+            tabBarWidth = 0
+        }
         .task {
             if suggestedRepos.isEmpty {
                 suggestedRepos = await app.suggestions(.repos, for: "", listedRepos: [])
+            }
+        }
+    }
+
+    @ToolbarContentBuilder private var triageToolbar: some ToolbarContent {
+        NavigationHistoryToolbarItems(app: app)
+        if !app.triageLists.isEmpty, let activeID = app.activeTriageListID {
+            let tabIDs = app.triageLists.map(\.id)
+            if compactTabs {
+                ToolbarItem(placement: .primaryAction) {
+                    Menu {
+                        Picker(
+                            "List",
+                            selection: Binding(
+                                get: { activeID },
+                                set: { app.selectTriageList($0) }
+                            )
+                        ) {
+                            ForEach(app.triageLists) { list in
+                                Text(list.displayName).tag(list.id)
+                            }
+                        }
+                        .pickerStyle(.inline)
+                    } label: {
+                        Text(list(for: activeID)?.tabTitle ?? "Lists")
+                    }
+                    .help("Switch triage list")
+                }
+            } else {
+                let tabsView = LiquidTabBar(
+                    tabs: tabIDs,
+                    selection: activeID,
+                    disabled: false,
+                    transition: tabTransition,
+                    title: { id in list(for: id)?.tabTitle ?? "" },
+                    tooltip: { id in list(for: id)?.displayName ?? "" },
+                    onSelect: { app.selectTriageList($0) }
+                )
+                .measureWidth { tabBarWidth = $0 }
+
+                if #available(macOS 26, *) {
+                    ToolbarItem(placement: .principal) { tabsView }
+                        .sharedBackgroundVisibility(.hidden)
+                } else {
+                    ToolbarItem(placement: .principal) { tabsView }
+                }
+            }
+
+            ToolbarItem(placement: .primaryAction) {
+                Button {
+                    let list = app.addTriageList(TriageList())
+                    withAnimation(.snappy(duration: 0.2)) {
+                        editingListID = list.id
+                    }
+                } label: {
+                    Label("New List", systemImage: "plus")
+                }
+                .help("New List")
+            }
+
+            if let activeIndex = app.triageLists.firstIndex(where: { $0.id == activeID }) {
+                let activeList = app.triageLists[activeIndex]
+                let isEditingActive = editingListID == activeList.id
+                ToolbarItem(placement: .primaryAction) {
+                    Menu {
+                        Button(
+                            isEditingActive ? "Done Configuring" : "Configure…",
+                            systemImage: "slider.horizontal.3"
+                        ) {
+                            withAnimation(.snappy(duration: 0.2)) {
+                                editingListID = isEditingActive ? nil : activeList.id
+                            }
+                        }
+                        if activeList.isConfigured {
+                            Button("Refresh", systemImage: "arrow.clockwise") {
+                                app.refreshTriage([activeList.id], asked: true)
+                            }
+                        }
+                        Divider()
+                        if activeIndex > 0 {
+                            Button("Move Left", systemImage: "arrow.left") {
+                                app.moveTriageList(activeList.id, by: -1)
+                            }
+                        }
+                        if activeIndex < app.triageLists.count - 1 {
+                            Button("Move Right", systemImage: "arrow.right") {
+                                app.moveTriageList(activeList.id, by: 1)
+                            }
+                        }
+                        Button("Duplicate", systemImage: "plus.square.on.square") {
+                            var copy = activeList
+                            copy.id = "triage-\(UUID().uuidString)"
+                            copy.name = "\(activeList.displayName) Copy"
+                            _ = app.addTriageList(copy)
+                        }
+                        Divider()
+                        Button("Delete List", systemImage: "trash", role: .destructive) {
+                            app.removeTriageList(activeList.id)
+                        }
+                    } label: {
+                        Label("List Options", systemImage: "ellipsis")
+                    }
+                    .menuIndicator(.hidden)
+                    .help("List options")
+                }
             }
         }
     }
@@ -254,20 +358,13 @@ private enum RepoPrefixStyle {
 private struct TriageListCard: View {
     let app: AppModel
     let list: TriageList
-    let index: Int
-    let totalLists: Int
     let isEditing: Bool
-    let isCollapsed: Bool
     let visibleLimit: Int
     @Binding var hoveredPullKey: String?
-    let onToggleCollapse: () -> Void
     let onToggleEdit: () -> Void
     let onShowMore: () -> Void
 
     @State private var hoveringShowMore = false
-    @State private var isRenaming = false
-    @State private var renameDraft = ""
-    @FocusState private var renameFocused: Bool
 
     private var section: InboxSection? { app.triageResults[list.id] }
     private var error: String? { app.triageErrors[list.id] }
@@ -292,15 +389,11 @@ private struct TriageListCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            header
             if isEditing {
+                TriageListEditor(app: app, list: list, showNameField: true, bordered: false, onDone: onToggleEdit)
                 Rectangle().fill(Color.primary.opacity(0.07)).frame(height: 1)
-                TriageListEditor(app: app, list: list, onDone: onToggleEdit)
             }
-            if !isCollapsed {
-                Rectangle().fill(Color.primary.opacity(0.07)).frame(height: 1)
-                content
-            }
+            content
         }
         .background(Color.panel.opacity(0.7), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
         .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
@@ -308,133 +401,6 @@ private struct TriageListCard: View {
             RoundedRectangle(cornerRadius: 11, style: .continuous)
                 .strokeBorder(Color.primary.opacity(0.085))
         }
-    }
-
-    private var autoDisplayName: String {
-        var unnamed = list
-        unnamed.name = ""
-        return unnamed.displayName
-    }
-
-    private func beginRename() {
-        renameDraft = list.name
-        isRenaming = true
-        Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(40))
-            renameFocused = true
-        }
-    }
-
-    private func commitRename() {
-        guard isRenaming else { return }
-        let trimmed = renameDraft.trimmingCharacters(in: .whitespaces)
-        isRenaming = false
-        renameFocused = false
-        if trimmed != list.name {
-            app.updateTriageList(list.id) { $0.name = trimmed }
-        }
-    }
-
-    private func cancelRename() {
-        isRenaming = false
-        renameFocused = false
-    }
-
-    private var header: some View {
-        HStack(spacing: 8) {
-            if isRenaming {
-                HStack(spacing: 7) {
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 9.5, weight: .semibold))
-                        .foregroundStyle(.tertiary)
-                        .rotationEffect(.degrees(isCollapsed ? 0 : 90))
-                        .frame(width: 11)
-                    TextField(autoDisplayName, text: $renameDraft)
-                        .textFieldStyle(.plain)
-                        .font(.system(size: 13, weight: .semibold))
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 2.5)
-                        .frame(maxWidth: 320)
-                        .background(
-                            Color(nsColor: Theme.background),
-                            in: RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        )
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                .strokeBorder(Color.accentColor.opacity(0.65))
-                        }
-                        .focused($renameFocused)
-                        .onSubmit(commitRename)
-                        .onExitCommand(perform: cancelRename)
-                        .onChange(of: renameFocused) { wasFocused, nowFocused in
-                            if wasFocused && !nowFocused { commitRename() }
-                        }
-                }
-            } else {
-                Button(action: onToggleCollapse) {
-                    HStack(spacing: 7) {
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 9.5, weight: .semibold))
-                            .foregroundStyle(.tertiary)
-                            .rotationEffect(.degrees(isCollapsed ? 0 : 90))
-                            .frame(width: 11)
-                        Text(list.displayName)
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .handCursor()
-            }
-
-            Spacer(minLength: 10)
-
-            Menu {
-                Button(isEditing ? "Done Configuring" : "Configure…", systemImage: "slider.horizontal.3") {
-                    onToggleEdit()
-                }
-                Button("Rename…", systemImage: "pencil") {
-                    beginRename()
-                }
-                if list.isConfigured {
-                    Button("Refresh", systemImage: "arrow.clockwise") {
-                        app.refreshTriage([list.id], asked: true)
-                    }
-                }
-                Divider()
-                if index > 0 {
-                    Button("Move Up", systemImage: "arrow.up") { app.moveTriageList(list.id, by: -1) }
-                }
-                if index < totalLists - 1 {
-                    Button("Move Down", systemImage: "arrow.down") { app.moveTriageList(list.id, by: 1) }
-                }
-                Button("Duplicate", systemImage: "plus.square.on.square") {
-                    var copy = list
-                    copy.id = "triage-\(UUID().uuidString)"
-                    copy.name = "\(list.displayName) Copy"
-                    _ = app.addTriageList(copy)
-                }
-                Divider()
-                Button("Delete List", systemImage: "trash", role: .destructive) {
-                    app.removeTriageList(list.id)
-                }
-            } label: {
-                Image(systemName: "ellipsis")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 24, height: 24)
-                    .contentShape(Rectangle())
-            }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .help("List options")
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .background(Color.primary.opacity(0.018))
     }
 
     @ViewBuilder private var content: some View {
@@ -813,27 +779,35 @@ struct TriageListEditor: View {
     let app: AppModel
     let list: TriageList
     var showNameField: Bool = false
+    var bordered: Bool = true
     var onDelete: (() -> Void)? = nil
     let onDone: () -> Void
 
-    private static let modePickerWidth: CGFloat = 90
+    private static let modePickerWidth: CGFloat = 82
+    private static let stackModeThreshold: CGFloat = 560
 
     @State private var nameDraft: String
     @State private var rawQueryDraft: String
-    @State private var doneHovered = false
+    @State private var editorWidth: CGFloat = 0
     @FocusState private var nameFocused: Bool
     @FocusState private var rawQueryFocused: Bool
+
+    private var stackModePicker: Bool {
+        editorWidth > 0 ? editorWidth < Self.stackModeThreshold : bordered
+    }
 
     init(
         app: AppModel,
         list: TriageList,
         showNameField: Bool = false,
+        bordered: Bool = true,
         onDelete: (() -> Void)? = nil,
         onDone: @escaping () -> Void
     ) {
         self.app = app
         self.list = list
         self.showNameField = showNameField
+        self.bordered = bordered
         self.onDelete = onDelete
         self.onDone = onDone
         _nameDraft = State(initialValue: list.name)
@@ -887,23 +861,69 @@ struct TriageListEditor: View {
     }
 
     private func rowLabel(_ text: String, topPadding: CGFloat = 0) -> some View {
-        Text(text)
-            .font(.system(size: 12))
-            .foregroundStyle(.secondary)
-            .lineLimit(1)
-            .padding(.top, topPadding)
-            .gridColumnAlignment(.trailing)
+        FilterEditorCard<EmptyView, EmptyView>.rowLabel(text, topPadding: topPadding)
+    }
+
+    private func modePicker(
+        _ title: String,
+        selection: Binding<TriageFilterMode>
+    ) -> some View {
+        Picker(title, selection: selection) {
+            ForEach(TriageFilterMode.allCases) { option in
+                Text(option.label).tag(option)
+            }
+        }
+        .pickerStyle(.menu)
+        .labelsHidden()
+        .controlSize(.small)
+        .frame(width: Self.modePickerWidth)
+    }
+
+    @ViewBuilder
+    private func filterControl<Content: View>(
+        modeTitle: String,
+        mode: Binding<TriageFilterMode>,
+        @ViewBuilder picker: () -> Content
+    ) -> some View {
+        if stackModePicker {
+            VStack(alignment: .leading, spacing: 6) {
+                modePicker(modeTitle, selection: mode)
+                picker()
+            }
+        } else {
+            HStack(alignment: .top, spacing: 8) {
+                modePicker(modeTitle, selection: mode)
+                    .padding(.top, 2)
+                picker()
+            }
+        }
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        FilterEditorCard(
+            bordered: bordered,
+            deleteTitle: onDelete == nil ? nil : "Delete List",
+            onDelete: onDelete,
+            onDone: {
+                commitAll()
+                onDone()
+            },
+            leadingFooter: {
+                Button(action: toggleQueryMode) {
+                    Text(list.useRawQuery ? "← Use visual filters" : "Use GitHub query…")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .handCursor()
+            }
+        ) {
             if list.useRawQuery {
                 VStack(alignment: .leading, spacing: 10) {
                     if showNameField {
                         HStack(spacing: 12) {
-                            Text("Name")
-                                .font(.system(size: 12))
-                                .foregroundStyle(.secondary)
+                            rowLabel("Name")
                             TextField("Name", text: $nameDraft, prompt: Text(list.displayName))
                                 .labelsHidden()
                                 .textFieldStyle(.roundedBorder)
@@ -938,8 +958,6 @@ struct TriageListEditor: View {
                             .foregroundStyle(.tertiary)
                     }
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 12)
             } else {
                 Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 11) {
                     if showNameField {
@@ -958,25 +976,17 @@ struct TriageListEditor: View {
                     }
 
                     let activeListedRepos = list.reposMode == .include ? list.repos : []
+                    let filterLabelTopPadding: CGFloat = stackModePicker ? 2 : 4
 
                     GridRow(alignment: .top) {
-                        rowLabel("Repositories", topPadding: 4)
-                        HStack(alignment: .top, spacing: 8) {
-                            Picker(
-                                "Repositories filter mode",
-                                selection: Binding(
-                                    get: { list.reposMode },
-                                    set: { mode in app.updateTriageList(list.id) { $0.reposMode = mode } }
-                                )
-                            ) {
-                                ForEach(TriageFilterMode.allCases) { option in
-                                    Text(option.label).tag(option)
-                                }
-                            }
-                            .pickerStyle(.menu)
-                            .labelsHidden()
-                            .frame(width: Self.modePickerWidth)
-
+                        rowLabel("Repositories", topPadding: filterLabelTopPadding)
+                        filterControl(
+                            modeTitle: "Repositories filter mode",
+                            mode: Binding(
+                                get: { list.reposMode },
+                                set: { mode in app.updateTriageList(list.id) { $0.reposMode = mode } }
+                            )
+                        ) {
                             TogglePillPicker(
                                 app: app,
                                 kind: .repos,
@@ -990,40 +1000,24 @@ struct TriageListEditor: View {
 
                     GridRow(alignment: .center) {
                         rowLabel("Authors")
-                        Picker(
-                            "Authors",
-                            selection: Binding(
-                                get: { list.authors },
-                                set: { value in app.updateTriageList(list.id) { $0.authors = value } }
-                            )
-                        ) {
-                            ForEach(TriageAuthorFilter.allCases) { option in
-                                Text(option.label).tag(option)
-                            }
+                        CompactSegmentedPicker(
+                            options: TriageAuthorFilter.allCases,
+                            selection: list.authors,
+                            label: \.label
+                        ) { value in
+                            app.updateTriageList(list.id) { $0.authors = value }
                         }
-                        .pickerStyle(.segmented)
-                        .labelsHidden()
-                        .fixedSize()
                     }
 
                     GridRow(alignment: .top) {
-                        rowLabel("People", topPadding: 4)
-                        HStack(alignment: .top, spacing: 8) {
-                            Picker(
-                                "People filter mode",
-                                selection: Binding(
-                                    get: { list.peopleMode },
-                                    set: { mode in app.updateTriageList(list.id) { $0.peopleMode = mode } }
-                                )
-                            ) {
-                                ForEach(TriageFilterMode.allCases) { option in
-                                    Text(option.label).tag(option)
-                                }
-                            }
-                            .pickerStyle(.menu)
-                            .labelsHidden()
-                            .frame(width: Self.modePickerWidth)
-
+                        rowLabel("People", topPadding: filterLabelTopPadding)
+                        filterControl(
+                            modeTitle: "People filter mode",
+                            mode: Binding(
+                                get: { list.peopleMode },
+                                set: { mode in app.updateTriageList(list.id) { $0.peopleMode = mode } }
+                            )
+                        ) {
                             TogglePillPicker(
                                 app: app,
                                 kind: .people,
@@ -1037,23 +1031,14 @@ struct TriageListEditor: View {
                     }
 
                     GridRow(alignment: .top) {
-                        rowLabel("Labels", topPadding: 4)
-                        HStack(alignment: .top, spacing: 8) {
-                            Picker(
-                                "Labels filter mode",
-                                selection: Binding(
-                                    get: { list.labelsMode },
-                                    set: { mode in app.updateTriageList(list.id) { $0.labelsMode = mode } }
-                                )
-                            ) {
-                                ForEach(TriageFilterMode.allCases) { option in
-                                    Text(option.label).tag(option)
-                                }
-                            }
-                            .pickerStyle(.menu)
-                            .labelsHidden()
-                            .frame(width: Self.modePickerWidth)
-
+                        rowLabel("Labels", topPadding: filterLabelTopPadding)
+                        filterControl(
+                            modeTitle: "Labels filter mode",
+                            mode: Binding(
+                                get: { list.labelsMode },
+                                set: { mode in app.updateTriageList(list.id) { $0.labelsMode = mode } }
+                            )
+                        ) {
                             TogglePillPicker(
                                 app: app,
                                 kind: .labels,
@@ -1068,92 +1053,29 @@ struct TriageListEditor: View {
 
                     GridRow(alignment: .center) {
                         rowLabel("Drafts")
-                        Picker(
-                            "Drafts",
-                            selection: Binding(
-                                get: { list.drafts },
-                                set: { value in app.updateTriageList(list.id) { $0.drafts = value } }
-                            )
-                        ) {
-                            ForEach(TriageDraftFilter.allCases) { option in
-                                Text(option.label).tag(option)
-                            }
+                        CompactSegmentedPicker(
+                            options: TriageDraftFilter.allCases,
+                            selection: list.drafts,
+                            label: \.label
+                        ) { value in
+                            app.updateTriageList(list.id) { $0.drafts = value }
                         }
-                        .pickerStyle(.segmented)
-                        .labelsHidden()
-                        .fixedSize()
                     }
 
                     GridRow(alignment: .center) {
                         rowLabel("Sort")
-                        Picker(
-                            "Sort",
-                            selection: Binding(
-                                get: { list.sort },
-                                set: { value in app.updateTriageList(list.id) { $0.sort = value } }
-                            )
-                        ) {
-                            ForEach(TriageSort.allCases) { option in
-                                Text(option.label).tag(option)
-                            }
+                        CompactSegmentedPicker(
+                            options: TriageSort.allCases,
+                            selection: list.sort,
+                            label: \.label
+                        ) { value in
+                            app.updateTriageList(list.id) { $0.sort = value }
                         }
-                        .pickerStyle(.segmented)
-                        .labelsHidden()
-                        .fixedSize()
                     }
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 12)
             }
-
-            Rectangle().fill(Color.primary.opacity(0.07)).frame(height: 1)
-
-            HStack(spacing: 14) {
-                Button(action: toggleQueryMode) {
-                    Text(list.useRawQuery ? "← Use visual filters" : "Use GitHub query…")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .handCursor()
-
-                if let onDelete {
-                    Button(action: onDelete) {
-                        Text("Delete List")
-                            .font(.system(size: 12))
-                            .foregroundStyle(Color.diffDel)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .handCursor()
-                }
-
-                Spacer()
-
-                Button {
-                    commitAll()
-                    onDone()
-                } label: {
-                    Text("Done")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 12)
-                        .frame(height: 22)
-                        .background(
-                            Color.accentColor.opacity(doneHovered ? 0.9 : 1),
-                            in: RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        )
-                        .shadow(color: Color.black.opacity(0.18), radius: 1, y: 0.5)
-                }
-                .buttonStyle(.plain)
-                .onHover { doneHovered = $0 }
-                .handCursor()
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 9)
         }
-        .background(Color.primary.opacity(0.028), in: Rectangle())
+        .measureWidth { editorWidth = $0 }
         .onChange(of: list.name) { _, next in
             if !nameFocused && nameDraft != next { nameDraft = next }
         }

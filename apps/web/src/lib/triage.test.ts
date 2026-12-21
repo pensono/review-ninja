@@ -4,6 +4,7 @@ import { actorSearchLogin } from "./github/types";
 import { parseRepos } from "./priority";
 import {
   createTriageList,
+  formatTriageTabLabel,
   isTriageListConfigured,
   mergeTriageSearches,
   triageDisplayName,
@@ -11,6 +12,7 @@ import {
   triageParams,
   triageQueries,
   triageSeedRawQuery,
+  triageTabLabel,
 } from "./triage";
 
 describe("triage", () => {
@@ -244,5 +246,17 @@ describe("triage", () => {
     expect(triageQueries(list)).toEqual([
       "is:pr is:open archived:false author:dependabot[bot] sort:updated-desc",
     ]);
+  });
+
+  it("formats tab labels by whole words up to 15 chars and force-capitalizes", () => {
+    expect(formatTriageTabLabel("needs review")).toBe("Needs Review");
+    expect(formatTriageTabLabel("needs your review")).toBe("Needs Your");
+    expect(formatTriageTabLabel("my open PRs")).toBe("My Open PRs");
+    expect(formatTriageTabLabel("frontend polish")).toBe("Frontend Polish");
+    expect(formatTriageTabLabel("regbase-research")).toBe("Regbase-resear…");
+    expect(formatTriageTabLabel("regbase-research, regbase-api")).toBe("Regbase-resear…");
+    expect(formatTriageTabLabel("core, sdk, web-client, mobile")).toBe("Core, Sdk");
+    expect(formatTriageTabLabel("   ")).toBe("Untitled");
+    expect(triageTabLabel(createTriageList({ name: "team frontend prs" }))).toBe("Team Frontend");
   });
 });

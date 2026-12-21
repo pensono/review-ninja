@@ -8,11 +8,7 @@ enum SettingsTab: Hashable {
 struct SettingsView: View {
     @Bindable var app: AppModel
     @State private var expanded: Set<String> = []
-    @State private var drag: SectionDrag?
-    @State private var rowHeights: [String: CGFloat] = [:]
     @State private var expandedTriage: Set<String> = []
-    @State private var triageDrag: SectionDrag?
-    @State private var triageRowHeights: [String: CGFloat] = [:]
     @State private var githubTokenInput = ""
     @State private var editingGitHubToken = false
     @State private var waitingForCLILogin = false
@@ -768,7 +764,7 @@ struct SettingsView: View {
                     let list = app.addTriageList(TriageList())
                     withAnimation(.snappy(duration: 0.2)) { _ = expandedTriage.insert(list.id) }
                 }
-                Text("Top to bottom, as Triage lists them; drag the handles to reorder them.")
+                Text("Left to right, as Triage tabs show them; drag the handles to reorder them.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -798,79 +794,21 @@ struct SettingsView: View {
         }
     }
 
-    private static let triageListSpace = "triage-lists"
-
     private var triageSectionList: some View {
         let ids = app.triageLists.map(\.id)
-        let order = triageDrag?.order ?? ids
         let byID = Dictionary(uniqueKeysWithValues: app.triageLists.map { ($0.id, $0) })
-        return VStack(spacing: 0) {
-            ForEach(Array(order.enumerated()), id: \.element) { index, id in
-                if let list = byID[id] {
-                    let dragging = triageDrag?.id == id
-                    let belowDragged = index > 0 && triageDrag.map { $0.order[index - 1] == $0.id } == true
-                    triageRow(list, ids: ids)
-                        .padding(.vertical, 7)
-                        .background {
-                            GeometryReader { geometry in
-                                Color.clear.preference(key: TriageRowHeights.self, value: [id: geometry.size.height])
-                            }
-                        }
-                        .overlay(alignment: .top) {
-                            if index > 0 && !dragging && !belowDragged { Divider() }
-                        }
-                        .background {
-                            RoundedRectangle(cornerRadius: 6)
-                                .fill(Color(nsColor: .controlBackgroundColor))
-                                .shadow(color: .black.opacity(0.25), radius: 6, y: 2)
-                                .padding(.horizontal, -6)
-                                .opacity(dragging ? 1 : 0)
-                        }
-                        .offset(y: triageDrag.map { dragging ? triageOffset(of: $0) : 0 } ?? 0)
-                        .zIndex(dragging ? 1 : 0)
-                }
+        return ReorderableSettingsList(
+            ids: ids,
+            space: "triage-lists",
+            onReorder: { app.setTriageListOrder($0) }
+        ) { id, handle in
+            if let list = byID[id] {
+                triageRow(list, ids: ids, dragHandle: handle)
             }
         }
-        .coordinateSpace(name: Self.triageListSpace)
-        .onPreferenceChange(TriageRowHeights.self) { triageRowHeights = $0 }
-        .padding(.vertical, -8)
     }
 
-    private func triageTop(of id: String, in order: [String]) -> CGFloat {
-        order.prefix { $0 != id }.reduce(0) { $0 + (triageRowHeights[$1] ?? 0) }
-    }
-
-    private func triageOffset(of drag: SectionDrag) -> CGFloat {
-        let total = drag.start.reduce(0) { $0 + (triageRowHeights[$1] ?? 0) }
-        let wanted = triageTop(of: drag.id, in: drag.start) + drag.translation
-        let clamped = min(max(wanted, 0), total - (triageRowHeights[drag.id] ?? 0))
-        return clamped - triageTop(of: drag.id, in: drag.order)
-    }
-
-    private func reorderTriage(_ id: String, ids: [String]) -> some Gesture {
-        DragGesture(minimumDistance: 2, coordinateSpace: .named(Self.triageListSpace))
-            .onChanged { value in
-                var current = triageDrag ?? SectionDrag(id: id, start: ids, order: ids, translation: 0)
-                current.translation = value.translation.height
-                let center =
-                    triageTop(of: id, in: current.start) + current.translation + (triageRowHeights[id] ?? 0) / 2
-                let order = dragOrder(
-                    current.start, moving: id, center: center, heights: triageRowHeights.mapValues(Double.init))
-                if order == current.order {
-                    triageDrag = current
-                } else {
-                    current.order = order
-                    withAnimation(Self.reorderAnimation) { triageDrag = current }
-                }
-            }
-            .onEnded { _ in
-                guard let current = triageDrag else { return }
-                if current.order != current.start { app.setTriageListOrder(current.order) }
-                withAnimation(Self.reorderAnimation) { triageDrag = nil }
-            }
-    }
-
-    private func triageRow(_ list: TriageList, ids: [String]) -> some View {
+    private func triageRow(_ list: TriageList, ids: [String], dragHandle: AnyView) -> some View {
         let open = expandedTriage.contains(list.id)
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
@@ -896,13 +834,7 @@ struct SettingsView: View {
                 .accessibilityAddTraits(.isButton)
                 .help(open ? "Click to close" : "Click to configure")
 
-                Image(systemName: "line.3.horizontal")
-                    .foregroundStyle(triageDrag?.id == list.id ? .secondary : .tertiary)
-                    .frame(width: 22, height: 22)
-                    .contentShape(Rectangle())
-                    .onHover { inside in inside ? NSCursor.openHand.push() : NSCursor.pop() }
-                    .gesture(reorderTriage(list.id, ids: ids))
-                    .help("Drag to reorder")
+                dragHandle
                     .accessibilityLabel("Reorder \(list.displayName)")
             }
             .contextMenu {
@@ -919,17 +851,13 @@ struct SettingsView: View {
                     app: app,
                     list: list,
                     showNameField: true,
+                    bordered: true,
                     onDelete: {
                         expandedTriage.remove(list.id)
                         app.removeTriageList(list.id)
                     }
                 ) {
                     withAnimation(.snappy(duration: 0.2)) { toggleTriage(list.id) }
-                }
-                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .strokeBorder(Color.primary.opacity(0.08))
                 }
             }
         }
@@ -989,78 +917,17 @@ struct SettingsView: View {
     /// The sections as rows of one list, so a row being dragged can float over the others as they make way.
     private var sectionList: some View {
         let ids = app.sectionIDs
-        let order = drag?.order ?? ids
-        return VStack(spacing: 0) {
-            ForEach(Array(order.enumerated()), id: \.element) { index, id in
-                let dragging = drag?.id == id
-                let belowDragged = index > 0 && drag.map { $0.order[index - 1] == $0.id } == true
-                sectionRow(id, ids: ids)
-                    .padding(.vertical, 7)
-                    .background {
-                        GeometryReader { geometry in
-                            Color.clear.preference(key: RowHeights.self, value: [id: geometry.size.height])
-                        }
-                    }
-                    .overlay(alignment: .top) {
-                        if index > 0 && !dragging && !belowDragged { Divider() }
-                    }
-                    .background {
-                        RoundedRectangle(cornerRadius: 6)
-                            .fill(Color(nsColor: .controlBackgroundColor))
-                            .shadow(color: .black.opacity(0.25), radius: 6, y: 2)
-                            .padding(.horizontal, -6)
-                            .opacity(dragging ? 1 : 0)
-                    }
-                    .offset(y: drag.map { dragging ? offset(of: $0) : 0 } ?? 0)
-                    .zIndex(dragging ? 1 : 0)
-            }
+        return ReorderableSettingsList(
+            ids: ids,
+            space: "sections",
+            onReorder: { app.setSectionOrder($0) }
+        ) { id, handle in
+            sectionRow(id, ids: ids, dragHandle: handle)
         }
-        .coordinateSpace(name: Self.listSpace)
-        .onPreferenceChange(RowHeights.self) { rowHeights = $0 }
-        // The Form pads its row as well as each section row padding itself.
-        .padding(.vertical, -8)
-    }
-
-    private static let listSpace = "sections"
-    private static let reorderAnimation = Animation.snappy(duration: 0.2)
-
-    private func top(of id: String, in order: [String]) -> CGFloat {
-        order.prefix { $0 != id }.reduce(0) { $0 + (rowHeights[$1] ?? 0) }
-    }
-
-    /// How far the dragged row sits from its place in the order so far, keeping it under the pointer and
-    /// within the list.
-    private func offset(of drag: SectionDrag) -> CGFloat {
-        let total = drag.start.reduce(0) { $0 + (rowHeights[$1] ?? 0) }
-        let wanted = top(of: drag.id, in: drag.start) + drag.translation
-        let clamped = min(max(wanted, 0), total - (rowHeights[drag.id] ?? 0))
-        return clamped - top(of: drag.id, in: drag.order)
-    }
-
-    private func reorder(_ id: String, ids: [String]) -> some Gesture {
-        DragGesture(minimumDistance: 2, coordinateSpace: .named(Self.listSpace))
-            .onChanged { value in
-                var current = drag ?? SectionDrag(id: id, start: ids, order: ids, translation: 0)
-                current.translation = value.translation.height
-                let center = top(of: id, in: current.start) + current.translation + (rowHeights[id] ?? 0) / 2
-                let order = dragOrder(
-                    current.start, moving: id, center: center, heights: rowHeights.mapValues(Double.init))
-                if order == current.order {
-                    drag = current
-                } else {
-                    current.order = order
-                    withAnimation(Self.reorderAnimation) { drag = current }
-                }
-            }
-            .onEnded { _ in
-                guard let current = drag else { return }
-                if current.order != current.start { app.setSectionOrder(current.order) }
-                withAnimation(Self.reorderAnimation) { drag = nil }
-            }
     }
 
     /// One row per section, holding its editor while it is open so the section reads as one block.
-    private func sectionRow(_ id: String, ids: [String]) -> some View {
+    private func sectionRow(_ id: String, ids: [String], dragHandle: AnyView) -> some View {
         let custom = app.customSections.first(where: { $0.id == id })
         let open = custom != nil && expanded.contains(id)
         let hidden = app.hiddenSections.contains(id)
@@ -1106,13 +973,7 @@ struct SettingsView: View {
                 .buttonStyle(.plain)
                 .help(hidden ? "Show in the sidebar" : "Hide from the sidebar")
                 .accessibilityLabel(hidden ? "Show \(title(id))" : "Hide \(title(id))")
-                Image(systemName: "line.3.horizontal")
-                    .foregroundStyle(drag?.id == id ? .secondary : .tertiary)
-                    .frame(width: 22, height: 22)
-                    .contentShape(Rectangle())
-                    .onHover { inside in inside ? NSCursor.openHand.push() : NSCursor.pop() }
-                    .gesture(reorder(id, ids: ids))
-                    .help("Drag to reorder")
+                dragHandle
                     .accessibilityLabel("Reorder \(title(id))")
             }
             .contextMenu {
@@ -1125,6 +986,97 @@ struct SettingsView: View {
                 }
             }
         }
+    }
+}
+
+/// Shared collapsible, drag-to-reorder settings list used by both Sidebar and Triage settings.
+private struct ReorderableSettingsList<Row: View>: View {
+    let ids: [String]
+    let space: String
+    let onReorder: ([String]) -> Void
+    @ViewBuilder let row: (_ id: String, _ dragHandle: AnyView) -> Row
+
+    @State private var drag: SectionDrag?
+    @State private var rowHeights: [String: CGFloat] = [:]
+
+    private static var reorderAnimation: Animation { .snappy(duration: 0.2) }
+
+    var body: some View {
+        let order = drag?.order ?? ids
+        VStack(spacing: 0) {
+            ForEach(Array(order.enumerated()), id: \.element) { index, id in
+                let dragging = drag?.id == id
+                let belowDragged = index > 0 && drag.map { $0.order[index - 1] == $0.id } == true
+                row(id, AnyView(dragHandle(for: id)))
+                    .padding(.vertical, 7)
+                    .background {
+                        GeometryReader { geometry in
+                            Color.clear.preference(key: RowHeights.self, value: [id: geometry.size.height])
+                        }
+                    }
+                    .overlay(alignment: .top) {
+                        if index > 0 && !dragging && !belowDragged { Divider() }
+                    }
+                    .background {
+                        RoundedRectangle(cornerRadius: 6)
+                            .fill(Color(nsColor: .controlBackgroundColor))
+                            .shadow(color: .black.opacity(0.25), radius: 6, y: 2)
+                            .padding(.horizontal, -6)
+                            .opacity(dragging ? 1 : 0)
+                    }
+                    .offset(y: drag.map { dragging ? offset(of: $0) : 0 } ?? 0)
+                    .zIndex(dragging ? 1 : 0)
+            }
+        }
+        .coordinateSpace(name: space)
+        .onPreferenceChange(RowHeights.self) { rowHeights = $0 }
+        // The Form pads its row as well as each section row padding itself.
+        .padding(.vertical, -8)
+    }
+
+    private func dragHandle(for id: String) -> some View {
+        Image(systemName: "line.3.horizontal")
+            .foregroundStyle(drag?.id == id ? .secondary : .tertiary)
+            .frame(width: 22, height: 22)
+            .contentShape(Rectangle())
+            .onHover { inside in inside ? NSCursor.openHand.push() : NSCursor.pop() }
+            .gesture(reorder(id))
+            .help("Drag to reorder")
+    }
+
+    private func top(of id: String, in order: [String]) -> CGFloat {
+        order.prefix { $0 != id }.reduce(0) { $0 + (rowHeights[$1] ?? 0) }
+    }
+
+    /// How far the dragged row sits from its place in the order so far, keeping it under the pointer and
+    /// within the list.
+    private func offset(of drag: SectionDrag) -> CGFloat {
+        let total = drag.start.reduce(0) { $0 + (rowHeights[$1] ?? 0) }
+        let wanted = top(of: drag.id, in: drag.start) + drag.translation
+        let clamped = min(max(wanted, 0), total - (rowHeights[drag.id] ?? 0))
+        return clamped - top(of: drag.id, in: drag.order)
+    }
+
+    private func reorder(_ id: String) -> some Gesture {
+        DragGesture(minimumDistance: 2, coordinateSpace: .named(space))
+            .onChanged { value in
+                var current = drag ?? SectionDrag(id: id, start: ids, order: ids, translation: 0)
+                current.translation = value.translation.height
+                let center = top(of: id, in: current.start) + current.translation + (rowHeights[id] ?? 0) / 2
+                let order = dragOrder(
+                    current.start, moving: id, center: center, heights: rowHeights.mapValues(Double.init))
+                if order == current.order {
+                    drag = current
+                } else {
+                    current.order = order
+                    withAnimation(Self.reorderAnimation) { drag = current }
+                }
+            }
+            .onEnded { _ in
+                guard let current = drag else { return }
+                if current.order != current.start { onReorder(current.order) }
+                withAnimation(Self.reorderAnimation) { drag = nil }
+            }
     }
 }
 
@@ -1145,25 +1097,14 @@ private struct RowHeights: PreferenceKey {
     }
 }
 
-private struct TriageRowHeights: PreferenceKey {
-    static let defaultValue: [String: CGFloat] = [:]
-
-    static func reduce(value: inout [String: CGFloat], nextValue: () -> [String: CGFloat]) {
-        value.merge(nextValue()) { $1 }
-    }
-}
-
-/// A custom section's name and rules, matching the Triage configure panel's single-spine pill editor.
+/// A custom section's name and rules, sharing `FilterEditorCard` and `TogglePillPicker` with `TriageListEditor`.
 private struct SectionEditor: View {
     let app: AppModel
     let section: CustomSection
     let onDone: () -> Void
 
-    private static let labelWidth: CGFloat = 82
-
     @State private var nameDraft: String
     @State private var queryDraft: String
-    @State private var doneHovered = false
     @FocusState private var focusedField: Field?
 
     private enum Field: Hashable { case name, query }
@@ -1202,17 +1143,20 @@ private struct SectionEditor: View {
     }
 
     private func rowLabel(_ title: String, help: String, topPadding: CGFloat = 0) -> some View {
-        Text(title)
-            .font(.system(size: 12))
-            .foregroundStyle(.secondary)
-            .frame(width: Self.labelWidth, alignment: .trailing)
-            .padding(.top, topPadding)
-            .help(help)
+        FilterEditorCard<EmptyView, EmptyView>.rowLabel(title, help: help, topPadding: topPadding)
     }
 
     var body: some View {
         let rules = section.rules
-        VStack(alignment: .leading, spacing: 0) {
+        FilterEditorCard(
+            bordered: true,
+            deleteTitle: "Delete Section",
+            onDelete: { app.deleteCustomSection(section.id) },
+            onDone: {
+                commitAll()
+                onDone()
+            }
+        ) {
             Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 11) {
                 GridRow(alignment: .center) {
                     rowLabel("Name", help: "The section's title in the sidebar.")
@@ -1225,7 +1169,7 @@ private struct SectionEditor: View {
                 }
 
                 GridRow(alignment: .center) {
-                    Color.clear.frame(width: Self.labelWidth, height: 1)
+                    Color.clear.frame(width: FilterEditorCard<EmptyView, EmptyView>.labelWidth, height: 1)
                     Text("Matches open pull requests matching any of these:")
                         .font(.system(size: 11.5))
                         .foregroundStyle(.tertiary)
@@ -1287,52 +1231,6 @@ private struct SectionEditor: View {
                         .onSubmit(commitQuery)
                 }
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 12)
-
-            Rectangle().fill(Color.primary.opacity(0.07)).frame(height: 1)
-
-            HStack(spacing: 10) {
-                Button {
-                    app.deleteCustomSection(section.id)
-                } label: {
-                    Text("Delete Section")
-                        .font(.system(size: 12))
-                        .foregroundStyle(Color.diffDel)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .handCursor()
-
-                Spacer()
-
-                Button {
-                    commitAll()
-                    onDone()
-                } label: {
-                    Text("Done")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 12)
-                        .frame(height: 22)
-                        .background(
-                            Color.accentColor.opacity(doneHovered ? 0.9 : 1),
-                            in: RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        )
-                        .shadow(color: Color.black.opacity(0.18), radius: 1, y: 0.5)
-                }
-                .buttonStyle(.plain)
-                .onHover { doneHovered = $0 }
-                .handCursor()
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 9)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.primary.opacity(0.028), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.08))
         }
         .onChange(of: focusedField) { previous, _ in
             if previous == .name { commitName() }

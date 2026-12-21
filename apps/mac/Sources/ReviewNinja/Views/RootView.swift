@@ -925,7 +925,7 @@ private struct WidthObserver: ViewModifier {
     }
 }
 
-private extension View {
+extension View {
     func measureWidth(_ onChange: @escaping (CGFloat) -> Void) -> some View {
         modifier(WidthObserver(onChange: onChange))
     }

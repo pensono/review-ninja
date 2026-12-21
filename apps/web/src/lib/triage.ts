@@ -104,6 +104,60 @@ export function triageDisplayName(list: TriageList): string {
   return "Untitled list";
 }
 
+const TRAILING_TAB_PUNCT = /[,;:]+$/;
+
+function capitalizeTabWord(word: string): string {
+  const chars = Array.from(word);
+  if (chars.length === 0) return word;
+  return chars[0].toUpperCase() + chars.slice(1).join("");
+}
+
+/**
+ * Short, force-capitalized label for toolbar tabs: fits whole words up to `maxLength` characters,
+ * truncating with an ellipsis only when the first word itself exceeds the limit.
+ */
+export function formatTriageTabLabel(text: string, maxLength = 15): string {
+  const words = text.trim().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return "Untitled";
+
+  const limit = Math.max(2, maxLength);
+  const firstWord = words.length > 1 ? words[0].replace(TRAILING_TAB_PUNCT, "") : words[0];
+  const firstChars = Array.from(firstWord);
+  if (firstChars.length > limit) {
+    return capitalizeTabWord(`${firstChars.slice(0, limit - 1).join("")}…`);
+  }
+
+  const selected = [words[0]];
+  let length = Array.from(words[0]).length;
+  let stoppedEarly = false;
+
+  for (const word of words.slice(1)) {
+    const wordLen = Array.from(word).length;
+    if (length + 1 + wordLen <= limit) {
+      selected.push(word);
+      length += 1 + wordLen;
+    } else {
+      stoppedEarly = true;
+      break;
+    }
+  }
+
+  if (stoppedEarly) {
+    const cleaned = selected[selected.length - 1].replace(TRAILING_TAB_PUNCT, "");
+    if (cleaned) {
+      selected[selected.length - 1] = cleaned;
+    } else {
+      selected.pop();
+    }
+  }
+
+  return selected.map(capitalizeTabWord).join(" ");
+}
+
+export function triageTabLabel(list: TriageList, maxLength = 15): string {
+  return formatTriageTabLabel(triageDisplayName(list), maxLength);
+}
+
 const BASE = "is:pr is:open archived:false";
 
 function labelQualifiers(labels: string[], mode: TriageFilterMode): string[] {

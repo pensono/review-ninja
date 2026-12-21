@@ -225,6 +225,58 @@ public struct TriageList: Codable, Equatable, Identifiable, Sendable {
         }
     }
 
+    /// Short, force-capitalized label for toolbar tabs: fits whole words up to 15 characters,
+    /// truncating with an ellipsis only when the first word itself exceeds the limit.
+    public var tabTitle: String {
+        Self.formatTabTitle(displayName)
+    }
+
+    public static func formatTabTitle(_ text: String, maxLength: Int = 15) -> String {
+        let words = text.split(whereSeparator: \.isWhitespace).map(String.init)
+        guard !words.isEmpty else { return "Untitled" }
+
+        let limit = max(2, maxLength)
+        let stripTrailing: (String) -> String = { value in
+            var s = value
+            while let last = s.last, last == "," || last == ";" || last == ":" {
+                s.removeLast()
+            }
+            return s
+        }
+        let capitalizeWord: (String) -> String = { word in
+            guard let first = word.first else { return word }
+            return String(first).uppercased() + word.dropFirst()
+        }
+
+        let firstWord = words.count > 1 ? stripTrailing(words[0]) : words[0]
+        if firstWord.count > limit {
+            let truncated = String(firstWord.prefix(limit - 1)) + "…"
+            return capitalizeWord(truncated)
+        }
+
+        var selected: [String] = [words[0]]
+        var length = words[0].count
+        var stoppedEarly = false
+
+        for word in words.dropFirst() {
+            let nextLength = length + 1 + word.count
+            if nextLength <= limit {
+                selected.append(word)
+                length = nextLength
+            } else {
+                stoppedEarly = true
+                break
+            }
+        }
+
+        if stoppedEarly, let last = selected.popLast() {
+            let cleaned = stripTrailing(last)
+            if !cleaned.isEmpty { selected.append(cleaned) }
+        }
+
+        return selected.map(capitalizeWord).joined(separator: " ")
+    }
+
     /// Default full query string seeded when switching from visual filters into raw GitHub query mode.
     public var seedRawQuery: String {
         var visual = self

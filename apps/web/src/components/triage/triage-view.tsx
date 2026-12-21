@@ -3,8 +3,6 @@
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Check,
-  ChevronDown,
-  ChevronRight,
   Inbox,
   MoreHorizontal,
   PanelLeftOpen,
@@ -45,6 +43,7 @@ import {
   triageDisplayName,
   triageParams,
   triageSeedRawQuery,
+  triageTabLabel,
   type TriageAuthorFilter,
   type TriageDraftFilter,
   type TriageFilterMode,
@@ -189,7 +188,7 @@ export function TriageListEditor({
   };
 
   return (
-    <div className={cn("bg-sidebar/30 text-xs", className)}>
+    <div className={cn("@container bg-sidebar/30 text-xs", className)}>
       {list.useRawQuery ? (
         <div className="flex flex-col gap-2.5 px-4 py-3.5">
           {showNameField && (
@@ -267,7 +266,7 @@ export function TriageListEditor({
           )}
 
           <span className="text-fg-2 sm:self-start sm:pt-1 sm:text-right">Repositories</span>
-          <div className="flex items-start gap-2">
+          <div className="flex flex-col items-start gap-1.5 @[560px]:flex-row @[560px]:gap-2">
             <select
               aria-label="Repositories filter mode"
               value={list.reposMode}
@@ -298,7 +297,7 @@ export function TriageListEditor({
           </div>
 
           <span className="text-fg-2 sm:self-start sm:pt-1 sm:text-right">People</span>
-          <div className="flex items-start gap-2">
+          <div className="flex flex-col items-start gap-1.5 @[560px]:flex-row @[560px]:gap-2">
             <select
               aria-label="People filter mode"
               value={list.peopleMode}
@@ -320,7 +319,7 @@ export function TriageListEditor({
           </div>
 
           <span className="text-fg-2 sm:self-start sm:pt-1 sm:text-right">Labels</span>
-          <div className="flex items-start gap-2">
+          <div className="flex flex-col items-start gap-1.5 @[560px]:flex-row @[560px]:gap-2">
             <select
               aria-label="Labels filter mode"
               value={list.labelsMode}
@@ -576,36 +575,24 @@ function TriagePullRow({
 function TriageListCard({
   list,
   data,
-  isFetching,
   error,
   editing,
   pinnedIds,
   hidePinned,
   rowStyle,
-  canMoveUp,
-  canMoveDown,
   onToggleEdit,
   onChange,
-  onMove,
-  onDuplicate,
-  onDelete,
   onRefresh,
 }: {
   list: TriageList;
   data: InboxSection | undefined;
-  isFetching: boolean;
   error: Error | null;
   editing: boolean;
   pinnedIds: Set<string>;
   hidePinned: boolean;
   rowStyle: TriageRowStyle;
-  canMoveUp: boolean;
-  canMoveDown: boolean;
   onToggleEdit: () => void;
   onChange: (next: TriageList) => void;
-  onMove: (delta: -1 | 1) => void;
-  onDuplicate: () => void;
-  onDelete: () => void;
   onRefresh: () => void;
 }) {
   const configured = isTriageListConfigured(list);
@@ -630,172 +617,65 @@ function TriageListCard({
     }
     return "repo";
   }, [list.reposMode, list.repos, allPulls]);
-  const [renaming, setRenaming] = useState(false);
-  const [renameDraft, setRenameDraft] = useState("");
-  const renameInputRef = useRef<HTMLInputElement>(null);
-
-  const startRename = () => {
-    setRenameDraft(list.name);
-    setRenaming(true);
-    requestAnimationFrame(() => {
-      renameInputRef.current?.focus();
-      renameInputRef.current?.select();
-    });
-  };
-
-  const commitRename = () => {
-    if (!renaming) return;
-    const trimmed = renameDraft.trim();
-    setRenaming(false);
-    if (trimmed !== list.name) onChange({ ...list, name: trimmed });
-  };
-
-  const cancelRename = () => {
-    setRenaming(false);
-  };
-
-  const menu = useAnchoredMenu("right");
-  const menuItems: MenuItem[] = [
-    { label: editing ? "Done configuring" : "Configure…", onSelect: onToggleEdit },
-    { label: "Rename…", onSelect: startRename },
-    ...(configured ? [{ label: "Refresh", onSelect: onRefresh }] : []),
-    "separator",
-    ...(canMoveUp ? [{ label: "Move up", onSelect: () => onMove(-1) }] : []),
-    ...(canMoveDown ? [{ label: "Move down", onSelect: () => onMove(1) }] : []),
-    { label: "Duplicate", onSelect: onDuplicate },
-    "separator",
-    { label: "Delete list", onSelect: onDelete, danger: true },
-  ];
 
   return (
-    <section className="rounded-xl border border-line/85 bg-sidebar/25">
-      <header
-        className={cn(
-          "flex items-center gap-2 bg-sidebar/45 px-4 py-2.5",
-          list.collapsed && !editing
-            ? "rounded-[11px]"
-            : "rounded-t-[11px] border-b border-line-soft",
-        )}
-      >
-        {renaming ? (
-          <div className="flex min-w-0 flex-1 items-center gap-2">
-            {list.collapsed ? (
-              <ChevronRight size={13} className="shrink-0 text-fg-3" />
-            ) : (
-              <ChevronDown size={13} className="shrink-0 text-fg-3" />
-            )}
-            <input
-              ref={renameInputRef}
-              value={renameDraft}
-              placeholder={triageDisplayName({ ...list, name: "" })}
-              aria-label="Rename list"
-              onChange={(event) => setRenameDraft(event.target.value)}
-              onBlur={commitRename}
-              onKeyDown={(event) => {
-                if (event.key === "Enter") {
-                  event.preventDefault();
-                  commitRename();
-                } else if (event.key === "Escape") {
-                  event.preventDefault();
-                  cancelRename();
-                }
-              }}
-              className="selectable h-6 w-full max-w-[320px] rounded-md border border-accent bg-bg px-2 text-[13px] font-semibold text-fg outline-none placeholder:text-fg-3"
-            />
-          </div>
-        ) : (
-          <button
-            type="button"
-            onClick={() => onChange({ ...list, collapsed: !list.collapsed })}
-            aria-expanded={!list.collapsed}
-            className="flex min-w-0 flex-1 items-center gap-2 text-left"
-          >
-            {list.collapsed ? (
-              <ChevronRight size={13} className="shrink-0 text-fg-3" />
-            ) : (
-              <ChevronDown size={13} className="shrink-0 text-fg-3" />
-            )}
-            <span className="truncate text-[13px] font-semibold text-fg">{triageDisplayName(list)}</span>
-          </button>
-        )}
-
-        <div className="flex shrink-0 items-center gap-1">
-          {isFetching && <Spinner size={12} className="mr-1" />}
-          <IconButton
-            label="List options"
-            onClick={(event) => menu.open(event.currentTarget)}
-            className="size-6"
-          >
-            <MoreHorizontal size={14} />
-          </IconButton>
-          {menu.at && (
-            <ContextMenu
-              at={menu.at}
-              items={menuItems}
-              label={`${triageDisplayName(list)} options`}
-              onClose={menu.close}
-            />
-          )}
-        </div>
-      </header>
-
+    <section className="overflow-hidden rounded-xl border border-line/85 bg-sidebar/25">
       {editing && (
         <TriageListEditor
           list={list}
+          showNameField
           onChange={onChange}
           onDone={onToggleEdit}
         />
       )}
 
-      {!list.collapsed && (
-        <div className="overflow-hidden rounded-b-[11px] bg-bg/45">
-          {!configured ? (
-            <div className="flex items-center justify-between gap-3 px-4 py-4 text-xs text-fg-2">
-              <span>Add one or more repositories, an author filter, or a search query to populate this list.</span>
-              {!editing && (
-                <Button variant="default" size="sm" onClick={onToggleEdit} className="shrink-0">
-                  Configure
-                </Button>
-              )}
-            </div>
-          ) : error && !data ? (
-            <div className="flex items-center justify-between gap-3 px-4 py-4 text-xs text-del">
-              <span>Could not load pull requests: {error.message}</span>
-              <Button variant="default" size="sm" onClick={onRefresh} className="shrink-0">
-                Retry
+      <div className="bg-bg/45">
+        {!configured ? (
+          <div className="flex items-center justify-between gap-3 px-4 py-4 text-xs text-fg-2">
+            <span>Add one or more repositories, an author filter, or a search query to populate this list.</span>
+            {!editing && (
+              <Button variant="default" size="sm" onClick={onToggleEdit} className="shrink-0">
+                Configure
               </Button>
-            </div>
-          ) : !data ? (
-            <div className="flex items-center gap-2 px-4 py-5 text-xs text-fg-3">
-              <Spinner size={13} />
-              <span>Loading pull requests…</span>
-            </div>
-          ) : allPulls.length === 0 ? (
-            <div className="px-4 py-5 text-xs text-fg-3">No open pull requests match this list.</div>
-          ) : (
-            <div>
-              {allPulls.map((pull, idx) => (
-                <div key={pull.id} className="relative">
-                  {idx > 0 && <div className="ml-11 h-px bg-line-soft/75" />}
-                  <TriagePullRow
-                    pull={pull}
-                    pinned={pinnedIds.has(pull.id)}
-                    prefixStyle={prefixStyle}
-                    sort={list.sort}
-                    rowStyle={rowStyle}
-                  />
-                </div>
-              ))}
-              {data.total > allPulls.length && (
-                <div className="border-t border-line-soft/75 px-4 py-2.5 text-[11px] text-fg-3">
-                  Showing the {allPulls.length} {list.sort === "created" ? "newest" : "most recently updated"} of{" "}
-                  {data.total} open pull requests
-                </div>
-              )}
-            </div>
-          )}
-        </div>
-      )}
+            )}
+          </div>
+        ) : error && !data ? (
+          <div className="flex items-center justify-between gap-3 px-4 py-4 text-xs text-del">
+            <span>Could not load pull requests: {error.message}</span>
+            <Button variant="default" size="sm" onClick={onRefresh} className="shrink-0">
+              Retry
+            </Button>
+          </div>
+        ) : !data ? (
+          <div className="flex items-center gap-2 px-4 py-5 text-xs text-fg-3">
+            <Spinner size={13} />
+            <span>Loading pull requests…</span>
+          </div>
+        ) : allPulls.length === 0 ? (
+          <div className="px-4 py-5 text-xs text-fg-3">No open pull requests match this list.</div>
+        ) : (
+          <div>
+            {allPulls.map((pull, idx) => (
+              <div key={pull.id} className="relative">
+                {idx > 0 && <div className="ml-11 h-px bg-line-soft/75" />}
+                <TriagePullRow
+                  pull={pull}
+                  pinned={pinnedIds.has(pull.id)}
+                  prefixStyle={prefixStyle}
+                  sort={list.sort}
+                  rowStyle={rowStyle}
+                />
+              </div>
+            ))}
+            {data.total > allPulls.length && (
+              <div className="border-t border-line-soft/75 px-4 py-2.5 text-[11px] text-fg-3">
+                Showing the {allPulls.length} {list.sort === "created" ? "newest" : "most recently updated"} of{" "}
+                {data.total} open pull requests
+              </div>
+            )}
+          </div>
+        )}
+      </div>
     </section>
   );
 }
@@ -851,10 +731,18 @@ export function TriageView() {
     }),
   });
 
+  const activeIndex = useMemo(() => {
+    const idx = lists.findIndex((item) => item.id === prefs.activeTriageListId);
+    return idx >= 0 ? idx : 0;
+  }, [lists, prefs.activeTriageListId]);
+  const activeList = lists[activeIndex];
+  const activeQuery = queries[activeIndex];
+
+  const selectList = (id: string | null) => setPrefs({ activeTriageListId: id });
   const updateLists = (next: TriageList[]) => setPrefs({ triageLists: next });
 
   const addList = (list: TriageList, startEditing: boolean) => {
-    updateLists([...lists, list]);
+    setPrefs({ triageLists: [...lists, list], activeTriageListId: list.id });
     setEditingId(startEditing ? list.id : null);
   };
 
@@ -863,7 +751,13 @@ export function TriageView() {
   };
 
   const removeList = (id: string) => {
-    updateLists(lists.filter((item) => item.id !== id));
+    const removedIdx = lists.findIndex((item) => item.id === id);
+    const remaining = lists.filter((item) => item.id !== id);
+    const nextActive =
+      prefs.activeTriageListId === id || activeList?.id === id
+        ? (remaining[Math.min(Math.max(removedIdx, 0), remaining.length - 1)]?.id ?? null)
+        : prefs.activeTriageListId;
+    setPrefs({ triageLists: remaining, activeTriageListId: nextActive });
     if (editingId === id) setEditingId(null);
   };
 
@@ -886,7 +780,7 @@ export function TriageView() {
     });
     const next = [...lists];
     next.splice(index + 1, 0, copy);
-    updateLists(next);
+    setPrefs({ triageLists: next, activeTriageListId: copy.id });
     setEditingId(copy.id);
   };
 
@@ -900,16 +794,96 @@ export function TriageView() {
     setPickedRepos([]);
   };
 
+  const activeMenu = useAnchoredMenu("right");
+  const activeMenuItems: MenuItem[] = activeList
+    ? [
+        {
+          label: editingId === activeList.id ? "Done configuring" : "Configure…",
+          onSelect: () => setEditingId((cur) => (cur === activeList.id ? null : activeList.id)),
+        },
+        ...(isTriageListConfigured(activeList)
+          ? [{ label: "Refresh", onSelect: () => void activeQuery?.refetch() }]
+          : []),
+        "separator",
+        ...(activeIndex > 0 ? [{ label: "Move left", onSelect: () => moveList(activeIndex, -1) }] : []),
+        ...(activeIndex < lists.length - 1
+          ? [{ label: "Move right", onSelect: () => moveList(activeIndex, 1) }]
+          : []),
+        { label: "Duplicate", onSelect: () => duplicateList(activeIndex) },
+        "separator",
+        { label: "Delete list", onSelect: () => removeList(activeList.id), danger: true },
+      ]
+    : [];
+
   return (
     <div className="flex h-full min-h-0 flex-col bg-bg">
-      <header className="flex h-[52px] shrink-0 items-center gap-2 border-b border-line-soft px-4">
-        {!prefs.sidebarOpen && (
-          <IconButton label="Show pull requests ([)" onClick={() => setPrefs({ sidebarOpen: true })}>
-            <PanelLeftOpen size={15} />
-          </IconButton>
+      <header className="flex h-[52px] shrink-0 items-center justify-between gap-3 border-b border-line-soft px-4">
+        <div className="flex shrink-0 items-center gap-2">
+          {!prefs.sidebarOpen && (
+            <IconButton label="Show pull requests ([)" onClick={() => setPrefs({ sidebarOpen: true })}>
+              <PanelLeftOpen size={15} />
+            </IconButton>
+          )}
+          <Inbox size={15} className="shrink-0 text-fg-2" aria-hidden />
+          <h1 className="text-sm font-semibold text-fg">Triage</h1>
+        </div>
+
+        {lists.length > 0 && activeList && (
+          <>
+            <div
+              className="flex min-w-0 max-w-full items-center overflow-x-auto rounded-md bg-active p-0.5"
+              role="tablist"
+              aria-label="Triage lists"
+            >
+              {lists.map((list) => {
+                const active = list.id === activeList.id;
+                return (
+                  <button
+                    key={list.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    title={triageDisplayName(list)}
+                    onClick={() => selectList(list.id)}
+                    className={cn(
+                      "flex h-6 shrink-0 items-center rounded px-2.5 text-xs font-medium whitespace-nowrap transition-colors",
+                      active
+                        ? "bg-raised text-fg shadow-[0_1px_2px_rgb(0_0_0/0.12)]"
+                        : "text-fg-2 hover:text-fg",
+                    )}
+                  >
+                    {triageTabLabel(list)}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="flex shrink-0 items-center gap-1">
+              {Boolean(activeQuery?.isFetching) && <Spinner size={12} className="mr-0.5" />}
+              <IconButton
+                label="New list"
+                onClick={() => addList(createTriageList(), true)}
+              >
+                <Plus size={15} />
+              </IconButton>
+              <IconButton
+                label="List options"
+                active={activeMenu.at !== null}
+                onClick={(event) => activeMenu.open(event.currentTarget)}
+              >
+                <MoreHorizontal size={15} />
+              </IconButton>
+              {activeMenu.at && (
+                <ContextMenu
+                  at={activeMenu.at}
+                  items={activeMenuItems}
+                  label={`${triageDisplayName(activeList)} options`}
+                  onClose={activeMenu.close}
+                />
+              )}
+            </div>
+          </>
         )}
-        <Inbox size={15} className="shrink-0 text-fg-2" aria-hidden />
-        <h1 className="text-sm font-semibold text-fg">Triage</h1>
       </header>
 
       <div className="min-h-0 flex-1 overflow-y-auto px-4 py-6 sm:px-7">
@@ -1025,43 +999,21 @@ export function TriageView() {
               </div>
             </div>
           ) : (
-            <>
-              {lists.map((list, index) => {
-                const query = queries[index];
-                return (
-                  <TriageListCard
-                    key={list.id}
-                    list={list}
-                    data={query?.data}
-                    isFetching={Boolean(query?.isFetching)}
-                    error={(query?.error as Error | null) ?? null}
-                    editing={editingId === list.id}
-                    pinnedIds={pinnedIds}
-                    hidePinned={prefs.triageHidePinned}
-                    rowStyle={prefs.triageRowStyle}
-                    canMoveUp={index > 0}
-                    canMoveDown={index < lists.length - 1}
-                    onToggleEdit={() => setEditingId((cur) => (cur === list.id ? null : list.id))}
-                    onChange={updateList}
-                    onMove={(delta) => moveList(index, delta)}
-                    onDuplicate={() => duplicateList(index)}
-                    onDelete={() => removeList(list.id)}
-                    onRefresh={() => void query?.refetch()}
-                  />
-                );
-              })}
-
-              <div>
-                <button
-                  type="button"
-                  onClick={() => addList(createTriageList(), true)}
-                  className="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium text-fg-3 transition-colors hover:bg-hover hover:text-fg"
-                >
-                  <Plus size={13} aria-hidden />
-                  <span>New list</span>
-                </button>
-              </div>
-            </>
+            activeList && (
+              <TriageListCard
+                key={activeList.id}
+                list={activeList}
+                data={activeQuery?.data}
+                error={(activeQuery?.error as Error | null) ?? null}
+                editing={editingId === activeList.id}
+                pinnedIds={pinnedIds}
+                hidePinned={prefs.triageHidePinned}
+                rowStyle={prefs.triageRowStyle}
+                onToggleEdit={() => setEditingId((cur) => (cur === activeList.id ? null : activeList.id))}
+                onChange={updateList}
+                onRefresh={() => void activeQuery?.refetch()}
+              />
+            )
           )}
         </div>
       </div>

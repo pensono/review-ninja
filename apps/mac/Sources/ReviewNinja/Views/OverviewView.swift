@@ -1368,7 +1368,7 @@ struct FlowRow: Layout {
     struct Cache {
         var width: CGFloat?
         var size: CGSize = .zero
-        var positions: [CGPoint] = []
+        var placements: [(origin: CGPoint, size: CGSize)] = []
     }
 
     func makeCache(subviews: Subviews) -> Cache { Cache() }
@@ -1382,15 +1382,22 @@ struct FlowRow: Layout {
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
-        let positions = arrange(width: bounds.width, subviews: subviews, cache: &cache).positions
-        for (subview, position) in zip(subviews, positions) {
-            subview.place(at: CGPoint(x: bounds.minX + position.x, y: bounds.minY + position.y), proposal: .unspecified)
+        let placements = arrange(width: bounds.width, subviews: subviews, cache: &cache).placements
+        for (subview, placement) in zip(subviews, placements) {
+            subview.place(
+                at: CGPoint(x: bounds.minX + placement.origin.x, y: bounds.minY + placement.origin.y),
+                proposal: ProposedViewSize(width: placement.size.width, height: placement.size.height)
+            )
         }
     }
 
-    private func arrange(width: CGFloat, subviews: Subviews, cache: inout Cache) -> (size: CGSize, positions: [CGPoint]) {
-        if cache.width == width { return (cache.size, cache.positions) }
-        var positions: [CGPoint] = []
+    private func arrange(
+        width: CGFloat,
+        subviews: Subviews,
+        cache: inout Cache
+    ) -> (size: CGSize, placements: [(origin: CGPoint, size: CGSize)]) {
+        if cache.width == width { return (cache.size, cache.placements) }
+        var placements: [(origin: CGPoint, size: CGSize)] = []
         var lineItems: [(index: Int, height: CGFloat)] = []
         var x: CGFloat = 0
         var y: CGFloat = 0
@@ -1406,24 +1413,27 @@ struct FlowRow: Layout {
                 let delta = lineHeight - item.height
                 if delta > 0 {
                     if verticalAlignment == .center {
-                        positions[item.index].y += floor(delta / 2)
+                        placements[item.index].origin.y += floor(delta / 2)
                     } else if verticalAlignment == .bottom {
-                        positions[item.index].y += delta
+                        placements[item.index].origin.y += delta
                     }
                 }
             }
             lineItems.removeAll(keepingCapacity: true)
         }
 
+        let itemProposal: ProposedViewSize =
+            width > 0 && width.isFinite ? ProposedViewSize(width: width, height: nil) : .unspecified
+
         for (index, subview) in subviews.enumerated() {
-            let size = subview.sizeThatFits(.unspecified)
+            let size = subview.sizeThatFits(itemProposal)
             if x > 0, x + size.width > width {
                 alignLine()
                 x = 0
                 y += lineHeight + (lineSpacing ?? spacing)
                 lineHeight = 0
             }
-            positions.append(CGPoint(x: x, y: y))
+            placements.append((CGPoint(x: x, y: y), size))
             lineItems.append((index, size.height))
             x += size.width + spacing
             lineHeight = max(lineHeight, size.height)
@@ -1431,7 +1441,7 @@ struct FlowRow: Layout {
         }
         alignLine()
         let size = CGSize(width: widest, height: y + lineHeight)
-        cache = Cache(width: width, size: size, positions: positions)
-        return (size, positions)
+        cache = Cache(width: width, size: size, placements: placements)
+        return (size, placements)
     }
 }

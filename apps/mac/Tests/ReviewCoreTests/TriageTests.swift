@@ -226,4 +226,16 @@ struct TriageTests {
                 "is:pr is:open archived:false author:dependabot[bot] sort:updated-desc"
             ])
     }
+
+    @Test func formatsTabTitlesByWholeWordsAndForceCapitalizes() {
+        #expect(TriageList.formatTabTitle("needs review") == "Needs Review")
+        #expect(TriageList.formatTabTitle("needs your review") == "Needs Your")
+        #expect(TriageList.formatTabTitle("my open PRs") == "My Open PRs")
+        #expect(TriageList.formatTabTitle("frontend polish") == "Frontend Polish")
+        #expect(TriageList.formatTabTitle("regbase-research") == "Regbase-resear…")
+        #expect(TriageList.formatTabTitle("regbase-research, regbase-api") == "Regbase-resear…")
+        #expect(TriageList.formatTabTitle("core, sdk, web-client, mobile") == "Core, Sdk")
+        #expect(TriageList.formatTabTitle("   ") == "Untitled")
+        #expect(TriageList(name: "team frontend prs").tabTitle == "Team Frontend")
+    }
 }

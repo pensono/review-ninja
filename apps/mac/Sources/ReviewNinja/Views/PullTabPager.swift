@@ -69,10 +69,32 @@ struct PullTabBar: View {
     let transition: PullTabTransition
     let onSelect: (PullTab) -> Void
 
+    var body: some View {
+        LiquidTabBar(
+            tabs: tabs,
+            selection: selection,
+            disabled: disabled,
+            transition: transition,
+            title: \.title,
+            onSelect: onSelect
+        )
+    }
+}
+
+/// Generic Find My–style Liquid Glass toolbar tab bar shared by PR views and Triage tabs.
+struct LiquidTabBar<Tab: Hashable>: View {
+    let tabs: [Tab]
+    let selection: Tab
+    let disabled: Bool
+    let transition: PullTabTransition
+    let title: (Tab) -> String
+    var tooltip: ((Tab) -> String)? = nil
+    let onSelect: (Tab) -> Void
+
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.controlActiveState) private var activeState
-    @State private var frames: [PullTab: CGRect] = [:]
-    @State private var hovered: PullTab?
+    @State private var frames: [Tab: CGRect] = [:]
+    @State private var hovered: Tab?
     @State private var animatedIndex: CGFloat = 0
     @State private var scrubState: ScrubState?
 
@@ -117,6 +139,8 @@ struct PullTabBar: View {
                 }
             }
             .onChange(of: tabs) { _, newTabs in
+                let valid = Set(newTabs)
+                frames = frames.filter { valid.contains($0.key) }
                 let idx = newTabs.firstIndex(of: selection) ?? 0
                 animatedIndex = CGFloat(idx)
             }
@@ -127,6 +151,7 @@ struct PullTabBar: View {
         let pillRect = interpolatedRect(for: progress)
         let lift = min(max(transition.lift, 0), 1)
         let stretchMag = min(1, abs(transition.stretch))
+        let hoveredToolTip = hovered.flatMap { tooltip?($0) }
 
         ZStack(alignment: .leading) {
             // Layer 2: Active pill that smoothly swells out of the resting capsule into a larger Liquid Glass
@@ -142,20 +167,23 @@ struct PullTabBar: View {
                 ForEach(Array(tabs.enumerated()), id: \.element) { index, tab in
                     let proximity = max(0, 1 - abs(CGFloat(index) - progress))
                     let isHovered = hovered == tab
-                    Text(tab.title)
+                    let label = title(tab)
+                    Text(label)
                         .font(.system(size: 13, weight: .medium))
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                         .foregroundStyle(labelColor(proximity: proximity, hovered: isHovered))
                         .scaleEffect(1 + lift * proximity * 0.045)
                         .padding(.horizontal, 13)
                         .frame(height: trackHeight - trackPadding * 2)
                         .contentShape(Capsule())
                         .onGeometryChange(for: CGRect.self) { proxy in
-                            proxy.frame(in: .named("PullTabBar"))
+                            proxy.frame(in: .named("LiquidTabBar"))
                         } action: { rect in
                             frames[tab] = rect
                         }
                         .accessibilityElement(children: .ignore)
-                        .accessibilityLabel(tab.title)
+                        .accessibilityLabel(tooltip?(tab) ?? label)
                         .accessibilityAddTraits(tab == selection ? [.isButton, .isSelected] : .isButton)
                         .accessibilityAction { onSelect(tab) }
                 }
@@ -167,6 +195,7 @@ struct PullTabBar: View {
         .background { trackBackground }
         .overlay {
             TabBarInputOverlay(
+                toolTip: hoveredToolTip,
                 onAttach: { transition.tabBarView = $0 },
                 onHoverX: { x in
                     hovered = x.map { tab(containingOrNearestTo: $0) }
@@ -176,7 +205,7 @@ struct PullTabBar: View {
                 onPressUp: { x in handlePressUp(at: x) }
             )
         }
-        .coordinateSpace(name: "PullTabBar")
+        .coordinateSpace(name: "LiquidTabBar")
     }
 
     private func labelColor(proximity: CGFloat, hovered: Bool) -> Color {
@@ -308,7 +337,7 @@ struct PullTabBar: View {
         return CGFloat(activeIndex)
     }
 
-    private func tab(nearestTo x: CGFloat) -> PullTab {
+    private func tab(nearestTo x: CGFloat) -> Tab {
         var best = selection
         var bestDist = CGFloat.greatestFiniteMagnitude
         for tab in tabs {
@@ -322,7 +351,7 @@ struct PullTabBar: View {
         return best
     }
 
-    private func tab(containingOrNearestTo x: CGFloat) -> PullTab {
+    private func tab(containingOrNearestTo x: CGFloat) -> Tab {
         for tab in tabs {
             if let rect = frames[tab], x >= rect.minX - 1 && x <= rect.maxX + 1 {
                 return tab
@@ -407,6 +436,27 @@ struct PullTabPager<Page: View>: View {
     let onSelect: (PullTab) -> Void
     @ViewBuilder let page: (PullTab) -> Page
 
+    var body: some View {
+        LiquidTabPager(
+            tabs: tabs,
+            selection: selection,
+            enabled: enabled,
+            transition: transition,
+            onSelect: onSelect,
+            page: page
+        )
+    }
+}
+
+/// Hosts generic tabs in a horizontally swipeable page strip coupled 1:1 with `PullTabTransition`.
+struct LiquidTabPager<Tab: Hashable, Page: View>: View {
+    let tabs: [Tab]
+    let selection: Tab
+    let enabled: Bool
+    let transition: PullTabTransition
+    let onSelect: (Tab) -> Void
+    @ViewBuilder let page: (Tab) -> Page
+
     private var activeIndex: Int {
         tabs.firstIndex(of: selection) ?? 0
     }
@@ -439,11 +489,14 @@ struct PullTabPager<Page: View>: View {
             .clipped()
             .background {
                 HorizontalPageScrollMonitor(
-                    tabs: tabs,
-                    selection: selection,
+                    tabCount: tabs.count,
+                    currentIndex: activeIndex,
                     enabled: enabled,
                     transition: transition,
-                    onSelect: onSelect)
+                    onSelectIndex: { idx in
+                        guard tabs.indices.contains(idx) else { return }
+                        onSelect(tabs[idx])
+                    })
             }
         }
     }
@@ -458,6 +511,7 @@ private func rubberBand(_ overshoot: CGFloat) -> CGFloat {
 /// AppKit overlay for the toolbar tab bar that opts out of window dragging (`mouseDownCanMoveWindow = false`),
 /// accepts first-mouse clicks, tracks hover, and delivers smooth tap + press-drag scrub coordinates.
 private struct TabBarInputOverlay: NSViewRepresentable {
+    let toolTip: String?
     let onAttach: (NSView) -> Void
     let onHoverX: (CGFloat?) -> Void
     let onPressDown: (CGFloat) -> Void
@@ -477,6 +531,7 @@ private struct TabBarInputOverlay: NSViewRepresentable {
     }
 
     private func update(_ view: TabBarInputNSView) {
+        if view.toolTip != toolTip { view.toolTip = toolTip }
         view.onHoverX = onHoverX
         view.onPressDown = onPressDown
         view.onDrag = onDrag
@@ -547,30 +602,40 @@ private final class TabBarInputNSView: NSControl {
 /// Monitors two-finger trackpad horizontal swipes and horizontal scroll-wheel input over the page viewport
 /// (and over the toolbar tab bar) to smoothly glide between pull request tabs with 120Hz spring settle physics.
 private struct HorizontalPageScrollMonitor: NSViewRepresentable {
-    let tabs: [PullTab]
-    let selection: PullTab
+    let tabCount: Int
+    let currentIndex: Int
     let enabled: Bool
     let transition: PullTabTransition
-    let onSelect: (PullTab) -> Void
+    let onSelectIndex: (Int) -> Void
 
     func makeNSView(context: Context) -> PagerMonitorView {
         let view = PagerMonitorView()
-        view.configure(tabs: tabs, selection: selection, enabled: enabled, transition: transition, onSelect: onSelect)
+        view.configure(
+            tabCount: tabCount,
+            currentIndex: currentIndex,
+            enabled: enabled,
+            transition: transition,
+            onSelectIndex: onSelectIndex)
         return view
     }
 
     func updateNSView(_ nsView: PagerMonitorView, context: Context) {
-        nsView.configure(tabs: tabs, selection: selection, enabled: enabled, transition: transition, onSelect: onSelect)
+        nsView.configure(
+            tabCount: tabCount,
+            currentIndex: currentIndex,
+            enabled: enabled,
+            transition: transition,
+            onSelectIndex: onSelectIndex)
     }
 }
 
 @MainActor
 private final class PagerMonitorView: NSView {
-    private var tabs: [PullTab] = []
-    private var selection: PullTab = .overview
+    private var tabCount = 0
+    private var currentIndex = 0
     private var enabled = false
     private var transition: PullTabTransition?
-    private var onSelect: ((PullTab) -> Void)?
+    private var onSelectIndex: ((Int) -> Void)?
 
     private var eventMonitor: Any?
     private var displayLink: CADisplayLink?
@@ -599,17 +664,17 @@ private final class PagerMonitorView: NSView {
     private var springLastTime: CFTimeInterval = 0
 
     func configure(
-        tabs: [PullTab],
-        selection: PullTab,
+        tabCount: Int,
+        currentIndex: Int,
         enabled: Bool,
         transition: PullTabTransition,
-        onSelect: @escaping (PullTab) -> Void
+        onSelectIndex: @escaping (Int) -> Void
     ) {
-        self.tabs = tabs
-        self.selection = selection
+        self.tabCount = tabCount
+        self.currentIndex = currentIndex
         self.enabled = enabled
         self.transition = transition
-        self.onSelect = onSelect
+        self.onSelectIndex = onSelectIndex
     }
 
     override func viewDidMoveToWindow() {
@@ -642,13 +707,9 @@ private final class PagerMonitorView: NSView {
         stopSpring()
     }
 
-    private var currentIndex: Int {
-        tabs.firstIndex(of: selection) ?? 0
-    }
-
     /// Returns `true` when the pager claims the scroll event and it should not reach underlying views.
     private func consumeScrollWheel(_ event: NSEvent) -> Bool {
-        guard enabled, tabs.count > 1, let window, event.window === window, window.attachedSheet == nil else {
+        guard enabled, tabCount > 1, let window, event.window === window, window.attachedSheet == nil else {
             return false
         }
         // Only respond when the pointer is over the page viewport or over the toolbar's tab bar.
@@ -739,7 +800,7 @@ private final class PagerMonitorView: NSView {
             swallowMomentum = true
 
             let cancelled = phase.contains(.cancelled)
-            let maxIdx = tabs.count - 1
+            let maxIdx = tabCount - 1
             let base = Int(startIndex.rounded())
             let currentProgress = transition?.interactiveIndex ?? CGFloat(currentIndex)
             let deltaFromBase = currentProgress - CGFloat(base)
@@ -755,9 +816,8 @@ private final class PagerMonitorView: NSView {
                 targetIndex = min(max(base, 0), maxIdx)
             }
 
-            let targetTab = tabs[targetIndex]
-            if targetTab != selection {
-                onSelect?(targetTab)
+            if targetIndex != currentIndex {
+                onSelectIndex?(targetIndex)
             }
             startSpring(from: currentProgress, velocity: velocityPagesPerSec, to: CGFloat(targetIndex))
             return true
@@ -772,7 +832,7 @@ private final class PagerMonitorView: NSView {
         // Limit a single swipe to ±1 page (plus gentle rubber-band) so one flick never skips multiple tabs.
         let clampedDelta = max(-1.12, min(1.12, rawDelta))
         let rawProgress = startIndex + clampedDelta
-        let maxIdx = CGFloat(tabs.count - 1)
+        let maxIdx = CGFloat(tabCount - 1)
 
         let damped: CGFloat
         if rawProgress < 0 {
@@ -821,11 +881,11 @@ private final class PagerMonitorView: NSView {
         discreteAccumX = 0
 
         let current = currentIndex
-        let next = min(max(current + step, 0), tabs.count - 1)
+        let next = min(max(current + step, 0), tabCount - 1)
         guard next != current else { return true }
 
         discreteCooldownUntil = now + 0.34
-        onSelect?(tabs[next])
+        onSelectIndex?(next)
         startSpring(from: CGFloat(current), velocity: CGFloat(step) * 3.8, to: CGFloat(next))
         return true
     }
@@ -845,7 +905,7 @@ private final class PagerMonitorView: NSView {
                 // and avoid stealing leftward swipes on the last tab (Preview) where wide pages may scroll.
                 if scrollDelta < 0, webView.canGoBack { return true }
                 if scrollDelta > 0, webView.canGoForward { return true }
-                if scrollDelta > 0, currentIndex >= tabs.count - 1 { return true }
+                if scrollDelta > 0, currentIndex >= tabCount - 1 { return true }
                 return false
             }
             if let scrollView = view as? NSScrollView, let doc = scrollView.documentView {

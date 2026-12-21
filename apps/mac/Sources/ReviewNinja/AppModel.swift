@@ -57,6 +57,8 @@ final class AppModel {
     private(set) var showingTriage = false
     /// Configurable pull request lists shown on the Triage dashboard.
     private(set) var triageLists: [TriageList]
+    /// Currently selected Triage list tab ID, persisted across navigation.
+    private(set) var selectedTriageListID: String?
     /// Hide already-pinned pull requests inside Triage to focus on untriaged ones.
     private(set) var triageHidePinned: Bool
     /// Row density for Triage pull request lists (two-line comfortable or single-line compact).
@@ -222,6 +224,7 @@ final class AppModel {
         triageLists =
             defaults.data(forKey: "triageLists").flatMap { try? JSONDecoder().decode([TriageList].self, from: $0) }
             ?? []
+        selectedTriageListID = defaults.string(forKey: "selectedTriageListID")
         triageHidePinned = defaults.bool(forKey: "triageHidePinned")
         triageRowStyle =
             defaults.string(forKey: "triageRowStyle").flatMap(TriageRowStyle.init(rawValue:)) ?? .comfortable
@@ -1997,9 +2000,27 @@ final class AppModel {
         defaults.set(style.rawValue, forKey: "triageRowStyle")
     }
 
+    var activeTriageListID: String? {
+        if let selectedTriageListID, triageLists.contains(where: { $0.id == selectedTriageListID }) {
+            return selectedTriageListID
+        }
+        return triageLists.first?.id
+    }
+
+    func selectTriageList(_ id: String?) {
+        guard id != selectedTriageListID else { return }
+        selectedTriageListID = id
+        if let id {
+            defaults.set(id, forKey: "selectedTriageListID")
+        } else {
+            defaults.removeObject(forKey: "selectedTriageListID")
+        }
+    }
+
     @discardableResult
     func addTriageList(_ list: TriageList) -> TriageList {
         setTriageLists(triageLists + [list])
+        selectTriageList(list.id)
         return list
     }
 
@@ -2014,9 +2035,19 @@ final class AppModel {
     }
 
     func removeTriageList(_ id: String) {
+        let removedIndex = triageLists.firstIndex { $0.id == id }
         triageResults[id] = nil
         triageErrors[id] = nil
-        setTriageLists(triageLists.filter { $0.id != id })
+        let remaining = triageLists.filter { $0.id != id }
+        setTriageLists(remaining)
+        if selectedTriageListID == id {
+            if let removedIndex, !remaining.isEmpty {
+                let nextIndex = min(removedIndex, remaining.count - 1)
+                selectTriageList(remaining[nextIndex].id)
+            } else {
+                selectTriageList(remaining.first?.id)
+            }
+        }
     }
 
     func moveTriageList(_ id: String, by delta: Int) {

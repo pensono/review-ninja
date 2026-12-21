@@ -58,6 +58,8 @@ export interface Prefs {
   importedThemes: SyntaxTheme[];
   /** Configurable lists displayed on the Triage dashboard. */
   triageLists: TriageList[];
+  /** Currently selected Triage list tab, or null to default to the first list. */
+  activeTriageListId: string | null;
   /** Whether already-pinned PRs are hidden from Triage lists. */
   triageHidePinned: boolean;
   /** Row density for Triage pull request lists. */
@@ -91,6 +93,7 @@ const DEFAULTS: Prefs = {
   syntaxDark: DEFAULT_DARK_THEME,
   importedThemes: [],
   triageLists: [],
+  activeTriageListId: null,
   triageHidePinned: false,
   triageRowStyle: "comfortable",
 };
