@@ -49,11 +49,15 @@ struct SettingsView: View {
         }
     }
 
+    private static let maxPaneHeight: CGFloat = 600
+
     private func pane(_ content: some View) -> some View {
-        Form { content }
-            .formStyle(.grouped)
-            .frame(width: 540)
-            .fixedSize(horizontal: false, vertical: true)
+        CappedHeightLayout(maxHeight: Self.maxPaneHeight) {
+            Form { content }
+                .formStyle(.grouped)
+                .scrollBounceBehavior(.basedOnSize)
+        }
+        .frame(width: 540)
     }
 
     @ViewBuilder private var diff: some View {
@@ -762,7 +766,7 @@ struct SettingsView: View {
             VStack(alignment: .leading, spacing: 8) {
                 Button("New List") {
                     let list = app.addTriageList(TriageList())
-                    withAnimation(.snappy(duration: 0.2)) { _ = expandedTriage.insert(list.id) }
+                    _ = expandedTriage.insert(list.id)
                 }
                 Text("Left to right, as Triage tabs show them; drag the handles to reorder them.")
                     .font(.caption)
@@ -817,6 +821,7 @@ struct SettingsView: View {
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
                         .rotationEffect(.degrees(open ? 90 : 0))
+                        .animation(.snappy(duration: 0.16), value: open)
                         .frame(width: 12)
                     Text(list.displayName).fontWeight(open ? .semibold : .regular)
                     if !list.isConfigured {
@@ -828,7 +833,7 @@ struct SettingsView: View {
                 }
                 .contentShape(Rectangle())
                 .onTapGesture {
-                    withAnimation(.snappy(duration: 0.2)) { toggleTriage(list.id) }
+                    toggleTriage(list.id)
                 }
                 .accessibilityElement(children: .combine)
                 .accessibilityAddTraits(.isButton)
@@ -857,10 +862,11 @@ struct SettingsView: View {
                         app.removeTriageList(list.id)
                     }
                 ) {
-                    withAnimation(.snappy(duration: 0.2)) { toggleTriage(list.id) }
+                    toggleTriage(list.id)
                 }
             }
         }
+        .clipped()
     }
 
     @ViewBuilder private var search: some View {
@@ -938,6 +944,7 @@ struct SettingsView: View {
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
                         .rotationEffect(.degrees(open ? 90 : 0))
+                        .animation(.snappy(duration: 0.16), value: open)
                         .frame(width: 12)
                         .opacity(custom == nil ? 0 : 1)
                     if let custom {
@@ -957,7 +964,7 @@ struct SettingsView: View {
                 .contentShape(Rectangle())
                 .onTapGesture {
                     guard custom != nil else { return }
-                    withAnimation(.snappy(duration: 0.2)) { toggle(id) }
+                    toggle(id)
                 }
                 .accessibilityElement(children: .combine)
                 .accessibilityAddTraits(custom == nil ? [] : .isButton)
@@ -982,10 +989,32 @@ struct SettingsView: View {
             }
             if let custom, open {
                 SectionEditor(app: app, section: custom) {
-                    withAnimation(.snappy(duration: 0.2)) { toggle(id) }
+                    toggle(id)
                 }
             }
         }
+        .clipped()
+    }
+}
+
+/// Sizes a Settings pane snugly to its natural content height up to `maxHeight`,
+/// then hands the capped height to the inner `Form` so it scrolls smoothly beyond that limit.
+private struct CappedHeightLayout: Layout {
+    var maxHeight: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let child = subviews.first else { return .zero }
+        let width = proposal.width ?? 540
+        let natural = child.sizeThatFits(ProposedViewSize(width: width, height: nil))
+        return CGSize(width: width, height: min(natural.height, maxHeight))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let child = subviews.first else { return }
+        child.place(
+            at: CGPoint(x: bounds.minX, y: bounds.minY),
+            proposal: ProposedViewSize(width: bounds.width, height: bounds.height)
+        )
     }
 }
 

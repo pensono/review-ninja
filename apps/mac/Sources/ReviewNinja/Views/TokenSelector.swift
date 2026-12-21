@@ -809,13 +809,30 @@ struct TogglePillPicker: View {
     var listedRepos: [String] = []
     let onChange: ([String]) -> Void
 
-    @State private var quickSuggestions: [AppModel.SuggestionItem] = []
+    @State private var quickSuggestions: [AppModel.SuggestionItem]
     @State private var popoverOpen = false
     @State private var searchText = ""
     @State private var popoverSuggestions: [AppModel.SuggestionItem] = []
     @State private var hoveredValue: String?
     @State private var hoveredPopoverID: String?
     @FocusState private var searchFocused: Bool
+
+    init(
+        app: AppModel,
+        kind: SuggestionKind,
+        placeholder: String,
+        values: [String],
+        listedRepos: [String] = [],
+        onChange: @escaping ([String]) -> Void
+    ) {
+        self.app = app
+        self.kind = kind
+        self.placeholder = placeholder
+        self.values = values
+        self.listedRepos = listedRepos
+        self.onChange = onChange
+        _quickSuggestions = State(initialValue: app.cachedSuggestionItems(kind, listedRepos: listedRepos))
+    }
 
     private var selectedKeys: Set<String> {
         Set(values.map { $0.lowercased() })

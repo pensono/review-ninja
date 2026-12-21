@@ -971,6 +971,26 @@ final class AppModel {
         return byID.values.sorted { $0.rank > $1.rank }.map(\.pull)
     }
 
+    /// Synchronously builds quick suggestions from local pulls and already-cached remote lookups
+    /// so inline pickers render at their steady height on frame 0 without a delayed layout jump.
+    func cachedSuggestionItems(_ kind: SuggestionKind, listedRepos: [String]) -> [SuggestionItem] {
+        let recent = pullsByRecency
+        let recentUniqueRepos = uniqueRecentRepos(from: recent)
+        let scope = concreteScope(listedRepos: listedRepos, fallback: recentUniqueRepos)
+        let scopeKey = scope.map { $0.lowercased() }.joined(separator: ",")
+        return buildSuggestionItems(
+            kind,
+            text: "",
+            excluding: [],
+            recent: recent,
+            recentUniqueRepos: recentUniqueRepos,
+            repoCandidates: repoPeopleCache[scopeKey] ?? [],
+            globalCandidates: [],
+            remoteRepoEntries: suggestionCache["repos"] ?? [],
+            remoteLabels: repoLabelsCache[scopeKey] ?? []
+        )
+    }
+
     /// Candidates for a rule or triage token field, ordered by recency: recently active repositories and
     /// people from the app first, grouped into team/org members, repo participants, and other GitHub users.
     /// `listedRepos` scopes people and labels to the rule's repositories when it has any.
@@ -981,18 +1001,14 @@ final class AppModel {
         excluding: [String] = []
     ) async -> [SuggestionItem] {
         let recent = pullsByRecency
-        let seenRepos = recent.map { "\($0.ref.owner)/\($0.ref.repo)" }
-        let recentUniqueRepos: [String] = {
-            var seen = Set<String>()
-            return seenRepos.filter { seen.insert($0.lowercased()).inserted }
-        }()
+        let recentUniqueRepos = uniqueRecentRepos(from: recent)
         let scope = concreteScope(listedRepos: listedRepos, fallback: recentUniqueRepos)
+        let scopeKey = scope.map { $0.lowercased() }.joined(separator: ",")
         switch kind {
         case .people:
             let query = typedEntry(text)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             let stripped = query.hasPrefix("@") ? String(query.dropFirst()) : query
-            let scopeKey = scope.map { $0.lowercased() }.joined(separator: ",")
             async let repoTask: [ReviewerCandidate] = remoteRepoPeople(scopeKey) {
                 try await $0.repoPeopleCandidates(scope)
             }
@@ -1003,6 +1019,68 @@ final class AppModel {
                     try await $0.searchGitHubUsers(stripped, includeBots: true)
                 }
             let (repoCandidates, globalCandidates) = await (repoTask, globalTask)
+            return buildSuggestionItems(
+                kind,
+                text: text,
+                excluding: excluding,
+                recent: recent,
+                recentUniqueRepos: recentUniqueRepos,
+                repoCandidates: repoCandidates,
+                globalCandidates: globalCandidates,
+                remoteRepoEntries: [],
+                remoteLabels: []
+            )
+        case .repos:
+            let remote = await remoteSuggestions("repos") { try await $0.repoSuggestions() }
+            return buildSuggestionItems(
+                kind,
+                text: text,
+                excluding: excluding,
+                recent: recent,
+                recentUniqueRepos: recentUniqueRepos,
+                repoCandidates: [],
+                globalCandidates: [],
+                remoteRepoEntries: remote,
+                remoteLabels: []
+            )
+        case .labels:
+            let remote = await remoteRepoLabels(scopeKey) { try await $0.repoLabels(scope) }
+            return buildSuggestionItems(
+                kind,
+                text: text,
+                excluding: excluding,
+                recent: recent,
+                recentUniqueRepos: recentUniqueRepos,
+                repoCandidates: [],
+                globalCandidates: [],
+                remoteRepoEntries: [],
+                remoteLabels: remote
+            )
+        }
+    }
+
+    private func uniqueRecentRepos(from recent: [PullSummary]) -> [String] {
+        var seen = Set<String>()
+        return recent.map { "\($0.ref.owner)/\($0.ref.repo)" }
+            .filter { seen.insert($0.lowercased()).inserted }
+    }
+
+    private func buildSuggestionItems(
+        _ kind: SuggestionKind,
+        text: String,
+        excluding: [String],
+        recent: [PullSummary],
+        recentUniqueRepos: [String],
+        repoCandidates: [ReviewerCandidate],
+        globalCandidates: [ReviewerCandidate],
+        remoteRepoEntries: [String],
+        remoteLabels: [PullLabel]
+    ) -> [SuggestionItem] {
+        switch kind {
+        case .people:
+            let query = typedEntry(text)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let stripped = query.hasPrefix("@") ? String(query.dropFirst()) : query
 
             // Record recency order from local pulls so recent teammates/collaborators float to the top
             // within their group while preserving team vs participant grouping.
@@ -1110,9 +1188,8 @@ final class AppModel {
             let githubItems = hasQuery ? rankGroup(.github, limit: 6) : []
             return orgItems + participantItems + githubItems
         case .repos:
-            let remote = await remoteSuggestions("repos") { try await $0.repoSuggestions() }
-            let remoteOrgs = remote.filter { isOrgScope($0) }
-            let remoteRepos = remote.filter { !isOrgScope($0) }
+            let remoteOrgs = remoteRepoEntries.filter { isOrgScope($0) }
+            let remoteRepos = remoteRepoEntries.filter { !isOrgScope($0) }
 
             // Order organizations by recency of repos in `recentUniqueRepos`, then remote order.
             let knownOrgSet = Set(remoteOrgs.map { $0.lowercased() })
@@ -1136,8 +1213,6 @@ final class AppModel {
             let matchedRepos = matchSuggestions(recentUniqueRepos + remoteRepos, text: combinedText, limit: 18)
             return (matchedOrgs + matchedRepos).map { SuggestionItem(value: $0) }
         case .labels:
-            let scopeKey = scope.map { $0.lowercased() }.joined(separator: ",")
-            let remote = await remoteRepoLabels(scopeKey) { try await $0.repoLabels(scope) }
             // Merge labels seen on recent PRs first (for recency), then all repo labels, preserving colors.
             var colorByKey: [String: String] = [:]
             var orderedNames: [String] = []
@@ -1154,7 +1229,7 @@ final class AppModel {
             for pull in recent {
                 for label in pull.labels ?? [] { recordLabel(label) }
             }
-            for label in remote { recordLabel(label) }
+            for label in remoteLabels { recordLabel(label) }
             let combinedText = excluding.isEmpty ? text : "\(excluding.joined(separator: ", ")), \(text)"
             return matchSuggestions(orderedNames, text: combinedText, limit: 15).map { name in
                 SuggestionItem(value: name, color: colorByKey[name.lowercased()])
