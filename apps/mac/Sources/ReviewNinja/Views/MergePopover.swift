@@ -41,8 +41,8 @@ struct HeaderActionButton: View {
         let merge = mergeButton(options: mergeOptions, isDraft: detail?.summary.isDraft == true)
         switch action {
         case .review(let update):
-            let verb = update ? "Update" : "Submit"
-            return pending > 0 ? "\(verb) Review (\(pending))" : "\(verb) Review"
+            if pending > 0 { return "Submit Review (\(pending))" }
+            return update ? "Commented" : "Submit Review"
         case .approved:
             return "Approved"
         case .merge:

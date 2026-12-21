@@ -11,6 +11,7 @@ struct MentionTextEditor: View {
     var disabled: Bool = false
     var autoFocus: Bool = false
     var showFocusRing: Bool = true
+    var onSubmit: (() -> Void)? = nil
     var onCancel: (() -> Void)? = nil
     var onFocusChange: ((Bool) -> Void)? = nil
 
@@ -45,6 +46,7 @@ struct MentionTextEditor: View {
                 onUploadError: { message in
                     uploadError = message
                 },
+                onSubmit: onSubmit,
                 onCancel: onCancel,
                 onFocusChange: { isFocused in
                     focused = isFocused
@@ -291,6 +293,7 @@ private struct MentionTextViewRepresentable: NSViewRepresentable {
     let onUploadImage: @MainActor (String, String, Data) async throws -> URL
     let onDropTargetChange: (Bool) -> Void
     let onUploadError: (String?) -> Void
+    let onSubmit: (() -> Void)?
     let onCancel: (() -> Void)?
     let onFocusChange: (Bool) -> Void
 
@@ -974,11 +977,25 @@ private final class MentionNSTextView: NSTextView {
         return resigned
     }
 
-    override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        // Dismiss open mention suggestions before Cmd+Return submits the comment.
-        if event.modifierFlags.contains(.command), event.keyCode == 36 || event.keyCode == 76 {
-            coordinator?.hideSuggestions()
+    private func handleSubmitKeyEvent(_ event: NSEvent) -> Bool {
+        guard !hasMarkedText(), event.keyCode == 36 || event.keyCode == 76 else { return false }
+        let mods = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        guard mods == .command || mods == .control else { return false }
+        coordinator?.hideSuggestions()
+        if let coordinator, !coordinator.parent.disabled, let onSubmit = coordinator.parent.onSubmit {
+            onSubmit()
+            return true
         }
+        return false
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if handleSubmitKeyEvent(event) { return }
+        super.keyDown(with: event)
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if handleSubmitKeyEvent(event) { return true }
         return super.performKeyEquivalent(with: event)
     }
 

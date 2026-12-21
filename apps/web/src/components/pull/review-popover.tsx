@@ -110,7 +110,7 @@ export function ReviewPopover({
           onKeyDown={(e) => {
             if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
               e.preventDefault();
-              void submit("COMMENT");
+              void submit(pull.viewerDidAuthor ? "COMMENT" : "APPROVE");
             }
           }}
           placeholder="Leave a summary (optional)"
@@ -154,7 +154,13 @@ export function ReviewPopover({
                 variant={pull.viewerDidAuthor ? "primary" : "default"}
                 disabled={!canComment || busy !== null}
                 busy={busy === "COMMENT"}
-                title={canComment ? "Submit without a verdict (⌘↵)" : "Write a summary or add a comment first"}
+                title={
+                  canComment
+                    ? pull.viewerDidAuthor
+                      ? "Submit without a verdict (⌃↵ / ⌘↵)"
+                      : "Submit without a verdict"
+                    : "Write a summary or add a comment first"
+                }
                 onClick={() => void submit("COMMENT")}
               >
                 {busy !== "COMMENT" && <MessageSquare size={13} />}
@@ -165,7 +171,7 @@ export function ReviewPopover({
                   variant={embedded ? "default" : "primary"}
                   disabled={busy !== null}
                   busy={busy === "APPROVE"}
-                  title="Submit, approving these changes"
+                  title="Submit, approving these changes (⌃↵ / ⌘↵)"
                   onClick={() => void submit("APPROVE")}
                 >
                   {busy !== "APPROVE" && <Check size={13} />}

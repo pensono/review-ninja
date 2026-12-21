@@ -525,7 +525,7 @@ export function PullHeader({
             onClick={() => onReviewOpenChange(!reviewOpen)}
             title={`${action.update ? "Update" : "Submit"} your review (R)`}
           >
-            {action.update ? "Update Review" : "Submit Review"}
+            {pending > 0 ? "Submit Review" : action.update ? "Commented" : "Submit Review"}
             {pending > 0 && (
               <span className="rounded-full bg-white/25 px-1.5 text-[11px] leading-4 tabular-nums">{pending}</span>
             )}

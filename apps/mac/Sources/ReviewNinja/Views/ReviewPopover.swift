@@ -74,7 +74,8 @@ struct ReviewPopover: View {
                 height: embedded ? 48 : 60,
                 disabled: busy,
                 autoFocus: !embedded,
-                showFocusRing: false
+                showFocusRing: false,
+                onSubmit: { primarySubmit(canComment: canComment) }
             )
 
             HStack {
@@ -107,13 +108,7 @@ struct ReviewPopover: View {
                     }
                     commentButton(canComment: canComment)
                     if !detail.viewerDidAuthor {
-                        Button {
-                            submit(.approve)
-                        } label: {
-                            Label("Approve", systemImage: "checkmark")
-                        }
-                        .modifier(Prominent(isOn: !embedded))
-                        .help("Submit, approving these changes")
+                        approveButton
                     }
                 }
             }
@@ -132,15 +127,43 @@ struct ReviewPopover: View {
         .disabled(!canComment)
         .help(
             canComment
-                ? (embedded ? "Submit without a verdict" : "Submit without a verdict (⌘↩)")
+                ? (detail.viewerDidAuthor && !embedded
+                    ? "Submit without a verdict (⌃↩ / ⌘↩)"
+                    : "Submit without a verdict")
                 : "Write a summary or add a comment first"
         )
         .modifier(Prominent(isOn: detail.viewerDidAuthor))
+
+        if detail.viewerDidAuthor && !embedded {
+            button.keyboardShortcut(.return, modifiers: .command)
+        } else {
+            button
+        }
+    }
+
+    @ViewBuilder
+    private var approveButton: some View {
+        let button = Button {
+            submit(.approve)
+        } label: {
+            Label("Approve", systemImage: "checkmark")
+        }
+        .modifier(Prominent(isOn: !embedded))
+        .help("Submit, approving these changes (⌃↩ / ⌘↩)")
 
         if embedded {
             button
         } else {
             button.keyboardShortcut(.return, modifiers: .command)
+        }
+    }
+
+    private func primarySubmit(canComment: Bool) {
+        guard !model.isBusy("review") else { return }
+        if detail.viewerDidAuthor {
+            if canComment { submit(.comment) }
+        } else {
+            submit(.approve)
         }
     }
 
