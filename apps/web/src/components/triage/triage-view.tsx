@@ -7,7 +7,9 @@ import {
   MoreHorizontal,
   PanelLeftOpen,
   Pin,
+  PinOff,
   Plus,
+  SlidersHorizontal,
   Sparkles,
 } from "lucide-react";
 import Link from "next/link";
@@ -572,6 +574,57 @@ function TriagePullRow({
   );
 }
 
+function TriageEmptyState({
+  configured,
+  hiddenPinnedCount,
+  editing,
+  onConfigure,
+}: {
+  configured: boolean;
+  hiddenPinnedCount: number;
+  editing: boolean;
+  onConfigure: () => void;
+}) {
+  const title = !configured
+    ? "No Filters Configured"
+    : hiddenPinnedCount > 0
+      ? "All Matching Pull Requests Are Pinned"
+      : "No Matching Pull Requests";
+  const subtitle = !configured
+    ? "Add repositories, an author filter, or a GitHub query to populate this list."
+    : hiddenPinnedCount > 0
+      ? `${hiddenPinnedCount} matching ${hiddenPinnedCount === 1 ? "pull request is" : "pull requests are"} hidden because pinned pull requests are hidden in Settings.`
+      : editing
+        ? "Adjust the filters above to broaden this list."
+        : "No open pull requests match this list’s current filters.";
+
+  return (
+    <div className="flex flex-col items-center justify-center text-center">
+      <div className="mb-2.5 text-fg-3/70" aria-hidden>
+        {!configured ? (
+          <SlidersHorizontal size={editing ? 24 : 32} strokeWidth={1.4} />
+        ) : hiddenPinnedCount > 0 ? (
+          <PinOff size={editing ? 24 : 32} strokeWidth={1.4} />
+        ) : (
+          <Inbox size={editing ? 24 : 32} strokeWidth={1.4} />
+        )}
+      </div>
+      <h2 className={cn("font-semibold text-fg", editing ? "text-[13.5px]" : "text-[15px]")}>{title}</h2>
+      <p className="mt-1 max-w-[340px] text-xs leading-relaxed text-fg-3">{subtitle}</p>
+      {!editing && (
+        <Button
+          variant="default"
+          onClick={onConfigure}
+          className="mt-4 h-7 px-3 text-xs text-fg-2 hover:text-fg"
+        >
+          <SlidersHorizontal size={12} />
+          Configure
+        </Button>
+      )}
+    </div>
+  );
+}
+
 function TriageListCard({
   list,
   data,
@@ -600,6 +653,7 @@ function TriageListCard({
     const pulls = data?.pulls ?? [];
     return hidePinned ? pulls.filter((p) => !pinnedIds.has(p.id)) : pulls;
   }, [data?.pulls, hidePinned, pinnedIds]);
+  const hiddenPinnedCount = Math.max(0, (data?.pulls.length ?? 0) - allPulls.length);
   const prefixStyle: RepoPrefixStyle = useMemo(() => {
     const singleConcreteRepo =
       list.reposMode === "include" && list.repos.length === 1 && !isOrgScope(list.repos[0]);
@@ -618,6 +672,21 @@ function TriageListCard({
     return "repo";
   }, [list.reposMode, list.repos, allPulls]);
 
+  const isCanvasEmpty = !editing && (!configured || (!error && Boolean(data) && allPulls.length === 0));
+
+  if (isCanvasEmpty) {
+    return (
+      <div className="flex min-h-[58vh] items-center justify-center px-4 py-12">
+        <TriageEmptyState
+          configured={configured}
+          hiddenPinnedCount={configured ? hiddenPinnedCount : 0}
+          editing={false}
+          onConfigure={onToggleEdit}
+        />
+      </div>
+    );
+  }
+
   return (
     <section className="overflow-hidden rounded-xl border border-line/85 bg-sidebar/25">
       {editing && (
@@ -631,13 +700,13 @@ function TriageListCard({
 
       <div className="bg-bg/45">
         {!configured ? (
-          <div className="flex items-center justify-between gap-3 px-4 py-4 text-xs text-fg-2">
-            <span>Add one or more repositories, an author filter, or a search query to populate this list.</span>
-            {!editing && (
-              <Button variant="default" size="sm" onClick={onToggleEdit} className="shrink-0">
-                Configure
-              </Button>
-            )}
+          <div className="px-5 py-8">
+            <TriageEmptyState
+              configured={false}
+              hiddenPinnedCount={0}
+              editing={editing}
+              onConfigure={onToggleEdit}
+            />
           </div>
         ) : error && !data ? (
           <div className="flex items-center justify-between gap-3 px-4 py-4 text-xs text-del">
@@ -652,7 +721,14 @@ function TriageListCard({
             <span>Loading pull requests…</span>
           </div>
         ) : allPulls.length === 0 ? (
-          <div className="px-4 py-5 text-xs text-fg-3">No open pull requests match this list.</div>
+          <div className="px-5 py-8">
+            <TriageEmptyState
+              configured
+              hiddenPinnedCount={hiddenPinnedCount}
+              editing={editing}
+              onConfigure={onToggleEdit}
+            />
+          </div>
         ) : (
           <div>
             {allPulls.map((pull, idx) => (

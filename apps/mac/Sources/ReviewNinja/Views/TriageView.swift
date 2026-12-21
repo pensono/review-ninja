@@ -57,26 +57,61 @@ struct TriageView: View {
                     onSelect: { app.selectTriageList($0) }
                 ) { id in
                     if let list = list(for: id) {
-                        ScrollView {
-                            TriageListCard(
-                                app: app,
-                                list: list,
-                                isEditing: editingListID == list.id,
-                                visibleLimit: expandedLimits[list.id] ?? 25,
-                                hoveredPullKey: $hoveredPullKey,
-                                onToggleEdit: {
-                                    withAnimation(.snappy(duration: 0.2)) {
-                                        editingListID = editingListID == list.id ? nil : list.id
+                        let isEditing = editingListID == list.id
+                        let section = app.triageResults[list.id]
+                        let error = app.triageErrors[list.id]
+                        let pulls = section?.pulls ?? []
+                        let visiblePulls =
+                            app.triageHidePinned ? pulls.filter { !app.saved.isPinned($0.id) } : pulls
+                        let isCanvasEmpty =
+                            !isEditing
+                            && (!list.isConfigured || (error == nil && section != nil && visiblePulls.isEmpty))
+
+                        GeometryReader { geo in
+                            ScrollView {
+                                Group {
+                                    if isCanvasEmpty {
+                                        TriageEmptyState(
+                                            list: list,
+                                            hiddenPinnedCount: list.isConfigured
+                                                ? max(0, pulls.count - visiblePulls.count)
+                                                : 0,
+                                            isEditing: false,
+                                            onConfigure: {
+                                                withAnimation(.snappy(duration: 0.2)) {
+                                                    editingListID = list.id
+                                                }
+                                            }
+                                        )
+                                        .padding(.bottom, 36)
+                                        .frame(
+                                            maxWidth: .infinity,
+                                            minHeight: max(260, geo.size.height - 44),
+                                            alignment: .center
+                                        )
+                                    } else {
+                                        TriageListCard(
+                                            app: app,
+                                            list: list,
+                                            isEditing: isEditing,
+                                            visibleLimit: expandedLimits[list.id] ?? 25,
+                                            hoveredPullKey: $hoveredPullKey,
+                                            onToggleEdit: {
+                                                withAnimation(.snappy(duration: 0.2)) {
+                                                    editingListID = editingListID == list.id ? nil : list.id
+                                                }
+                                            },
+                                            onShowMore: {
+                                                expandedLimits[list.id] = (expandedLimits[list.id] ?? 25) + 25
+                                            }
+                                        )
+                                        .frame(maxWidth: 980, alignment: .leading)
+                                        .frame(maxWidth: .infinity, alignment: .center)
                                     }
-                                },
-                                onShowMore: {
-                                    expandedLimits[list.id] = (expandedLimits[list.id] ?? 25) + 25
                                 }
-                            )
-                            .frame(maxWidth: 980, alignment: .leading)
-                            .frame(maxWidth: .infinity, alignment: .center)
-                            .padding(.horizontal, 28)
-                            .padding(.vertical, 22)
+                                .padding(.horizontal, 28)
+                                .padding(.vertical, 22)
+                            }
                         }
                     }
                 }
@@ -355,6 +390,72 @@ private enum RepoPrefixStyle {
     case ownerAndRepo
 }
 
+private struct TriageEmptyState: View {
+    let list: TriageList
+    let hiddenPinnedCount: Int
+    let isEditing: Bool
+    let onConfigure: () -> Void
+
+    private var iconName: String {
+        if !list.isConfigured { return "slider.horizontal.3" }
+        if hiddenPinnedCount > 0 { return "pin.slash" }
+        return "tray"
+    }
+
+    private var title: String {
+        if !list.isConfigured { return "No Filters Configured" }
+        if hiddenPinnedCount > 0 { return "All Matching Pull Requests Are Pinned" }
+        return "No Matching Pull Requests"
+    }
+
+    private var subtitle: String {
+        if !list.isConfigured {
+            return "Add repositories, an author filter, or a GitHub query to populate this list."
+        }
+        if hiddenPinnedCount > 0 {
+            let noun = hiddenPinnedCount == 1 ? "pull request is" : "pull requests are"
+            return "\(hiddenPinnedCount) matching \(noun) hidden because pinned pull requests are hidden in Settings."
+        }
+        if isEditing {
+            return "Adjust the filters above to broaden this list."
+        }
+        return "No open pull requests match this list’s current filters."
+    }
+
+    var body: some View {
+        VStack(spacing: 10) {
+            Image(systemName: iconName)
+                .font(.system(size: isEditing ? 26 : 36, weight: .light))
+                .symbolRenderingMode(.hierarchical)
+                .foregroundStyle(.tertiary)
+                .padding(.bottom, 2)
+
+            VStack(spacing: 4) {
+                Text(title)
+                    .font(.system(size: isEditing ? 13.5 : 16, weight: .semibold))
+                    .foregroundStyle(.primary)
+                Text(subtitle)
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 340)
+            }
+
+            if !isEditing {
+                Button(action: onConfigure) {
+                    Label("Configure", systemImage: "slider.horizontal.3")
+                        .font(.system(size: 12.5, weight: .medium))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.regular)
+                .padding(.top, 6)
+                .handCursor()
+            }
+        }
+        .frame(maxWidth: .infinity)
+    }
+}
+
 private struct TriageListCard: View {
     let app: AppModel
     let list: TriageList
@@ -371,6 +472,9 @@ private struct TriageListCard: View {
     private var allPulls: [PullSummary] {
         let pulls = section?.pulls ?? []
         return app.triageHidePinned ? pulls.filter { !app.saved.isPinned($0.id) } : pulls
+    }
+    private var hiddenPinnedCount: Int {
+        max(0, (section?.pulls.count ?? 0) - allPulls.count)
     }
 
     private var repoPrefixStyle: RepoPrefixStyle {
@@ -395,6 +499,7 @@ private struct TriageListCard: View {
             }
             content
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color.panel.opacity(0.7), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
         .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
         .overlay {
@@ -405,19 +510,14 @@ private struct TriageListCard: View {
 
     @ViewBuilder private var content: some View {
         if !list.isConfigured {
-            HStack(spacing: 10) {
-                Text("Add one or more repositories, an author filter, or a search query to populate this list.")
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(.secondary)
-                Spacer()
-                if !isEditing {
-                    Button("Configure") { onToggleEdit() }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                }
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 16)
+            TriageEmptyState(
+                list: list,
+                hiddenPinnedCount: 0,
+                isEditing: isEditing,
+                onConfigure: onToggleEdit
+            )
+            .padding(.horizontal, 20)
+            .padding(.vertical, 32)
         } else if let error {
             HStack(spacing: 10) {
                 Image(systemName: "exclamationmark.triangle.fill")
@@ -431,6 +531,7 @@ private struct TriageListCard: View {
                     .buttonStyle(.bordered)
                     .controlSize(.small)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 16)
             .padding(.vertical, 15)
         } else if section == nil {
@@ -440,14 +541,18 @@ private struct TriageListCard: View {
                     .font(.system(size: 12.5))
                     .foregroundStyle(.secondary)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 16)
             .padding(.vertical, 18)
         } else if allPulls.isEmpty {
-            Text("No matching open pull requests.")
-                .font(.system(size: 12.5))
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 16)
+            TriageEmptyState(
+                list: list,
+                hiddenPinnedCount: hiddenPinnedCount,
+                isEditing: isEditing,
+                onConfigure: onToggleEdit
+            )
+            .padding(.horizontal, 20)
+            .padding(.vertical, 32)
         } else {
             let shown = Array(allPulls.prefix(visibleLimit))
             let remaining = max(0, allPulls.count - shown.count)
