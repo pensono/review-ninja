@@ -1,17 +1,6 @@
 "use client";
 
-import {
-  Check,
-  CircleDashed,
-  CircleDot,
-  GitMerge,
-  GitPullRequest,
-  GitPullRequestClosed,
-  GitPullRequestDraft,
-  LoaderCircle,
-  MessageSquare,
-  X,
-} from "lucide-react";
+import { Check, CircleDashed, CircleDot, LoaderCircle, MessageSquare, X } from "lucide-react";
 import {
   useCallback,
   useEffect,
@@ -23,6 +12,8 @@ import {
   type ComponentPropsWithRef,
   type ReactNode,
 } from "react";
+
+import { GitMergeIcon, GitPullClosedIcon, GitPullDraftIcon, GitPullOpenIcon } from "@/components/git-icons";
 import { createPortal } from "react-dom";
 
 import type { CheckState, PullState, ReviewDecision, ReviewState } from "@/lib/github/types";
@@ -257,10 +248,10 @@ export function PullStateIcon({
   isDraft: boolean;
   size?: number;
 }) {
-  if (state === "MERGED") return <GitMerge size={size} className="shrink-0 text-done" />;
-  if (state === "CLOSED") return <GitPullRequestClosed size={size} className="shrink-0 text-del" />;
-  if (isDraft) return <GitPullRequestDraft size={size} className="shrink-0 text-fg-3" />;
-  return <GitPullRequest size={size} className="shrink-0 text-add" />;
+  if (state === "MERGED") return <GitMergeIcon size={size} className="shrink-0 text-done" aria-label="Merged" />;
+  if (state === "CLOSED") return <GitPullClosedIcon size={size} className="shrink-0 text-del" aria-label="Closed" />;
+  if (isDraft) return <GitPullDraftIcon size={size} className="shrink-0 text-fg-3" aria-label="Draft" />;
+  return <GitPullOpenIcon size={size} className="shrink-0 text-add" aria-label="Open" />;
 }
 
 const CHECK_LABEL: Record<NonNullable<CheckState>, string> = {

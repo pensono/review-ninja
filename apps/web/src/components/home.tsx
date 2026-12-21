@@ -1,9 +1,9 @@
 "use client";
 
-import { GitPullRequest } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 
+import { GitPullOpenIcon } from "@/components/git-icons";
 import { Button, Kbd } from "@/components/ui";
 import { showPalette } from "@/lib/palette";
 import { setPrefs } from "@/lib/prefs";
@@ -29,7 +29,7 @@ export function Home() {
 
   return (
     <div className="flex h-full flex-col items-center justify-center gap-5 p-8 text-center">
-      <GitPullRequest size={32} strokeWidth={1.5} className="text-fg-3" />
+      <GitPullOpenIcon size={32} className="text-fg-3" />
       <div>
         <div className="text-[15px] font-semibold">Choose a pull request</div>
         <div className="mt-1 text-fg-2">Pick one from the list, or open any pull request by URL.</div>

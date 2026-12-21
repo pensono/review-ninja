@@ -58,13 +58,27 @@ struct HeaderActionButton: View {
         }
     }
 
-    static func systemImage(for detail: PullDetail?, mergeOptions: MergeOptions?) -> String {
+    @ViewBuilder
+    static func menuLabel(for detail: PullDetail?, mergeOptions: MergeOptions?) -> some View {
+        let title = labelText(for: detail, mergeOptions: mergeOptions)
         let action = detail?.headerAction ?? .review(update: false)
         switch action {
-        case .review: return "text.bubble"
-        case .approved: return "checkmark.circle"
-        case .merge: return "arrow.triangle.merge"
-        case .merged: return "checkmark.seal"
+        case .review:
+            Label(title, systemImage: "text.bubble")
+        case .approved:
+            Label(title, systemImage: "checkmark.circle")
+        case .merge:
+            Label {
+                Text(title)
+            } icon: {
+                Image(nsImage: GitIconKind.pullMerged.templateNSImage(size: 14))
+            }
+        case .merged:
+            Label {
+                Text(title)
+            } icon: {
+                Image(nsImage: GitIconKind.pullMerged.templateNSImage(size: 14))
+            }
         }
     }
 

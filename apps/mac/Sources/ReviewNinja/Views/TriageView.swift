@@ -664,8 +664,7 @@ private struct TriagePullRow: View {
 
             VStack(alignment: .leading, spacing: 3.5) {
                 HStack(spacing: 6) {
-                    PullStateIcon(state: pull.state, isDraft: pull.isDraft)
-                        .font(.system(size: 13, weight: .medium))
+                    PullStateIcon(state: pull.state, isDraft: pull.isDraft, size: 13)
                     Text(pull.title)
                         .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(.primary)
@@ -750,8 +749,7 @@ private struct TriagePullRow: View {
         HStack(spacing: 8) {
             pinButton
 
-            PullStateIcon(state: pull.state, isDraft: pull.isDraft)
-                .font(.system(size: 12.5, weight: .medium))
+            PullStateIcon(state: pull.state, isDraft: pull.isDraft, size: 12.5)
                 .frame(width: 15, alignment: .center)
 
             Text("#\(String(pull.ref.number))")

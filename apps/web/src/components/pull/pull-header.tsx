@@ -7,7 +7,6 @@ import {
   Columns2,
   Ellipsis,
   FoldVertical,
-  GitMerge,
   PanelLeft,
   Pin,
   Rows2,
@@ -15,6 +14,7 @@ import {
 } from "lucide-react";
 import { useEffect, useRef } from "react";
 
+import { GitMergeIcon } from "@/components/git-icons";
 import { BOT_LOGOS } from "@/components/logos";
 import {
   Avatar,
@@ -568,7 +568,7 @@ export function PullHeader({
                       : "Merge this pull request (R)"
             }
           >
-            {mergeState.type !== "auto-merging" && mergeState.type !== "draft" && <GitMerge size={13} />}
+            {mergeState.type !== "auto-merging" && mergeState.type !== "draft" && <GitMergeIcon size={13} />}
             {mergeState.type === "conflicts"
               ? "Merge Conflicts"
               : mergeState.type === "draft"
@@ -588,7 +588,7 @@ export function PullHeader({
             onClick={() => onReviewOpenChange(!reviewOpen)}
             title={`This has merged. ${pull.viewerHasReviewed ? "Update" : "Submit"} a review anyway (R)`}
           >
-            <GitMerge size={13} />
+            <GitMergeIcon size={13} />
             Merged
           </Button>
         )}

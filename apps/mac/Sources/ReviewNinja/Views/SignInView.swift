@@ -6,8 +6,7 @@ struct SignInView: View {
 
     var body: some View {
         VStack(spacing: 18) {
-            Image(systemName: "arrow.triangle.pull")
-                .font(.system(size: 34, weight: .medium))
+            GitIcon(.pullOpen, size: 34)
                 .foregroundStyle(Color.accentColor)
             VStack(spacing: 4) {
                 Text("Review Ninja").font(.system(size: 22, weight: .semibold))

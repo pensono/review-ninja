@@ -1,10 +1,11 @@
 "use client";
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Cloud, CornerDownLeft, GitPullRequest, Monitor, Search, Terminal } from "lucide-react";
+import { Cloud, CornerDownLeft, Monitor, Search, Terminal } from "lucide-react";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
+import { GitPullOpenIcon } from "@/components/git-icons";
 import { StatusBadge } from "@/components/pull/file-tree";
 import { Dialog, Kbd, PullStateIcon, Spinner } from "@/components/ui";
 import { api, keys } from "@/lib/api";
@@ -196,7 +197,7 @@ export function CommandPalette({ mode, onClose }: { mode: PaletteMode; onClose: 
         id: "direct",
         kind: "pull",
         group: "Open",
-        icon: <GitPullRequest size={13} className="text-add" />,
+        icon: <GitPullOpenIcon size={13} className="text-add" />,
         title: `Open ${direct.owner}/${direct.repo} #${direct.number}`,
         search: "",
         run: () => router.push(pullHref(direct)),

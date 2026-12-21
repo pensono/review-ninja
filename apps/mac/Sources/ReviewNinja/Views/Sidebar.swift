@@ -5,20 +5,21 @@ struct PullStateIcon: View {
     let state: PullState
     let isDraft: Bool
     var emphasized = false
+    var size: CGFloat = 13
 
     var body: some View {
-        // The symbol's own name means nothing to someone who cannot see it.
+        // The glyph alone has no text for VoiceOver, so each state supplies an explicit label.
         switch state {
         case .merged:
-            Image(systemName: "arrow.triangle.merge")
+            GitIcon(.pullMerged, size: size)
                 .foregroundStyle(emphasized ? Color.white : Color.merged)
                 .accessibilityLabel("Merged")
         case .closed:
-            Image(systemName: "xmark.circle")
+            GitIcon(.pullClosed, size: size)
                 .foregroundStyle(emphasized ? Color.white : Color.diffDel)
                 .accessibilityLabel("Closed")
         case .open:
-            Image(systemName: "arrow.triangle.pull")
+            GitIcon(isDraft ? .pullDraft : .pullOpen, size: size)
                 .foregroundStyle(emphasized ? Color.white : isDraft ? Color.secondary : Color.diffAdd)
                 .accessibilityLabel(isDraft ? "Draft" : "Open")
         }
@@ -144,8 +145,7 @@ private struct PullRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 6) {
-                PullStateIcon(state: pull.state, isDraft: pull.isDraft, emphasized: emphasized)
-                    .font(.system(size: 11, weight: .medium))
+                PullStateIcon(state: pull.state, isDraft: pull.isDraft, emphasized: emphasized, size: 12.5)
                     .frame(width: 14)
                 if renaming, let renameFocused {
                     TextField("Pull request title", text: renameDraft)

@@ -249,7 +249,7 @@ struct QuickOpen: View {
                     .lineLimit(1)
                     .truncationMode(.head)
             case .pull(let pull):
-                PullStateIcon(state: pull.state, isDraft: pull.isDraft).font(.system(size: 11)).frame(width: 16)
+                PullStateIcon(state: pull.state, isDraft: pull.isDraft, emphasized: selected, size: 12.5).frame(width: 16)
                 Text(pull.title).lineLimit(1)
                 Ago(pull.updatedAt) { Text("\(pull.ref.description) · \($0)") }
                     .foregroundStyle(selected ? AnyShapeStyle(.white.opacity(0.75)) : AnyShapeStyle(.secondary))

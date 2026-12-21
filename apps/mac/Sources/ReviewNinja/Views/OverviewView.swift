@@ -103,7 +103,7 @@ struct OverviewView: View {
     private func stateBadge(changeable: Bool) -> some View {
         HStack(spacing: 5) {
             SlowSwap(slow: model.isSlow(.closed(true)) || model.isSlow(.draft(true))) {
-                PullStateIcon(state: detail.summary.state, isDraft: detail.summary.isDraft)
+                PullStateIcon(state: detail.summary.state, isDraft: detail.summary.isDraft, size: 12.5)
             }
             Text(stateLabel)
             if changeable {
@@ -826,40 +826,58 @@ struct ActivityRow: View {
     }
 
     @ViewBuilder private var railNode: some View {
-        let (symbol, color): (String, Color) = switch entry.kind {
-        case .opened(let draft): ("arrow.triangle.pull", draft ? .secondary : .diffAdd)
-        case .push: ("arrow.up", .secondary)
-        case .forcePush: ("arrow.triangle.2.circlepath", .secondary)
-        case .comment: ("bubble.left", .secondary)
-        case .review(.approved, _, _): ("checkmark", .diffAdd)
-        case .review(.changesRequested, _, _): ("xmark", .diffDel)
-        case .review(.commented, _, _) where isReplyOnly: ("arrowshape.turn.up.left", .secondary)
-        case .review(.commented, _, _): ("list.bullet.clipboard", .secondary)
-        case .review(.dismissed, _, _): ("minus", .secondary)
-        case .review(.pending, _, _): ("clock", .secondary)
-        case .readyForReview: ("eye", .diffAdd)
-        case .convertedToDraft: ("doc", .secondary)
-        case .reviewRequested: ("eye", .secondary)
-        case .reviewRequestRemoved: ("eye.slash", .secondary)
-        case .reviewDismissed: ("minus", .secondary)
-        case .merged: ("arrow.triangle.merge", .merged)
-        case .closed: ("xmark.circle", .diffDel)
-        case .reopened: ("arrow.triangle.pull", .diffAdd)
-        case .renamed: ("pencil", .secondary)
-        case .baseRefChanged: ("arrow.triangle.branch", .secondary)
-        case .headRefDeleted: ("trash", .secondary)
-        case .headRefRestored: ("arrow.uturn.backward", .secondary)
-        case .autoMerge(let enabled): (enabled ? "bolt" : "bolt.slash", .secondary)
-        case .mergeQueue: ("list.number", .secondary)
-        case .crossReferenced: ("arrow.turn.up.right", .secondary)
-        case .labeled: ("tag", .secondary)
-        case .assigned: ("person", .secondary)
+        Group {
+            switch entry.kind {
+            case .opened(let draft):
+                GitIcon(draft ? .pullDraft : .pullOpen, size: 12)
+                    .foregroundStyle(draft ? Color.secondary : Color.diffAdd)
+            case .convertedToDraft:
+                GitIcon(.pullDraft, size: 12)
+                    .foregroundStyle(Color.secondary)
+            case .merged:
+                GitIcon(.pullMerged, size: 12)
+                    .foregroundStyle(Color.merged)
+            case .closed:
+                GitIcon(.pullClosed, size: 12)
+                    .foregroundStyle(Color.diffDel)
+            case .reopened:
+                GitIcon(.pullOpen, size: 12)
+                    .foregroundStyle(Color.diffAdd)
+            case .baseRefChanged:
+                GitIcon(.branch, size: 12)
+                    .foregroundStyle(Color.secondary)
+            default:
+                let (symbol, color): (String, Color) = switch entry.kind {
+                case .push: ("arrow.up", .secondary)
+                case .forcePush: ("arrow.triangle.2.circlepath", .secondary)
+                case .comment: ("bubble.left", .secondary)
+                case .review(.approved, _, _): ("checkmark", .diffAdd)
+                case .review(.changesRequested, _, _): ("xmark", .diffDel)
+                case .review(.commented, _, _) where isReplyOnly: ("arrowshape.turn.up.left", .secondary)
+                case .review(.commented, _, _): ("list.bullet.clipboard", .secondary)
+                case .review(.dismissed, _, _): ("minus", .secondary)
+                case .review(.pending, _, _): ("clock", .secondary)
+                case .readyForReview: ("eye", .diffAdd)
+                case .reviewRequested: ("eye", .secondary)
+                case .reviewRequestRemoved: ("eye.slash", .secondary)
+                case .reviewDismissed: ("minus", .secondary)
+                case .renamed: ("pencil", .secondary)
+                case .headRefDeleted: ("trash", .secondary)
+                case .headRefRestored: ("arrow.uturn.backward", .secondary)
+                case .autoMerge(let enabled): (enabled ? "bolt" : "bolt.slash", .secondary)
+                case .mergeQueue: ("list.number", .secondary)
+                case .crossReferenced: ("arrow.turn.up.right", .secondary)
+                case .labeled: ("tag", .secondary)
+                case .assigned: ("person", .secondary)
+                case .opened, .convertedToDraft, .merged, .closed, .reopened, .baseRefChanged: ("circle", .secondary)
+                }
+                Image(systemName: symbol)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(color)
+            }
         }
-        Image(systemName: symbol)
-            .font(.system(size: 11.5, weight: .medium))
-            .foregroundStyle(color)
-            .frame(width: 20, height: 20)
-            .background(Color(nsColor: Theme.background), in: Circle())
+        .frame(width: 20, height: 20)
+        .background(Color(nsColor: Theme.background), in: Circle())
     }
 
     private func drawerActionButton(_ title: String, help: String, action: @escaping () -> Void) -> some View {

@@ -81,7 +81,7 @@ private struct MainView: View {
                 PullView(app: app, model: pull, sidebarHidden: columnVisibility == .detailOnly)
             } else {
                 VStack(spacing: 10) {
-                    Image(systemName: "arrow.triangle.pull").font(.system(size: 30)).foregroundStyle(.tertiary)
+                    GitIcon(.pullOpen, size: 30).foregroundStyle(.tertiary)
                     Text("Choose a pull request").font(.title3.weight(.medium))
                     Text("Pick one from the sidebar, or press ⌘K and paste a pull request URL.")
                         .foregroundStyle(.secondary)
@@ -777,11 +777,10 @@ private struct PullView: View {
         Menu {
             if fold.primaryAction {
                 Section {
-                    Button(
-                        HeaderActionButton.labelText(for: model.detail, mergeOptions: model.mergeOptions),
-                        systemImage: HeaderActionButton.systemImage(for: model.detail, mergeOptions: model.mergeOptions)
-                    ) {
+                    Button {
                         app.showReview = true
+                    } label: {
+                        HeaderActionButton.menuLabel(for: model.detail, mergeOptions: model.mergeOptions)
                     }
                     .disabled(model.detail == nil)
                 }

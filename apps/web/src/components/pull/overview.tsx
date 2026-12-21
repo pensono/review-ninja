@@ -11,11 +11,6 @@ import {
   ExternalLink,
   Eye,
   EyeOff,
-  GitBranch,
-  GitMerge,
-  GitPullRequest,
-  GitPullRequestClosed,
-  GitPullRequestDraft,
   Link2,
   ListOrdered,
   MessageSquare,
@@ -33,6 +28,13 @@ import {
 import Link from "next/link";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
+import {
+  GitBranchIcon,
+  GitMergeIcon,
+  GitPullClosedIcon,
+  GitPullDraftIcon,
+  GitPullOpenIcon,
+} from "@/components/git-icons";
 import {
   Ago,
   Avatar,
@@ -303,9 +305,9 @@ function ActivityItem({
     switch (kind.type) {
       case "opened":
         return kind.draft ? (
-          <GitPullRequestDraft size={12} className="text-fg-3" />
+          <GitPullDraftIcon size={12} className="text-fg-3" />
         ) : (
-          <GitPullRequest size={12} className="text-add" />
+          <GitPullOpenIcon size={12} className="text-add" />
         );
       case "push":
         return <ArrowUp size={13} />;
@@ -322,7 +324,7 @@ function ActivityItem({
       case "ready-for-review":
         return <Eye size={12} className="text-add" />;
       case "converted-to-draft":
-        return <GitPullRequestDraft size={12} />;
+        return <GitPullDraftIcon size={12} />;
       case "review-requested":
         return <Eye size={12} />;
       case "review-request-removed":
@@ -330,17 +332,17 @@ function ActivityItem({
       case "review-dismissed":
         return <Minus size={12} />;
       case "merged":
-        return <GitMerge size={12} className="text-done" />;
+        return <GitMergeIcon size={12} className="text-done" />;
       case "closed":
-        return <GitPullRequestClosed size={12} className="text-del" />;
+        return <GitPullClosedIcon size={12} className="text-del" />;
       case "reopened":
-        return <GitPullRequest size={12} className="text-add" />;
+        return <GitPullOpenIcon size={12} className="text-add" />;
       case "renamed":
         return <Pencil size={11} />;
       case "base-ref-changed":
       case "head-ref-deleted":
       case "head-ref-restored":
-        return <GitBranch size={12} />;
+        return <GitBranchIcon size={12} />;
       case "auto-merge":
         return kind.enabled ? <Zap size={12} /> : <ZapOff size={12} />;
       case "merge-queue":
