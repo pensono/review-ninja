@@ -459,7 +459,7 @@ export async function askFx(
         await syncSessionLog(true);
         resultObj = message;
         const errStr = typeof message.error === "string" && message.error ? sanitizeDiagnostic(message.error) : "";
-        record("fx→client", "result", errStr ? `fx failed: ${errStr}` : `Completed in ${offsetMs()} ms`, message);
+        record("fx→client", "result", errStr ? `fx failed: ${errStr}` : `Completed in ${offsetMs().toLocaleString("en-US")} ms`, message);
       } else if ("final_output" in message || "output" in message || "error" in message) {
         resultObj = message;
       }

@@ -348,7 +348,8 @@ extension FXPreview {
                 if let errStr, !errStr.isEmpty {
                     summary = "fx failed: \(sanitizeDiagnostic(errStr))"
                 } else {
-                    summary = "Completed in \(offsetMs()) ms"
+                    let msText = offsetMs().formatted(.number.locale(Locale(identifier: "en_US")))
+                    summary = "Completed in \(msText) ms"
                 }
                 record(direction: "fx→client", type: "result", summary: summary, payload: message)
 

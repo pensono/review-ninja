@@ -2180,15 +2180,20 @@
       return `fx reports: ${server.status.replaceAll("_", " ")}. Check fx mcp list, then refresh.`;
     }
 
+    function formatMsInText(text) {
+      if (text === undefined || text === null) return "";
+      return String(text).replace(/\b(\d{4,})(\s*ms)\b/gi, (_, n, unit) => `${Number(n).toLocaleString("en-US")}${unit}`);
+    }
+
     function formatDuration(ms) {
       if (typeof ms !== "number" || !Number.isFinite(ms)) return "";
-      if (ms < 1000) return `${Math.round(ms)}ms`;
+      if (ms < 1000) return `${Math.round(ms).toLocaleString("en-US")}ms`;
       return `${(ms / 1000).toFixed(2)}s`;
     }
 
     function formatLiveDuration(ms) {
       if (typeof ms !== "number" || !Number.isFinite(ms) || ms < 0) return "0.00s";
-      if (ms < 1000) return `${Math.round(ms)}ms`;
+      if (ms < 1000) return `${Math.round(ms).toLocaleString("en-US")}ms`;
       return `${(ms / 1000).toFixed(2)}s`;
     }
 
@@ -4977,9 +4982,11 @@
       const isPerm = group.kind === "permission";
       const events = group.events || [];
       const uniqueTypes = [...new Set(events.map((e) => e.type))];
-      const summaryText = events.length === 1
-        ? events[0].summary
-        : uniqueTypes.slice(0, 4).join(" → ");
+      const summaryText = formatMsInText(
+        events.length === 1
+          ? events[0].summary
+          : uniqueTypes.slice(0, 4).join(" → "),
+      );
       const lastOffset = events.length ? events[events.length - 1].offsetMs : undefined;
       const metaParts = [`${events.length} ${events.length === 1 ? "frame" : "frames"}`];
       if (lastOffset !== undefined) metaParts.push(`+${formatDuration(lastOffset)}`);
@@ -5050,11 +5057,12 @@
         : "trace-dir in";
       const timeText = showTime ? ev.at : `+${formatDuration(ev.offsetMs ?? 0)}`;
       const row = el("details", { class: "trace-row" });
+      const summaryText = formatMsInText(ev.summary);
       row.append(
         el("summary", {},
           el("span", { class: "trace-time", text: timeText }),
           el("span", { class: dirClass, text: ev.type }),
-          el("span", { class: "trace-summary", text: ev.summary, title: ev.summary }),
+          el("span", { class: "trace-summary", text: summaryText, title: summaryText }),
         ),
       );
       if (ev.payload) {
