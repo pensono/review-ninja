@@ -188,7 +188,19 @@ export async function POST(request: Request) {
     try {
       return Response.json(await previewMcp(folder ?? null, parsed, request.signal));
     } catch (error) {
-      if (error instanceof FxError) return errorResponse(error.message, 409);
+      if (error instanceof FxError) {
+        if (error.attempts?.length || error.title) {
+          return Response.json(
+            {
+              error: error.message,
+              ...(error.title ? { errorTitle: error.title } : {}),
+              ...(error.attempts?.length ? { attempts: error.attempts } : {}),
+            },
+            { status: 409 },
+          );
+        }
+        return errorResponse(error.message, 409);
+      }
       throw error;
     }
   });

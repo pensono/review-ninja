@@ -849,6 +849,139 @@ public enum MCPOAuthDiscovery {
         }
     }
 
+    /// Probes an MCP endpoint directly with a JSON-RPC `initialize` POST after `fx` fails its handshake so we can
+    /// report exact HTTP status, redirects, `x-vercel-error`, `WWW-Authenticate`, cookie status, and response snippet.
+    public static func diagnoseHandshakeFailure(
+        publicURL: URL,
+        transportURL: URL? = nil,
+        auth: FXPreview.Auth? = nil,
+        extraHeaders: [(name: String, value: String)] = [],
+        cookies: [HTTPCookie] = [],
+        routes: () -> [PortlessSession] = { PortlessStore.activeSessions() }
+    ) async -> (summary: String, attempt: FXPreview.OAuthProbeAttempt) {
+        let resolvedTransport = transportURL ?? (try? FXPreview.transport(publicURL, routes: routes)) ?? publicURL
+        let client = makeSession(cookies: cookies)
+        defer { client.invalidateAndCancel() }
+
+        let body = Data(#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"Review Ninja","version":"1.0"}}}"#.utf8)
+        var request = URLRequest(url: resolvedTransport)
+        request.httpMethod = "POST"
+        request.httpBody = body
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("application/json, text/event-stream", forHTTPHeaderField: "Accept")
+        for header in extraHeaders {
+            request.setValue(header.value, forHTTPHeaderField: header.name)
+        }
+        switch auth {
+        case .bearer(let token):
+            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        case .header(let name, let value):
+            request.setValue(value, forHTTPHeaderField: name)
+        case nil:
+            break
+        }
+
+        let hasProtectionHeader = extraHeaders.contains {
+            let lower = $0.name.lowercased()
+            return (lower == "cookie" && ($0.value.contains("_vercel_jwt=") || $0.value.contains("x-vercel-protection-bypass=")))
+                || lower == "x-vercel-protection-bypass"
+        }
+        let hasProtectionCookie = hasProtectionHeader || cookies.contains {
+            $0.name == "_vercel_jwt" || $0.name == "x-vercel-protection-bypass"
+        }
+        let cookieNote = hasProtectionCookie ? "sent with _vercel_jwt" : "no Deployment Protection cookie"
+
+        do {
+            let (data, response) = try await client.data(for: request)
+            guard let http = response as? HTTPURLResponse else {
+                let msg = "Non-HTTP response (\(cookieNote))"
+                return (msg, FXPreview.OAuthProbeAttempt(
+                    step: "probe", method: "POST", url: publicURL.absoluteString, source: "native",
+                    outcome: "error", detail: msg
+                ))
+            }
+            let status = http.statusCode
+            let www = http.value(forHTTPHeaderField: "WWW-Authenticate")
+            let location = http.value(forHTTPHeaderField: "Location")
+            let vercelErr = http.value(forHTTPHeaderField: "x-vercel-error")
+            let contentType = (http.value(forHTTPHeaderField: "Content-Type") ?? "")
+                .split(separator: ";").first.map(String.init)?.trimmingCharacters(in: .whitespaces) ?? ""
+            let rawText = String(data: data.prefix(2048), encoding: .utf8) ?? ""
+            let trimmedLower = rawText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let isHTML = contentType.lowercased().contains("html")
+                || trimmedLower.hasPrefix("<!doctype")
+                || trimmedLower.hasPrefix("<html")
+            let htmlTitle: String? = isHTML ? extractHTMLTitle(rawText) : nil
+            let compactBody = rawText.prefix(512)
+                .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let snippet = compactBody.count > 220 ? String(compactBody.prefix(220)) + "…" : compactBody
+
+            var detailParts: [String] = ["HTTP \(status)"]
+            if publicURL.host?.hasSuffix(".vercel.app") == true { detailParts.append(cookieNote) }
+            if let location, !location.isEmpty { detailParts.append("redirect → \(location)") }
+            if let www, !www.isEmpty { detailParts.append("WWW-Authenticate: \(www)") }
+            if let vercelErr, !vercelErr.isEmpty { detailParts.append("x-vercel-error: \(vercelErr)") }
+            if !contentType.isEmpty { detailParts.append(contentType) }
+            if let htmlTitle, !htmlTitle.isEmpty {
+                detailParts.append("title: \(htmlTitle)")
+            } else if !snippet.isEmpty, !isHTML {
+                detailParts.append("body: \(snippet)")
+            }
+
+            let summary: String
+            if let vercelErr, !vercelErr.isEmpty {
+                summary = "HTTP \(status) (\(vercelErr))."
+            } else if (300..<400).contains(status), let location, !location.isEmpty {
+                let ssoHint = location.contains("vercel.com") || location.contains("sso")
+                    ? " — likely Vercel Deployment Protection; open and sign in to the preview site first"
+                    : ""
+                summary = "HTTP \(status) redirect → \(location)\(ssoHint)."
+            } else if status == 401 || status == 403 {
+                let hint = (!hasProtectionCookie && publicURL.host?.hasSuffix(".vercel.app") == true)
+                    ? " (\(cookieNote) — sign in to the preview site first or check deployment access)"
+                    : ""
+                summary = "HTTP \(status)\(hint)."
+            } else if status == 404 || status == 405 {
+                let extra = htmlTitle.map { " (\($0))" } ?? (!isHTML && !snippet.isEmpty ? ": \(snippet)" : "")
+                summary = "HTTP \(status)\(extra) — route may not accept MCP POST requests."
+            } else if !isHTML, !snippet.isEmpty {
+                summary = "HTTP \(status): \(snippet)"
+            } else if let htmlTitle, !htmlTitle.isEmpty {
+                summary = "HTTP \(status) (\(contentType.isEmpty ? "HTML" : contentType): \(htmlTitle))."
+            } else {
+                summary = "HTTP \(status) (\(contentType.isEmpty ? "empty response" : contentType))."
+            }
+
+            Logger.preview.info("MCP handshake probe on \(publicURL.absoluteString, privacy: .public): \(detailParts.joined(separator: " · "), privacy: .public)")
+            return (summary, FXPreview.OAuthProbeAttempt(
+                step: "probe", method: "POST", url: publicURL.absoluteString, source: "native",
+                status: status, location: location, outcome: (200..<300).contains(status) ? "miss" : "error",
+                detail: detailParts.joined(separator: " · ")
+            ))
+        } catch {
+            let msg = "POST failed (\(cookieNote)): \(error.localizedDescription)"
+            Logger.preview.info("MCP handshake probe failed on \(publicURL.absoluteString, privacy: .public): \(error.localizedDescription, privacy: .public)")
+            return (msg, FXPreview.OAuthProbeAttempt(
+                step: "probe", method: "POST", url: publicURL.absoluteString, source: "native",
+                outcome: "error", detail: msg
+            ))
+        }
+    }
+
+    private static func extractHTMLTitle(_ html: String) -> String? {
+        guard let range = html.range(of: #"<title[^>]*>(.*?)</title>"#, options: [.regularExpression, .caseInsensitive]) else {
+            return nil
+        }
+        let tag = String(html[range])
+        let inner = tag
+            .replacingOccurrences(of: #"<[^>]+>"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return inner.isEmpty ? nil : String(inner.prefix(120))
+    }
+
     private static func deduplicated(_ urls: [URL]) -> [URL] {
         var seen = Set<String>()
         return urls.filter { seen.insert($0.absoluteString).inserted }

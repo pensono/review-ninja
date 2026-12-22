@@ -146,6 +146,14 @@ final class MCPPageBridge: NSObject, WKScriptMessageHandlerWithReply {
                 replyHandler(result, nil)
             } catch is CancellationError {
                 replyHandler(nil, "Cancelled.")
+            } catch let failure as FXPreview.Failure where !failure.attempts.isEmpty {
+                var payload: [String: Any] = [
+                    "__bridgeError": true,
+                    "error": failure.message,
+                    "attempts": Self.encodeAttempts(failure.attempts),
+                ]
+                if let title = failure.title { payload["errorTitle"] = title }
+                replyHandler(payload, nil)
             } catch {
                 replyHandler(nil, error.localizedDescription)
             }

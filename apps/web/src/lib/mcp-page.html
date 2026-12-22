@@ -170,6 +170,183 @@
       flex-shrink: 0;
       opacity: 0.78;
     }
+    .chat-switcher-float {
+      position: absolute;
+      top: 10px;
+      left: 12px;
+      z-index: 25;
+      display: inline-flex;
+      align-items: center;
+      gap: 2px;
+      max-width: calc(100% - 132px);
+    }
+    button.chat-switcher-trigger,
+    button.chat-new-btn {
+      height: 28px;
+      border-radius: 7px;
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--fg-2);
+      background: transparent;
+      border: 0;
+      box-shadow: none;
+    }
+    button.chat-switcher-trigger {
+      padding: 0 8px;
+      gap: 5px;
+      max-width: 240px;
+      min-width: 0;
+    }
+    button.chat-new-btn {
+      width: 28px;
+      padding: 0;
+      flex-shrink: 0;
+    }
+    button.chat-switcher-trigger:hover:not(:disabled),
+    button.chat-switcher-trigger.open,
+    button.chat-new-btn:hover:not(:disabled) {
+      background: var(--hover);
+      color: var(--fg);
+    }
+    button.chat-switcher-trigger svg,
+    button.chat-new-btn svg {
+      width: 13px;
+      height: 13px;
+      flex-shrink: 0;
+      opacity: 0.78;
+    }
+    .chat-switcher-label {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      min-width: 0;
+    }
+    .chat-switcher-count {
+      font-size: 10.5px;
+      font-weight: 500;
+      color: var(--fg-3);
+      background: var(--hover);
+      border-radius: 999px;
+      padding: 0 5px;
+      line-height: 16px;
+      flex-shrink: 0;
+    }
+    .chat-popover {
+      position: absolute;
+      top: calc(100% + 6px);
+      left: 0;
+      width: 284px;
+      max-width: calc(100vw - 32px);
+      background: var(--glass);
+      backdrop-filter: blur(28px) saturate(190%);
+      -webkit-backdrop-filter: blur(28px) saturate(190%);
+      border: 0.5px solid var(--line);
+      border-radius: 12px;
+      box-shadow: var(--shadow);
+      padding: 5px;
+      z-index: 65;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      animation: popoverIn 0.12s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+    .chat-popover-sep {
+      height: 1px;
+      background: var(--line-soft);
+      margin: 2px 4px;
+    }
+    .chat-popover-list {
+      display: flex;
+      flex-direction: column;
+      gap: 1px;
+      max-height: 264px;
+      overflow-y: auto;
+    }
+    .chat-item {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      border-radius: 8px;
+      padding: 2px;
+    }
+    .chat-item:hover {
+      background: var(--hover);
+    }
+    .chat-item.active {
+      background: var(--active);
+    }
+    button.chat-item-main {
+      flex: 1;
+      min-width: 0;
+      justify-content: flex-start;
+      align-items: flex-start;
+      gap: 7px;
+      padding: 5px 6px;
+      border: 0;
+      background: transparent;
+      box-shadow: none;
+      border-radius: 7px;
+      text-align: left;
+      height: auto;
+    }
+    button.chat-item-main:hover:not(:disabled) {
+      background: transparent;
+    }
+    .chat-item-check {
+      width: 13px;
+      height: 16px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      color: var(--accent);
+    }
+    .chat-item-body {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 1px;
+    }
+    .chat-item-title {
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--fg);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      line-height: 1.35;
+    }
+    .chat-item-meta {
+      font-size: 10.5px;
+      color: var(--fg-3);
+      line-height: 1.3;
+    }
+    button.chat-item-del {
+      width: 24px;
+      height: 24px;
+      padding: 0;
+      border: 0;
+      background: transparent;
+      box-shadow: none;
+      color: var(--fg-3);
+      border-radius: 6px;
+      flex-shrink: 0;
+      opacity: 0;
+      transition: opacity 0.1s ease, background 0.1s ease, color 0.1s ease;
+    }
+    .chat-item:hover button.chat-item-del,
+    .chat-item:focus-within button.chat-item-del {
+      opacity: 1;
+    }
+    button.chat-item-del:hover:not(:disabled) {
+      background: var(--hover);
+      color: var(--fg);
+    }
+    button.chat-item-del svg {
+      width: 12px;
+      height: 12px;
+    }
     .inspector-col {
       position: relative;
       width: 480px;
@@ -1741,16 +1918,29 @@
       padding: 4px 0;
     }
     .diag-row {
-      display: grid;
-      grid-template-columns: 46px 32px minmax(0, 1fr) auto;
-      align-items: center;
-      gap: 8px;
-      height: 26px;
-      padding: 0 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      padding: 6px 14px;
       font-family: var(--mono);
       font-size: 11.5px;
     }
     .diag-row:hover { background: var(--hover); }
+    .diag-row-main {
+      display: grid;
+      grid-template-columns: 46px 32px minmax(0, 1fr) auto;
+      align-items: center;
+      gap: 8px;
+      min-height: 20px;
+    }
+    .diag-detail {
+      padding-left: 86px;
+      font-size: 11px;
+      line-height: 1.45;
+      color: var(--fg-2);
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
     .diag-src {
       font-size: 10.5px;
       color: var(--fg-3);
@@ -1913,18 +2103,31 @@
       if (handler) handler(msg);
     };
 
+    function makeBridgeError(message, title, attempts) {
+      const err = new Error(message || "Request failed.");
+      if (title) err.title = title;
+      if (Array.isArray(attempts) && attempts.length) err.attempts = attempts;
+      return err;
+    }
+
     async function callHost(action, payload = {}, options = {}) {
       if (isNative) {
+        let res;
         if (action === "ask" && typeof options.onStream === "function") {
           const streamId = `s_${Date.now()}_${streamSeq++}`;
           activeStreams.set(streamId, options.onStream);
           try {
-            return await window.webkit.messageHandlers.reviewNinjaMcp.postMessage({ action, streamId, ...payload });
+            res = await window.webkit.messageHandlers.reviewNinjaMcp.postMessage({ action, streamId, ...payload });
           } finally {
             activeStreams.delete(streamId);
           }
+        } else {
+          res = await window.webkit.messageHandlers.reviewNinjaMcp.postMessage({ action, ...payload });
         }
-        return await window.webkit.messageHandlers.reviewNinjaMcp.postMessage({ action, ...payload });
+        if (res && typeof res === "object" && res.__bridgeError) {
+          throw makeBridgeError(res.error, res.errorTitle, res.attempts);
+        }
+        return res;
       }
       if (action === "cancel") {
         if (webAbort) { webAbort.abort(); webAbort = null; }
@@ -2002,7 +2205,11 @@
         }
         const data = await response.json().catch(() => null);
         if (!response.ok) {
-          throw new Error((data && data.error) || `Request failed (${response.status})`);
+          throw makeBridgeError(
+            (data && data.error) || `Request failed (${response.status})`,
+            data && data.errorTitle,
+            data && data.attempts,
+          );
         }
         return data;
       } finally {
@@ -2056,7 +2263,10 @@
       disabledBuiltInTools: ["exa_search"],
       builtInToolsOpen: false,
       recentPrompts: [],
-      pickerOpen: null, // "model" | "effort" | null
+      chatScope: "",
+      chats: [],       // { id, title, createdAt, updatedAt, systemPrompt, messages }
+      activeChatId: null,
+      pickerOpen: null, // "model" | "effort" | "chats" | null
       modelFilter: "",
       lastSystemPrompt: null,
       nextId: 1,
@@ -2126,6 +2336,284 @@
       try {
         window.localStorage.setItem(RECENT_PROMPTS_KEY, JSON.stringify(next));
       } catch {}
+    }
+
+    const CHAT_STORAGE_PREFIX = "review-ninja:mcp-chats:v1:";
+    const MAX_SAVED_CHATS = 12;
+
+    function normalizeChatScope(server) {
+      const raw = state.inspection?.endpoint || server?.name || rawMcpUrl || "default";
+      try {
+        const u = new URL(raw);
+        const cleanPath = u.pathname.length > 1 ? u.pathname.replace(/\/+$/, "") : u.pathname;
+        return `${u.protocol}//${u.host.toLowerCase()}${cleanPath}`;
+      } catch {
+        return String(raw).trim().replace(/\/+$/, "").toLowerCase() || "default";
+      }
+    }
+
+    function chatStorageKey(scope) {
+      return `${CHAT_STORAGE_PREFIX}${scope}`;
+    }
+
+    function formatRelativeTime(ts) {
+      if (typeof ts !== "number" || !Number.isFinite(ts)) return "";
+      const diffSec = Math.max(0, Math.round((Date.now() - ts) / 1000));
+      if (diffSec < 45) return "Just now";
+      const diffMin = Math.round(diffSec / 60);
+      if (diffMin < 60) return `${diffMin}m ago`;
+      const diffHr = Math.round(diffMin / 60);
+      if (diffHr < 24) return `${diffHr}h ago`;
+      const diffDay = Math.round(diffHr / 24);
+      if (diffDay === 1) return "Yesterday";
+      if (diffDay < 7) return `${diffDay}d ago`;
+      try {
+        return new Date(ts).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+      } catch {
+        return "";
+      }
+    }
+
+    function serializeMessagesForStorage(messages, { compact = false } = {}) {
+      const out = [];
+      for (const m of messages || []) {
+        if (!m || (m.role !== "user" && m.role !== "assistant")) continue;
+        if (m.role === "user") {
+          out.push({ role: "user", text: String(m.text || ""), at: m.at || "" });
+          continue;
+        }
+        const calls = Array.isArray(m.calls)
+          ? m.calls.map((c) => ({
+              id: c.id,
+              name: c.name,
+              status: c.status,
+              kind: c.kind,
+              input: compact ? (c.input ? compactPreview(c.input, 500) : undefined) : c.input,
+              output: compact ? (c.output ? compactPreview(c.output, 1200) : undefined) : c.output,
+              durationMs: c.durationMs,
+              server: c.server,
+            }))
+          : [];
+        const timeline = Array.isArray(m.timeline)
+          ? m.timeline
+              .filter((it) => !(compact && (it.kind === "protocol" || it.kind === "permission")))
+              .map((it) => ({ ...it }))
+          : [];
+        out.push({
+          role: "assistant",
+          text: String(m.text || ""),
+          thinking: m.thinking ? String(m.thinking) : null,
+          timeline,
+          calls,
+          callEvents: compact ? {} : (m.callEvents || {}),
+          events: compact ? [] : (Array.isArray(m.events) ? m.events : []),
+          usage: m.usage || null,
+          durationMs: m.durationMs,
+          stopReason: m.stopReason || null,
+          model: m.model || null,
+          systemPrompt: m.systemPrompt || null,
+          error: m.error || null,
+          at: m.at || "",
+        });
+      }
+      return out;
+    }
+
+    function hydrateMessagesFromStorage(storedMessages) {
+      const out = [];
+      for (const m of storedMessages || []) {
+        if (!m || (m.role !== "user" && m.role !== "assistant")) continue;
+        if (m.role === "user") {
+          out.push({
+            id: state.nextId++,
+            role: "user",
+            text: String(m.text || ""),
+            at: m.at || "",
+          });
+        } else {
+          out.push({
+            id: state.nextId++,
+            role: "assistant",
+            streaming: false,
+            text: String(m.text || ""),
+            thinking: m.thinking ? String(m.thinking) : null,
+            timeline: Array.isArray(m.timeline) ? m.timeline.map((it) => ({ ...it })) : [],
+            calls: Array.isArray(m.calls) ? m.calls.map((c) => ({ ...c })) : [],
+            callEvents: m.callEvents && typeof m.callEvents === "object" ? { ...m.callEvents } : {},
+            events: Array.isArray(m.events) ? [...m.events] : [],
+            usage: m.usage || null,
+            durationMs: m.durationMs,
+            stopReason: m.stopReason || null,
+            model: m.model || null,
+            systemPrompt: m.systemPrompt || null,
+            error: m.error || null,
+            at: m.at || "",
+          });
+        }
+      }
+      return out;
+    }
+
+    function readChatStore(scope) {
+      if (!scope) return { activeChatId: null, chats: [] };
+      try {
+        const raw = window.localStorage.getItem(chatStorageKey(scope));
+        if (!raw) return { activeChatId: null, chats: [] };
+        const parsed = JSON.parse(raw);
+        const list = Array.isArray(parsed?.chats) ? parsed.chats : [];
+        const chats = list
+          .filter((c) => c && typeof c.id === "string" && Array.isArray(c.messages) && c.messages.length > 0)
+          .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
+          .slice(0, MAX_SAVED_CHATS);
+        const activeChatId = typeof parsed?.activeChatId === "string" && chats.some((c) => c.id === parsed.activeChatId)
+          ? parsed.activeChatId
+          : null;
+        return { activeChatId, chats };
+      } catch {
+        return { activeChatId: null, chats: [] };
+      }
+    }
+
+    function writeChatStore(scope, activeChatId, chats) {
+      if (!scope) return;
+      const key = chatStorageKey(scope);
+      const trimmed = (chats || []).slice(0, MAX_SAVED_CHATS);
+      if (trimmed.length === 0) {
+        try { window.localStorage.removeItem(key); } catch {}
+        return;
+      }
+      const trySave = (list) => {
+        window.localStorage.setItem(key, JSON.stringify({ activeChatId, chats: list }));
+      };
+      try {
+        trySave(trimmed);
+      } catch {
+        // Quota fallback: compact raw protocol/event payloads on older chats first, then prune oldest.
+        try {
+          const compacted = trimmed.map((c, idx) => idx === 0
+            ? c
+            : { ...c, messages: serializeMessagesForStorage(c.messages, { compact: true }) });
+          trySave(compacted);
+        } catch {
+          try {
+            const minimal = trimmed.slice(0, 4).map((c) => ({
+              ...c,
+              messages: serializeMessagesForStorage(c.messages, { compact: true }),
+            }));
+            trySave(minimal);
+          } catch {}
+        }
+      }
+    }
+
+    function syncChatsForScope(server, { restoreIfEmpty = true } = {}) {
+      if (!server) return;
+      const scope = normalizeChatScope(server);
+      const scopeChanged = scope !== state.chatScope;
+      if (!scopeChanged && state.chats.length > 0) return;
+      state.chatScope = scope;
+      const store = readChatStore(scope);
+      state.chats = store.chats;
+      const hasConversation = state.messages.some((m) => m.role === "user" || m.role === "assistant");
+      if (restoreIfEmpty && !hasConversation && store.activeChatId) {
+        const match = store.chats.find((c) => c.id === store.activeChatId);
+        if (match) {
+          state.activeChatId = match.id;
+          state.messages = hydrateMessagesFromStorage(match.messages);
+          if (typeof match.systemPrompt === "string" && match.systemPrompt) {
+            state.systemPrompt = match.systemPrompt;
+          }
+        }
+      } else if (scopeChanged && !hasConversation) {
+        state.activeChatId = null;
+      }
+    }
+
+    function deriveChatTitle(messages) {
+      const firstUser = (messages || []).find((m) => m.role === "user" && m.text && m.text.trim());
+      if (firstUser) return compactPreview(firstUser.text, 56);
+      return "Untitled chat";
+    }
+
+    function persistActiveChat() {
+      const server = currentServer();
+      if (!server) return;
+      const scope = state.chatScope || normalizeChatScope(server);
+      state.chatScope = scope;
+      const serialized = serializeMessagesForStorage(state.messages);
+      if (serialized.length === 0) return;
+      const now = Date.now();
+      let chatId = state.activeChatId;
+      if (!chatId) {
+        chatId = `chat_${now}_${Math.random().toString(36).slice(2, 7)}`;
+        state.activeChatId = chatId;
+      }
+      const existing = state.chats.find((c) => c.id === chatId);
+      const entry = {
+        id: chatId,
+        title: existing?.title || deriveChatTitle(serialized),
+        createdAt: existing?.createdAt || now,
+        updatedAt: now,
+        systemPrompt: state.systemPrompt || "",
+        messages: serialized,
+      };
+      state.chats = [entry, ...state.chats.filter((c) => c.id !== chatId)].slice(0, MAX_SAVED_CHATS);
+      writeChatStore(scope, state.activeChatId, state.chats);
+    }
+
+    function selectChat(chatId) {
+      if (state.busy === "ask") return;
+      const target = state.chats.find((c) => c.id === chatId);
+      if (!target) return;
+      state.activeChatId = target.id;
+      state.messages = hydrateMessagesFromStorage(target.messages);
+      state.queuedMessages = [];
+      state.systemPromptOpen = false;
+      state.pickerOpen = null;
+      state.systemPrompt = typeof target.systemPrompt === "string"
+        ? target.systemPrompt
+        : readPref("review-ninja:mcp-system-prompt");
+      userToggledDetails.clear();
+      clearError();
+      writeChatStore(state.chatScope, state.activeChatId, state.chats);
+      render();
+      scrollMessagesToBottom();
+    }
+
+    function startNewChat() {
+      if (state.busy === "ask") return;
+      if (state.messages.some((m) => m.role === "user" || m.role === "assistant")) {
+        persistActiveChat();
+      }
+      state.activeChatId = null;
+      state.messages = [];
+      state.queuedMessages = [];
+      state.systemPromptOpen = false;
+      state.pickerOpen = null;
+      state.systemPrompt = readPref("review-ninja:mcp-system-prompt");
+      userToggledDetails.clear();
+      clearError();
+      writeChatStore(state.chatScope, null, state.chats);
+      addTrace("protocol", "system", "chat/new", "Started a new chat");
+      render();
+      requestAnimationFrame(() => document.getElementById("chat-input")?.focus());
+    }
+
+    function deleteChat(chatId) {
+      if (state.busy === "ask") return;
+      const next = state.chats.filter((c) => c.id !== chatId);
+      state.chats = next;
+      if (state.activeChatId === chatId) {
+        state.activeChatId = null;
+        state.messages = [];
+        state.queuedMessages = [];
+        state.systemPromptOpen = false;
+        userToggledDetails.clear();
+        clearError();
+      }
+      if (next.length === 0) state.pickerOpen = null;
+      writeChatStore(state.chatScope, state.activeChatId, state.chats);
+      render();
     }
 
     const BUILTIN_TOOLS = [
@@ -2365,6 +2853,7 @@
         }
         setBusy(null);
         updateTitle();
+        syncChatsForScope(currentServer(), { restoreIfEmpty: true });
         render();
         const server = currentServer();
         if (autoInspect && server && server.preview) {
@@ -2463,13 +2952,17 @@
             oauth: result.oauth || null,
             tools: result.tools || [],
           });
+          syncChatsForScope(server, { restoreIfEmpty: true });
         }
         updateTitle();
         render();
       } catch (err) {
         setBusy(null);
-        state.error = err.message || String(err);
-        addTrace("protocol", "error", "mcp/error", state.error);
+        const msg = err.message || String(err);
+        const attempts = Array.isArray(err.attempts) ? err.attempts : [];
+        const title = err.title || (attempts.length ? "MCP handshake failed" : "");
+        setError(msg, attempts, title);
+        addTrace("protocol", "error", "mcp/error", msg, attempts.length ? { attempts } : undefined);
         render();
       }
     }
@@ -2993,6 +3486,7 @@
               tools: result.tools || [],
             },
           );
+          syncChatsForScope(server, { restoreIfEmpty: true });
         }
         render();
       } catch (err) {
@@ -3293,6 +3787,7 @@
         at: formatClock(new Date()),
       };
       state.messages.push(assistantMsg);
+      persistActiveChat();
       setBusy("ask");
       addTrace("protocol", "client→fx", "chat/send", `Prompt (${text.length} chars) → ${endpoint}`, { prompt: text, historyTurns: history.length });
       render();
@@ -3489,6 +3984,7 @@
         assistantMsg.systemPrompt = result.systemPrompt || null;
 
         setBusy(null);
+        persistActiveChat();
         render();
         scrollMessagesToBottom();
         if (!wasCancelled && !state.busy && state.queuedMessages.length > 0) {
@@ -3513,6 +4009,7 @@
           assistantMsg.error = msg;
           addTrace("protocol", "error", "chat/error", msg);
         }
+        persistActiveChat();
         render();
         scrollMessagesToBottom();
       }
@@ -3544,6 +4041,7 @@
         }
       }
       addTrace("protocol", "client→fx", "cancel", "Stopped active operation");
+      persistActiveChat();
       render();
     }
 
@@ -3725,7 +4223,7 @@
         state.menuOpen = false;
         changed = true;
       }
-      if (state.pickerOpen && !event.target.closest(".picker-wrap")) {
+      if (state.pickerOpen && !event.target.closest(".picker-wrap, .chat-switcher-float")) {
         state.pickerOpen = null;
         state.modelFilter = "";
         changed = true;
@@ -4913,6 +5411,159 @@
       return svg;
     }
 
+    function makeChatIcon() {
+      const svg = makeSvg("0 0 16 16", 1.4);
+      const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+      path.setAttribute("d", "M2.75 4.25A2 2 0 0 1 4.75 2.25h6.5a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2H6.5l-3.25 2.25v-2.25h-.5a2 2 0 0 1-2-2v-5Z");
+      svg.append(path);
+      return svg;
+    }
+
+    function makePlusIcon() {
+      const svg = makeSvg("0 0 14 14", 1.5);
+      const h = document.createElementNS("http://www.w3.org/2000/svg", "line");
+      h.setAttribute("x1", "3");
+      h.setAttribute("y1", "7");
+      h.setAttribute("x2", "11");
+      h.setAttribute("y2", "7");
+      const v = document.createElementNS("http://www.w3.org/2000/svg", "line");
+      v.setAttribute("x1", "7");
+      v.setAttribute("y1", "3");
+      v.setAttribute("x2", "7");
+      v.setAttribute("y2", "11");
+      svg.append(h, v);
+      return svg;
+    }
+
+    function makeChevronDownIcon() {
+      const svg = makeSvg("0 0 12 12", 1.5);
+      const p = document.createElementNS("http://www.w3.org/2000/svg", "polyline");
+      p.setAttribute("points", "3 4.5 6 7.5 9 4.5");
+      svg.append(p);
+      return svg;
+    }
+
+    function makeCheckIcon() {
+      const svg = makeSvg("0 0 12 12", 1.7);
+      const p = document.createElementNS("http://www.w3.org/2000/svg", "polyline");
+      p.setAttribute("points", "2.25 6.25 4.75 8.75 9.75 3.5");
+      svg.append(p);
+      return svg;
+    }
+
+    function renderChatSwitcher(busy) {
+      const hasConversation = state.messages.some((m) => m.role === "user" || m.role === "assistant");
+      if (state.chats.length === 0 && !hasConversation) return null;
+
+      const open = state.pickerOpen === "chats";
+      const activeChat = state.activeChatId ? state.chats.find((c) => c.id === state.activeChatId) : null;
+      const triggerLabel = activeChat ? activeChat.title : "Chats";
+
+      const wrap = el("div", { class: "chat-switcher-float" });
+      wrap.append(
+        el("button", {
+          type: "button",
+          id: "chat-switcher-btn",
+          class: open ? "chat-switcher-trigger open" : "chat-switcher-trigger",
+          disabled: state.busy === "ask",
+          title: "Switch between chats for this preview",
+          "aria-haspopup": "menu",
+          "aria-expanded": open ? "true" : "false",
+          onClick: () => {
+            state.pickerOpen = open ? null : "chats";
+            render();
+          },
+        },
+          makeChatIcon(),
+          el("span", { class: "chat-switcher-label", text: triggerLabel }),
+          !activeChat && state.chats.length > 0
+            ? el("span", { class: "chat-switcher-count", text: String(state.chats.length) })
+            : null,
+          makeChevronDownIcon(),
+        ),
+      );
+
+      if (hasConversation) {
+        wrap.append(
+          el("button", {
+            type: "button",
+            id: "chat-new-btn",
+            class: "chat-new-btn",
+            disabled: busy,
+            title: "New chat",
+            "aria-label": "New chat",
+            onClick: () => startNewChat(),
+          }, makePlusIcon()),
+        );
+      }
+
+      if (open) {
+        const popover = el("div", { class: "chat-popover", role: "menu", "aria-label": "Previous chats" });
+        popover.append(
+          el("div", { class: !activeChat ? "chat-item active" : "chat-item" },
+            el("button", {
+              type: "button",
+              role: "menuitem",
+              class: "chat-item-main",
+              disabled: busy,
+              onClick: () => startNewChat(),
+            },
+              el("span", { class: "chat-item-check" }, !activeChat ? makeCheckIcon() : makePlusIcon()),
+              el("span", { class: "chat-item-body" },
+                el("span", { class: "chat-item-title", text: "New chat" }),
+              ),
+            ),
+          ),
+        );
+
+        if (state.chats.length > 0) {
+          popover.append(el("div", { class: "chat-popover-sep" }));
+          const list = el("div", { class: "chat-popover-list" });
+          for (const chat of state.chats) {
+            const isCurrent = chat.id === state.activeChatId;
+            const userTurns = (chat.messages || []).filter((m) => m.role === "user").length;
+            const turnText = `${userTurns} ${userTurns === 1 ? "turn" : "turns"}`;
+            const when = formatRelativeTime(chat.updatedAt || chat.createdAt);
+            const meta = when ? `${turnText} · ${when}` : turnText;
+
+            list.append(
+              el("div", { class: isCurrent ? "chat-item active" : "chat-item" },
+                el("button", {
+                  type: "button",
+                  role: "menuitem",
+                  class: "chat-item-main",
+                  disabled: busy,
+                  onClick: () => selectChat(chat.id),
+                },
+                  el("span", { class: "chat-item-check" }, isCurrent ? makeCheckIcon() : null),
+                  el("span", { class: "chat-item-body" },
+                    el("span", { class: "chat-item-title", text: chat.title || "Untitled chat" }),
+                    el("span", { class: "chat-item-meta", text: meta }),
+                  ),
+                ),
+                el("button", {
+                  type: "button",
+                  class: "chat-item-del",
+                  disabled: busy,
+                  title: "Delete chat",
+                  "aria-label": `Delete chat ${chat.title || ""}`.trim(),
+                  onClick: (e) => {
+                    e.stopPropagation();
+                    deleteChat(chat.id);
+                  },
+                }, makeCloseIcon()),
+              ),
+            );
+          }
+          popover.append(list);
+        }
+
+        wrap.append(popover);
+      }
+
+      return wrap;
+    }
+
     function classifyAttemptStatus(a) {
       const detail = (a.detail || "").trim();
       const lower = detail.toLowerCase();
@@ -4982,6 +5633,14 @@
             el("div", { class: "diag-summary", text: info.summary }),
           ),
           el("div", { class: "diag-actions" },
+            !state.inspection && !state.busy && currentServer()
+              ? el("button", {
+                  type: "button",
+                  class: "diag-btn",
+                  text: "Retry",
+                  onClick: () => void inspectServer(),
+                })
+              : null,
             el("button", {
               type: "button",
               class: "diag-btn",
@@ -5045,10 +5704,13 @@
 
         list.append(
           el("div", { class: "diag-row", title: tooltip },
-            el("span", { class: "diag-src", text: a.source || "browser" }),
-            el("span", { class: "diag-method", text: a.method || "GET" }),
-            el("span", { class: "diag-path", text: displayPath }),
-            el("span", { class: `diag-status ${status.tone}`, text: status.label }),
+            el("div", { class: "diag-row-main" },
+              el("span", { class: "diag-src", text: a.source || "browser" }),
+              el("span", { class: "diag-method", text: a.method || "GET" }),
+              el("span", { class: "diag-path", text: displayPath }),
+              el("span", { class: `diag-status ${status.tone}`, text: status.label }),
+            ),
+            a.detail ? el("div", { class: "diag-detail", text: a.detail }) : null,
           ),
         );
       }
@@ -5071,6 +5733,12 @@
 
     function renderChatColumn(server, busy) {
       const col = el("section", { class: "chat-col" });
+      const notice = serverNotice(server);
+      const needsSignIn = Boolean(state.inspection?.signIn) || (!state.inspection && server?.status === "needs_login");
+      if (server && !notice && !needsSignIn && state.inspection && !state.inspection.browser) {
+        const switcher = renderChatSwitcher(busy);
+        if (switcher) col.append(switcher);
+      }
       if (!state.drawerOpen) {
         col.append(
           el("button", {
@@ -5089,9 +5757,6 @@
       }
       const scroll = el("div", { class: "messages", id: "messages-scroll" });
       const inner = el("div", { class: "messages-inner" });
-
-      const notice = serverNotice(server);
-      const needsSignIn = Boolean(state.inspection?.signIn) || (!state.inspection && server?.status === "needs_login");
 
       if (!server) {
         if (busy) {
@@ -5667,16 +6332,8 @@
             type: "button",
             class: "ghost",
             disabled: busy,
-            text: "Clear",
-            onClick: () => {
-              state.messages = [];
-              state.queuedMessages = [];
-              state.systemPromptOpen = false;
-              userToggledDetails.clear();
-              clearError();
-              addTrace("protocol", "system", "chat/reset", "Cleared chat transcript");
-              render();
-            },
+            text: "New chat",
+            onClick: () => startNewChat(),
           }));
         }
         if (server.preview && (state.inspection.authId || state.inspection.browser)) {

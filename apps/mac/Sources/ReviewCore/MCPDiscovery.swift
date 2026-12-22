@@ -60,16 +60,36 @@ extension FXPreview {
     public func findServer(in candidates: [Server]) async throws -> Inspection {
         let previews = candidates.filter(\.isPreview)
         var challenge: Inspection?
+        var attempts: [OAuthProbeAttempt] = []
         for preview in previews {
             try Task.checkCancellation()
-            if let inspection = try? await inspect(preview.name) {
+            do {
+                let inspection = try await inspect(preview.name)
                 if !inspection.needsLogin { return inspection }
                 if challenge == nil { challenge = inspection }
+            } catch let failure as Failure {
+                if !failure.attempts.isEmpty {
+                    attempts.append(contentsOf: failure.attempts)
+                } else {
+                    attempts.append(OAuthProbeAttempt(
+                        step: "fx", method: "MCP", url: preview.name, source: "fx",
+                        outcome: "error", detail: failure.message
+                    ))
+                }
+            } catch {
+                attempts.append(OAuthProbeAttempt(
+                    step: "fx", method: "MCP", url: preview.name, source: "fx",
+                    outcome: "error", detail: error.localizedDescription
+                ))
             }
         }
         try Task.checkCancellation()
         if let challenge { return challenge }
-        throw Failure("No MCP server answered on \(previews.count) previews. Select a preview to inspect it individually.")
+        throw Failure(
+            "No MCP server answered on \(previews.count) previews. Select a preview to inspect it individually.",
+            title: "No MCP server answered",
+            attempts: attempts
+        )
     }
 
     /// Match the current Portless registration, not a cached port that may have been reassigned.
@@ -116,32 +136,75 @@ extension FXPreview {
     ) async throws -> Inspection {
         let transport = try Self.transport(url)
         let paths = url.path == "/" ? ["/mcp", "/api/mcp", "/"] : [url.path(percentEncoded: true)]
-        let found: Inspection? = await withTaskGroup(of: Inspection?.self) { group in
+        enum PathOutcome: Sendable {
+            case ready(Inspection)
+            case failed(path: String, detail: String)
+        }
+        var fxErrors: [String: String] = [:]
+        let found: Inspection? = await withTaskGroup(of: PathOutcome.self) { group in
             for path in paths {
                 group.addTask {
-                    guard let endpoint = URL(string: path, relativeTo: transport)?.absoluteURL,
-                        var result = try? await inspectEndpoint(endpoint, auth: auth, extraHeaders: extraHeaders)
-                    else { return nil }
-                    result.endpoint = URL(string: path, relativeTo: url)?.absoluteString
-                    return result
+                    guard let endpoint = URL(string: path, relativeTo: transport)?.absoluteURL else {
+                        return .failed(path: path, detail: "Invalid transport URL for \(path)")
+                    }
+                    do {
+                        var result = try await inspectEndpoint(endpoint, auth: auth, extraHeaders: extraHeaders)
+                        result.endpoint = URL(string: path, relativeTo: url)?.absoluteString
+                        return .ready(result)
+                    } catch {
+                        return .failed(path: path, detail: error.localizedDescription)
+                    }
                 }
             }
             var protectedPaths: [String: Inspection] = [:]
-            for await result in group {
-                if let result {
+            for await outcome in group {
+                switch outcome {
+                case .ready(let result):
                     if result.needsLogin, let endpoint = result.endpoint, let path = URL(string: endpoint)?.path(percentEncoded: true) {
                         protectedPaths[path] = result
                         continue
                     }
                     group.cancelAll()
                     return result
+                case .failed(let path, let detail):
+                    fxErrors[path] = detail
                 }
             }
             return paths.compactMap { protectedPaths[$0] }.first
         }
         try Task.checkCancellation()
         guard var resolved = found else {
-            throw Failure("No MCP handshake from \(url.host ?? "") at \(paths.joined(separator: ", ")). Check the server, deployment access and route.")
+            var diagnosticAttempts: [OAuthProbeAttempt] = []
+            var firstProbeSummary: String?
+            for path in paths {
+                let publicEndpoint = URL(string: path, relativeTo: url)?.absoluteURL ?? url
+                let transportEndpoint = URL(string: path, relativeTo: transport)?.absoluteURL ?? transport
+                if let fxDetail = fxErrors[path], !fxDetail.isEmpty {
+                    diagnosticAttempts.append(OAuthProbeAttempt(
+                        step: "fx",
+                        method: "MCP",
+                        url: publicEndpoint.absoluteString,
+                        source: "fx",
+                        outcome: "error",
+                        detail: fxDetail
+                    ))
+                }
+                let probe = await MCPOAuthDiscovery.diagnoseHandshakeFailure(
+                    publicURL: publicEndpoint,
+                    transportURL: transportEndpoint,
+                    auth: auth,
+                    extraHeaders: extraHeaders
+                )
+                diagnosticAttempts.append(probe.attempt)
+                if firstProbeSummary == nil { firstProbeSummary = probe.summary }
+            }
+            let base = "No MCP handshake from \(url.host ?? "") at \(paths.joined(separator: ", "))."
+            let summary = if let firstProbeSummary, !firstProbeSummary.isEmpty {
+                "\(base) \(firstProbeSummary)"
+            } else {
+                "\(base) Check the server, deployment access and route."
+            }
+            throw Failure(summary, title: "MCP handshake failed", attempts: diagnosticAttempts)
         }
         if resolved.needsLogin, auth == nil,
            let address = resolved.endpoint, let publicEndpoint = URL(string: address),

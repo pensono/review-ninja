@@ -926,6 +926,104 @@ export async function diagnoseAuthRejection(
   };
 }
 
+function extractHtmlTitle(html: string): string | null {
+  const match = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+  if (!match) return null;
+  const cleaned = match[1].replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim();
+  return cleaned ? cleaned.slice(0, 120) : null;
+}
+
+/**
+ * Probes an MCP endpoint directly with a JSON-RPC `initialize` POST after `fx` fails its handshake so we can
+ * surface exact HTTP status, redirects, `x-vercel-error`, `WWW-Authenticate`, and response snippet.
+ */
+export async function diagnoseHandshakeFailure(
+  publicUrl: URL,
+  transportOrigin: string,
+  auth: McpAuth | undefined,
+  signal: AbortSignal,
+): Promise<{ summary: string; attempt: McpOAuthProbeAttempt }> {
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    Accept: "application/json, text/event-stream",
+  };
+  if (auth?.type === "bearer") {
+    headers.Authorization = `Bearer ${auth.token}`;
+  } else if (auth?.type === "header") {
+    headers[auth.name] = auth.value;
+  }
+  const initBody = JSON.stringify({
+    jsonrpc: "2.0",
+    id: 1,
+    method: "initialize",
+    params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "Review Ninja", version: "1.0" } },
+  });
+  const reply = await probeRequest("POST", `${transportOrigin}${publicUrl.pathname}`, signal, headers, initBody);
+  if (!reply.ok) {
+    const msg = `POST failed: ${reply.error}`;
+    return {
+      summary: msg,
+      attempt: { step: "probe", method: "POST", url: publicUrl.href, source: "server", outcome: "error", detail: msg },
+    };
+  }
+  const { status, text } = reply;
+  const www = reply.headers.get("www-authenticate");
+  const location = reply.headers.get("location") ?? undefined;
+  const vercelErr = reply.headers.get("x-vercel-error");
+  const contentType = (reply.headers.get("content-type") ?? "").split(";")[0]?.trim() ?? "";
+  const sample = text.slice(0, 2048);
+  const trimmedLower = sample.trim().toLowerCase();
+  const isHtml = contentType.toLowerCase().includes("html")
+    || trimmedLower.startsWith("<!doctype")
+    || trimmedLower.startsWith("<html");
+  const htmlTitle = isHtml ? extractHtmlTitle(sample) : null;
+  const compact = sample.slice(0, 512).replace(/\s+/g, " ").trim();
+  const snippet = compact.length > 220 ? `${compact.slice(0, 220)}…` : compact;
+
+  const detailParts = [`HTTP ${status}`];
+  if (location) detailParts.push(`redirect → ${location}`);
+  if (www) detailParts.push(`WWW-Authenticate: ${www}`);
+  if (vercelErr) detailParts.push(`x-vercel-error: ${vercelErr}`);
+  if (contentType) detailParts.push(contentType);
+  if (htmlTitle) detailParts.push(`title: ${htmlTitle}`);
+  else if (snippet && !isHtml) detailParts.push(`body: ${snippet}`);
+
+  let summary: string;
+  if (vercelErr) {
+    summary = `HTTP ${status} (${vercelErr}).`;
+  } else if (status >= 300 && status < 400 && location) {
+    const ssoHint = location.includes("vercel.com") || location.includes("sso")
+      ? " — likely Vercel Deployment Protection"
+      : "";
+    summary = `HTTP ${status} redirect → ${location}${ssoHint}.`;
+  } else if (status === 401 || status === 403) {
+    summary = `HTTP ${status}${publicUrl.hostname.endsWith(".vercel.app") ? " — check Deployment Protection or server auth" : ""}.`;
+  } else if (status === 404 || status === 405) {
+    const extra = htmlTitle ? ` (${htmlTitle})` : (!isHtml && snippet ? `: ${snippet}` : "");
+    summary = `HTTP ${status}${extra} — route may not accept MCP POST requests.`;
+  } else if (!isHtml && snippet) {
+    summary = `HTTP ${status}: ${snippet}`;
+  } else if (htmlTitle) {
+    summary = `HTTP ${status} (${contentType || "HTML"}: ${htmlTitle}).`;
+  } else {
+    summary = `HTTP ${status} (${contentType || "empty response"}).`;
+  }
+
+  return {
+    summary,
+    attempt: {
+      step: "probe",
+      method: "POST",
+      url: publicUrl.href,
+      source: "server",
+      status,
+      location,
+      outcome: status >= 200 && status < 300 ? "miss" : "error",
+      detail: detailParts.join(" · "),
+    },
+  };
+}
+
 function pruneFlows() {
   const now = Date.now();
   for (const [id, flow] of pendingFlows) {

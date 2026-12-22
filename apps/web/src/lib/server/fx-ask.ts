@@ -15,9 +15,19 @@ import {
   type FxStreamEvent,
   type FxToolCall,
   type FxUsage,
+  type McpOAuthProbeAttempt,
 } from "@/lib/mcp-preview";
 
-export class FxError extends Error {}
+export class FxError extends Error {
+  readonly title?: string;
+  readonly attempts?: McpOAuthProbeAttempt[];
+
+  constructor(message: string, options?: { title?: string; attempts?: McpOAuthProbeAttempt[] }) {
+    super(message);
+    this.title = options?.title;
+    this.attempts = options?.attempts;
+  }
+}
 
 function redactSecrets(raw: string): string {
   return raw

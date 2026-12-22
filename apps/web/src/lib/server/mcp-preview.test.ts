@@ -438,6 +438,21 @@ echo '{"type":"result","final_output":"ok","exit_code":0}'
     expect(bundle).toContain("__unmountStreamdown");
   });
 
+  it("includes valid inline script with per-preview chat storage and switching in mcp-page.html", async () => {
+    const { readFileSync } = await import("node:fs");
+    const html = readFileSync(path.join(process.cwd(), "src/lib/mcp-page.html"), "utf8");
+    const scriptMatches = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)];
+    expect(scriptMatches.length).toBe(1);
+    const script = scriptMatches[0][1];
+    // Syntax-check the entire embedded page script.
+    expect(() => new Function(script)).not.toThrow();
+    expect(script).toContain("review-ninja:mcp-chats:v1:");
+    expect(script).toContain("function selectChat(");
+    expect(script).toContain("function startNewChat(");
+    expect(script).toContain("function deleteChat(");
+    expect(script).toContain("function renderChatSwitcher(");
+  });
+
   it("parses fx model catalog and forwards validated --model, --effort, and --system flags to fx ask", async () => {
     expect(isValidModelId("google/gemini-4-neon")).toBe(true);
     expect(isValidModelId("--bad-flag")).toBe(false);

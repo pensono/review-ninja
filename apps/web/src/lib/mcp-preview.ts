@@ -19,10 +19,10 @@ export interface McpOAuthMetadata {
 }
 
 export interface McpOAuthProbeAttempt {
-  step: "probe" | "prm" | "as" | "direct";
-  method: "GET" | "POST";
+  step: "probe" | "prm" | "as" | "direct" | "fx";
+  method: "GET" | "POST" | "MCP";
   url: string;
-  source: "browser" | "server" | "native";
+  source: "browser" | "server" | "native" | "fx";
   status?: number;
   location?: string;
   outcome: "ok" | "miss" | "error";

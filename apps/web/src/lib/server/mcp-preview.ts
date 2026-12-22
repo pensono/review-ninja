@@ -17,6 +17,7 @@ import {
   type FxModelCatalog,
   type FxStreamEvent,
   type McpInspection,
+  type McpOAuthProbeAttempt,
   type McpOAuthStartResult,
   type McpRequest,
   type McpServer,
@@ -31,6 +32,7 @@ import {
   deletePersistedOAuthSession,
   detectOAuthReport,
   diagnoseAuthRejection,
+  diagnoseHandshakeFailure,
   extractAuthorizeUrl,
   findPersistedOAuthSession,
   getMcpAuth,
@@ -96,7 +98,8 @@ function run(
           } else if (value?.error === "MissingCredentials") {
             reject(new FxError("Sign in to fx in Settings → Logins, then try again."));
           } else if (typeof value?.error === "string" && value.error.includes("initialize request")) {
-            reject(new FxError("The server refused or did not answer fx’s MCP initialize request. Check the URL and that the server is running."));
+            const detail = sanitize(value.error) || stderrText;
+            reject(new FxError(`The server refused or did not answer fx’s MCP initialize request${detail ? ` (${detail})` : ""}.`));
           } else if (error || value?.error) {
             const rawErr = typeof value?.error === "string" ? sanitize(value.error) : "";
             const detail = rawErr || stderrText;
@@ -139,6 +142,7 @@ async function inspectEndpoint(
   const found = new AbortController();
   const combined = AbortSignal.any([signal, found.signal]);
   const protectedPaths = new Set<string>();
+  const fxErrors = new Map<string, string>();
   // Each candidate has a disposable profile. No project commands, browser cookies or model calls.
   const attempts = paths.map(async (pathname, index) => {
     const home = path.join(cwd, String(index));
@@ -157,14 +161,21 @@ async function inspectEndpoint(
     }
     const config = { mcp: { preview: serverConfig } };
     await writeFile(path.join(home, ".fx/mcp.json"), JSON.stringify(config), { mode: 0o600 });
-    const result = parseInspection(
-      await run(runtime, home, ["mcp", "show", "preview", "--json"], combined, undefined, true, extraEnv),
-    );
-    if (result.signIn) {
-      protectedPaths.add(pathname);
-      throw new FxError("Sign-in required.");
+    try {
+      const result = parseInspection(
+        await run(runtime, home, ["mcp", "show", "preview", "--json"], combined, undefined, true, extraEnv),
+      );
+      if (result.signIn) {
+        protectedPaths.add(pathname);
+        throw new FxError("Sign-in required.");
+      }
+      return { ...result, endpoint: url.origin + pathname };
+    } catch (err) {
+      if (!protectedPaths.has(pathname)) {
+        fxErrors.set(pathname, err instanceof Error ? err.message : String(err));
+      }
+      throw err;
     }
-    return { ...result, endpoint: url.origin + pathname };
   });
   try {
     return await Promise.any(attempts);
@@ -181,7 +192,28 @@ async function inspectEndpoint(
         tools: [],
       };
     }
-    throw new FxError(`No MCP handshake from ${url.host} at ${paths.join(", ")}. Check the server, deployment access and route.`);
+    const diagnosticAttempts: McpOAuthProbeAttempt[] = [];
+    let firstProbeSummary: string | null = null;
+    for (const pathname of paths) {
+      const publicEndpoint = new URL(url.origin + pathname);
+      const fxDetail = fxErrors.get(pathname);
+      if (fxDetail) {
+        diagnosticAttempts.push({
+          step: "fx",
+          method: "MCP",
+          url: publicEndpoint.href,
+          source: "fx",
+          outcome: "error",
+          detail: fxDetail,
+        });
+      }
+      const probe = await diagnoseHandshakeFailure(publicEndpoint, origin, auth, signal);
+      diagnosticAttempts.push(probe.attempt);
+      if (!firstProbeSummary && probe.summary) firstProbeSummary = probe.summary;
+    }
+    const base = `No MCP handshake from ${url.host} at ${paths.join(", ")}.`;
+    const summary = firstProbeSummary ? `${base} ${firstProbeSummary}` : `${base} Check the server, deployment access and route.`;
+    throw new FxError(summary, { title: "MCP handshake failed", attempts: diagnosticAttempts });
   } finally {
     found.abort();
     await Promise.allSettled(attempts);

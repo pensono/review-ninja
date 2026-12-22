@@ -268,10 +268,16 @@ public struct FXPreview: Sendable {
         }
     }
 
-    struct Failure: LocalizedError {
-        let message: String
-        init(_ message: String) { self.message = message }
-        var errorDescription: String? { message }
+    public struct Failure: LocalizedError {
+        public let message: String
+        public let title: String?
+        public let attempts: [OAuthProbeAttempt]
+        public init(_ message: String, title: String? = nil, attempts: [OAuthProbeAttempt] = []) {
+            self.message = message
+            self.title = title
+            self.attempts = attempts
+        }
+        public var errorDescription: String? { message }
     }
 
     private let folder: String?
@@ -1187,7 +1193,10 @@ public struct FXPreview: Sendable {
         if arguments.starts(with: ["mcp", "show"]), diagnostic?.status == "needs_login" { return data }
         if diagnostic?.error == "MissingCredentials" { throw Failure("Sign in to fx in Settings → Logins, then try again.") }
         if diagnostic?.error?.contains("initialize request") == true {
-            throw Failure("The server refused or did not answer fx’s MCP initialize request. Check the URL and that the server is running.")
+            let rawErr = diagnostic?.error.map(Self.sanitizeDiagnostic) ?? ""
+            let detail = !rawErr.isEmpty ? rawErr : stderrText
+            let suffix = detail.isEmpty ? "" : " (\(detail))"
+            throw Failure("The server refused or did not answer fx’s MCP initialize request\(suffix).")
         }
         guard process.terminationStatus == 0, diagnostic?.error == nil else {
             let rawErr = diagnostic?.error.map(Self.sanitizeDiagnostic) ?? ""
