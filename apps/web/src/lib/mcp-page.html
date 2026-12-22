@@ -1205,11 +1205,6 @@
       text-overflow: ellipsis;
       white-space: nowrap;
     }
-    .picker-caret {
-      font-size: 9px;
-      color: var(--fg-3);
-      flex-shrink: 0;
-    }
     .picker-popover {
       position: absolute;
       bottom: calc(100% + 8px);
@@ -5209,7 +5204,6 @@
                 },
               },
                 el("span", { class: "picker-trigger-label", text: currentModel ? currentModel.name : "Model" }),
-                el("span", { class: "picker-caret", "aria-hidden": "true", text: "▾" }),
               ),
             );
             if (modelOpen) {
@@ -5299,7 +5293,6 @@
                   },
                 },
                   el("span", { class: "picker-trigger-label", text: EFFORT_LABELS[currentEffort] || currentEffort }),
-                  el("span", { class: "picker-caret", "aria-hidden": "true", text: "▾" }),
                 ),
               );
               if (effortOpen) {
