@@ -775,6 +775,44 @@ struct Sidebar: View {
         return .handled
     }
 
+    #if DEBUG
+    @ViewBuilder
+    private var reloadChangesToolbarItem: some View {
+        switch DevReload.shared.buildStatus {
+        case .idle:
+            EmptyView()
+        case .building:
+            Button {} label: {
+                HStack(spacing: 5) {
+                    ProgressView()
+                        .controlSize(.mini)
+                    Text("Building Changes")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, 4)
+            }
+            .disabled(true)
+            .help("Building updated debug app…")
+        case .ready:
+            Button {
+                DevReload.shared.reloadNow(app: app)
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "arrow.trianglehead.2.clockwise")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Color.accentColor)
+                    Text("Reload Changes")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, 4)
+            }
+            .help("Relaunch with the new debug build (⌘⇧R)")
+        }
+    }
+    #endif
+
     private var triageRow: some View {
         let selected = app.showingTriage
         let emphasized = selected && sidebarFocused && activeState != .inactive
@@ -850,6 +888,15 @@ struct Sidebar: View {
         .onKeyPress(.downArrow) { moveSelection(by: 1, in: shownSections) }
         .onChange(of: filter) { if !filter.isEmpty { pinDrag = nil } }
         .onChange(of: activeState) { if activeState == .inactive { pinDrag = nil } }
+        #if DEBUG
+        .toolbar {
+            if DevReload.shared.buildStatus != .idle {
+                ToolbarItem {
+                    reloadChangesToolbarItem
+                }
+            }
+        }
+        #endif
         .searchable(text: $app.inboxFilter, placement: .sidebar, prompt: "Filter")
         // Cursor can't tell anyone when a session is pinned, so look now and then.
         .task {

@@ -1,13 +1,16 @@
 #if DEBUG
 import AppKit
 import Foundation
+import Observation
 import SwiftUI
 
-/// Snapshots and restores live window/navigation state across `dev-watch` relaunches.
-/// Active only when `REVIEW_NINJA_DEV_WATCH=1` is set by `scripts/dev-watch.mjs`.
+/// Watches for newer debug builds on disk and snapshots/restores live window/navigation state
+/// when the user explicitly clicks Reload (⌘⇧R) — never auto-restarting mid-work.
+@Observable
 @MainActor
 final class DevReload {
     static let shared = DevReload()
+    static let reloadExitCode: Int32 = 42
 
     struct Rect: Codable {
         var x: Double
@@ -54,39 +57,164 @@ final class DevReload {
         }
     }
 
+    enum BuildStatus: Equatable {
+        case idle
+        case building
+        case ready
+    }
+
+    /// Live status of background/manual debug builds on disk.
+    private(set) var buildStatus: BuildStatus = .idle
+    var buildReady: Bool { buildStatus == .ready }
+    private var latestBuildToken: String?
+
     private let isWatching: Bool
     let isReloadLaunch: Bool
     private let shouldFocusOnReload: Bool
-    private let stateFileURL: URL?
+    private var stateFileURL: URL?
 
-    private var signalSource: DispatchSourceSignal?
-    private var pendingExpandedSections: Set<String>?
-    private var pendingExpandedTriage: Set<String>?
-    private var didRestore = false
+    @ObservationIgnored private var signalSource: DispatchSourceSignal?
+    @ObservationIgnored private var buildWatchTask: Task<Void, Never>?
+    @ObservationIgnored private var initialBuildToken: String?
+    @ObservationIgnored private var pendingExpandedSections: Set<String>?
+    @ObservationIgnored private var pendingExpandedTriage: Set<String>?
+    @ObservationIgnored private var didRestore = false
 
-    var settingsOpen = false
-    var settingsExpandedSections: Set<String> = []
-    var settingsExpandedTriage: Set<String> = []
+    @ObservationIgnored var settingsOpen = false
+    @ObservationIgnored var settingsExpandedSections: Set<String> = []
+    @ObservationIgnored var settingsExpandedTriage: Set<String> = []
 
     /// Whether the app should steal keyboard focus on launch.
-    /// Initial launches activate normally; automatic watch reloads bring windows forward without
-    /// pulling focus out of the editor unless `REVIEW_NINJA_DEV_FOCUS=1` is set.
+    /// Initial launches and user-initiated reloads activate normally; optional `--auto` watch
+    /// reloads bring windows forward without pulling focus out of the editor.
     static var shouldActivateOnLaunch: Bool {
         let env = ProcessInfo.processInfo.environment
         guard env["REVIEW_NINJA_DEV_RELOAD"] == "1" else { return true }
-        return env["REVIEW_NINJA_DEV_FOCUS"] == "1"
+        return env["REVIEW_NINJA_DEV_FOCUS"] != "0"
     }
 
     private init() {
         let env = ProcessInfo.processInfo.environment
         isWatching = env["REVIEW_NINJA_DEV_WATCH"] == "1"
         isReloadLaunch = env["REVIEW_NINJA_DEV_RELOAD"] == "1"
-        shouldFocusOnReload = env["REVIEW_NINJA_DEV_FOCUS"] == "1"
+        shouldFocusOnReload = env["REVIEW_NINJA_DEV_FOCUS"] != "0"
         if let path = env["REVIEW_NINJA_DEV_STATE_FILE"], !path.isEmpty {
             stateFileURL = URL(fileURLWithPath: path)
         } else {
             stateFileURL = nil
         }
+    }
+
+    private var buildMarkerURL: URL? {
+        let bundleURL = Bundle.main.bundleURL
+        guard bundleURL.pathExtension == "app" else { return nil }
+        return bundleURL.deletingLastPathComponent().appendingPathComponent(".dev-build-id")
+    }
+
+    private var buildInProgressURL: URL? {
+        let bundleURL = Bundle.main.bundleURL
+        guard bundleURL.pathExtension == "app" else { return nil }
+        return bundleURL.deletingLastPathComponent().appendingPathComponent(".dev-build-in-progress")
+    }
+
+    private func isBuildInProgress() -> Bool {
+        guard let url = buildInProgressURL,
+            let raw = try? String(contentsOf: url, encoding: .utf8)
+        else { return false }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let pid = Int32(trimmed), pid > 0 else { return false }
+        // Guard against stale marker files left behind by a SIGKILL'd builder.
+        return kill(pid, 0) == 0 || errno == EPERM
+    }
+
+    private func readCurrentBuildToken() -> String? {
+        if let markerURL = buildMarkerURL,
+            let raw = try? String(contentsOf: markerURL, encoding: .utf8)
+        {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { return "id:\(trimmed)" }
+        }
+        if let exeURL = Bundle.main.executableURL,
+            let attrs = try? FileManager.default.attributesOfItem(atPath: exeURL.path),
+            let mtime = attrs[.modificationDate] as? Date
+        {
+            return "mtime:\(Int(mtime.timeIntervalSince1970 * 1000))"
+        }
+        return nil
+    }
+
+    /// Lightly polls the debug bundle markers so the sidebar toolbar shows "Building Changes"
+    /// while a build runs and transitions to "Reload Changes" once codesigning completes.
+    func startWatchingBuild() {
+        guard buildWatchTask == nil else { return }
+        guard buildMarkerURL != nil else { return }
+        initialBuildToken = readCurrentBuildToken()
+        buildWatchTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(400))
+                guard !Task.isCancelled, let self else { break }
+                let token = self.readCurrentBuildToken()
+                if self.initialBuildToken == nil, let token {
+                    self.initialBuildToken = token
+                }
+                if let token, let initial = self.initialBuildToken, token != initial {
+                    self.latestBuildToken = token
+                }
+
+                let nextStatus: BuildStatus
+                if self.isBuildInProgress() {
+                    nextStatus = .building
+                } else if let latest = self.latestBuildToken, let initial = self.initialBuildToken, latest != initial {
+                    nextStatus = .ready
+                } else {
+                    nextStatus = .idle
+                }
+                if self.buildStatus != nextStatus {
+                    self.buildStatus = nextStatus
+                }
+            }
+        }
+    }
+
+    /// Saves live window/tab state and relaunches the updated debug build.
+    func reloadNow(app: AppModel) {
+        let targetStateURL: URL
+        if let existing = stateFileURL {
+            targetStateURL = existing
+        } else {
+            let url = FileManager.default.temporaryDirectory
+                .appendingPathComponent("review-ninja-dev-state-\(ProcessInfo.processInfo.processIdentifier).json")
+            stateFileURL = url
+            targetStateURL = url
+        }
+
+        saveSnapshot(app: app)
+        app.flushPlaces()
+
+        if isWatching {
+            // Exit with a dedicated code so dev-watch.mjs immediately relaunches the updated bundle.
+            exit(Self.reloadExitCode)
+        }
+
+        guard let exeURL = Bundle.main.executableURL else { return }
+        let pid = ProcessInfo.processInfo.processIdentifier
+        let launcher = Process()
+        launcher.executableURL = URL(fileURLWithPath: "/bin/sh")
+        launcher.arguments = [
+            "-c",
+            #"pid="$1"; shift; while kill -0 "$pid" 2>/dev/null; do sleep 0.05; done; exec "$@""#,
+            "_",
+            "\(pid)",
+            exeURL.path,
+        ] + Array(CommandLine.arguments.dropFirst())
+        var env = ProcessInfo.processInfo.environment
+        env["OS_ACTIVITY_DT_MODE"] = "YES"
+        env["REVIEW_NINJA_DEV_RELOAD"] = "1"
+        env["REVIEW_NINJA_DEV_FOCUS"] = "1"
+        env["REVIEW_NINJA_DEV_STATE_FILE"] = targetStateURL.path
+        launcher.environment = env
+        try? launcher.run()
+        exit(0)
     }
 
     func installSignalHandler(app: AppModel) {
@@ -113,7 +241,7 @@ final class DevReload {
     }
 
     func saveSnapshot(app: AppModel) {
-        guard isWatching, let stateFileURL else { return }
+        guard let stateFileURL else { return }
         let mainWin = findMainWindow()
         let settingsWin = findSettingsWindow()
         let signInsWin = findBrowserSignInsWindow()
@@ -159,12 +287,15 @@ final class DevReload {
     /// Loads and applies pre-start state (Triage mode, Settings tab, expanded Settings rows)
     /// before `app.start()` runs, returning the snapshot for window restoration.
     func consumeSnapshotAndPrepare(app: AppModel) -> Snapshot? {
-        guard isWatching, isReloadLaunch, !didRestore, let stateFileURL else { return nil }
+        guard isReloadLaunch, !didRestore, let stateFileURL else { return nil }
         didRestore = true
         guard let data = try? Data(contentsOf: stateFileURL),
             let snapshot = try? JSONDecoder().decode(Snapshot.self, from: data)
         else {
             return nil
+        }
+        if !isWatching {
+            try? FileManager.default.removeItem(at: stateFileURL)
         }
 
         app.settingsTab = snapshot.settingsTab

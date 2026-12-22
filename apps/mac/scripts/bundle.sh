@@ -43,6 +43,24 @@ else
   export REVIEW_NINJA_APPSTORE=0
 fi
 
+mkdir -p "$dir"
+
+in_progress_file="$dir/.dev-build-in-progress"
+own_in_progress=0
+cleanup_dev_build_in_progress() {
+  if [[ "$own_in_progress" == "1" ]]; then
+    rm -f "$in_progress_file"
+  fi
+}
+
+if [[ "$config" == "debug" && "${DEV_WATCH_OWNED_BUILDING:-0}" != "1" ]]; then
+  own_in_progress=1
+  tmp_building="$in_progress_file.$$"
+  printf '%s\n' "$$" > "$tmp_building"
+  mv -f "$tmp_building" "$in_progress_file"
+  trap cleanup_dev_build_in_progress EXIT
+fi
+
 if [[ "${SKIP_SWIFT_BUILD:-0}" != "1" ]]; then
   swift build -c "$config" --product ReviewNinja
 fi
@@ -107,6 +125,13 @@ sync_if_newer() {
   fi
 }
 
+write_dev_build_id() {
+  [[ "$config" == "debug" ]] || return 0
+  local tmp_id="$dir/.dev-build-id.$$"
+  printf '%s-%s\n' "$(date +%s)" "$$" > "$tmp_id"
+  mv -f "$tmp_id" "$dir/.dev-build-id"
+}
+
 if can_incremental_debug; then
   sync_if_newer Resources/AppIcon.icns "$app/Contents/Resources/AppIcon.icns"
   sync_if_newer Resources/mermaid.min.js "$app/Contents/Resources/mermaid.min.js"
@@ -121,6 +146,7 @@ if can_incremental_debug; then
   fi
   mv -f "$tmp_bin" "$app/Contents/MacOS/$name"
   codesign --force --sign "$identity" "$app"
+  write_dev_build_id
   echo "Updated $(pwd)/$app (incremental)"
   exit 0
 fi
@@ -251,6 +277,7 @@ cleanup() {
   if (( ${#tmp_files[@]} > 0 )); then
     rm -rf "${tmp_files[@]}"
   fi
+  cleanup_dev_build_in_progress
 }
 trap cleanup EXIT
 
@@ -386,5 +413,6 @@ rm -rf "$app"
 mv "$staging" "$app"
 if [[ "$config" == "debug" ]]; then
   printf '%s\n' "$expected_stamp" > "$stamp"
+  write_dev_build_id
 fi
 echo "Built $(pwd)/$app"

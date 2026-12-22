@@ -74,6 +74,7 @@ private struct MainWindowRoot: View {
                 keys.install(app: app, quickOpen: quickOpen)
                 #if DEBUG
                 DevReload.shared.installSignalHandler(app: app)
+                DevReload.shared.startWatchingBuild()
                 if let snapshot = DevReload.shared.consumeSnapshotAndPrepare(app: app) {
                     Task {
                         await DevReload.shared.restoreWindows(
@@ -463,6 +464,11 @@ struct AppCommands: Commands {
                 .keyboardShortcut("k")
             Button("Refresh") { app.refresh() }
                 .keyboardShortcut("r")
+            #if DEBUG
+            Divider()
+            Button("Reload Changes") { DevReload.shared.reloadNow(app: app) }
+                .keyboardShortcut("r", modifiers: [.command, .shift])
+            #endif
         }
         CommandGroup(after: .textEditing) {
             Divider()
