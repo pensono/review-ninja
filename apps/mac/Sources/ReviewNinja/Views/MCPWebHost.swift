@@ -591,9 +591,11 @@ final class MCPPageBridge: NSObject, WKScriptMessageHandlerWithReply {
             let model = body["model"] as? String
             let effort = body["effort"] as? String
             let systemPrompt = body["systemPrompt"] as? String
+            let disabledBuiltInTools = body["disabledBuiltInTools"] as? [String]
             let answer = try await FXPreview(folder: folder).ask(
                 server, prompt: prompt, auth: auth, extraHeaders: askProtectionHeaders, history: history,
-                model: model, effort: effort, systemPrompt: systemPrompt, onEvent: onEvent
+                model: model, effort: effort, systemPrompt: systemPrompt,
+                disabledBuiltInTools: disabledBuiltInTools, onEvent: onEvent
             )
             return Self.encodeAnswer(answer)
 

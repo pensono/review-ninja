@@ -151,28 +151,29 @@ describe("MCP preview", () => {
     expect(parseAnswer({ final_output: "", output: "fallback" })).toEqual({ text: "fallback", calls: [] });
   });
 
-  it("passes the matched deployment endpoint to fx ACP without adding a profile server", async () => {
-    const root = mkdtempSync(path.join(tmpdir(), "fx-acp-"));
+  it("passes the matched deployment endpoint to fx ask via isolated FX_HOME without modifying ~/.fx/mcp.json", async () => {
+    const root = mkdtempSync(path.join(tmpdir(), "fx-ask-"));
     try {
       vi.stubEnv("HOME", root);
       mkdirSync(path.join(root, ".local/bin"), { recursive: true });
+      mkdirSync(path.join(root, ".fx"), { recursive: true });
+      writeFileSync(path.join(root, ".fx/settings.json"), '{"default_model":"openai/gpt-5"}');
       writeFileSync(path.join(root, ".local/bin/fx"), `#!/bin/sh
-test "$1" = acp || exit 1
-read -r init
-echo '{"id":1,"result":{}}'
-read -r new
-case "$new" in *https://example.vercel.app/api/mcp*) ;; *) exit 1 ;; esac
-echo '{"id":2,"result":{"sessionId":"fixture"}}'
-read -r prompt
-case "$prompt" in *fixture*) ;; *) exit 1 ;; esac
-echo '{"method":"session/request_permission","id":9,"params":{}}'
-read -r permission
-case "$permission" in *cancelled*) ;; *) exit 1 ;; esac
-echo '{"method":"session/update","params":{"update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"Calling echo"}}}}'
-echo '{"method":"session/update","params":{"update":{"sessionUpdate":"tool_call","toolCallId":"a","name":"echo","kind":"mcp","rawInput":{"server":"preview","tool":"echo","arguments":{"q":"hi"}}}}}'
-echo '{"method":"session/update","params":{"update":{"sessionUpdate":"tool_call_update","toolCallId":"a","status":"completed","rawOutput":{"server":"preview","tool":"echo"},"content":[{"type":"content","content":{"type":"text","text":"{\\"ok\\":true}"}},{"type":"content","content":{"type":"text","text":"second item"}}]}}}'
-echo '{"method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"done"}}}}'
-echo '{"id":3,"result":{"stopReason":"end_turn","usage":{"input_tokens":88,"output_tokens":21}}}'
+test "$1" = ask && test "$2" = --stream-events && test "$3" = --no-save && test "$4" = --auto || exit 1
+test -n "$FX_HOME" && test -f "$FX_HOME/mcp.json" && test -f "$FX_HOME/settings.json" || exit 1
+test ! -L "$FX_HOME/settings.json" || exit 1
+case "$(/bin/cat "$FX_HOME/settings.json")" in *default_model*) ;; *) exit 1 ;; esac
+case "$(/bin/cat "$FX_HOME/settings.json")" in *exa_search*deny*) ;; *) exit 1 ;; esac
+case "$(/bin/cat "$FX_HOME/settings.json")" in *web_fetch*) exit 1 ;; *) ;; esac
+case "$(/bin/cat "$FX_HOME/mcp.json")" in *https://example.vercel.app/api/mcp*) ;; *) exit 1 ;; esac
+prompt="$(/bin/cat)"
+case "$prompt" in *try\\ echo*) ;; *) exit 1 ;; esac
+echo '{"type":"turn_start","session_id":"","model":"openai/gpt-5","provider":"openai"}'
+echo '{"type":"thinking_delta","text":"Calling echo"}'
+echo '{"type":"tool_start","call_id":"a","name":"mcp_preview_echo","target":"q=hi"}'
+echo '{"type":"tool_end","call_id":"a","name":"mcp_preview_echo","status":"completed","output":"{\\"ok\\":true}"}'
+echo '{"type":"text_delta","text":"done"}'
+echo '{"type":"result","final_output":"done","exit_code":0,"model":"openai/gpt-5","usage":{"input_tokens":88,"output_tokens":21}}'
 `, { mode: 0o700 });
       const streamed: unknown[] = [];
       const result = await previewMcp(root, {
@@ -184,46 +185,40 @@ echo '{"id":3,"result":{"stopReason":"end_turn","usage":{"input_tokens":88,"outp
       expect(result).toMatchObject({
         text: "done",
         thinking: "Calling echo",
-        stopReason: "end_turn",
+        model: "openai/gpt-5",
         usage: { inputTokens: 88, outputTokens: 21 },
         calls: [
           expect.objectContaining({
             id: "a",
-            name: "echo",
+            name: "mcp_preview_echo",
             status: "completed",
-            kind: "mcp",
             server: "preview",
             tool: "echo",
-            input: expect.stringContaining('"q": "hi"'),
-            output: expect.stringContaining('"ok": true'),
-            outputItems: [
-              expect.objectContaining({ type: "text", text: expect.stringContaining('"ok": true') }),
-              expect.objectContaining({ type: "text", text: "second item" }),
-            ],
+            input: "q=hi",
+            output: '{"ok":true}',
           }),
         ],
       });
       expect(streamed).toContainEqual({ type: "thinking_delta", text: "Calling echo" });
       expect(streamed).toContainEqual({ type: "text_delta", text: "done" });
-      expect(streamed).toContainEqual(expect.objectContaining({ type: "tool_call", call: expect.objectContaining({ id: "a", status: "pending" }) }));
+      expect(streamed).toContainEqual(expect.objectContaining({ type: "tool_call", call: expect.objectContaining({ id: "a", status: "running" }) }));
       expect(streamed).toContainEqual(expect.objectContaining({ type: "tool_call", call: expect.objectContaining({ id: "a", status: "completed" }) }));
       if ("events" in result && result.events) {
-        expect(result.events.some((ev) => ev.type === "tool_call")).toBe(true);
-        expect(result.events.some((ev) => ev.type === "permission")).toBe(true);
+        expect(result.events.some((ev) => ev.type === "tool_start")).toBe(true);
+        expect(result.events.some((ev) => ev.type === "result")).toBe(true);
       } else {
-        throw new Error("expected ACP debug events");
+        throw new Error("expected fx debug events");
       }
-      const { askEndpoint } = await import("./fx-acp");
+      const { askEndpoint } = await import("./fx-ask");
       const authed = await askEndpoint(
         path.join(root, ".local/bin/fx"),
         root,
         "https://example.vercel.app/api/mcp",
         "try echo",
         new AbortController().signal,
-        [{ name: "Authorization", value: "Bearer secret-acp-token" }],
+        [{ name: "Authorization", value: "Bearer secret-ask-token" }],
       );
-      expect(JSON.stringify(authed.events)).not.toContain("secret-acp-token");
-      expect(JSON.stringify(authed.events)).toContain("[REDACTED]");
+      expect(JSON.stringify(authed.events)).not.toContain("secret-ask-token");
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -234,6 +229,16 @@ echo '{"id":3,"result":{"stopReason":"end_turn","usage":{"input_tokens":88,"outp
     try {
       vi.stubEnv("HOME", root);
       mkdirSync(path.join(root, ".local/bin"), { recursive: true });
+      mkdirSync(path.join(root, ".fx"), { recursive: true });
+      writeFileSync(
+        path.join(root, ".fx/mcp.json"),
+        JSON.stringify({
+          mcpServers: {
+            sample: { type: "http", url: "https://sample.example/mcp" },
+            unrelated: { type: "http", url: "https://unrelated.example/mcp" },
+          },
+        }),
+      );
       writeFileSync(path.join(root, ".local/bin/fx"), `#!/bin/sh
 case "$1 $2" in
   "mcp list") echo '${JSON.stringify({ servers: [profile, project] })}' ;;
@@ -241,11 +246,15 @@ case "$1 $2" in
   "mcp show")
     if test ! -f signed-in; then echo '{"status":"needs_login","error":null}'; exit 1; fi
     echo '{"status":"ready","tools":[{"name":"echo"}]}' ;;
-  "ask --json")
-    if test "$#" = 3 && test "$3" = --no-save; then
-      test "$(/bin/cat)" = '--test prompt' && echo '{"final_output":"done"}'
-    elif test "$#" = 5 && test "$3" = --no-save && test "$4" = --system && test "$5" = "Be concise."; then
-      test "$(/bin/cat)" = '--test prompt' && echo '{"final_output":"done-sys"}'
+  "ask --stream-events")
+    test -n "$FX_HOME" && test -f "$FX_HOME/mcp.json" && test -f "$FX_HOME/settings.json" || exit 1
+    case "$(/bin/cat "$FX_HOME/mcp.json")" in *sample*) ;; *) exit 1 ;; esac
+    case "$(/bin/cat "$FX_HOME/mcp.json")" in *unrelated*) exit 1 ;; *) ;; esac
+    case "$(/bin/cat "$FX_HOME/settings.json")" in *exa_search*deny*) ;; *) exit 1 ;; esac
+    if test "$#" = 4 && test "$3" = --no-save && test "$4" = --auto; then
+      test "$(/bin/cat)" = '--test prompt' && echo '{"type":"result","final_output":"done","exit_code":0}'
+    elif test "$#" = 6 && test "$3" = --no-save && test "$4" = --auto && test "$5" = --system && test "$6" = "Be concise."; then
+      test "$(/bin/cat)" = '--test prompt' && echo '{"type":"result","final_output":"done-sys","exit_code":0}'
     else
       exit 1
     fi ;;
@@ -360,99 +369,44 @@ esac
     expect(mcpTabTitle("mcp://servers")).toBe("MCP");
   });
 
-  it("unwraps complete and truncated stringified MCP result envelopes in tool outputs", async () => {
-    const root = mkdtempSync(path.join(tmpdir(), "fx-unwrap-"));
+  it("parses fx ask stream tool events and redacts bearer tokens in errors", async () => {
+    const root = mkdtempSync(path.join(tmpdir(), "fx-stream-"));
     try {
       vi.stubEnv("HOME", root);
       mkdirSync(path.join(root, ".local/bin"), { recursive: true });
-      const completeEnvelope = JSON.stringify({
-        server: "preview",
-        tool: "read_schema",
-        result: {
-          content: [{ type: "text", text: "USITC Annual Tariff Data\nLine 2" }],
-        },
-      });
-      const truncatedEnvelope =
-        '{"server":"preview","tool":"read_large","result":{"content":[{"type":"text","text":"Column A\\nColumn B — truncated before closing quote';
       writeFileSync(path.join(root, ".local/bin/fx"), `#!/bin/sh
-test "$1" = acp || exit 1
-read -r init
-echo '{"id":1,"result":{}}'
-read -r new
-echo '{"id":2,"result":{"sessionId":"u1"}}'
-read -r prompt
-echo '${JSON.stringify({
-  method: "session/update",
-  params: {
-    update: {
-      sessionUpdate: "tool_call_update",
-      toolCallId: "t1",
-      title: "mcp",
-      status: "completed",
-      rawOutput: completeEnvelope,
-    },
-  },
-})}'
-echo '${JSON.stringify({
-  method: "session/update",
-  params: {
-    update: {
-      sessionUpdate: "tool_call_update",
-      toolCallId: "t2",
-      title: "mcp",
-      status: "completed",
-      content: [{ type: "content", content: { type: "text", text: truncatedEnvelope } }],
-    },
-  },
-})}'
-echo '${JSON.stringify({
-  method: "session/update",
-  params: {
-    update: {
-      sessionUpdate: "tool_call_update",
-      toolCallId: "t3",
-      title: "mcp",
-      status: "completed",
-      rawOutput: truncatedEnvelope,
-      content: [{ type: "content", content: { type: "text", text: completeEnvelope } }],
-    },
-  },
-})}'
-echo '{"method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"ok"}}}}'
-echo '{"id":3,"result":{"stopReason":"end_turn"}}'
+test "$1" = ask && test "$2" = --stream-events || exit 1
+/bin/cat >/dev/null
+echo '{"type":"tool_start","call_id":"t1","name":"mcp_preview_read_schema","target":"usitc"}'
+printf '%s\\n' '{"type":"tool_end","call_id":"t1","name":"mcp_preview_read_schema","status":"completed","output":"USITC Annual Tariff Data\\nLine 2"}'
+echo '{"type":"tool_start","call_id":"t2","name":"mcp_preview_read_large"}'
+echo '{"type":"tool_end","call_id":"t2","name":"mcp_preview_read_large","status":"failed","error":"401 Bearer secret-token-999"}'
+echo '{"type":"result","final_output":"ok","exit_code":0}'
 `, { mode: 0o700 });
-      const { askEndpoint } = await import("./fx-acp");
+      const { askEndpoint } = await import("./fx-ask");
       const answer = await askEndpoint(
         path.join(root, ".local/bin/fx"),
         root,
         "https://example.vercel.app/api/mcp",
-        "unwrap test",
+        "inspect test",
         new AbortController().signal,
       );
-      expect(answer.calls).toHaveLength(3);
+      expect(answer.calls).toHaveLength(2);
       expect(answer.calls[0]).toMatchObject({
         id: "t1",
         server: "preview",
         tool: "read_schema",
+        input: "usitc",
         output: "USITC Annual Tariff Data\nLine 2",
-        outputItems: [{ type: "text", text: "USITC Annual Tariff Data\nLine 2" }],
       });
-      expect(answer.calls[0].output).not.toContain('"server"');
       expect(answer.calls[1]).toMatchObject({
         id: "t2",
         server: "preview",
         tool: "read_large",
-        output: "Column A\nColumn B — truncated before closing quote…",
-        outputItems: [{ type: "text", text: "Column A\nColumn B — truncated before closing quote…" }],
+        status: "failed",
       });
-      expect(answer.calls[1].output).not.toContain('"result"');
-      // Complete content beats truncated rawOutput
-      expect(answer.calls[2]).toMatchObject({
-        id: "t3",
-        server: "preview",
-        tool: "read_schema",
-        output: "USITC Annual Tariff Data\nLine 2",
-      });
+      expect(answer.calls[1].error).not.toContain("secret-token-999");
+      expect(answer.calls[1].error).toContain("[REDACTED]");
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -468,7 +422,7 @@ echo '{"id":3,"result":{"stopReason":"end_turn"}}'
     expect(bundle).toContain("__unmountStreamdown");
   });
 
-  it("parses fx model catalog and forwards validated --model and --effort flags to fx acp", async () => {
+  it("parses fx model catalog and forwards validated --model, --effort, and --system flags to fx ask", async () => {
     expect(isValidModelId("google/gemini-4-neon")).toBe(true);
     expect(isValidModelId("--bad-flag")).toBe(false);
     expect(isValidEffort("high")).toBe(true);
@@ -494,23 +448,19 @@ echo '{"id":3,"result":{"stopReason":"end_turn"}}'
     try {
       const argsLog = path.join(root, "args.txt");
       const promptLog = path.join(root, "prompt.txt");
+      const settingsLog = path.join(root, "settings.txt");
       const fx = path.join(root, "fx");
       writeFileSync(
         fx,
         `#!/bin/sh
 printf '%s\\n' "$@" > "${argsLog}"
-read -r init
-echo '{"id":1,"result":{"protocolVersion":1}}'
-read -r new
-echo '{"id":2,"result":{"sessionId":"s1"}}'
-read -r prompt
-printf '%s' "$prompt" > "${promptLog}"
-echo '{"method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"done"}}}}'
-echo '{"id":3,"result":{"stopReason":"end_turn"}}'
+/bin/cat "$FX_HOME/settings.json" > "${settingsLog}"
+/bin/cat > "${promptLog}"
+echo '{"type":"result","final_output":"done","exit_code":0,"model":"google/gemini-4-neon"}'
 `,
         { mode: 0o700 },
       );
-      const { askEndpoint } = await import("./fx-acp");
+      const { askEndpoint } = await import("./fx-ask");
       const { readFileSync } = await import("node:fs");
       const answer = await askEndpoint(
         fx,
@@ -523,7 +473,10 @@ echo '{"id":3,"result":{"stopReason":"end_turn"}}'
         { model: "google/gemini-4-neon", effort: "high" },
       );
       expect(readFileSync(argsLog, "utf8").trim().split("\n")).toEqual([
-        "acp",
+        "ask",
+        "--stream-events",
+        "--no-save",
+        "--auto",
         "--model",
         "google/gemini-4-neon",
         "--effort",
@@ -531,8 +484,7 @@ echo '{"id":3,"result":{"stopReason":"end_turn"}}'
       ]);
       expect(answer.model).toBe("google/gemini-4-neon");
       expect(answer.systemPrompt).toBeUndefined();
-      const defaultPromptReq = JSON.parse(readFileSync(promptLog, "utf8")) as { params: { prompt: { text: string }[] } };
-      expect(defaultPromptReq.params.prompt[0].text).toBe("hi");
+      expect(readFileSync(promptLog, "utf8")).toBe("hi");
 
       const withSystem = await askEndpoint(
         fx,
@@ -545,8 +497,60 @@ echo '{"id":3,"result":{"stopReason":"end_turn"}}'
         { systemPrompt: "Only use echo." },
       );
       expect(withSystem.systemPrompt).toBe("Only use echo.");
-      const customPromptReq = JSON.parse(readFileSync(promptLog, "utf8")) as { params: { prompt: { text: string }[] } };
-      expect(customPromptReq.params.prompt[0].text).toBe("Only use echo.\n\nhi");
+      expect(readFileSync(argsLog, "utf8").trim().split("\n")).toEqual([
+        "ask",
+        "--stream-events",
+        "--no-save",
+        "--auto",
+        "--system",
+        "Only use echo.",
+      ]);
+      expect(readFileSync(promptLog, "utf8")).toBe("hi");
+
+      // Configurable built-in tools: allow-all (empty list) and custom deny list.
+      await askEndpoint(
+        fx,
+        root,
+        "https://example.vercel.app/api/mcp",
+        "hi",
+        new AbortController().signal,
+        [],
+        undefined,
+        { disabledBuiltInTools: [] },
+      );
+      expect(readFileSync(settingsLog, "utf8")).not.toContain("exa_search");
+
+      await askEndpoint(
+        fx,
+        root,
+        "https://example.vercel.app/api/mcp",
+        "hi",
+        new AbortController().signal,
+        [],
+        undefined,
+        { disabledBuiltInTools: ["web_fetch", "shell"] },
+      );
+      const customSettings = JSON.parse(readFileSync(settingsLog, "utf8")) as {
+        permission?: Record<string, string>;
+      };
+      expect(customSettings.permission).toEqual({
+        web_fetch: "deny",
+        shell: "deny",
+        bash: "deny",
+      });
+
+      await expect(
+        askEndpoint(
+          fx,
+          root,
+          "https://example.vercel.app/api/mcp",
+          "hi",
+          new AbortController().signal,
+          [],
+          undefined,
+          { disabledBuiltInTools: ["bogus_tool"] },
+        ),
+      ).rejects.toThrow("Unsupported built-in tool");
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

@@ -8,7 +8,7 @@ import path from "node:path";
 
 import type { McpOAuthMetadata, McpOAuthProbeAttempt, McpOAuthStartResult } from "@/lib/mcp-preview";
 
-import { FxError } from "./fx-acp";
+import { FxError } from "./fx-ask";
 
 export type McpAuth =
   | { type: "bearer"; token: string }
@@ -314,7 +314,7 @@ export function validateAuth(input: McpAuth): { auth: McpAuth; label: string } {
   return { auth: { type: "header", name, value }, label: name };
 }
 
-export function authToAcpHeaders(auth?: McpAuth): { name: string; value: string }[] {
+export function authToRequestHeaders(auth?: McpAuth): { name: string; value: string }[] {
   if (!auth) return [];
   if (auth.type === "bearer") return [{ name: "Authorization", value: `Bearer ${auth.token}` }];
   return [{ name: auth.name, value: auth.value }];

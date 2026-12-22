@@ -1267,6 +1267,56 @@
       line-height: 1.45;
       color: var(--fg);
     }
+    .builtin-tools-panel {
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      padding: 8px 12px 10px;
+      border-radius: 12px;
+      border: 0.5px solid var(--line);
+      background: var(--bg-subtle);
+    }
+    .builtin-tools-actions {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .builtin-tool-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+    }
+    label.builtin-tool-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3.5px 8px;
+      border-radius: 7px;
+      border: 0.5px solid var(--line);
+      background: var(--panel);
+      font-size: 11.5px;
+      font-family: var(--mono);
+      color: var(--fg-2);
+      cursor: pointer;
+      user-select: none;
+      transition: border-color 0.12s ease, background 0.12s ease, color 0.12s ease;
+    }
+    label.builtin-tool-chip:hover {
+      border-color: var(--line-strong);
+      color: var(--fg);
+    }
+    label.builtin-tool-chip.enabled {
+      border-color: var(--line-strong);
+      color: var(--fg);
+    }
+    label.builtin-tool-chip.disabled {
+      opacity: 0.62;
+    }
+    label.builtin-tool-chip input {
+      margin: 0;
+      accent-color: var(--accent);
+      cursor: pointer;
+    }
     .picker-search {
       padding: 5.5px 9px !important;
       font-size: 12px !important;
@@ -2003,6 +2053,8 @@
       selectedEffort: "auto",
       systemPrompt: "",
       systemPromptOpen: false,
+      disabledBuiltInTools: ["exa_search"],
+      builtInToolsOpen: false,
       recentPrompts: [],
       pickerOpen: null, // "model" | "effort" | null
       modelFilter: "",
@@ -2076,7 +2128,43 @@
       } catch {}
     }
 
+    const BUILTIN_TOOLS = [
+      { id: "exa_search", label: "exa_search", desc: "Web search via Exa (AI Gateway)" },
+      { id: "web_fetch", label: "web_fetch", desc: "Fetch public HTTP(S) URLs" },
+      { id: "shell", label: "shell", desc: "Run shell commands" },
+      { id: "read_file", label: "read_file", desc: "Read local files" },
+      { id: "glob_files", label: "glob_files", desc: "Find files by pattern" },
+      { id: "grep_files", label: "grep_files", desc: "Search file contents" },
+      { id: "edit_file", label: "edit_file", desc: "Edit local files" },
+      { id: "write_file", label: "write_file", desc: "Create or overwrite local files" },
+      { id: "ask_user_question", label: "ask_user_question", desc: "Prompt with follow-up questions" },
+    ];
+    const BUILTIN_TOOL_IDS = new Set(BUILTIN_TOOLS.map((t) => t.id));
+    const DEFAULT_DISABLED_BUILTIN_TOOLS = ["exa_search"];
+    const DISABLED_BUILTINS_KEY = "review-ninja:mcp-disabled-builtins";
+
+    function readDisabledBuiltIns() {
+      try {
+        const raw = window.localStorage.getItem(DISABLED_BUILTINS_KEY);
+        if (raw === null) return [...DEFAULT_DISABLED_BUILTIN_TOOLS];
+        const parsed = JSON.parse(raw);
+        if (!Array.isArray(parsed)) return [...DEFAULT_DISABLED_BUILTIN_TOOLS];
+        return [...new Set(parsed.filter((id) => typeof id === "string" && BUILTIN_TOOL_IDS.has(id)))];
+      } catch {
+        return [...DEFAULT_DISABLED_BUILTIN_TOOLS];
+      }
+    }
+
+    function setDisabledBuiltIns(next) {
+      const cleaned = [...new Set(next.filter((id) => BUILTIN_TOOL_IDS.has(id)))];
+      state.disabledBuiltInTools = cleaned;
+      try {
+        window.localStorage.setItem(DISABLED_BUILTINS_KEY, JSON.stringify(cleaned));
+      } catch {}
+    }
+
     state.systemPrompt = readPref("review-ninja:mcp-system-prompt");
+    state.disabledBuiltInTools = readDisabledBuiltIns();
     state.recentPrompts = readRecentPrompts();
     {
       const savedWidth = Number(readPref("review-ninja:mcp-inspector-width"));
@@ -3216,18 +3304,23 @@
         if (!ev || !ev.payload) return null;
         try {
           const parsed = JSON.parse(ev.payload);
+          if (parsed && typeof parsed.call_id === "string") return parsed.call_id;
           if (parsed && typeof parsed.toolCallId === "string") return parsed.toolCallId;
+          if (parsed && typeof parsed.id === "string") return parsed.id;
         } catch {}
         return null;
       };
+      const isToolDebugEvent = (ev) => Boolean(
+        ev && (ev.type === "tool_start" || ev.type === "tool_end" || ev.type === "tool_call" || ev.type === "tool_call_update")
+      );
       const appendTimelineEvent = (ev) => {
-        if (ev.type === "tool_call" || ev.type === "tool_call_update") {
+        if (isToolDebugEvent(ev)) {
           const callId = extractToolCallId(ev) || (assistantMsg.calls.length ? assistantMsg.calls[assistantMsg.calls.length - 1].id : null);
           if (callId) {
             if (!assistantMsg.callEvents[callId]) assistantMsg.callEvents[callId] = [];
             assistantMsg.callEvents[callId].push(ev);
-            return;
           }
+          return;
         }
         const groupKind = ev.type === "permission" ? "permission" : "protocol";
         const last = assistantMsg.timeline[assistantMsg.timeline.length - 1];
@@ -3317,6 +3410,7 @@
             model: chosenModel,
             effort: chosenEffort,
             systemPrompt: chosenSystemPrompt,
+            disabledBuiltInTools: state.disabledBuiltInTools,
             isPreview: Boolean(server.preview),
           },
           { onStream },
@@ -4094,7 +4188,7 @@
 
     function renderToolCallRow(call, detailKey, rawEvents) {
       const ok = call.status === "completed";
-      const failed = call.status === "failed" || call.status === "error" || Boolean(call.error);
+      const failed = call.status === "failed" || call.status === "error" || call.status === "denied" || Boolean(call.error);
       const running = !ok && !failed;
       const statusClass = failed ? "err" : ok ? "ok" : "running";
       const statusIcon = failed ? "✗" : ok ? "✓" : "●";
@@ -4192,8 +4286,8 @@
           `${detailKey}:out`,
           "",
           false,
-          norm.truncated ? "Truncated by fx ACP" : "",
-          norm.truncated ? "fx ACP truncated this tool output before sending the tool_call_update event." : "",
+          norm.truncated ? "Truncated by fx" : "",
+          norm.truncated ? "fx truncated this tool output before emitting the tool event." : "",
         ));
       }
       if (call.error) {
@@ -4262,7 +4356,7 @@
         el("details", { class: "log-item", open: isOpen },
           el("summary", {},
             isPerm ? el("span", { class: "log-status warn", text: "!" }) : null,
-            el("span", { class: "log-label", text: isPerm ? "Permission" : "ACP" }),
+            el("span", { class: "log-label", text: isPerm ? "Permission" : "fx" }),
             el("span", { class: "log-preview", text: summaryText, title: summaryText }),
             el("span", { class: "log-meta", text: metaParts.join(" · ") }),
           ),
@@ -4283,19 +4377,24 @@
       const calls = (msg.calls || []).map((c, idx) => (c.id ? c : { ...c, id: `idx_${idx}` }));
 
       for (const ev of (msg.events || [])) {
-        if (ev.type === "tool_call" || ev.type === "tool_call_update") {
+        if (ev.type === "tool_start" || ev.type === "tool_end" || ev.type === "tool_call" || ev.type === "tool_call_update") {
           let cid = null;
           if (ev.payload) {
-            try { const p = JSON.parse(ev.payload); if (p && typeof p.toolCallId === "string") cid = p.toolCallId; } catch {}
+            try {
+              const p = JSON.parse(ev.payload);
+              if (p && typeof p.call_id === "string") cid = p.call_id;
+              else if (p && typeof p.toolCallId === "string") cid = p.toolCallId;
+              else if (p && typeof p.id === "string") cid = p.id;
+            } catch {}
           }
           if (!cid && calls.length === 1) cid = calls[0].id;
           if (cid) {
             if (!callEvents[cid]) callEvents[cid] = [];
             callEvents[cid].push(ev);
-            continue;
           }
+          continue;
         }
-        if (ev.type === "initialize" || ev.type === "session/new" || ev.type === "session/prompt" || ev.type === "ask" || ev.type === "tools/call") {
+        if (ev.type === "initialize" || ev.type === "session/new" || ev.type === "session/prompt" || ev.type === "ask" || ev.type === "turn_start" || ev.type === "tools/call") {
           preEvents.push(ev);
         } else {
           postEvents.push(ev);
@@ -4347,7 +4446,7 @@
     function isToolRunning(call) {
       if (!call) return false;
       const ok = call.status === "completed";
-      const failed = call.status === "failed" || call.status === "error" || Boolean(call.error);
+      const failed = call.status === "failed" || call.status === "error" || call.status === "denied" || Boolean(call.error);
       return !ok && !failed;
     }
 
@@ -4372,9 +4471,8 @@
       if (last.kind === "protocol") {
         const evs = last.events || [];
         const lastType = evs.length ? evs[evs.length - 1].type : "";
-        if (lastType === "initialize" || lastType === "session/new") return "Starting ACP session…";
-        if (lastType === "session/prompt") return "Sending prompt…";
-        if (lastType === "tool_call" || lastType === "tool_call_update") return "Processing tool result…";
+        if (lastType === "ask" || lastType === "turn_start") return "Starting fx…";
+        if (lastType === "tool_start" || lastType === "tool_end") return "Processing tool result…";
         return "Waiting for model…";
       }
       return "Generating…";
@@ -4493,7 +4591,7 @@
             const call = callById.get(item.callId);
             if (!call) continue;
             toolCount += 1;
-            const failed = call.status === "failed" || call.status === "error" || Boolean(call.error);
+            const failed = call.status === "failed" || call.status === "error" || call.status === "denied" || Boolean(call.error);
             if (failed) failedTools += 1;
             else if (call.status !== "completed") runningTools += 1;
             if (typeof call.durationMs === "number" && call.durationMs > 0) totalToolMs += call.durationMs;
@@ -5461,6 +5559,63 @@
               ),
             );
           }
+
+          if (state.builtInToolsOpen) {
+            const disabledSet = new Set(state.disabledBuiltInTools);
+            const isDefault =
+              state.disabledBuiltInTools.length === DEFAULT_DISABLED_BUILTIN_TOOLS.length
+              && DEFAULT_DISABLED_BUILTIN_TOOLS.every((id) => disabledSet.has(id));
+            const chips = BUILTIN_TOOLS.map((tool) => {
+              const enabled = !disabledSet.has(tool.id);
+              const checkbox = el("input", {
+                type: "checkbox",
+                checked: enabled,
+                disabled: busy,
+                onChange: () => {
+                  const next = new Set(state.disabledBuiltInTools);
+                  if (checkbox.checked) next.delete(tool.id);
+                  else next.add(tool.id);
+                  setDisabledBuiltIns([...next]);
+                  render();
+                },
+              });
+              return el("label", {
+                class: `builtin-tool-chip ${enabled ? "enabled" : "disabled"}`,
+                title: tool.desc,
+              }, checkbox, el("span", { text: tool.label }));
+            });
+            composerInner.append(
+              el("div", { class: "builtin-tools-panel" },
+                el("div", { class: "system-editor-head" },
+                  el("span", { class: "system-editor-label", text: "Built-in fx tools" }),
+                  el("div", { class: "builtin-tools-actions" },
+                    el("button", {
+                      type: "button",
+                      class: "ghost tiny",
+                      text: "All",
+                      disabled: busy || state.disabledBuiltInTools.length === 0,
+                      onClick: () => { setDisabledBuiltIns([]); render(); },
+                    }),
+                    el("button", {
+                      type: "button",
+                      class: "ghost tiny",
+                      text: "None",
+                      disabled: busy || state.disabledBuiltInTools.length === BUILTIN_TOOLS.length,
+                      onClick: () => { setDisabledBuiltIns(BUILTIN_TOOLS.map((t) => t.id)); render(); },
+                    }),
+                    el("button", {
+                      type: "button",
+                      class: "ghost tiny",
+                      text: "Reset",
+                      disabled: busy || isDefault,
+                      onClick: () => { setDisabledBuiltIns([...DEFAULT_DISABLED_BUILTIN_TOOLS]); render(); },
+                    }),
+                  ),
+                ),
+                el("div", { class: "builtin-tool-list" }, ...chips),
+              ),
+            );
+          }
         }
 
         const hasConversationFoot = state.messages.some((m) => m.role === "user" || m.role === "assistant");
@@ -5468,6 +5623,21 @@
         const statusParts = [`${toolCount} ${toolCount === 1 ? "tool" : "tools"}`];
         if (state.inspection.authLabel) statusParts.push(state.inspection.authLabel);
         const footActions = el("div", { class: "foot-actions" });
+        if (!state.inspection.browser) {
+          const enabledBuiltInCount = BUILTIN_TOOLS.length - state.disabledBuiltInTools.length;
+          footActions.append(el("button", {
+            type: "button",
+            id: "builtin-tools-toggle",
+            class: state.builtInToolsOpen ? "ghost active" : "ghost",
+            disabled: busy,
+            title: "Configure which built-in fx tools are enabled for this chat",
+            text: `Built-in tools (${enabledBuiltInCount}/${BUILTIN_TOOLS.length})`,
+            onClick: () => {
+              state.builtInToolsOpen = !state.builtInToolsOpen;
+              render();
+            },
+          }));
+        }
         if (!hasConversationFoot && !state.inspection.browser) {
           const hasSys = Boolean(state.systemPrompt.trim());
           footActions.append(el("button", {

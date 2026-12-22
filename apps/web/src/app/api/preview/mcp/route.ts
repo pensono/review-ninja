@@ -1,4 +1,5 @@
 import {
+  isValidBuiltInTool,
   isValidEffort,
   isValidModelId,
   MAX_SYSTEM_PROMPT_LENGTH,
@@ -50,6 +51,16 @@ function parseRequest(body: unknown): McpRequest | null {
       const trimmed = raw.systemPrompt.trim();
       if (trimmed) systemPrompt = trimmed;
     }
+    let disabledBuiltInTools: string[] | undefined;
+    if (raw.disabledBuiltInTools !== undefined && raw.disabledBuiltInTools !== null) {
+      if (!Array.isArray(raw.disabledBuiltInTools) || raw.disabledBuiltInTools.length > 32) return null;
+      const unique = new Set<string>();
+      for (const item of raw.disabledBuiltInTools) {
+        if (!isValidBuiltInTool(item)) return null;
+        unique.add(item);
+      }
+      disabledBuiltInTools = [...unique];
+    }
     return {
       action: "ask",
       server: raw.server,
@@ -60,6 +71,7 @@ function parseRequest(body: unknown): McpRequest | null {
       model,
       effort,
       systemPrompt,
+      disabledBuiltInTools,
     };
   }
   if (action === "auth") {

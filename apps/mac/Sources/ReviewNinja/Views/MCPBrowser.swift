@@ -154,7 +154,7 @@ final class MCPBrowser {
         }
     }
 
-    /// Formats Deployment Protection cookies as a `Cookie` request header for `fx` (`mcp.json` / ACP).
+    /// Formats Deployment Protection cookies as a `Cookie` request header for `fx` (`mcp.json`).
     static func deploymentProtectionHeaders(for endpoint: URL) async -> [(name: String, value: String)] {
         let cookies = await deploymentProtectionCookies(for: endpoint)
         guard !cookies.isEmpty else { return [] }

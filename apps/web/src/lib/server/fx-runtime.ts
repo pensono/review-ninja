@@ -25,7 +25,7 @@ import {
   type FxRuntimeStatusPayload,
 } from "@/lib/fx-runtime";
 
-import { FxError } from "./fx-acp";
+import { FxError } from "./fx-ask";
 
 const execFileAsync = promisify(execFile);
 

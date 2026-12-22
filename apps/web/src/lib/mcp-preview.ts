@@ -122,6 +122,28 @@ export interface FxModelCatalog {
 
 export const FX_EFFORT_VALUES = new Set(["auto", "none", "minimal", "low", "medium", "high", "xhigh", "max"]);
 
+export const FX_BUILTIN_TOOLS = [
+  "exa_search",
+  "web_fetch",
+  "shell",
+  "read_file",
+  "glob_files",
+  "grep_files",
+  "edit_file",
+  "write_file",
+  "ask_user_question",
+] as const;
+
+export type FxBuiltInTool = (typeof FX_BUILTIN_TOOLS)[number];
+
+export const FX_DEFAULT_DISABLED_BUILTIN_TOOLS: readonly FxBuiltInTool[] = ["exa_search"];
+
+const FX_BUILTIN_TOOL_SET = new Set<string>(FX_BUILTIN_TOOLS);
+
+export function isValidBuiltInTool(value: unknown): value is FxBuiltInTool {
+  return typeof value === "string" && FX_BUILTIN_TOOL_SET.has(value);
+}
+
 export function isValidModelId(value: unknown): value is string {
   return typeof value === "string" && /^[a-zA-Z0-9][a-zA-Z0-9_./:-]{0,127}$/.test(value);
 }
@@ -164,6 +186,7 @@ export type McpRequest =
       model?: string;
       effort?: string;
       systemPrompt?: string;
+      disabledBuiltInTools?: string[];
     };
 
 /** Use only preview origins, never pass a page's query, credentials or fragment to fx. */

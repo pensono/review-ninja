@@ -683,6 +683,37 @@ public struct FXPreview: Sendable {
         return trimmed.isEmpty ? nil : trimmed
     }
 
+    public static let configurableBuiltInTools: [String] = [
+        "exa_search",
+        "web_fetch",
+        "shell",
+        "read_file",
+        "glob_files",
+        "grep_files",
+        "edit_file",
+        "write_file",
+        "ask_user_question",
+    ]
+
+    public static let defaultDisabledBuiltInTools: [String] = ["exa_search"]
+
+    private static let configurableBuiltInToolSet = Set(configurableBuiltInTools)
+
+    static func validatedDisabledBuiltInTools(_ raw: [String]?) throws -> [String] {
+        guard let raw else { return defaultDisabledBuiltInTools }
+        var result: [String] = []
+        var seen: Set<String> = []
+        for tool in raw {
+            guard configurableBuiltInToolSet.contains(tool) else {
+                throw Failure("Unsupported built-in tool: \(tool)")
+            }
+            if seen.insert(tool).inserted {
+                result.append(tool)
+            }
+        }
+        return result
+    }
+
     public func ask(
         _ name: String,
         prompt: String,
@@ -692,6 +723,7 @@ public struct FXPreview: Sendable {
         model: String? = nil,
         effort: String? = nil,
         systemPrompt: String? = nil,
+        disabledBuiltInTools: [String]? = nil,
         onEvent: (@Sendable (StreamEvent) -> Void)? = nil
     ) async throws -> Answer {
         guard !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, prompt.utf16.count <= 8000 else {
@@ -701,40 +733,27 @@ public struct FXPreview: Sendable {
         let validatedModel = try Self.validatedModel(model)
         let validatedEffort = try Self.validatedEffort(effort)
         let validatedSystem = try Self.validatedSystemPrompt(systemPrompt)
+        let validatedDisabledTools = try Self.validatedDisabledBuiltInTools(disabledBuiltInTools)
         let fullPrompt = Self.composePrompt(prompt, history: history)
         let startedAt = Date()
         let data: Data
+        var askArgs = ["ask", "--stream-events", "--no-save", "--auto"]
+        if let validatedModel { askArgs += ["--model", validatedModel] }
+        if let validatedEffort { askArgs += ["--effort", validatedEffort] }
+        if let validatedSystem { askArgs += ["--system", validatedSystem] }
+
         if name.contains("://"), let url = URL(string: name) {
-            var acpArgs = ["acp"]
-            if let validatedModel { acpArgs += ["--model", validatedModel] }
-            if let validatedEffort { acpArgs += ["--effort", validatedEffort] }
             data = try await run(
-                acpArgs, prompt: fullPrompt, endpoint: Self.transport(url),
-                auth: validatedAuth, extraHeaders: extraHeaders, systemPrompt: validatedSystem, onEvent: onEvent
+                askArgs, prompt: fullPrompt, endpoint: Self.transport(url),
+                auth: validatedAuth, extraHeaders: extraHeaders, systemPrompt: validatedSystem,
+                disabledBuiltInTools: validatedDisabledTools, onEvent: onEvent
             )
         } else {
             try await check(name)
-            if let onEvent {
-                var payloadObj: [String: Any] = [
-                    "server": name,
-                    "prompt": fullPrompt,
-                ]
-                if let validatedSystem { payloadObj["systemPrompt"] = validatedSystem }
-                let payloadStr = (try? JSONSerialization.data(withJSONObject: payloadObj, options: [.prettyPrinted, .sortedKeys]))
-                    .flatMap { String(data: $0, encoding: .utf8) }
-                onEvent(.debugEvent(Answer.DebugEvent(
-                    offsetMs: 0,
-                    direction: "client→fx",
-                    type: "ask",
-                    summary: "fx ask \"\(name)\" (\(prompt.count) chars)",
-                    payload: payloadStr
-                )))
-            }
-            var askArgs = ["ask", "--json", "--no-save"]
-            if let validatedModel { askArgs += ["--model", validatedModel] }
-            if let validatedEffort { askArgs += ["--effort", validatedEffort] }
-            if let validatedSystem { askArgs += ["--system", validatedSystem] }
-            data = try await run(askArgs, prompt: fullPrompt)
+            data = try await run(
+                askArgs, prompt: fullPrompt, scopedServer: name, systemPrompt: validatedSystem,
+                disabledBuiltInTools: validatedDisabledTools, onEvent: onEvent
+            )
         }
         var result = try JSONDecoder().decode(Answer.self, from: data)
         guard !result.text.isEmpty else { throw Failure("fx returned no answer.") }
@@ -768,13 +787,121 @@ public struct FXPreview: Sendable {
             """
     }
 
+    private static func denyRules(for disabledTools: [String]) -> [String: String] {
+        var rules: [String: String] = [:]
+        for tool in disabledTools {
+            rules[tool] = "deny"
+            if tool == "exa_search" { rules["web_search"] = "deny" }
+            if tool == "shell" { rules["bash"] = "deny" }
+        }
+        return rules
+    }
+
+    private func populateIsolatedFXHome(
+        at profile: URL,
+        resolved: FXResolvedBinary,
+        includeMCPCredentials: Bool,
+        disabledBuiltInTools: [String]
+    ) {
+        let files = FileManager.default
+        let sourceFXHome: String = {
+            if resolved.source == .embedded { return runtime.embeddedHomePath }
+            if let custom = runtime.environment["FX_HOME"], !custom.isEmpty { return custom }
+            let home = runtime.environment["HOME"] ?? files.homeDirectoryForCurrentUser.path
+            return URL(fileURLWithPath: home).appendingPathComponent(".fx").path
+        }()
+        if let entries = try? files.contentsOfDirectory(atPath: sourceFXHome) {
+            for entry in entries where entry != "mcp.json" && entry != "sessions" && entry != "logs" && entry != "cache" && entry != "mcp-credentials" {
+                let src = URL(fileURLWithPath: sourceFXHome).appendingPathComponent(entry)
+                guard let vals = try? src.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
+                      vals.isRegularFile == true, vals.isSymbolicLink != true
+                else { continue }
+                let dst = profile.appendingPathComponent(entry)
+                try? files.copyItem(at: src, to: dst)
+                try? files.setAttributes([.posixPermissions: 0o600], ofItemAtPath: dst.path)
+            }
+        }
+        if includeMCPCredentials {
+            let srcCreds = URL(fileURLWithPath: sourceFXHome).appendingPathComponent("mcp-credentials")
+            let dstCreds = profile.appendingPathComponent("mcp-credentials")
+            if let entries = try? files.contentsOfDirectory(atPath: srcCreds.path) {
+                try? files.createDirectory(at: dstCreds, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+                for entry in entries {
+                    let src = srcCreds.appendingPathComponent(entry)
+                    guard let vals = try? src.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
+                          vals.isRegularFile == true, vals.isSymbolicLink != true
+                    else { continue }
+                    let dst = dstCreds.appendingPathComponent(entry)
+                    try? files.copyItem(at: src, to: dst)
+                    try? files.setAttributes([.posixPermissions: 0o600], ofItemAtPath: dst.path)
+                }
+            }
+        }
+        // Merge configured built-in tool deny rules into settings.json (defaults to denying exa_search only).
+        let settingsURL = profile.appendingPathComponent("settings.json")
+        var settings: [String: Any] = [:]
+        if let raw = try? Data(contentsOf: settingsURL),
+           let parsed = try? JSONSerialization.jsonObject(with: raw) as? [String: Any] {
+            settings = parsed
+        }
+        var permissions = (settings["permission"] as? [String: Any]) ?? [:]
+        for tool in Self.configurableBuiltInTools {
+            permissions.removeValue(forKey: tool)
+        }
+        permissions.removeValue(forKey: "web_search")
+        permissions.removeValue(forKey: "bash")
+        for (tool, action) in Self.denyRules(for: disabledBuiltInTools) {
+            permissions[tool] = action
+        }
+        if !permissions.isEmpty {
+            settings["permission"] = permissions
+        } else {
+            settings.removeValue(forKey: "permission")
+        }
+        settings["context"] = false
+        if let encoded = try? JSONSerialization.data(withJSONObject: settings) {
+            try? encoded.write(to: settingsURL)
+            try? files.setAttributes([.posixPermissions: 0o600], ofItemAtPath: settingsURL.path)
+        }
+    }
+
+    private func writeScopedProfileMCPConfig(
+        for serverName: String,
+        to profile: URL,
+        resolved: FXResolvedBinary
+    ) throws {
+        let files = FileManager.default
+        let sourceFXHome: String = {
+            if resolved.source == .embedded { return runtime.embeddedHomePath }
+            if let custom = runtime.environment["FX_HOME"], !custom.isEmpty { return custom }
+            let home = runtime.environment["HOME"] ?? files.homeDirectoryForCurrentUser.path
+            return URL(fileURLWithPath: home).appendingPathComponent(".fx").path
+        }()
+        let sourceConfigURL = URL(fileURLWithPath: sourceFXHome).appendingPathComponent("mcp.json")
+        var scoped: [String: Any] = ["mcp": [:] as [String: Any]]
+        if let raw = try? Data(contentsOf: sourceConfigURL),
+           let parsed = try? JSONSerialization.jsonObject(with: raw) as? [String: Any] {
+            if let servers = parsed["mcpServers"] as? [String: Any], let entry = servers[serverName] {
+                scoped = ["mcpServers": [serverName: entry]]
+            } else if let servers = parsed["mcp"] as? [String: Any], let entry = servers[serverName] {
+                scoped = ["mcp": [serverName: entry]]
+            }
+        }
+        let config = try JSONSerialization.data(withJSONObject: scoped)
+        let configURL = profile.appendingPathComponent("mcp.json")
+        try config.write(to: configURL)
+        try? files.setAttributes([.posixPermissions: 0o600], ofItemAtPath: configURL.path)
+    }
+
     private func run(
         _ arguments: [String],
         prompt: String? = nil,
         endpoint: URL? = nil,
+        scopedServer: String? = nil,
         auth: Auth? = nil,
         extraHeaders: [(name: String, value: String)] = [],
         systemPrompt: String? = nil,
+        disabledBuiltInTools: [String] = defaultDisabledBuiltInTools,
         onEvent: (@Sendable (StreamEvent) -> Void)? = nil
     ) async throws -> Data {
         try Task.checkCancellation()
@@ -791,14 +918,25 @@ public struct FXPreview: Sendable {
         }
         defer { if checkout == nil { try? files.removeItem(at: cwd) } }
 
+        var isolatedProfileTempDir: URL?
+        defer { if let dir = isolatedProfileTempDir { try? files.removeItem(at: dir) } }
+
         let process = Process()
         process.executableURL = URL(fileURLWithPath: resolved.path)
         process.arguments = arguments
         process.currentDirectoryURL = cwd
-        if let endpoint, prompt == nil {
-            // Only this HTTP endpoint is visible to fx during inspection.
+        if let endpoint {
+            // Only this HTTP endpoint is visible to fx during preview inspection and ask.
             let profile = cwd.appendingPathComponent(".fx")
-            try files.createDirectory(at: profile, withIntermediateDirectories: false)
+            try files.createDirectory(at: profile, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+            if prompt != nil {
+                populateIsolatedFXHome(
+                    at: profile,
+                    resolved: resolved,
+                    includeMCPCredentials: false,
+                    disabledBuiltInTools: disabledBuiltInTools
+                )
+            }
             var env = runtime.processEnvironment(for: resolved, isolatedProfilePath: profile.path)
             var server: [String: Any] = ["type": "http", "url": endpoint.absoluteString, "startup_timeout_ms": 4500]
             var headers: [String: String] = [:]
@@ -821,8 +959,24 @@ public struct FXPreview: Sendable {
             let configURL = profile.appendingPathComponent("mcp.json")
             try config.write(to: configURL)
             try? files.setAttributes([.posixPermissions: 0o600], ofItemAtPath: configURL.path)
-            env["HOME"] = cwd.path
+            if prompt == nil {
+                env["HOME"] = cwd.path
+            }
             process.environment = env
+        } else if let scopedServer, prompt != nil {
+            // Isolate configured-server asks to only the selected MCP server and disable built-in tools.
+            let tempRoot = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            isolatedProfileTempDir = tempRoot
+            let profile = tempRoot.appendingPathComponent(".fx")
+            try files.createDirectory(at: profile, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            populateIsolatedFXHome(
+                at: profile,
+                resolved: resolved,
+                includeMCPCredentials: true,
+                disabledBuiltInTools: disabledBuiltInTools
+            )
+            try writeScopedProfileMCPConfig(for: scopedServer, to: profile, resolved: resolved)
+            process.environment = runtime.processEnvironment(for: resolved, isolatedProfilePath: profile.path)
         } else {
             process.environment = runtime.processEnvironment(for: resolved)
         }
@@ -882,19 +1036,18 @@ public struct FXPreview: Sendable {
                     _ = fcntl(writer.fileDescriptor, F_SETNOSIGPIPE, 1)
                     do {
                         let data: Data
-                        if let endpoint, let prompt {
-                            let combinedHeaders = (validatedAuth?.acpHeaders ?? [])
-                                + extraHeaders.map { ["name": $0.name, "value": $0.value] }
-                            data = try Self.acp(
-                                cwd: cwd, endpoint: endpoint, prompt: prompt,
-                                headers: combinedHeaders,
+                        if let prompt {
+                            try writer.write(contentsOf: Data(prompt.utf8))
+                        }
+                        try? writer.close()
+                        if arguments.contains("--stream-events") {
+                            data = try Self.streamAsk(
+                                output: output.fileHandleForReading,
+                                serverLabel: endpoint?.absoluteString ?? "fx",
                                 systemPrompt: systemPrompt,
-                                input: writer, output: output.fileHandleForReading,
-                                onEvent: onEvent)
-                            try? writer.close()
+                                onEvent: onEvent
+                            )
                         } else {
-                            if let prompt { try writer.write(contentsOf: Data(prompt.utf8)) }
-                            try writer.close()
                             var collected = Data()
                             while let chunk = try output.fileHandleForReading.read(upToCount: 65536), !chunk.isEmpty {
                                 guard collected.count + chunk.count <= 32 * 1024 * 1024 else {

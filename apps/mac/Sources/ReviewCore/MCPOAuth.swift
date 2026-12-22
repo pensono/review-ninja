@@ -43,15 +43,6 @@ extension FXPreview {
                 return .header(name: name, value: value)
             }
         }
-
-        var acpHeaders: [[String: String]] {
-            switch self {
-            case .bearer(let token):
-                [["name": "Authorization", "value": "Bearer \(token)"]]
-            case .header(let name, let value):
-                [["name": name, "value": value]]
-            }
-        }
     }
 
     public struct OAuthMetadata: Codable, Equatable, Sendable {

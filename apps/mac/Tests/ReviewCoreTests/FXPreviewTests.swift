@@ -26,7 +26,14 @@ struct FXPreviewTests {
         let home = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? files.removeItem(at: home) }
         let bin = home.appendingPathComponent(".local/bin")
+        let fxHome = home.appendingPathComponent(".fx")
         try files.createDirectory(at: bin, withIntermediateDirectories: true)
+        try files.createDirectory(at: fxHome, withIntermediateDirectories: true)
+        try #"{"mcpServers":{"fixture":{"type":"http","url":"https://fixture.example/mcp"},"unrelated":{"type":"http","url":"https://other.example/mcp"}}}"#.write(
+            to: fxHome.appendingPathComponent("mcp.json"),
+            atomically: true,
+            encoding: .utf8
+        )
         let fx = bin.appendingPathComponent("fx")
         try """
             #!/bin/sh
@@ -36,13 +43,18 @@ struct FXPreviewTests {
                 echo '{"servers":[{"name":"fixture","source":"profile","transport":"stdio","status":"not_started"},{"name":"blocked","source":"project","transport":"stdio","status":"waiting_for_approval"}]}' ;;
               "mcp show")
                 echo '{"status":"ready","version":"1","tools":[{"name":"echo","description":"Echo text"}]}' ;;
-              "ask --json")
-                if test "$#" = 3 && test "$3" = --no-save; then
+              "ask --stream-events")
+                test -n "$FX_HOME" && test -f "$FX_HOME/mcp.json" && test -f "$FX_HOME/settings.json" || exit 1
+                case "$(/bin/cat "$FX_HOME/mcp.json")" in *fixture*) ;; *) exit 1 ;; esac
+                case "$(/bin/cat "$FX_HOME/mcp.json")" in *unrelated*) exit 1 ;; *) ;; esac
+                case "$(/bin/cat "$FX_HOME/settings.json")" in *exa_search*deny*) ;; *) exit 1 ;; esac
+                case "$(/bin/cat "$FX_HOME/settings.json")" in *web_fetch*) exit 1 ;; *) ;; esac
+                if test "$#" = 4 && test "$3" = --no-save && test "$4" = --auto; then
                   test "$(/bin/cat)" = '--test prompt' &&
-                  echo '{"output":"progress","final_output":"done","tool_calls":[{"name":"echo","status":"completed"}]}'
-                elif test "$#" = 5 && test "$3" = --no-save && test "$4" = --system && test "$5" = "Be concise."; then
+                  echo '{"type":"result","output":"progress","final_output":"done","tool_calls":[{"name":"echo","status":"completed"}]}'
+                elif test "$#" = 6 && test "$3" = --no-save && test "$4" = --auto && test "$5" = --system && test "$6" = "Be concise."; then
                   test "$(/bin/cat)" = '--test prompt' &&
-                  echo '{"output":"progress","final_output":"done-sys","tool_calls":[{"name":"echo","status":"completed"}]}'
+                  echo '{"type":"result","output":"progress","final_output":"done-sys","tool_calls":[{"name":"echo","status":"completed"}]}'
                 else
                   exit 1
                 fi ;;
@@ -111,13 +123,20 @@ struct FXPreviewTests {
         #expect(throws: FXPreview.Failure.self) { try FXPreview.transport(pages[2].url) }
     }
 
-    @Test("Discovered servers use a disposable fx profile and a scoped ACP session")
+    @Test("Discovered servers use an isolated FX_HOME and stream fx ask directly")
     func previewSession() async throws {
         let files = FileManager.default
         let home = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? files.removeItem(at: home) }
         let bin = home.appendingPathComponent(".local/bin")
+        let fxHome = home.appendingPathComponent(".fx")
         try files.createDirectory(at: bin, withIntermediateDirectories: true)
+        try files.createDirectory(at: fxHome, withIntermediateDirectories: true)
+        try #"{"default_model":"openai/gpt-5"}"#.write(
+            to: fxHome.appendingPathComponent("settings.json"),
+            atomically: true,
+            encoding: .utf8
+        )
         let fx = bin.appendingPathComponent("fx")
         try #"""
             #!/bin/sh
@@ -130,20 +149,22 @@ struct FXPreviewTests {
               esac
               exit
             fi
-            test "$1" = acp || exit 1
-            read -r init
-            echo '{"id":1,"result":{}}'
-            read -r new
-            case "$new" in *example.vercel.app*api*mcp*) ;; *) exit 1 ;; esac
-            echo '{"id":2,"result":{"sessionId":"fixture"}}'
-            read -r prompt
-            case "$prompt" in *fixture*) ;; *) exit 1 ;; esac
+            test "$1" = ask && test "$2" = --stream-events && test "$3" = --no-save && test "$4" = --auto || exit 1
+            test -n "$FX_HOME" && test -f "$FX_HOME/mcp.json" && test -f "$FX_HOME/settings.json" || exit 1
+            test ! -L "$FX_HOME/settings.json" || exit 1
+            case "$(/bin/cat "$FX_HOME/settings.json")" in *default_model*) ;; *) exit 1 ;; esac
+            case "$(/bin/cat "$FX_HOME/settings.json")" in *exa_search*deny*) ;; *) exit 1 ;; esac
+            case "$(/bin/cat "$FX_HOME/settings.json")" in *web_fetch*) exit 1 ;; *) ;; esac
+            case "$(/bin/cat "$FX_HOME/mcp.json")" in *example.vercel.app*api*mcp*) ;; *) exit 1 ;; esac
+            test "$REVIEW_NINJA_MCP_TOKEN" = "super-secret-token" || exit 1
+            prompt="$(/bin/cat)"
             case "$prompt" in *Prior*Hello*) ;; *) exit 1 ;; esac
-            echo '{"method":"session/update","params":{"update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"Checking echo tool."}}}}'
-            echo '{"method":"session/update","params":{"update":{"sessionUpdate":"tool_call","toolCallId":"a","name":"echo","kind":"mcp","rawInput":{"server":"preview","tool":"echo","arguments":{"q":"hi"}}}}}'
-            echo '{"method":"session/update","params":{"update":{"sessionUpdate":"tool_call_update","toolCallId":"a","status":"completed","rawOutput":{"server":"preview","tool":"echo"},"content":[{"type":"content","content":{"type":"text","text":"{\"ok\":true}"}},{"type":"content","content":{"type":"text","text":"second item"}}]}}}'
-            echo '{"method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"done"}}}}'
-            echo '{"id":3,"result":{"stopReason":"end_turn","usage":{"input_tokens":120,"output_tokens":45}}}'
+            echo '{"type":"turn_start","session_id":"","model":"openai/gpt-5","provider":"openai"}'
+            echo '{"type":"thinking_delta","text":"Checking echo tool."}'
+            echo '{"type":"tool_start","call_id":"a","name":"mcp_preview_echo","target":"q=hi"}'
+            echo '{"type":"tool_end","call_id":"a","name":"mcp_preview_echo","status":"completed","output":"{\"ok\":true}"}'
+            echo '{"type":"text_delta","text":"done"}'
+            echo '{"type":"result","final_output":"done","exit_code":0,"model":"openai/gpt-5","usage":{"input_tokens":120,"output_tokens":45}}'
             """#.write(to: fx, atomically: true, encoding: .utf8)
         try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: fx.path)
         let preview = FXPreview(folder: home.path, environment: ["HOME": home.path])
@@ -177,19 +198,15 @@ struct FXPreviewTests {
         )
         #expect(answer.text == "done")
         #expect(answer.thinking == "Checking echo tool.")
-        #expect(answer.stopReason == "end_turn")
+        #expect(answer.model == "openai/gpt-5")
         #expect(answer.usage?.inputTokens == 120)
         #expect(answer.usage?.outputTokens == 45)
-        #expect(answer.calls.map(\.name) == ["echo"])
+        #expect(answer.calls.map(\.name) == ["mcp_preview_echo"])
         #expect(answer.calls.first?.status == "completed")
         #expect(answer.calls.first?.server == "preview")
         #expect(answer.calls.first?.tool == "echo")
-        #expect(answer.calls.first?.input?.contains("\"q\"") == true)
-        #expect(answer.calls.first?.input?.contains("\"server\"") == false)
-        #expect(answer.calls.first?.output?.contains("\"ok\"") == true)
-        #expect(answer.calls.first?.output?.contains("\"server\"") == false)
-        #expect(answer.calls.first?.outputItems?.count == 2)
-        #expect(answer.calls.first?.outputItems?.last?.text == "second item")
+        #expect(answer.calls.first?.input == "q=hi")
+        #expect(answer.calls.first?.output == #"{"ok":true}"#)
         #expect(!answer.debugEvents.isEmpty)
         #expect(answer.debugEvents.allSatisfy { !($0.payload?.contains("super-secret-token") ?? false) })
         let streamedText = collector.events.compactMap { if case .textDelta(let s) = $0 { return s } else { return nil } }.joined()
@@ -198,11 +215,11 @@ struct FXPreviewTests {
         let streamedDebugCount = collector.events.filter { if case .debugEvent = $0 { return true } else { return false } }.count
         #expect(streamedText == "done")
         #expect(streamedThinking == "Checking echo tool.")
-        #expect(streamedStatuses == ["pending", "completed"])
+        #expect(streamedStatuses == ["running", "completed"])
         #expect(streamedDebugCount == answer.debugEvents.count)
     }
 
-    @Test("Bearer token and custom header auth pass securely to fx inspection and ACP sessions")
+    @Test("Bearer token and custom header auth pass securely to fx inspection and direct fx ask")
     func authMechanisms() async throws {
         let files = FileManager.default
         let home = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -225,15 +242,17 @@ struct FXPreviewTests {
               echo '{"status":"needs_login"}'
               exit 1
             fi
-            test "$1" = acp || exit 1
-            read -r init
-            echo '{"id":1,"result":{}}'
-            read -r new
-            case "$new" in *Bearer\ tok-secret*|*key-42*) ;; *) exit 1 ;; esac
-            echo '{"id":2,"result":{"sessionId":"fixture"}}'
-            read -r prompt
-            echo '{"method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"authed"}}}}'
-            echo '{"id":3,"result":{"stopReason":"end_turn"}}'
+            test "$1" = ask && test "$2" = --stream-events || exit 1
+            cfg="$(/bin/cat "$FX_HOME/mcp.json")"
+            if test "$REVIEW_NINJA_MCP_TOKEN" = "tok-secret" && printf '%s' "$cfg" | /usr/bin/grep -q '"bearer_token_env":"REVIEW_NINJA_MCP_TOKEN"'; then
+              echo '{"type":"result","final_output":"authed","exit_code":0}'
+              exit
+            fi
+            if printf '%s' "$cfg" | /usr/bin/grep -q '"X-API-Key":"key-42"'; then
+              echo '{"type":"result","final_output":"authed","exit_code":0}'
+              exit
+            fi
+            exit 1
             """#.write(to: fx, atomically: true, encoding: .utf8)
         try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: fx.path)
         let preview = FXPreview(folder: home.path, environment: ["HOME": home.path])
@@ -509,8 +528,8 @@ struct FXPreviewTests {
         #expect(MCPURL.title(for: MCPURL.serversURL) == "MCP")
     }
 
-    @Test("ACP tool outputs unwrap complete and truncated stringified MCP result envelopes")
-    func unwrapsStringifiedAndTruncatedMCPEnvelopes() async throws {
+    @Test("fx ask stream events parse MCP tool metadata and redact errors")
+    func streamEventsParseToolMetadataAndRedactErrors() async throws {
         let files = FileManager.default
         let home = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? files.removeItem(at: home) }
@@ -519,31 +538,27 @@ struct FXPreviewTests {
         let fx = bin.appendingPathComponent("fx")
         try #"""
             #!/bin/sh
-            test "$1" = acp || exit 1
-            read -r init
-            echo '{"id":1,"result":{}}'
-            read -r new
-            echo '{"id":2,"result":{"sessionId":"u1"}}'
-            read -r prompt
-            echo '{"method":"session/update","params":{"update":{"sessionUpdate":"tool_call_update","toolCallId":"t1","title":"mcp","status":"completed","rawOutput":"{\"server\":\"preview\",\"tool\":\"read_schema\",\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"USITC Annual Tariff Data\\nLine 2\"}]}}"}}}'
-            echo '{"method":"session/update","params":{"update":{"sessionUpdate":"tool_call_update","toolCallId":"t2","title":"mcp","status":"completed","content":[{"type":"content","content":{"type":"text","text":"{\"server\":\"preview\",\"tool\":\"read_large\",\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"Column A\\nColumn B — truncated"}}]}}}'
-            echo '{"method":"session/update","params":{"update":{"sessionUpdate":"tool_call_update","toolCallId":"t3","title":"mcp","status":"completed","rawOutput":"{\"server\":\"preview\",\"tool\":\"read_large\",\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"short","content":[{"type":"content","content":{"type":"text","text":"{\"server\":\"preview\",\"tool\":\"read_schema\",\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"Full complete payload\\nLine 2\"}]}}"}}]}}}'
-            echo '{"method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"ok"}}}}'
-            echo '{"id":3,"result":{"stopReason":"end_turn"}}'
+            test "$1" = ask && test "$2" = --stream-events || exit 1
+            /bin/cat >/dev/null
+            echo '{"type":"tool_start","call_id":"t1","name":"mcp_preview_read_schema","target":"usitc"}'
+            printf '%s\n' '{"type":"tool_end","call_id":"t1","name":"mcp_preview_read_schema","status":"completed","output":"USITC Annual Tariff Data\nLine 2"}'
+            echo '{"type":"tool_start","call_id":"t2","name":"mcp_preview_read_large"}'
+            echo '{"type":"tool_end","call_id":"t2","name":"mcp_preview_read_large","status":"failed","error":"401 Unauthorized Bearer secret-token-999"}'
+            echo '{"type":"result","final_output":"ok","exit_code":0}'
             """#.write(to: fx, atomically: true, encoding: .utf8)
         try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: fx.path)
         let preview = FXPreview(folder: home.path, environment: ["HOME": home.path])
-        let answer = try await preview.ask("https://example.vercel.app/api/mcp", prompt: "unwrap")
-        #expect(answer.calls.count == 3)
+        let answer = try await preview.ask("https://example.vercel.app/api/mcp", prompt: "inspect")
+        #expect(answer.calls.count == 2)
         #expect(answer.calls[0].server == "preview")
         #expect(answer.calls[0].tool == "read_schema")
+        #expect(answer.calls[0].input == "usitc")
         #expect(answer.calls[0].output == "USITC Annual Tariff Data\nLine 2")
-        #expect(answer.calls[0].outputItems?.count == 1)
         #expect(answer.calls[1].server == "preview")
         #expect(answer.calls[1].tool == "read_large")
-        #expect(answer.calls[1].output == "Column A\nColumn B — truncated…")
-        #expect(answer.calls[1].outputItems?.first?.text == "Column A\nColumn B — truncated…")
-        #expect(answer.calls[2].output == "Full complete payload\nLine 2")
+        #expect(answer.calls[1].status == "failed")
+        #expect(answer.calls[1].error?.contains("secret-token-999") == false)
+        #expect(answer.calls[1].error?.contains("[REDACTED]") == true)
     }
 
     @Test func modelsCatalogAndAskForwardsModelAndEffortFlags() async throws {
@@ -567,6 +582,7 @@ struct FXPreviewTests {
         let bin = home.appendingPathComponent(".local/bin")
         let argsLog = home.appendingPathComponent("args.txt")
         let promptLog = home.appendingPathComponent("prompt.txt")
+        let settingsLog = home.appendingPathComponent("settings.txt")
         try files.createDirectory(at: bin, withIntermediateDirectories: true)
         defer { try? files.removeItem(at: home) }
 
@@ -574,14 +590,9 @@ struct FXPreviewTests {
         try """
             #!/bin/sh
             printf '%s\\n' "$@" > "\(argsLog.path)"
-            read -r init
-            echo '{"id":1,"result":{"protocolVersion":1}}'
-            read -r new
-            echo '{"id":2,"result":{"sessionId":"s1"}}'
-            read -r prompt
-            printf '%s' "$prompt" > "\(promptLog.path)"
-            echo '{"method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"ok"}}}}'
-            echo '{"id":3,"result":{"stopReason":"end_turn"}}'
+            /bin/cat "$FX_HOME/settings.json" > "\(settingsLog.path)"
+            /bin/cat > "\(promptLog.path)"
+            echo '{"type":"result","final_output":"ok","exit_code":0,"model":"google/gemini-4-neon"}'
             """.write(to: fx, atomically: true, encoding: .utf8)
         try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: fx.path)
         let preview = FXPreview(folder: home.path, environment: ["HOME": home.path])
@@ -595,11 +606,11 @@ struct FXPreviewTests {
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .split(separator: "\n")
             .map(String.init)
-        #expect(logged == ["acp", "--model", "google/gemini-4-neon", "--effort", "high"])
+        #expect(logged == ["ask", "--stream-events", "--no-save", "--auto", "--model", "google/gemini-4-neon", "--effort", "high"])
         #expect(answer.model == "google/gemini-4-neon")
         #expect(answer.systemPrompt == nil)
         let defaultPromptLine = try String(contentsOf: promptLog, encoding: .utf8)
-        #expect(defaultPromptLine.contains(#""text":"hi""#))
+        #expect(defaultPromptLine == "hi")
 
         let withSystem = try await preview.ask(
             "https://example.vercel.app/api/mcp",
@@ -607,8 +618,41 @@ struct FXPreviewTests {
             systemPrompt: "Only use echo."
         )
         #expect(withSystem.systemPrompt == "Only use echo.")
+        let sysLogged = try String(contentsOf: argsLog, encoding: .utf8)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .split(separator: "\n")
+            .map(String.init)
+        #expect(sysLogged == ["ask", "--stream-events", "--no-save", "--auto", "--system", "Only use echo."])
         let customPromptLine = try String(contentsOf: promptLog, encoding: .utf8)
-        #expect(customPromptLine.contains(#""text":"Only use echo.\n\nhi""#))
+        #expect(customPromptLine == "hi")
+
+        // Built-in tools: custom allow/deny list + validation.
+        _ = try await preview.ask(
+            "https://example.vercel.app/api/mcp",
+            prompt: "hi",
+            disabledBuiltInTools: []
+        )
+        let allowAllSettings = try String(contentsOf: settingsLog, encoding: .utf8)
+        #expect(!allowAllSettings.contains("exa_search"))
+
+        _ = try await preview.ask(
+            "https://example.vercel.app/api/mcp",
+            prompt: "hi",
+            disabledBuiltInTools: ["web_fetch", "shell"]
+        )
+        let customDenySettings = try String(contentsOf: settingsLog, encoding: .utf8)
+        #expect(!customDenySettings.contains("exa_search"))
+        #expect(customDenySettings.contains("web_fetch"))
+        #expect(customDenySettings.contains("shell"))
+        #expect(customDenySettings.contains("bash"))
+
+        await #expect(throws: FXPreview.Failure.self) {
+            _ = try await preview.ask(
+                "https://example.vercel.app/api/mcp",
+                prompt: "hi",
+                disabledBuiltInTools: ["not_a_real_tool"]
+            )
+        }
     }
 
     @Test func oauthSessionStorePersistsMatchesRootAndRemoves() throws {

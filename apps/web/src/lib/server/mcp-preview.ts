@@ -22,10 +22,10 @@ import {
   type McpServer,
 } from "@/lib/mcp-preview";
 
-import { askEndpoint, FxError } from "./fx-acp";
+import { askConfiguredServer, askEndpoint, FxError } from "./fx-ask";
 import { resolveFxRuntime, type FxResolvedRuntime } from "./fx-runtime";
 import {
-  authToAcpHeaders,
+  authToRequestHeaders,
   completeOAuthFlowWithTokens,
   deleteMcpAuth,
   deletePersistedOAuthSession,
@@ -642,9 +642,15 @@ export async function previewMcp(
         origin + url.pathname,
         composePrompt(request.prompt, request.history),
         signal,
-        authToAcpHeaders(askAuth),
+        authToRequestHeaders(askAuth),
         onEvent,
-        { model: request.model, effort: request.effort, systemPrompt: request.systemPrompt, env: runtime.env },
+        {
+          model: request.model,
+          effort: request.effort,
+          systemPrompt: request.systemPrompt,
+          disabledBuiltInTools: request.disabledBuiltInTools,
+          env: runtime.env,
+        },
       );
     } finally {
       await rm(cwd, { recursive: true, force: true });
@@ -682,35 +688,14 @@ export async function previewMcp(
       return request.action === "login" && !inspected.signIn ? { ...inspected, authLabel: "OAuth (fx)" } : inspected;
     }
     const system = request.systemPrompt?.trim() || undefined;
-    const startedAt = Date.now();
     const composed = composePrompt(request.prompt, request.history);
-    onEvent?.({
-      type: "event",
-      event: {
-        offsetMs: 0,
-        direction: "client→fx",
-        type: "ask",
-        summary: `fx ask "${server.name}" (${request.prompt.length} chars)`,
-        payload: JSON.stringify(
-          system
-            ? { server: server.name, systemPrompt: system, prompt: composed }
-            : { server: server.name, prompt: composed },
-          null,
-          2,
-        ),
-      },
+    return await askConfiguredServer(runtime.bin, cwd, server.name, composed, signal, onEvent, {
+      model: request.model,
+      effort: request.effort,
+      systemPrompt: system,
+      disabledBuiltInTools: request.disabledBuiltInTools,
+      env: runtime.env,
     });
-    const askArgs = ["ask", "--json", "--no-save"];
-    if (request.model) askArgs.push("--model", request.model);
-    if (request.effort) askArgs.push("--effort", request.effort);
-    if (system) askArgs.push("--system", system);
-    const raw = await run(runtime, cwd, askArgs, signal, composed);
-    const answer = parseAnswer(raw, { durationMs: Math.max(0, Date.now() - startedAt), systemPrompt: system });
-    if (!answer.model && request.model) answer.model = request.model;
-    for (const call of answer.calls) {
-      onEvent?.({ type: "tool_call", call });
-    }
-    return answer;
   } finally {
     if (!folder) await rm(cwd, { recursive: true, force: true });
   }

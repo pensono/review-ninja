@@ -1,5 +1,5 @@
 import { isFxProvider } from "@/lib/fx-runtime";
-import { FxError } from "@/lib/server/fx-acp";
+import { FxError } from "@/lib/server/fx-ask";
 import {
   cancelFxProviderLogin,
   pollFxProviderLogin,
