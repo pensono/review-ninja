@@ -365,9 +365,12 @@
       bottom: 0;
       left: -5px;
       width: 10px;
-      cursor: col-resize;
       z-index: 30;
       touch-action: none;
+    }
+    .inspector-resizer.hover-active,
+    .inspector-resizer.dragging {
+      cursor: col-resize;
     }
     .inspector-resizer::after {
       content: "";
@@ -379,7 +382,7 @@
       background: transparent;
       transition: background 0.14s ease;
     }
-    .inspector-resizer:hover::after,
+    .inspector-resizer.hover-active::after,
     .inspector-resizer.dragging::after {
       background: var(--accent);
     }
@@ -6525,7 +6528,32 @@
         "aria-label": "Resize inspector",
         title: "Drag to resize inspector (double-click to reset)",
       });
+      let hoverTimer = null;
+      const clearHoverTimer = () => {
+        if (hoverTimer !== null) {
+          clearTimeout(hoverTimer);
+          hoverTimer = null;
+        }
+      };
+      resizer.addEventListener("pointerenter", (e) => {
+        if (e.pointerType === "touch" || resizer.classList.contains("dragging")) return;
+        clearHoverTimer();
+        hoverTimer = setTimeout(() => {
+          hoverTimer = null;
+          if (resizer.isConnected && !resizer.classList.contains("dragging")) {
+            resizer.classList.add("hover-active");
+          }
+        }, 200);
+      });
+      resizer.addEventListener("pointerleave", () => {
+        clearHoverTimer();
+        if (!resizer.classList.contains("dragging")) {
+          resizer.classList.remove("hover-active");
+        }
+      });
       resizer.addEventListener("dblclick", () => {
+        clearHoverTimer();
+        resizer.classList.remove("hover-active");
         state.drawerWidth = DEFAULT_INSPECTOR_WIDTH;
         writePref("review-ninja:mcp-inspector-width", "");
         col.style.width = `${clampInspectorWidth(state.drawerWidth)}px`;
@@ -6533,6 +6561,7 @@
       resizer.addEventListener("pointerdown", (e) => {
         if (e.button !== 0) return;
         e.preventDefault();
+        clearHoverTimer();
         const startX = e.clientX;
         const startWidth = col.getBoundingClientRect().width;
         resizer.classList.add("dragging");
@@ -6545,12 +6574,23 @@
           state.drawerWidth = next;
           col.style.width = `${next}px`;
         };
-        const onEnd = () => {
+        const onEnd = (ev) => {
           resizer.classList.remove("dragging");
           document.body.classList.remove("resizing-inspector");
           window.removeEventListener("pointermove", onMove);
           window.removeEventListener("pointerup", onEnd);
           window.removeEventListener("pointercancel", onEnd);
+          if (ev && ev.type === "pointerup" && ev.pointerType !== "touch") {
+            const rect = resizer.getBoundingClientRect();
+            const inside =
+              ev.clientX >= rect.left &&
+              ev.clientX <= rect.right &&
+              ev.clientY >= rect.top &&
+              ev.clientY <= rect.bottom;
+            resizer.classList.toggle("hover-active", inside);
+          } else {
+            resizer.classList.remove("hover-active");
+          }
           writePref("review-ninja:mcp-inspector-width", String(state.drawerWidth));
         };
         window.addEventListener("pointermove", onMove);

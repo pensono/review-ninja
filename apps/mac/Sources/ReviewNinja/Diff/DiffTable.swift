@@ -1808,7 +1808,7 @@ final class DiffContainerView: NSView, NSMenuItemValidation {
     var focusChanged: (() -> Void)?
     /// Where the halves of split view meet, or nil in unified view.
     var splitPosition: (() -> CGFloat?)?
-    weak var splitHandle: NSView?
+    weak var splitHandle: SplitHandleView?
     weak var stickyView: StickyHeaderView?
     weak var floatingOverlay: FloatingCommentsOverlayView?
     weak var ruler: NSView?
@@ -1883,7 +1883,9 @@ final class DiffContainerView: NSView, NSMenuItemValidation {
             splitHandle.frame = NSRect(
                 x: contentRect.minX + (x ?? 0) - SplitHandleView.reach, y: 0, width: SplitHandleView.reach * 2 + 1,
                 height: max(0, bounds.height - height))
-            window?.invalidateCursorRects(for: splitHandle)
+            if splitHandle.isActive {
+                window?.invalidateCursorRects(for: splitHandle)
+            }
         }
     }
 }
@@ -1893,23 +1895,106 @@ final class DiffContainerView: NSView, NSMenuItemValidation {
 final class SplitHandleView: NSView {
     /// How far either side of the line the grip reaches.
     static let reach: CGFloat = 3
+    /// How long the pointer must pause over the grip before showing the
+    /// resize indicator, so sweeping across the divider doesn't flash it.
+    static let hoverDelay: TimeInterval = 0.2
 
     var onDrag: ((CGFloat) -> Void)?
     var onEnd: (() -> Void)?
     var onReset: (() -> Void)?
     weak var scrollView: NSScrollView?
-    private var dragging = false { didSet { needsDisplay = true } }
+    private var tracking: NSTrackingArea?
+    private var hoverWorkItem: DispatchWorkItem?
+    var isActive: Bool { dragging || hoverActive }
+    private var hoverActive = false {
+        didSet {
+            guard hoverActive != oldValue else { return }
+            needsDisplay = true
+            window?.invalidateCursorRects(for: self)
+            if hoverActive && !dragging {
+                NSCursor.resizeLeftRight.set()
+            }
+        }
+    }
+    private var dragging = false {
+        didSet {
+            guard dragging != oldValue else { return }
+            if dragging {
+                NSCursor.resizeLeftRight.push()
+            } else {
+                NSCursor.pop()
+            }
+            needsDisplay = true
+            window?.invalidateCursorRects(for: self)
+        }
+    }
+
+    override var isHidden: Bool {
+        didSet {
+            if isHidden { cancelHover() }
+        }
+    }
 
     override func isAccessibilityElement() -> Bool { true }
     override func accessibilityRole() -> NSAccessibility.Role? { .splitter }
     override func accessibilityLabel() -> String? { "Resize split view" }
 
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(
+            rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self)
+        addTrackingArea(area)
+        tracking = area
+    }
+
     override func resetCursorRects() {
-        addCursorRect(bounds, cursor: .resizeLeftRight)
+        if isActive {
+            addCursorRect(bounds, cursor: .resizeLeftRight)
+        }
+    }
+
+    private func cancelHover() {
+        hoverWorkItem?.cancel()
+        hoverWorkItem = nil
+        hoverActive = false
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow == nil {
+            cancelHover()
+            if dragging { dragging = false }
+        }
+        super.viewWillMove(toWindow: newWindow)
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        guard !dragging, !hoverActive else { return }
+        hoverWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, !self.isHidden, !self.dragging, let window = self.window, window.isKeyWindow else { return }
+            let point = self.convert(window.mouseLocationOutsideOfEventStream, from: nil)
+            guard self.bounds.contains(point) else { return }
+            self.hoverWorkItem = nil
+            self.hoverActive = true
+        }
+        hoverWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.hoverDelay, execute: work)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        hoverWorkItem?.cancel()
+        hoverWorkItem = nil
+        if !dragging {
+            hoverActive = false
+        }
     }
 
     override func mouseDown(with event: NSEvent) {
+        hoverWorkItem?.cancel()
+        hoverWorkItem = nil
         if event.clickCount == 2 {
+            hoverActive = false
             onReset?()
             return
         }
@@ -1923,7 +2008,9 @@ final class SplitHandleView: NSView {
 
     override func mouseUp(with event: NSEvent) {
         guard dragging else { return }
+        let inside = bounds.contains(convert(event.locationInWindow, from: nil))
         dragging = false
+        hoverActive = inside
         onEnd?()
     }
 
@@ -1933,7 +2020,7 @@ final class SplitHandleView: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        guard dragging else { return }
+        guard isActive else { return }
         Theme.dragging.setFill()
         NSRect(x: Self.reach, y: 0, width: 1, height: bounds.height).fill()
     }

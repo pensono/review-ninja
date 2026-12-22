@@ -1475,13 +1475,21 @@ const MAX_SPLIT = 0.8;
 const clampSplit = (ratio: number) => Math.min(MAX_SPLIT, Math.max(MIN_SPLIT, ratio));
 
 /** Drags the line between the halves of split view. Double-click puts it back in the middle. */
+const SPLIT_HOVER_DELAY_MS = 200;
+
 function SplitHandle({ ratio, width }: { ratio: number; width: number }) {
   const pressed = useRef(false);
+  const hoverTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [dragging, setDragging] = useState(false);
-  const end = () => {
-    pressed.current = false;
-    setDragging(false);
-  };
+  const [hovered, setHovered] = useState(false);
+  const clearHoverTimer = useCallback(() => {
+    if (hoverTimer.current !== null) {
+      clearTimeout(hoverTimer.current);
+      hoverTimer.current = null;
+    }
+  }, []);
+  useEffect(() => clearHoverTimer, [clearHoverTimer]);
+  const active = dragging || hovered;
   return (
     <div
       role="separator"
@@ -1492,10 +1500,26 @@ function SplitHandle({ ratio, width }: { ratio: number; width: number }) {
       aria-valuenow={Math.round(ratio * 100)}
       tabIndex={0}
       title="Drag to resize. Double-click to center."
-      className="absolute inset-y-0 z-[5] w-[7px] -translate-x-[3px] cursor-col-resize outline-none"
+      className={cn(
+        "absolute inset-y-0 z-[5] w-[7px] -translate-x-[3px] outline-none",
+        active && "cursor-col-resize",
+      )}
       style={{ left: Math.round(width * ratio) }}
+      onPointerEnter={(event) => {
+        if (event.pointerType === "touch" || pressed.current) return;
+        clearHoverTimer();
+        hoverTimer.current = setTimeout(() => {
+          hoverTimer.current = null;
+          setHovered(true);
+        }, SPLIT_HOVER_DELAY_MS);
+      }}
+      onPointerLeave={() => {
+        clearHoverTimer();
+        if (!pressed.current) setHovered(false);
+      }}
       onPointerDown={(event) => {
         event.preventDefault();
+        clearHoverTimer();
         event.currentTarget.setPointerCapture(event.pointerId);
         pressed.current = true;
         setDragging(true);
@@ -1506,16 +1530,36 @@ function SplitHandle({ ratio, width }: { ratio: number; width: number }) {
         const left = container.getBoundingClientRect().left;
         setPrefs({ splitRatio: clampSplit((event.clientX - left) / width) });
       }}
-      onPointerUp={end}
-      onPointerCancel={end}
-      onDoubleClick={() => setPrefs({ splitRatio: 0.5 })}
+      onPointerUp={(event) => {
+        pressed.current = false;
+        setDragging(false);
+        const rect = event.currentTarget.getBoundingClientRect();
+        const inside =
+          event.pointerType !== "touch" &&
+          event.clientX >= rect.left &&
+          event.clientX <= rect.right &&
+          event.clientY >= rect.top &&
+          event.clientY <= rect.bottom;
+        setHovered(inside);
+      }}
+      onPointerCancel={() => {
+        clearHoverTimer();
+        pressed.current = false;
+        setDragging(false);
+        setHovered(false);
+      }}
+      onDoubleClick={() => {
+        clearHoverTimer();
+        setHovered(false);
+        setPrefs({ splitRatio: 0.5 });
+      }}
       onKeyDown={(event) => {
         if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
         event.preventDefault();
         setPrefs({ splitRatio: clampSplit(ratio + (event.key === "ArrowLeft" ? -0.02 : 0.02)) });
       }}
     >
-      <div className={cn("mx-auto h-full w-px", dragging && "bg-drag")} />
+      <div className={cn("mx-auto h-full w-px", active && "bg-drag")} />
     </div>
   );
 }

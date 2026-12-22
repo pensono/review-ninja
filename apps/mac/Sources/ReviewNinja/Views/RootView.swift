@@ -75,22 +75,25 @@ private struct MainView: View {
             Sidebar(app: app)
                 .navigationSplitViewColumnWidth(min: 220, ideal: 290, max: 440)
         } detail: {
-            if app.showingTriage {
-                TriageView(app: app)
-            } else if let pull = app.pull {
-                PullView(app: app, model: pull, sidebarHidden: columnVisibility == .detailOnly)
-            } else {
-                VStack(spacing: 10) {
-                    GitIcon(.pullOpen, size: 30).foregroundStyle(.tertiary)
-                    Text("Choose a pull request").font(.title3.weight(.medium))
-                    Text("Pick one from the sidebar, or press ⌘K and paste a pull request URL.")
-                        .foregroundStyle(.secondary)
+            Group {
+                if app.showingTriage {
+                    TriageView(app: app)
+                } else if let pull = app.pull {
+                    PullView(app: app, model: pull, sidebarHidden: columnVisibility == .detailOnly)
+                } else {
+                    VStack(spacing: 10) {
+                        GitIcon(.pullOpen, size: 30).foregroundStyle(.tertiary)
+                        Text("Choose a pull request").font(.title3.weight(.medium))
+                        Text("Pick one from the sidebar, or press ⌘K and paste a pull request URL.")
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Color(nsColor: Theme.background))
+                    .navigationTitle("Review Ninja")
+                    .toolbar { NavigationHistoryToolbarItems(app: app) }
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(Color(nsColor: Theme.background))
-                .navigationTitle("Review Ninja")
-                .toolbar { NavigationHistoryToolbarItems(app: app) }
             }
+            .background(SidebarDividerInstaller())
         }
     }
 }
@@ -191,14 +194,13 @@ struct DiffToolbarItems: ToolbarContent {
     }
 }
 
-/// A side pane of a width the user chooses, beside a main pane that takes the rest.
+/// A pane along the left, of a width the user chooses, beside a main pane that takes the rest.
 struct SidePane<Side: View, Main: View>: View {
     @ViewBuilder let side: Side
     @ViewBuilder let main: Main
 
     @AppStorage("fileTreeWidth") private var width = 280.0
     @State private var widthAtDragStart: Double?
-    @State private var hovering = false
 
     private let mainMinimum = 420.0
 
@@ -207,28 +209,16 @@ struct SidePane<Side: View, Main: View>: View {
             let limit = max(180, min(560, geometry.size.width - mainMinimum))
             HStack(spacing: 0) {
                 side.frame(width: min(max(180, width), limit))
-                Divider()
-                    .overlay { if widthAtDragStart != nil { Color(nsColor: Theme.dragging) } }
-                    .overlay {
-                        // The line is one point wide; this makes it easy to grab.
-                        Color.clear
-                            .frame(width: 9)
-                            .contentShape(Rectangle())
-                            .onHover { inside in
-                                guard inside != hovering else { return }
-                                hovering = inside
-                                if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
-                            }
-                            .gesture(
-                                DragGesture(minimumDistance: 0, coordinateSpace: .global)
-                                    .onChanged { drag in
-                                        let start = widthAtDragStart ?? min(max(180, width), limit)
-                                        widthAtDragStart = start
-                                        width = min(max(180, start + drag.translation.width), limit)
-                                    }
-                                    .onEnded { _ in widthAtDragStart = nil })
-                    }
-                    .zIndex(1)
+                PaneDivider(
+                    orientation: .vertical,
+                    isDragging: widthAtDragStart != nil,
+                    onDragChanged: { translation in
+                        let start = widthAtDragStart ?? min(max(180, width), limit)
+                        widthAtDragStart = start
+                        width = min(max(180, start + translation.width), limit)
+                    },
+                    onDragEnded: { widthAtDragStart = nil }
+                )
                 main.frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
@@ -243,7 +233,6 @@ private struct BottomPane<Main: View, Bottom: View>: View {
 
     @AppStorage("searchPanelHeight") private var height = 280.0
     @State private var heightAtDragStart: Double?
-    @State private var hovering = false
 
     private let mainMinimum = 200.0
     private let minimum = 120.0
@@ -254,30 +243,402 @@ private struct BottomPane<Main: View, Bottom: View>: View {
             VStack(spacing: 0) {
                 main.frame(maxWidth: .infinity, maxHeight: .infinity)
                 if isOpen {
-                    Divider()
-                        .overlay { if heightAtDragStart != nil { Color(nsColor: Theme.dragging) } }
-                        .overlay {
-                            Color.clear
-                                .frame(height: 9)
-                                .contentShape(Rectangle())
-                                .onHover { inside in
-                                    guard inside != hovering else { return }
-                                    hovering = inside
-                                    if inside { NSCursor.resizeUpDown.push() } else { NSCursor.pop() }
-                                }
-                                .gesture(
-                                    DragGesture(minimumDistance: 0, coordinateSpace: .global)
-                                        .onChanged { drag in
-                                            let start = heightAtDragStart ?? min(max(minimum, height), limit)
-                                            heightAtDragStart = start
-                                            height = min(max(minimum, start - drag.translation.height), limit)
-                                        }
-                                        .onEnded { _ in heightAtDragStart = nil })
-                        }
-                        .zIndex(1)
+                    PaneDivider(
+                        orientation: .horizontal,
+                        isDragging: heightAtDragStart != nil,
+                        onDragChanged: { translation in
+                            let start = heightAtDragStart ?? min(max(minimum, height), limit)
+                            heightAtDragStart = start
+                            height = min(max(minimum, start - translation.height), limit)
+                        },
+                        onDragEnded: { heightAtDragStart = nil }
+                    )
                     bottom.frame(height: min(max(minimum, height), limit))
                 }
             }
+        }
+    }
+}
+
+/// A draggable pane divider that activates its blue highlight and resize cursor
+/// immediately on press or after the pointer dwells over it for 200ms, avoiding
+/// flashes when sweeping across the border.
+private struct PaneDivider: View {
+    enum Orientation {
+        case vertical
+        case horizontal
+
+        var cursor: NSCursor {
+            switch self {
+            case .vertical: .resizeLeftRight
+            case .horizontal: .resizeUpDown
+            }
+        }
+    }
+
+    let orientation: Orientation
+    let isDragging: Bool
+    let onDragChanged: (CGSize) -> Void
+    let onDragEnded: () -> Void
+
+    @State private var pointerInside = false
+    @State private var hoverActive = false
+    @State private var hoverTask: Task<Void, Never>?
+    @State private var cursorPushed = false
+
+    private var isActive: Bool { isDragging || hoverActive }
+
+    private func setCursor(active: Bool) {
+        guard active != cursorPushed else { return }
+        cursorPushed = active
+        if active {
+            orientation.cursor.push()
+        } else {
+            NSCursor.pop()
+        }
+    }
+
+    var body: some View {
+        Divider()
+            .overlay { if isActive { Color(nsColor: Theme.dragging) } }
+            .overlay {
+                // The line is one point wide; this makes it easy to grab.
+                Color.clear
+                    .frame(
+                        width: orientation == .vertical ? 9 : nil,
+                        height: orientation == .horizontal ? 9 : nil
+                    )
+                    .contentShape(Rectangle())
+                    .onHover { inside in
+                        pointerInside = inside
+                        hoverTask?.cancel()
+                        hoverTask = nil
+                        if inside {
+                            guard !isDragging, !hoverActive else { return }
+                            hoverTask = Task { @MainActor in
+                                try? await Task.sleep(for: .milliseconds(200))
+                                guard !Task.isCancelled, pointerInside, !isDragging else { return }
+                                hoverTask = nil
+                                hoverActive = true
+                                setCursor(active: true)
+                            }
+                        } else {
+                            hoverActive = false
+                            setCursor(active: isDragging)
+                        }
+                    }
+                    .gesture(
+                        DragGesture(minimumDistance: 0, coordinateSpace: .global)
+                            .onChanged { drag in
+                                hoverTask?.cancel()
+                                hoverTask = nil
+                                setCursor(active: true)
+                                onDragChanged(drag.translation)
+                            }
+                            .onEnded { _ in
+                                onDragEnded()
+                                hoverActive = pointerInside
+                                setCursor(active: pointerInside)
+                            })
+            }
+            .onDisappear {
+                hoverTask?.cancel()
+                hoverTask = nil
+                pointerInside = false
+                hoverActive = false
+                setCursor(active: false)
+            }
+            .zIndex(1)
+    }
+}
+
+/// Attaches a `SidebarDividerOverlayView` over `NavigationSplitView`'s underlying
+/// `NSSplitView` divider so the main sidebar resize border uses the same 200ms
+/// hover dwell and blue drag indicator as the custom pane dividers.
+private struct SidebarDividerInstaller: NSViewRepresentable {
+    func makeNSView(context: Context) -> SidebarDividerProbeView {
+        SidebarDividerProbeView()
+    }
+
+    func updateNSView(_ view: SidebarDividerProbeView, context: Context) {
+        view.attachIfNeeded()
+    }
+
+    static func dismantleNSView(_ view: SidebarDividerProbeView, coordinator: ()) {
+        view.detach()
+    }
+}
+
+private final class SidebarDividerProbeView: NSView {
+    private var overlay: SidebarDividerOverlayView?
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil {
+            detach()
+        } else {
+            attachIfNeeded()
+        }
+    }
+
+    override func layout() {
+        super.layout()
+        attachIfNeeded()
+    }
+
+    func attachIfNeeded() {
+        guard window != nil else { return }
+        if let overlay {
+            overlay.syncFrame()
+            return
+        }
+        var current = superview
+        while let candidate = current {
+            if let splitView = candidate as? NSSplitView,
+               let container = splitView.superview
+            {
+                let view = SidebarDividerOverlayView(splitView: splitView)
+                container.addSubview(view, positioned: .above, relativeTo: splitView)
+                view.syncFrame()
+                overlay = view
+                return
+            }
+            current = candidate.superview
+        }
+    }
+
+    func detach() {
+        overlay?.detach()
+        overlay = nil
+    }
+}
+
+private final class SidebarDividerOverlayView: NSView {
+    static let reach: CGFloat = 4
+    static let hoverDelay: TimeInterval = 0.2
+
+    private weak var splitView: NSSplitView?
+    private weak var observedSidebar: NSView?
+    private var observers: [NSObjectProtocol] = []
+    private var tracking: NSTrackingArea?
+    private var hoverWorkItem: DispatchWorkItem?
+    private var dragStartX: CGFloat = 0
+    private var initialDividerX: CGFloat = 0
+    private var isFloatingSidebar = false
+
+    var isActive: Bool { dragging || hoverActive }
+
+    private var hoverActive = false {
+        didSet {
+            guard hoverActive != oldValue else { return }
+            needsDisplay = true
+            window?.invalidateCursorRects(for: self)
+            if !dragging {
+                (hoverActive ? NSCursor.resizeLeftRight : NSCursor.arrow).set()
+            }
+        }
+    }
+
+    private var dragging = false {
+        didSet {
+            guard dragging != oldValue else { return }
+            if dragging {
+                NSCursor.resizeLeftRight.push()
+            } else {
+                NSCursor.pop()
+            }
+            needsDisplay = true
+            window?.invalidateCursorRects(for: self)
+        }
+    }
+
+    override var isFlipped: Bool { true }
+
+    override var isHidden: Bool {
+        didSet {
+            if isHidden { cancelHover() }
+        }
+    }
+
+    init(splitView: NSSplitView) {
+        self.splitView = splitView
+        super.init(frame: .zero)
+        installObservers(for: splitView)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+
+    private func installObservers(for splitView: NSSplitView) {
+        splitView.postsFrameChangedNotifications = true
+        let center = NotificationCenter.default
+        let sync: @Sendable (Notification) -> Void = { [weak self] _ in
+            MainActor.assumeIsolated { self?.syncFrame() }
+        }
+        observers.append(center.addObserver(
+            forName: NSSplitView.didResizeSubviewsNotification, object: splitView, queue: .main, using: sync))
+        observers.append(center.addObserver(
+            forName: NSView.frameDidChangeNotification, object: splitView, queue: .main, using: sync))
+        observeSidebarIfNeeded()
+    }
+
+    private func observeSidebarIfNeeded() {
+        guard let sidebar = splitView?.arrangedSubviews.first, sidebar !== observedSidebar else { return }
+        observedSidebar = sidebar
+        sidebar.postsFrameChangedNotifications = true
+        let token = NotificationCenter.default.addObserver(
+            forName: NSView.frameDidChangeNotification, object: sidebar, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.syncFrame() }
+        }
+        observers.append(token)
+    }
+
+    func detach() {
+        for token in observers { NotificationCenter.default.removeObserver(token) }
+        observers.removeAll()
+        cancelHover()
+        if dragging { dragging = false }
+        removeFromSuperview()
+    }
+
+    private func cancelHover() {
+        hoverWorkItem?.cancel()
+        hoverWorkItem = nil
+        hoverActive = false
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow == nil {
+            cancelHover()
+            if dragging { dragging = false }
+        }
+        super.viewWillMove(toWindow: newWindow)
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(
+            rect: .zero,
+            options: [.mouseEnteredAndExited, .cursorUpdate, .activeInKeyWindow, .inVisibleRect],
+            owner: self
+        )
+        addTrackingArea(area)
+        tracking = area
+    }
+
+    override func resetCursorRects() {
+        addCursorRect(bounds, cursor: isActive ? .resizeLeftRight : .arrow)
+    }
+
+    override func cursorUpdate(with event: NSEvent) {
+        (isActive ? NSCursor.resizeLeftRight : NSCursor.arrow).set()
+    }
+
+    func syncFrame() {
+        observeSidebarIfNeeded()
+        guard let splitView,
+              let container = superview,
+              splitView.arrangedSubviews.count >= 2
+        else {
+            if !dragging { isHidden = true }
+            return
+        }
+        let sidebar = splitView.arrangedSubviews[0]
+        let detail = splitView.arrangedSubviews[1]
+        let collapsed = splitView.isSubviewCollapsed(sidebar) || sidebar.isHidden || sidebar.frame.width < 1
+        if collapsed {
+            if !dragging { isHidden = true }
+            return
+        }
+        isHidden = false
+        let floating = detail.frame.minX < sidebar.frame.maxX - 1
+        if floating != isFloatingSidebar {
+            isFloatingSidebar = floating
+            needsDisplay = true
+        }
+        let dividerX = sidebar.frame.maxX
+        let rectInSplit = NSRect(
+            x: dividerX - Self.reach,
+            y: 0,
+            width: Self.reach * 2 + 1,
+            height: splitView.bounds.height
+        )
+        let nextFrame = container.convert(rectInSplit, from: splitView)
+        if frame != nextFrame {
+            frame = nextFrame
+            window?.invalidateCursorRects(for: self)
+        }
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        guard !dragging, !hoverActive else { return }
+        hoverWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, !self.isHidden, !self.dragging, let window = self.window, window.isKeyWindow else { return }
+            let point = self.convert(window.mouseLocationOutsideOfEventStream, from: nil)
+            guard self.bounds.contains(point) else { return }
+            self.hoverWorkItem = nil
+            self.hoverActive = true
+        }
+        hoverWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.hoverDelay, execute: work)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        hoverWorkItem?.cancel()
+        hoverWorkItem = nil
+        if !dragging {
+            hoverActive = false
+        }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard let splitView, let sidebar = splitView.arrangedSubviews.first else { return }
+        hoverWorkItem?.cancel()
+        hoverWorkItem = nil
+        dragStartX = splitView.convert(event.locationInWindow, from: nil).x
+        initialDividerX = sidebar.frame.maxX
+        dragging = true
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard dragging, let splitView else { return }
+        let currentX = splitView.convert(event.locationInWindow, from: nil).x
+        splitView.setPosition(initialDividerX + (currentX - dragStartX), ofDividerAt: 0)
+        syncFrame()
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard dragging else { return }
+        dragging = false
+        syncFrame()
+        let inside = !isHidden && bounds.contains(convert(event.locationInWindow, from: nil))
+        hoverActive = inside
+        if !inside {
+            window?.invalidateCursorRects(for: self)
+        }
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        guard let splitView, let container = splitView.superview else {
+            super.scrollWheel(with: event)
+            return
+        }
+        let target = splitView.hitTest(container.convert(event.locationInWindow, from: nil))
+        (target ?? splitView).scrollWheel(with: event)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard isActive else { return }
+        Theme.dragging.setFill()
+        if isFloatingSidebar {
+            let inset = min(20, bounds.height / 4)
+            let line = NSRect(x: Self.reach, y: inset, width: 1, height: max(0, bounds.height - inset * 2))
+            NSBezierPath(roundedRect: line, xRadius: 0.5, yRadius: 0.5).fill()
+        } else {
+            NSRect(x: Self.reach, y: 0, width: 1, height: bounds.height).fill()
         }
     }
 }
