@@ -343,6 +343,9 @@ struct Sidebar: View {
     @State private var hoveredHeader: String?
     @State private var hoveredRow: SidebarRowKey?
     @State private var hoveringTriage = false
+    #if DEBUG
+    @State private var hoveringReload = false
+    #endif
     @State private var pinDrag: PinDrag?
     @State private var pinHeights: [String: CGFloat] = [:]
     @State private var renamingRow: SidebarRowKey?
@@ -799,12 +802,18 @@ struct Sidebar: View {
                 DevReload.shared.reloadNow(app: app)
             } label: {
                 Text("Reload Changes")
-                    .font(.system(size: 11.5, weight: .medium))
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(Color.white)
                     .lineLimit(1)
-                    .padding(.horizontal, 6)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(
+                        Capsule()
+                            .fill(Color.blue.opacity(hoveringReload ? 0.85 : 1.0))
+                    )
             }
-            .buttonStyle(.borderedProminent)
-            .tint(.blue)
+            .buttonStyle(.plain)
+            .onHover { hoveringReload = $0 }
             .help("Relaunch with the new debug build (⌘⇧R)")
         }
     }
@@ -888,8 +897,15 @@ struct Sidebar: View {
         #if DEBUG
         .toolbar {
             if DevReload.shared.buildStatus != .idle {
-                ToolbarItem {
-                    reloadChangesToolbarItem
+                if #available(macOS 26, *), DevReload.shared.buildStatus == .ready {
+                    ToolbarItem {
+                        reloadChangesToolbarItem
+                    }
+                    .sharedBackgroundVisibility(.hidden)
+                } else {
+                    ToolbarItem {
+                        reloadChangesToolbarItem
+                    }
                 }
             }
         }
