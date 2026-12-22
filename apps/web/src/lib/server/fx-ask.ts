@@ -1,7 +1,7 @@
 import "server-only";
 
 import { spawn } from "node:child_process";
-import { chmod, copyFile, lstat, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, copyFile, lstat, mkdir, mkdtemp, open, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
@@ -19,12 +19,145 @@ import {
 
 export class FxError extends Error {}
 
-function sanitizeDiagnostic(raw: string): string {
+function redactSecrets(raw: string): string {
   return raw
     .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, "Bearer [REDACTED]")
-    .replace(/(_vercel_jwt|x-vercel-protection-bypass)=[^;\s]+/gi, "$1=[REDACTED]")
-    .trim()
-    .slice(0, 600);
+    .replace(/(_vercel_jwt|x-vercel-protection-bypass)=[^;\s]+/gi, "$1=[REDACTED]");
+}
+
+function sanitizeDiagnostic(raw: string): string {
+  return redactSecrets(raw).trim().slice(0, 600);
+}
+
+function prettyJsonString(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) return raw;
+  try {
+    return JSON.stringify(JSON.parse(trimmed), null, 2);
+  } catch {
+    return raw;
+  }
+}
+
+const MAX_SESSION_BLOB_BYTES = 512 * 1024;
+
+class FxSessionLogReader {
+  private readonly fxHome?: string;
+  private sessionDir: string | null = null;
+  private byteOffset = 0;
+  readonly inputsByCallId = new Map<string, string>();
+  readonly outputsByCallId = new Map<string, string>();
+
+  constructor(fxHome?: string) {
+    this.fxHome = fxHome;
+  }
+
+  setSessionId(raw: unknown): void {
+    if (this.sessionDir || !this.fxHome || typeof raw !== "string") return;
+    if (!/^[A-Za-z0-9_-]{1,128}$/.test(raw)) return;
+    this.sessionDir = path.join(this.fxHome, "sessions", "v2", raw);
+  }
+
+  private async readBlob(artifactRef: string): Promise<string | undefined> {
+    if (!this.sessionDir) return undefined;
+    const match = /[0-9a-f]{64}/.exec(artifactRef);
+    if (!match) return undefined;
+    const blobPath = path.join(this.sessionDir, "blobs", match[0]);
+    try {
+      const fh = await open(blobPath, "r");
+      try {
+        const buf = Buffer.allocUnsafe(MAX_SESSION_BLOB_BYTES + 1);
+        const { bytesRead } = await fh.read(buf, 0, buf.length, 0);
+        if (bytesRead <= 0) return undefined;
+        const truncated = bytesRead > MAX_SESSION_BLOB_BYTES;
+        const text = buf.subarray(0, truncated ? MAX_SESSION_BLOB_BYTES : bytesRead).toString("utf8");
+        return truncated ? `${text}\n…(truncated)` : text;
+      } finally {
+        await fh.close();
+      }
+    } catch {
+      return undefined;
+    }
+  }
+
+  async sync(): Promise<string[]> {
+    if (!this.sessionDir) return [];
+    const logPath = path.join(this.sessionDir, "log.jsonl");
+    let completeBuf: Buffer;
+    try {
+      const fh = await open(logPath, "r");
+      try {
+        const st = await fh.stat();
+        if (st.size <= this.byteOffset) return [];
+        const toRead = st.size - this.byteOffset;
+        const buf = Buffer.allocUnsafe(toRead);
+        const { bytesRead } = await fh.read(buf, 0, toRead, this.byteOffset);
+        if (bytesRead <= 0) return [];
+        const slice = buf.subarray(0, bytesRead);
+        const lastNl = slice.lastIndexOf(10);
+        if (lastNl < 0) return [];
+        completeBuf = slice.subarray(0, lastNl + 1);
+        this.byteOffset += completeBuf.length;
+      } finally {
+        await fh.close();
+      }
+    } catch {
+      return [];
+    }
+
+    const newReasonings: string[] = [];
+    for (const rawLine of completeBuf.toString("utf8").split("\n")) {
+      const trimmed = rawLine.trim();
+      if (!trimmed) continue;
+      let obj: Record<string, unknown>;
+      try {
+        const parsed: unknown = JSON.parse(trimmed);
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) continue;
+        obj = parsed as Record<string, unknown>;
+      } catch {
+        continue;
+      }
+      if (obj.kind !== "item" || typeof obj.type !== "string" || !obj.data || typeof obj.data !== "object") continue;
+      const data = obj.data as Record<string, unknown>;
+
+      if (obj.type === "tool_running" || obj.type === "tool_call") {
+        if (typeof data.call_id === "string" && data.call_id && typeof data.arguments_json === "string" && data.arguments_json) {
+          this.inputsByCallId.set(data.call_id, redactSecrets(prettyJsonString(data.arguments_json)));
+        }
+      } else if (obj.type === "tool_result") {
+        if (typeof data.call_id === "string" && data.call_id) {
+          const blob = typeof data.artifact_ref === "string" ? await this.readBlob(data.artifact_ref) : undefined;
+          if (blob) {
+            this.outputsByCallId.set(data.call_id, redactSecrets(blob));
+          } else if (typeof data.preview === "string" && data.preview && !this.outputsByCallId.has(data.call_id)) {
+            this.outputsByCallId.set(data.call_id, redactSecrets(data.preview));
+          }
+        }
+      } else if (obj.type === "assistant") {
+        const replay = data.provider_replay && typeof data.provider_replay === "object"
+          ? (data.provider_replay as Record<string, unknown>)
+          : null;
+        if (replay && typeof replay.parts_json === "string") {
+          try {
+            const parts: unknown = JSON.parse(replay.parts_json);
+            if (Array.isArray(parts)) {
+              for (const part of parts) {
+                if (part && typeof part === "object") {
+                  const p = part as Record<string, unknown>;
+                  if (p.type === "reasoning" && typeof p.text === "string" && p.text.trim()) {
+                    newReasonings.push(p.text);
+                  }
+                }
+              }
+            }
+          } catch {
+            // Ignore malformed parts_json.
+          }
+        }
+      }
+    }
+    return newReasonings;
+  }
 }
 
 function formatPayload(value: unknown): string | undefined {
@@ -66,6 +199,25 @@ function extractUsage(raw: unknown): FxUsage | undefined {
   return { inputTokens, outputTokens, cacheReadTokens, cacheWriteTokens };
 }
 
+function parseSseTraceLine(line: string): { isTrace: boolean; status?: string; reset?: boolean } {
+  const match = /^\d+\s+\[sse\]\s+event\s+type=([^\s]+)/.exec(line.trim());
+  if (!match) return { isTrace: false };
+  const eventType = match[1];
+  if (eventType === "reasoning-start" || eventType === "reasoning-delta" || eventType === "reasoning" || eventType === "thinking") {
+    return { isTrace: true, status: "Thinking…" };
+  }
+  if (eventType === "tool-input-start" || eventType === "tool-input-delta" || eventType === "tool-call") {
+    return { isTrace: true, status: "Preparing tool call…" };
+  }
+  if (eventType === "text-start" || eventType === "text-delta") {
+    return { isTrace: true, status: "Generating…" };
+  }
+  if (eventType === "finish") {
+    return { isTrace: true, reset: true };
+  }
+  return { isTrace: true };
+}
+
 export interface FxAskOptions {
   model?: string;
   effort?: string;
@@ -90,23 +242,57 @@ export async function askFx(
   const startedAt = Date.now();
   const offsetMs = () => Math.max(0, Date.now() - startedAt);
   const activeSystem = options?.systemPrompt?.trim() || undefined;
-  const args = ["ask", "--stream-events", "--no-save", "--auto"];
+  const args = ["ask", "--stream-events", "--auto"];
   if (options?.model) args.push("--model", options.model);
   if (options?.effort) args.push("--effort", options.effort);
   if (activeSystem) args.push("--system", activeSystem);
 
+  const spawnEnv: Record<string, string | undefined> = { ...(options?.env ?? process.env) };
+  if (onEvent) {
+    spawnEnv.FX_TRACE = "1";
+    spawnEnv.FX_TRACE_STDERR = "1";
+    spawnEnv.FX_TRACE_SCOPES = "sse";
+  }
+
   const child = spawn(bin, args, {
     cwd,
-    env: (options?.env ?? process.env) as NodeJS.ProcessEnv,
+    env: spawnEnv as NodeJS.ProcessEnv,
     stdio: ["pipe", "pipe", "pipe"],
   });
   const abort = () => { child.kill("SIGKILL"); };
   signal.addEventListener("abort", abort, { once: true });
 
   let stderrBuf = "";
-  child.stderr.on("data", (chunk: Buffer) => {
+  let stderrPending = "";
+  let lastLiveStatus: string | null = null;
+  const consumeStderrLine = (rawLine: string) => {
+    const parsed = parseSseTraceLine(rawLine);
+    if (parsed.isTrace) {
+      if (parsed.reset) {
+        lastLiveStatus = null;
+      } else if (parsed.status && parsed.status !== lastLiveStatus) {
+        lastLiveStatus = parsed.status;
+        onEvent?.({ type: "status", text: parsed.status });
+      }
+      return;
+    }
     if (stderrBuf.length < 16_384) {
-      stderrBuf += chunk.toString("utf8");
+      stderrBuf += (stderrBuf ? "\n" : "") + rawLine;
+    }
+  };
+  child.stderr.on("data", (chunk: Buffer) => {
+    stderrPending += chunk.toString("utf8");
+    let nl = stderrPending.indexOf("\n");
+    while (nl >= 0) {
+      consumeStderrLine(stderrPending.slice(0, nl));
+      stderrPending = stderrPending.slice(nl + 1);
+      nl = stderrPending.indexOf("\n");
+    }
+  });
+  child.stderr.on("end", () => {
+    if (stderrPending) {
+      consumeStderrLine(stderrPending);
+      stderrPending = "";
     }
   });
   let bytes = 0;
@@ -131,11 +317,36 @@ export async function askFx(
 
   record("client→fx", "ask", `fx ask (${options?.serverLabel ?? "fx"})`);
 
+  const sessionReader = new FxSessionLogReader(spawnEnv.FX_HOME);
   const calls = new Map<string, FxToolCall>();
   const callStartMs = new Map<string, number>();
   let streamedText = "";
   let streamedThinking = "";
   let resultObj: Record<string, unknown> | null = null;
+
+  const syncSessionLog = async (backfillExistingCalls = false) => {
+    const reasonings = await sessionReader.sync();
+    for (const block of reasonings) {
+      const fragment = streamedThinking ? `\n\n${block}` : block;
+      streamedThinking += fragment;
+      onEvent?.({ type: "thinking_delta", text: fragment });
+    }
+    if (backfillExistingCalls) {
+      for (const [cid, existing] of calls) {
+        const fullInput = sessionReader.inputsByCallId.get(cid);
+        const fullOutput = sessionReader.outputsByCallId.get(cid);
+        if ((fullInput && existing.input !== fullInput) || (fullOutput && existing.output !== fullOutput)) {
+          const updated: FxToolCall = {
+            ...existing,
+            input: fullInput ?? existing.input,
+            output: fullOutput ?? existing.output,
+          };
+          calls.set(cid, updated);
+          onEvent?.({ type: "tool_call", call: updated });
+        }
+      }
+    }
+  };
 
   child.stdin.on("error", () => { /* Process may exit before consuming stdin. */ });
   child.stdin.end(prompt);
@@ -161,6 +372,7 @@ export async function askFx(
 
       const type = typeof message.type === "string" ? message.type : "";
       if (type === "turn_start") {
+        sessionReader.setSessionId(message.session_id);
         const model = typeof message.model === "string" ? message.model : "";
         const provider = typeof message.provider === "string" ? message.provider : "";
         const parts = [model, provider].filter(Boolean);
@@ -178,13 +390,16 @@ export async function askFx(
           onEvent?.({ type: "thinking_delta", text: fragment });
         }
       } else if (type === "tool_start") {
+        await syncSessionLog();
         const callId = (typeof message.call_id === "string" && message.call_id)
           || (typeof message.id === "string" && message.id)
           || `call-${calls.size + 1}`;
         const rawName = typeof message.name === "string" && message.name ? message.name : "Tool";
         const target = typeof message.target === "string" ? message.target.trim() : "";
         const parsed = parseMcpToolName(rawName);
-        const input = formatPayload(message.input ?? message.arguments) || (target || undefined);
+        const input = sessionReader.inputsByCallId.get(callId)
+          || formatPayload(message.input ?? message.arguments)
+          || (target || undefined);
         const entry: FxToolCall = {
           id: callId,
           name: rawName,
@@ -199,6 +414,7 @@ export async function askFx(
         const label = parsed.tool ?? rawName;
         record("fx→client", "tool_start", target ? `${label} (${target})` : `${label} · started`, message);
       } else if (type === "tool_end") {
+        await syncSessionLog();
         const callId = (typeof message.call_id === "string" && message.call_id)
           || (typeof message.id === "string" && message.id)
           || `call-${calls.size + 1}`;
@@ -209,14 +425,17 @@ export async function askFx(
         const parsed = parseMcpToolName(rawName);
         const start = callStartMs.get(callId);
         const error = typeof message.error === "string" && message.error ? sanitizeDiagnostic(message.error) : prev?.error;
-        const output = formatPayload(message.output ?? message.result) ?? prev?.output;
+        const input = sessionReader.inputsByCallId.get(callId) ?? prev?.input;
+        const output = formatPayload(message.output ?? message.result)
+          ?? sessionReader.outputsByCallId.get(callId)
+          ?? prev?.output;
         const entry: FxToolCall = {
           id: callId,
           name: prev?.name ?? rawName,
           status,
           server: prev?.server ?? parsed.server,
           tool: prev?.tool ?? parsed.tool,
-          input: prev?.input,
+          input,
           output,
           error,
           durationMs: start !== undefined ? Math.max(0, offsetMs() - start) : prev?.durationMs,
@@ -226,6 +445,8 @@ export async function askFx(
         const label = entry.tool ?? entry.name;
         record("fx→client", "tool_end", `${label} · ${status}${error ? ` (${error})` : ""}`, message);
       } else if (type === "result") {
+        sessionReader.setSessionId(message.session_id);
+        await syncSessionLog(true);
         resultObj = message;
         const errStr = typeof message.error === "string" && message.error ? sanitizeDiagnostic(message.error) : "";
         record("fx→client", "result", errStr ? `fx failed: ${errStr}` : `Completed in ${offsetMs()} ms`, message);

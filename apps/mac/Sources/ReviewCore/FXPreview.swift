@@ -222,6 +222,7 @@ public struct FXPreview: Sendable {
     public enum StreamEvent: Sendable {
         case textDelta(String)
         case thinkingDelta(String)
+        case status(String)
         case toolCall(Answer.Call)
         case debugEvent(Answer.DebugEvent)
     }
@@ -737,7 +738,7 @@ public struct FXPreview: Sendable {
         let fullPrompt = Self.composePrompt(prompt, history: history)
         let startedAt = Date()
         let data: Data
-        var askArgs = ["ask", "--stream-events", "--no-save", "--auto"]
+        var askArgs = ["ask", "--stream-events", "--auto"]
         if let validatedModel { askArgs += ["--model", validatedModel] }
         if let validatedEffort { askArgs += ["--effort", validatedEffort] }
         if let validatedSystem { askArgs += ["--system", validatedSystem] }
@@ -920,6 +921,7 @@ public struct FXPreview: Sendable {
 
         var isolatedProfileTempDir: URL?
         defer { if let dir = isolatedProfileTempDir { try? files.removeItem(at: dir) } }
+        var isolatedFXHome: URL?
 
         let process = Process()
         process.executableURL = URL(fileURLWithPath: resolved.path)
@@ -928,6 +930,7 @@ public struct FXPreview: Sendable {
         if let endpoint {
             // Only this HTTP endpoint is visible to fx during preview inspection and ask.
             let profile = cwd.appendingPathComponent(".fx")
+            isolatedFXHome = profile
             try files.createDirectory(at: profile, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
             if prompt != nil {
                 populateIsolatedFXHome(
@@ -968,6 +971,7 @@ public struct FXPreview: Sendable {
             let tempRoot = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             isolatedProfileTempDir = tempRoot
             let profile = tempRoot.appendingPathComponent(".fx")
+            isolatedFXHome = profile
             try files.createDirectory(at: profile, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             populateIsolatedFXHome(
                 at: profile,
@@ -980,27 +984,115 @@ public struct FXPreview: Sendable {
         } else {
             process.environment = runtime.processEnvironment(for: resolved)
         }
+        if prompt != nil, onEvent != nil {
+            var env = process.environment ?? runtime.processEnvironment(for: resolved)
+            env["FX_TRACE"] = "1"
+            env["FX_TRACE_STDERR"] = "1"
+            env["FX_TRACE_SCOPES"] = "sse"
+            process.environment = env
+        }
         let input = Pipe(), output = Pipe(), errPipe = Pipe()
         process.standardInput = input
         process.standardOutput = output
         process.standardError = errPipe
         // Drain stderr asynchronously into a bounded buffer so a chatty CLI can never block on pipe backpressure.
+        // Also parses FX_TRACE SSE phase markers into live StreamEvent.status updates without polluting error text.
         final class StderrBox: @unchecked Sendable {
             private let lock = NSLock()
             private var data = Data()
-            func append(_ chunk: Data) {
-                lock.lock()
-                defer { lock.unlock() }
-                let remaining = 16_384 - data.count
-                if remaining > 0 { data.append(chunk.prefix(remaining)) }
+            private var pendingLine = ""
+            private var lastStatus: String?
+            private let onStatus: (@Sendable (String) -> Void)?
+
+            init(onStatus: (@Sendable (String) -> Void)?) {
+                self.onStatus = onStatus
             }
+
+            private static func parseSSETrace(_ line: String) -> (isTrace: Bool, status: String?, reset: Bool) {
+                let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard let marker = trimmed.range(of: " [sse] event type=") else {
+                    return (false, nil, false)
+                }
+                let prefix = trimmed[..<marker.lowerBound]
+                guard !prefix.isEmpty, prefix.allSatisfy(\.isNumber) else {
+                    return (false, nil, false)
+                }
+                let rest = trimmed[marker.upperBound...]
+                let eventType = String(rest.prefix { !$0.isWhitespace })
+                switch eventType {
+                case "reasoning-start", "reasoning-delta", "reasoning", "thinking":
+                    return (true, "Thinking…", false)
+                case "tool-input-start", "tool-input-delta", "tool-call":
+                    return (true, "Preparing tool call…", false)
+                case "text-start", "text-delta":
+                    return (true, "Generating…", false)
+                case "finish":
+                    return (true, nil, true)
+                default:
+                    return (true, nil, false)
+                }
+            }
+
+            private func handleLineLocked(_ line: String) -> String? {
+                let parsed = Self.parseSSETrace(line)
+                if parsed.isTrace {
+                    if parsed.reset {
+                        lastStatus = nil
+                        return nil
+                    }
+                    if let status = parsed.status, status != lastStatus {
+                        lastStatus = status
+                        return status
+                    }
+                    return nil
+                }
+                let withNewline = Data((data.isEmpty ? line : "\n" + line).utf8)
+                let remaining = 16_384 - data.count
+                if remaining > 0 { data.append(withNewline.prefix(remaining)) }
+                return nil
+            }
+
+            func append(_ chunk: Data) {
+                guard let text = String(data: chunk, encoding: .utf8) else { return }
+                var toEmit: [String] = []
+                lock.lock()
+                pendingLine.append(text)
+                while let nl = pendingLine.firstIndex(of: "\n") {
+                    let line = String(pendingLine[..<nl])
+                    pendingLine.removeSubrange(...nl)
+                    if let status = handleLineLocked(line) {
+                        toEmit.append(status)
+                    }
+                }
+                lock.unlock()
+                if let onStatus {
+                    for status in toEmit { onStatus(status) }
+                }
+            }
+
+            func finish() {
+                var toEmit: String?
+                lock.lock()
+                if !pendingLine.isEmpty {
+                    let line = pendingLine
+                    pendingLine = ""
+                    toEmit = handleLineLocked(line)
+                }
+                lock.unlock()
+                if let status = toEmit { onStatus?(status) }
+            }
+
             var text: String {
                 lock.lock()
                 defer { lock.unlock() }
                 return String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             }
         }
-        let stderrBox = StderrBox()
+        let onStatusCallback: (@Sendable (String) -> Void)? = onEvent.map { cb in
+            let forward: @Sendable (String) -> Void = { status in cb(.status(status)) }
+            return forward
+        }
+        let stderrBox = StderrBox(onStatus: onStatusCallback)
         let errReadDone = DispatchSemaphore(value: 0)
         // A fast probe can exit before the pipe reader runs. Observe termination
         // before launch instead of spinning a worker run loop in waitUntilExit().
@@ -1014,6 +1106,7 @@ public struct FXPreview: Sendable {
                 if chunk.isEmpty { break }
                 stderrBox.append(chunk)
             }
+            stderrBox.finish()
             errReadDone.signal()
         }
         let stop: @Sendable () -> Void = {
@@ -1029,6 +1122,7 @@ public struct FXPreview: Sendable {
         }
         defer { timeout?.cancel() }
 
+        let sessionHome = isolatedFXHome
         let data: Data = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 DispatchQueue.global(qos: .userInitiated).async {
@@ -1043,8 +1137,9 @@ public struct FXPreview: Sendable {
                         if arguments.contains("--stream-events") {
                             data = try Self.streamAsk(
                                 output: output.fileHandleForReading,
-                                serverLabel: endpoint?.absoluteString ?? "fx",
+                                serverLabel: endpoint?.absoluteString ?? scopedServer ?? "fx",
                                 systemPrompt: systemPrompt,
+                                sessionHome: sessionHome,
                                 onEvent: onEvent
                             )
                         } else {

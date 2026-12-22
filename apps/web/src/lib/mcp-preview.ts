@@ -98,6 +98,7 @@ export interface FxAnswer {
 export type FxStreamEvent =
   | { type: "text_delta"; text: string }
   | { type: "thinking_delta"; text: string }
+  | { type: "status"; text: string }
   | { type: "tool_call"; call: FxToolCall }
   | { type: "event"; event: FxDebugEvent }
   | { type: "done"; answer: FxAnswer }

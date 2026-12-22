@@ -159,7 +159,7 @@ describe("MCP preview", () => {
       mkdirSync(path.join(root, ".fx"), { recursive: true });
       writeFileSync(path.join(root, ".fx/settings.json"), '{"default_model":"openai/gpt-5"}');
       writeFileSync(path.join(root, ".local/bin/fx"), `#!/bin/sh
-test "$1" = ask && test "$2" = --stream-events && test "$3" = --no-save && test "$4" = --auto || exit 1
+test "$1" = ask && test "$2" = --stream-events && test "$3" = --auto || exit 1
 test -n "$FX_HOME" && test -f "$FX_HOME/mcp.json" && test -f "$FX_HOME/settings.json" || exit 1
 test ! -L "$FX_HOME/settings.json" || exit 1
 case "$(/bin/cat "$FX_HOME/settings.json")" in *default_model*) ;; *) exit 1 ;; esac
@@ -168,12 +168,23 @@ case "$(/bin/cat "$FX_HOME/settings.json")" in *web_fetch*) exit 1 ;; *) ;; esac
 case "$(/bin/cat "$FX_HOME/mcp.json")" in *https://example.vercel.app/api/mcp*) ;; *) exit 1 ;; esac
 prompt="$(/bin/cat)"
 case "$prompt" in *try\\ echo*) ;; *) exit 1 ;; esac
-echo '{"type":"turn_start","session_id":"","model":"openai/gpt-5","provider":"openai"}'
-echo '{"type":"thinking_delta","text":"Calling echo"}'
-echo '{"type":"tool_start","call_id":"a","name":"mcp_preview_echo","target":"q=hi"}'
-echo '{"type":"tool_end","call_id":"a","name":"mcp_preview_echo","status":"completed","output":"{\\"ok\\":true}"}'
+sdir="$FX_HOME/sessions/v2/sess_1"
+mkdir -p "$sdir/blobs"
+hash="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+printf '%s' '{"server":"preview","tool":"mcp_preview_echo","result":{"content":[{"type":"text","text":"{\\"ok\\":true}"}]}}' > "$sdir/blobs/$hash"
+echo '{"type":"turn_start","session_id":"sess_1","model":"openai/gpt-5","provider":"openai"}'
+echo '1797905463114 [sse] event type=reasoning-start bytes=35' >&2
+echo '1797905463116 [sse] event type=reasoning-delta bytes=206' >&2
+echo '1797905463119 [sse] event type=tool-input-start bytes=40' >&2
+printf '%s\\n' '{"kind":"item","type":"tool_running","data":{"call_id":"a","tool_name":"mcp_preview_echo","arguments_json":"{\\"q\\":\\"hi\\"}"}}' >> "$sdir/log.jsonl"
+echo '{"type":"tool_start","call_id":"a","name":"mcp_preview_echo","target":""}'
+printf '%s\\n' '{"kind":"item","type":"assistant","data":{"text":"","provider_replay":{"parts_json":"[{\\"type\\":\\"reasoning\\",\\"text\\":\\"Calling echo\\"}]"}}}' >> "$sdir/log.jsonl"
+printf '%s\\n' "{\\"kind\\":\\"item\\",\\"type\\":\\"tool_result\\",\\"data\\":{\\"call_id\\":\\"a\\",\\"tool_name\\":\\"mcp_preview_echo\\",\\"status\\":\\"success\\",\\"artifact_ref\\":\\"result-$hash.txt\\"}}" >> "$sdir/log.jsonl"
+echo '{"type":"tool_end","call_id":"a","name":"mcp_preview_echo","status":"completed"}'
+echo '1797905463121 [sse] event type=text-start bytes=30' >&2
 echo '{"type":"text_delta","text":"done"}'
-echo '{"type":"result","final_output":"done","exit_code":0,"model":"openai/gpt-5","usage":{"input_tokens":88,"output_tokens":21}}'
+echo '1797905463141 [sse] event type=finish bytes=100' >&2
+echo '{"type":"result","session_id":"sess_1","final_output":"done","exit_code":0,"model":"openai/gpt-5","usage":{"input_tokens":88,"output_tokens":21}}'
 `, { mode: 0o700 });
       const streamed: unknown[] = [];
       const result = await previewMcp(root, {
@@ -194,13 +205,18 @@ echo '{"type":"result","final_output":"done","exit_code":0,"model":"openai/gpt-5
             status: "completed",
             server: "preview",
             tool: "echo",
-            input: "q=hi",
-            output: '{"ok":true}',
+            input: expect.stringContaining('"q": "hi"'),
+            output: expect.stringContaining("mcp_preview_echo"),
           }),
         ],
       });
       expect(streamed).toContainEqual({ type: "thinking_delta", text: "Calling echo" });
       expect(streamed).toContainEqual({ type: "text_delta", text: "done" });
+      expect(streamed.filter((ev) => (ev as { type?: string }).type === "status")).toEqual([
+        { type: "status", text: "Thinking…" },
+        { type: "status", text: "Preparing tool call…" },
+        { type: "status", text: "Generating…" },
+      ]);
       expect(streamed).toContainEqual(expect.objectContaining({ type: "tool_call", call: expect.objectContaining({ id: "a", status: "running" }) }));
       expect(streamed).toContainEqual(expect.objectContaining({ type: "tool_call", call: expect.objectContaining({ id: "a", status: "completed" }) }));
       if ("events" in result && result.events) {
@@ -251,9 +267,9 @@ case "$1 $2" in
     case "$(/bin/cat "$FX_HOME/mcp.json")" in *sample*) ;; *) exit 1 ;; esac
     case "$(/bin/cat "$FX_HOME/mcp.json")" in *unrelated*) exit 1 ;; *) ;; esac
     case "$(/bin/cat "$FX_HOME/settings.json")" in *exa_search*deny*) ;; *) exit 1 ;; esac
-    if test "$#" = 4 && test "$3" = --no-save && test "$4" = --auto; then
+    if test "$#" = 3 && test "$3" = --auto; then
       test "$(/bin/cat)" = '--test prompt' && echo '{"type":"result","final_output":"done","exit_code":0}'
-    elif test "$#" = 6 && test "$3" = --no-save && test "$4" = --auto && test "$5" = --system && test "$6" = "Be concise."; then
+    elif test "$#" = 5 && test "$3" = --auto && test "$4" = --system && test "$5" = "Be concise."; then
       test "$(/bin/cat)" = '--test prompt' && echo '{"type":"result","final_output":"done-sys","exit_code":0}'
     else
       exit 1
@@ -475,7 +491,6 @@ echo '{"type":"result","final_output":"done","exit_code":0,"model":"google/gemin
       expect(readFileSync(argsLog, "utf8").trim().split("\n")).toEqual([
         "ask",
         "--stream-events",
-        "--no-save",
         "--auto",
         "--model",
         "google/gemini-4-neon",
@@ -500,7 +515,6 @@ echo '{"type":"result","final_output":"done","exit_code":0,"model":"google/gemin
       expect(readFileSync(argsLog, "utf8").trim().split("\n")).toEqual([
         "ask",
         "--stream-events",
-        "--no-save",
         "--auto",
         "--system",
         "Only use echo.",

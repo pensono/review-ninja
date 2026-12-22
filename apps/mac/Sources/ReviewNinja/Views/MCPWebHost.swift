@@ -796,6 +796,9 @@ final class MCPPageBridge: NSObject, WKScriptMessageHandlerWithReply {
         case .thinkingDelta(let text):
             payload["type"] = "thinking_delta"
             payload["text"] = text
+        case .status(let text):
+            payload["type"] = "status"
+            payload["text"] = text
         case .toolCall(let call):
             payload["type"] = "tool_call"
             payload["call"] = Self.encodeCall(call)

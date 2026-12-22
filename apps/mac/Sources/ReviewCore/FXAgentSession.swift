@@ -3,11 +3,14 @@ import OSLog
 
 extension FXPreview {
     /// Parses `fx ask --stream-events` JSONL stdout into live `StreamEvent` updates and a final
-    /// `Answer`-compatible JSON payload. Also accepts a single legacy `--json` object for compatibility.
+    /// `Answer`-compatible JSON payload. When `sessionHome` points to the disposable temp `FX_HOME`,
+    /// also reads `<sessionHome>/sessions/v2/<session_id>/log.jsonl` + `blobs/` incrementally to hydrate
+    /// full tool inputs, untruncated tool outputs, and model reasoning blocks.
     static func streamAsk(
         output: FileHandle,
         serverLabel: String,
         systemPrompt: String? = nil,
+        sessionHome: URL? = nil,
         onEvent: (@Sendable (StreamEvent) -> Void)? = nil
     ) throws -> Data {
         typealias Object = [String: Any]
@@ -19,6 +22,133 @@ extension FXPreview {
             return trimmed
         }()
 
+        func redactSecrets(_ raw: String) -> String {
+            var out = raw
+            for (pattern, replacement) in [
+                (#"Bearer\s+[A-Za-z0-9._~+/=-]+"#, "Bearer [REDACTED]"),
+                (#"(_vercel_jwt|x-vercel-protection-bypass)=[^;\s]+"#, "$1=[REDACTED]"),
+            ] {
+                if let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) {
+                    let range = NSRange(out.startIndex..., in: out)
+                    out = regex.stringByReplacingMatches(in: out, range: range, withTemplate: replacement)
+                }
+            }
+            return out
+        }
+
+        func prettyJSONString(_ raw: String) -> String {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard (trimmed.hasPrefix("{") || trimmed.hasPrefix("[")),
+                  let data = trimmed.data(using: .utf8),
+                  let obj = try? JSONSerialization.jsonObject(with: data),
+                  JSONSerialization.isValidJSONObject(obj),
+                  let pretty = try? JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted, .sortedKeys]),
+                  let str = String(data: pretty, encoding: .utf8)
+            else { return raw }
+            return str
+        }
+
+        final class SessionLogReader {
+            private let sessionHome: URL?
+            private var sessionDir: URL?
+            private var byteOffset: UInt64 = 0
+            private(set) var inputsByCallID: [String: String] = [:]
+            private(set) var outputsByCallID: [String: String] = [:]
+            private let maxBlobBytes = 512 * 1024
+
+            init(sessionHome: URL?) {
+                self.sessionHome = sessionHome
+            }
+
+            func setSessionID(_ raw: String?) {
+                guard sessionDir == nil, let sessionHome, let raw, !raw.isEmpty, raw.count <= 128 else { return }
+                let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")
+                guard raw.unicodeScalars.allSatisfy({ allowed.contains($0) }) else { return }
+                sessionDir = sessionHome
+                    .appendingPathComponent("sessions", isDirectory: true)
+                    .appendingPathComponent("v2", isDirectory: true)
+                    .appendingPathComponent(raw, isDirectory: true)
+            }
+
+            private func readBlob(artifactRef: String) -> String? {
+                guard let sessionDir else { return nil }
+                // fx names result blobs `result-<64-hex-sha256>.txt` pointing to `blobs/<64-hex-sha256>`.
+                guard let regex = try? NSRegularExpression(pattern: #"[0-9a-f]{64}"#),
+                      let match = regex.firstMatch(in: artifactRef, range: NSRange(artifactRef.startIndex..., in: artifactRef)),
+                      let range = Range(match.range, in: artifactRef)
+                else { return nil }
+                let hash = String(artifactRef[range])
+                let blobURL = sessionDir.appendingPathComponent("blobs", isDirectory: true).appendingPathComponent(hash)
+                guard let fh = try? FileHandle(forReadingFrom: blobURL) else { return nil }
+                defer { try? fh.close() }
+                let chunk = (try? fh.read(upToCount: maxBlobBytes + 1)) ?? Data()
+                guard !chunk.isEmpty else { return nil }
+                let truncated = chunk.count > maxBlobBytes
+                let slice = truncated ? chunk.prefix(maxBlobBytes) : chunk
+                guard let text = String(data: slice, encoding: .utf8) else { return nil }
+                return truncated ? text + "\n…(truncated)" : text
+            }
+
+            /// Reads newly appended lines from `log.jsonl`, updating `inputsByCallID`/`outputsByCallID`
+            /// and returning any newly recorded reasoning blocks.
+            func sync(
+                prettyJSON: (String) -> String,
+                redact: (String) -> String
+            ) -> [String] {
+                guard let sessionDir else { return [] }
+                let logURL = sessionDir.appendingPathComponent("log.jsonl")
+                guard let fh = try? FileHandle(forReadingFrom: logURL) else { return [] }
+                defer { try? fh.close() }
+                let fileSize = (try? fh.seekToEnd()) ?? 0
+                guard fileSize > byteOffset else { return [] }
+                do { try fh.seek(toOffset: byteOffset) } catch { return [] }
+                guard let fresh = try? fh.readToEnd(), !fresh.isEmpty else { return [] }
+                guard let lastNewline = fresh.lastIndex(of: 10) else { return [] }
+                let complete = fresh[...lastNewline]
+                byteOffset += UInt64(complete.count)
+
+                var newReasonings: [String] = []
+                for rawLine in complete.split(separator: 10, omittingEmptySubsequences: true) {
+                    guard let obj = try? JSONSerialization.jsonObject(with: Data(rawLine)) as? Object,
+                          (obj["kind"] as? String) == "item",
+                          let itemType = obj["type"] as? String,
+                          let data = obj["data"] as? Object
+                    else { continue }
+
+                    if itemType == "tool_running" || itemType == "tool_call" {
+                        if let cid = data["call_id"] as? String, !cid.isEmpty,
+                           let args = data["arguments_json"] as? String, !args.isEmpty {
+                            inputsByCallID[cid] = redact(prettyJSON(args))
+                        }
+                    } else if itemType == "tool_result" {
+                        if let cid = data["call_id"] as? String, !cid.isEmpty {
+                            if let ref = data["artifact_ref"] as? String, let blob = readBlob(artifactRef: ref), !blob.isEmpty {
+                                outputsByCallID[cid] = redact(blob)
+                            } else if let preview = data["preview"] as? String, !preview.isEmpty, outputsByCallID[cid] == nil {
+                                outputsByCallID[cid] = redact(preview)
+                            }
+                        }
+                    } else if itemType == "assistant" {
+                        if let replay = data["provider_replay"] as? Object,
+                           let partsRaw = replay["parts_json"] as? String,
+                           let partsData = partsRaw.data(using: .utf8),
+                           let parts = try? JSONSerialization.jsonObject(with: partsData) as? [Object] {
+                            for part in parts {
+                                if (part["type"] as? String) == "reasoning",
+                                   let text = part["text"] as? String,
+                                   !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                    newReasonings.append(text)
+                                }
+                            }
+                        }
+                    }
+                }
+                return newReasonings
+            }
+        }
+
+        let sessionReader = SessionLogReader(sessionHome: sessionHome)
+
         var calls: [Object] = []
         var callIndexByID: [String: Int] = [:]
         var callStartMs: [String: Int] = [:]
@@ -26,6 +156,34 @@ extension FXPreview {
         var streamedText = ""
         var streamedThinking = ""
         var resultObj: Object?
+
+        func syncSessionLog(backfillExistingCalls: Bool = false) {
+            let reasonings = sessionReader.sync(prettyJSON: prettyJSONString, redact: redactSecrets)
+            for block in reasonings {
+                let fragment = streamedThinking.isEmpty ? block : "\n\n" + block
+                streamedThinking += fragment
+                onEvent?(.thinkingDelta(fragment))
+            }
+            if backfillExistingCalls {
+                for idx in calls.indices {
+                    guard let cid = calls[idx]["id"] as? String, !cid.isEmpty else { continue }
+                    var entry = calls[idx]
+                    var changed = false
+                    if let fullInput = sessionReader.inputsByCallID[cid], entry["input"] as? String != fullInput {
+                        entry["input"] = fullInput
+                        changed = true
+                    }
+                    if let fullOutput = sessionReader.outputsByCallID[cid], entry["output"] as? String != fullOutput {
+                        entry["output"] = fullOutput
+                        changed = true
+                    }
+                    if changed {
+                        calls[idx] = entry
+                        emitCallUpdate(entry)
+                    }
+                }
+            }
+        }
 
         func offsetMs() -> Int {
             max(0, Int(Date().timeIntervalSince(startedAt) * 1000))
@@ -92,6 +250,7 @@ extension FXPreview {
             let type = message["type"] as? String
             switch type {
             case "turn_start":
+                sessionReader.setSessionID(message["session_id"] as? String)
                 let model = message["model"] as? String
                 let provider = message["provider"] as? String
                 let parts = [model, provider].compactMap { $0 }.filter { !$0.isEmpty }
@@ -111,6 +270,7 @@ extension FXPreview {
                 }
 
             case "tool_start":
+                syncSessionLog()
                 let callID = (message["call_id"] as? String) ?? (message["id"] as? String) ?? "call-\(calls.count + 1)"
                 let rawName = (message["name"] as? String) ?? "Tool"
                 let target = (message["target"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -127,6 +287,9 @@ extension FXPreview {
                 if let inputObj = message["input"] ?? message["arguments"], let formatted = formatJSON(inputObj), !formatted.isEmpty {
                     entry["input"] = formatted
                 }
+                if let loggedInput = sessionReader.inputsByCallID[callID], !loggedInput.isEmpty {
+                    entry["input"] = loggedInput
+                }
                 callIndexByID[callID] = calls.count
                 callStartMs[callID] = nowMs
                 calls.append(entry)
@@ -136,6 +299,7 @@ extension FXPreview {
                 record(direction: "fx→client", type: "tool_start", summary: summary, payload: message)
 
             case "tool_end":
+                syncSessionLog()
                 let callID = (message["call_id"] as? String) ?? (message["id"] as? String) ?? ""
                 let rawName = (message["name"] as? String) ?? "Tool"
                 let rawStatus = (message["status"] as? String) ?? "completed"
@@ -161,8 +325,13 @@ extension FXPreview {
                 if let errStr = message["error"] as? String, !errStr.isEmpty {
                     entry["error"] = sanitizeDiagnostic(errStr)
                 }
+                if let loggedInput = sessionReader.inputsByCallID[callID], !loggedInput.isEmpty {
+                    entry["input"] = loggedInput
+                }
                 if let outVal = message["output"] ?? message["result"], let formatted = formatJSON(outVal), !formatted.isEmpty {
                     entry["output"] = formatted
+                } else if let loggedOutput = sessionReader.outputsByCallID[callID], !loggedOutput.isEmpty {
+                    entry["output"] = loggedOutput
                 }
                 calls[idx] = entry
                 emitCallUpdate(entry)
@@ -171,6 +340,8 @@ extension FXPreview {
                 record(direction: "fx→client", type: "tool_end", summary: "\(label) · \(normalizedStatus)\(errSuffix)", payload: message)
 
             case "result":
+                sessionReader.setSessionID(message["session_id"] as? String)
+                syncSessionLog(backfillExistingCalls: true)
                 resultObj = message
                 let errStr = message["error"] as? String
                 let summary: String

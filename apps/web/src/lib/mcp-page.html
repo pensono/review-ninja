@@ -3349,7 +3349,11 @@
 
       const onStream = (ev) => {
         if (!ev || typeof ev !== "object") return;
-        if (ev.type === "text_delta" && typeof ev.text === "string") {
+        if (ev.type === "status" && typeof ev.text === "string") {
+          assistantMsg.liveStatus = ev.text;
+          scheduleStreamPatch(assistantMsg);
+        } else if (ev.type === "text_delta" && typeof ev.text === "string") {
+          assistantMsg.liveStatus = null;
           assistantMsg.text += ev.text;
           const last = assistantMsg.timeline[assistantMsg.timeline.length - 1];
           if (last && last.kind === "text") {
@@ -3368,6 +3372,7 @@
           }
           scheduleStreamPatch(assistantMsg);
         } else if (ev.type === "tool_call" && ev.call) {
+          assistantMsg.liveStatus = null;
           const call = ev.call;
           const key = call.id || `call_${assistantMsg.calls.length}`;
           if (!call.id) call.id = key;
@@ -4201,7 +4206,6 @@
 
       const norm = normalizeToolOutput(call);
       const callServer = norm.server;
-      const callTool = norm.tool;
       const displayName = toolDisplayName(call);
       const inputSummary = formatToolInputSummary(call.input);
       const metaText = call.durationMs !== undefined
@@ -4224,15 +4228,10 @@
       const body = el("div", { class: "log-body" });
       const callMeta = [
         callServer ? `server: ${callServer}` : null,
-        callTool ? `tool: ${callTool}` : null,
         call.status ? `status: ${call.status}` : null,
         call.kind ? `kind: ${call.kind}` : null,
         call.id ? `id: ${call.id}` : null,
-        call.durationMs !== undefined ? `duration: ${formatDuration(call.durationMs)}` : null,
       ].filter(Boolean).join(" · ");
-      if (callMeta) {
-        body.append(el("div", { class: "subtle mono", text: callMeta }));
-      }
       if (call.input) {
         body.append(renderCodeSection("Input", call.input, `${detailKey}:in`));
       }
@@ -4299,7 +4298,8 @@
           text: running ? "Waiting for MCP server response…" : "No input/output payload reported by fx for this call.",
         }));
       }
-      if (Array.isArray(rawEvents) && rawEvents.length > 0) {
+      const hasRawEvents = Array.isArray(rawEvents) && rawEvents.length > 0;
+      if (hasRawEvents || callMeta) {
         const rawKey = `${detailKey}:raw`;
         const rawOpen = userToggledDetails.has(rawKey) ? userToggledDetails.get(rawKey) : false;
         body.append(
@@ -4307,10 +4307,14 @@
             el("details", { class: "log-item", open: rawOpen },
               el("summary", {},
                 el("span", { class: "log-label", text: "Protocol" }),
-                el("span", { class: "log-preview sans", text: `Raw tool call frames (${rawEvents.length})` }),
+                el("span", {
+                  class: "log-preview sans",
+                  text: hasRawEvents ? `Raw tool call frames (${rawEvents.length})` : "Metadata",
+                }),
               ),
               el("div", { class: "log-body" },
-                el("div", { class: "trace-list" }, ...rawEvents.map((ev) => renderTraceRow(ev, false))),
+                callMeta ? el("div", { class: "subtle mono", text: callMeta }) : null,
+                hasRawEvents ? el("div", { class: "trace-list" }, ...rawEvents.map((ev) => renderTraceRow(ev, false))) : null,
               ),
             ),
             rawKey,
@@ -4450,9 +4454,9 @@
       return !ok && !failed;
     }
 
-    function streamingStatusText(timeline, calls) {
+    function streamingStatusText(timeline, calls, liveStatus) {
       if (!timeline || timeline.length === 0) {
-        return "Connecting to fx & attaching MCP server…";
+        return liveStatus || "Connecting to fx & attaching MCP server…";
       }
       const last = timeline[timeline.length - 1];
       if (last.kind === "permission") {
@@ -4465,17 +4469,17 @@
       if (running.length > 1) {
         return `Running ${running.length} tools…`;
       }
+      if (liveStatus) return liveStatus;
       if (last.kind === "thinking") return "Thinking…";
       if (last.kind === "text") return "Generating…";
-      if (last.kind === "tool") return "Processing tool result…";
+      if (last.kind === "tool") return "Thinking…";
       if (last.kind === "protocol") {
         const evs = last.events || [];
         const lastType = evs.length ? evs[evs.length - 1].type : "";
-        if (lastType === "ask" || lastType === "turn_start") return "Starting fx…";
-        if (lastType === "tool_start" || lastType === "tool_end") return "Processing tool result…";
-        return "Waiting for model…";
+        if (lastType === "ask") return "Starting fx…";
+        return "Thinking…";
       }
-      return "Generating…";
+      return "Thinking…";
     }
 
     function syncOrderedChildren(parent, desired) {
@@ -4755,7 +4759,7 @@
       }
 
       if (msg.streaming) {
-        const statusLabel = streamingStatusText(timeline, calls);
+        const statusLabel = streamingStatusText(timeline, calls, msg.liveStatus);
         const elapsedText = state.busyStartedPerf
           ? formatLiveDuration(performance.now() - state.busyStartedPerf)
           : formatDuration(Date.now() - (msg.startedAt || state.busyStartedAt || Date.now()));

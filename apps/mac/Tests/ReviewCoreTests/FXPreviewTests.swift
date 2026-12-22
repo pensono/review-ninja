@@ -49,10 +49,10 @@ struct FXPreviewTests {
                 case "$(/bin/cat "$FX_HOME/mcp.json")" in *unrelated*) exit 1 ;; *) ;; esac
                 case "$(/bin/cat "$FX_HOME/settings.json")" in *exa_search*deny*) ;; *) exit 1 ;; esac
                 case "$(/bin/cat "$FX_HOME/settings.json")" in *web_fetch*) exit 1 ;; *) ;; esac
-                if test "$#" = 4 && test "$3" = --no-save && test "$4" = --auto; then
+                if test "$#" = 3 && test "$3" = --auto; then
                   test "$(/bin/cat)" = '--test prompt' &&
                   echo '{"type":"result","output":"progress","final_output":"done","tool_calls":[{"name":"echo","status":"completed"}]}'
-                elif test "$#" = 6 && test "$3" = --no-save && test "$4" = --auto && test "$5" = --system && test "$6" = "Be concise."; then
+                elif test "$#" = 5 && test "$3" = --auto && test "$4" = --system && test "$5" = "Be concise."; then
                   test "$(/bin/cat)" = '--test prompt' &&
                   echo '{"type":"result","output":"progress","final_output":"done-sys","tool_calls":[{"name":"echo","status":"completed"}]}'
                 else
@@ -149,7 +149,7 @@ struct FXPreviewTests {
               esac
               exit
             fi
-            test "$1" = ask && test "$2" = --stream-events && test "$3" = --no-save && test "$4" = --auto || exit 1
+            test "$1" = ask && test "$2" = --stream-events && test "$3" = --auto || exit 1
             test -n "$FX_HOME" && test -f "$FX_HOME/mcp.json" && test -f "$FX_HOME/settings.json" || exit 1
             test ! -L "$FX_HOME/settings.json" || exit 1
             case "$(/bin/cat "$FX_HOME/settings.json")" in *default_model*) ;; *) exit 1 ;; esac
@@ -157,14 +157,26 @@ struct FXPreviewTests {
             case "$(/bin/cat "$FX_HOME/settings.json")" in *web_fetch*) exit 1 ;; *) ;; esac
             case "$(/bin/cat "$FX_HOME/mcp.json")" in *example.vercel.app*api*mcp*) ;; *) exit 1 ;; esac
             test "$REVIEW_NINJA_MCP_TOKEN" = "super-secret-token" || exit 1
+            test "$FX_TRACE" = "1" && test "$FX_TRACE_STDERR" = "1" && test "$FX_TRACE_SCOPES" = "sse" || exit 1
             prompt="$(/bin/cat)"
             case "$prompt" in *Prior*Hello*) ;; *) exit 1 ;; esac
-            echo '{"type":"turn_start","session_id":"","model":"openai/gpt-5","provider":"openai"}'
-            echo '{"type":"thinking_delta","text":"Checking echo tool."}'
-            echo '{"type":"tool_start","call_id":"a","name":"mcp_preview_echo","target":"q=hi"}'
-            echo '{"type":"tool_end","call_id":"a","name":"mcp_preview_echo","status":"completed","output":"{\"ok\":true}"}'
+            sdir="$FX_HOME/sessions/v2/sess_1"
+            /bin/mkdir -p "$sdir/blobs"
+            hash="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            printf '%s' '{"server":"preview","tool":"mcp_preview_echo","result":{"content":[{"type":"text","text":"{\"ok\":true}"}]}}' > "$sdir/blobs/$hash"
+            echo '{"type":"turn_start","session_id":"sess_1","model":"openai/gpt-5","provider":"openai"}'
+            echo '1797905463114 [sse] event type=reasoning-start bytes=35' >&2
+            echo '1797905463116 [sse] event type=reasoning-delta bytes=206' >&2
+            echo '1797905463119 [sse] event type=tool-input-start bytes=40' >&2
+            printf '%s\n' '{"kind":"item","type":"tool_running","data":{"call_id":"a","tool_name":"mcp_preview_echo","arguments_json":"{\"q\":\"hi\"}"}}' >> "$sdir/log.jsonl"
+            echo '{"type":"tool_start","call_id":"a","name":"mcp_preview_echo","target":""}'
+            printf '%s\n' '{"kind":"item","type":"assistant","data":{"text":"","provider_replay":{"parts_json":"[{\"type\":\"reasoning\",\"text\":\"Checking echo tool.\"}]"}}}' >> "$sdir/log.jsonl"
+            printf '%s\n' "{\"kind\":\"item\",\"type\":\"tool_result\",\"data\":{\"call_id\":\"a\",\"tool_name\":\"mcp_preview_echo\",\"status\":\"success\",\"artifact_ref\":\"result-$hash.txt\"}}" >> "$sdir/log.jsonl"
+            echo '{"type":"tool_end","call_id":"a","name":"mcp_preview_echo","status":"completed"}'
+            echo '1797905463121 [sse] event type=text-start bytes=30' >&2
             echo '{"type":"text_delta","text":"done"}'
-            echo '{"type":"result","final_output":"done","exit_code":0,"model":"openai/gpt-5","usage":{"input_tokens":120,"output_tokens":45}}'
+            echo '1797905463141 [sse] event type=finish bytes=100' >&2
+            echo '{"type":"result","session_id":"sess_1","final_output":"done","exit_code":0,"model":"openai/gpt-5","usage":{"input_tokens":120,"output_tokens":45}}'
             """#.write(to: fx, atomically: true, encoding: .utf8)
         try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: fx.path)
         let preview = FXPreview(folder: home.path, environment: ["HOME": home.path])
@@ -205,17 +217,20 @@ struct FXPreviewTests {
         #expect(answer.calls.first?.status == "completed")
         #expect(answer.calls.first?.server == "preview")
         #expect(answer.calls.first?.tool == "echo")
-        #expect(answer.calls.first?.input == "q=hi")
-        #expect(answer.calls.first?.output == #"{"ok":true}"#)
+        #expect(answer.calls.first?.input?.contains("\"q\"") == true)
+        #expect(answer.calls.first?.output?.contains("mcp_preview_echo") == true)
+        #expect(answer.calls.first?.output?.contains("ok") == true)
         #expect(!answer.debugEvents.isEmpty)
         #expect(answer.debugEvents.allSatisfy { !($0.payload?.contains("super-secret-token") ?? false) })
         let streamedText = collector.events.compactMap { if case .textDelta(let s) = $0 { return s } else { return nil } }.joined()
         let streamedThinking = collector.events.compactMap { if case .thinkingDelta(let s) = $0 { return s } else { return nil } }.joined()
         let streamedStatuses = collector.events.compactMap { if case .toolCall(let c) = $0 { return c.status } else { return nil } }
+        let streamedLivePhases = collector.events.compactMap { if case .status(let s) = $0 { return s } else { return nil } }
         let streamedDebugCount = collector.events.filter { if case .debugEvent = $0 { return true } else { return false } }.count
         #expect(streamedText == "done")
         #expect(streamedThinking == "Checking echo tool.")
         #expect(streamedStatuses == ["running", "completed"])
+        #expect(streamedLivePhases == ["Thinking…", "Preparing tool call…", "Generating…"])
         #expect(streamedDebugCount == answer.debugEvents.count)
     }
 
@@ -606,7 +621,7 @@ struct FXPreviewTests {
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .split(separator: "\n")
             .map(String.init)
-        #expect(logged == ["ask", "--stream-events", "--no-save", "--auto", "--model", "google/gemini-4-neon", "--effort", "high"])
+        #expect(logged == ["ask", "--stream-events", "--auto", "--model", "google/gemini-4-neon", "--effort", "high"])
         #expect(answer.model == "google/gemini-4-neon")
         #expect(answer.systemPrompt == nil)
         let defaultPromptLine = try String(contentsOf: promptLog, encoding: .utf8)
@@ -622,7 +637,7 @@ struct FXPreviewTests {
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .split(separator: "\n")
             .map(String.init)
-        #expect(sysLogged == ["ask", "--stream-events", "--no-save", "--auto", "--system", "Only use echo."])
+        #expect(sysLogged == ["ask", "--stream-events", "--auto", "--system", "Only use echo."])
         let customPromptLine = try String(contentsOf: promptLog, encoding: .utf8)
         #expect(customPromptLine == "hi")
 
