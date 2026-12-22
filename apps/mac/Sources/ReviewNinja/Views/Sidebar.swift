@@ -798,16 +798,13 @@ struct Sidebar: View {
             Button {
                 DevReload.shared.reloadNow(app: app)
             } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: "arrow.trianglehead.2.clockwise")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(Color.accentColor)
-                    Text("Reload Changes")
-                        .font(.system(size: 11.5, weight: .medium))
-                        .lineLimit(1)
-                }
-                .padding(.horizontal, 4)
+                Text("Reload Changes")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .lineLimit(1)
+                    .padding(.horizontal, 6)
             }
+            .buttonStyle(.borderedProminent)
+            .tint(.blue)
             .help("Relaunch with the new debug build (⌘⇧R)")
         }
     }
