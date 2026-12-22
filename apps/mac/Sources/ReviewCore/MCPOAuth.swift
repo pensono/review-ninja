@@ -982,6 +982,156 @@ public enum MCPOAuthDiscovery {
         return inner.isEmpty ? nil : String(inner.prefix(120))
     }
 
+    /// Queries an HTTP MCP endpoint directly (`initialize` → `tools/list`) to recover full tool metadata
+    /// (`title`, `inputSchema`, `outputSchema`, `annotations`) that `fx mcp show --json` omits.
+    /// Non-fatal: returns an empty dictionary if the server doesn't answer or times out.
+    public static func fetchToolDetails(
+        transportURL: URL,
+        auth: FXPreview.Auth? = nil,
+        extraHeaders: [(name: String, value: String)] = [],
+        cookies: [HTTPCookie] = []
+    ) async -> [String: FXPreview.Inspection.Tool] {
+        let client = makeSession(cookies: cookies)
+        defer { client.invalidateAndCancel() }
+
+        var sessionID: String?
+        var protocolVersion: String?
+        var nextID = 0
+
+        func postRPC(method: String, params: [String: Any], notify: Bool = false) async -> ([String: Any]?, HTTPURLResponse?) {
+            var message: [String: Any] = ["jsonrpc": "2.0", "method": method, "params": params]
+            let requestID: Int?
+            if !notify {
+                nextID += 1
+                requestID = nextID
+                message["id"] = nextID
+            } else {
+                requestID = nil
+            }
+            guard let body = try? JSONSerialization.data(withJSONObject: message) else { return (nil, nil) }
+            var request = URLRequest(url: transportURL)
+            request.httpMethod = "POST"
+            request.httpBody = body
+            request.timeoutInterval = 4
+            request.cachePolicy = .reloadIgnoringLocalCacheData
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.setValue("application/json, text/event-stream", forHTTPHeaderField: "Accept")
+            if let sessionID { request.setValue(sessionID, forHTTPHeaderField: "Mcp-Session-Id") }
+            if let protocolVersion { request.setValue(protocolVersion, forHTTPHeaderField: "MCP-Protocol-Version") }
+            for header in extraHeaders {
+                request.setValue(header.value, forHTTPHeaderField: header.name)
+            }
+            switch auth {
+            case .bearer(let token):
+                request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            case .header(let name, let value):
+                request.setValue(value, forHTTPHeaderField: name)
+            case nil:
+                break
+            }
+
+            guard let (data, response) = try? await client.data(for: request),
+                  let http = response as? HTTPURLResponse,
+                  (200..<300).contains(http.statusCode)
+            else { return (nil, nil) }
+            if notify { return ([:], http) }
+
+            let contentType = (http.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
+            let payloads: [Data]
+            if contentType.contains("text/event-stream"), let text = String(data: data, encoding: .utf8) {
+                payloads = text
+                    .components(separatedBy: "\n\n")
+                    .compactMap { block -> Data? in
+                        let dataLines = block
+                            .components(separatedBy: .newlines)
+                            .filter { $0.hasPrefix("data:") }
+                            .map { line -> String in
+                                let rest = String(line.dropFirst(5))
+                                return rest.hasPrefix(" ") ? String(rest.dropFirst()) : rest
+                            }
+                        let joined = dataLines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+                        return joined.isEmpty ? nil : Data(joined.utf8)
+                    }
+            } else {
+                payloads = [data]
+            }
+
+            for chunk in payloads {
+                guard let obj = try? JSONSerialization.jsonObject(with: chunk) as? [String: Any],
+                      obj["jsonrpc"] as? String == "2.0"
+                else { continue }
+                if let requestID, let respID = obj["id"] as? Int, respID != requestID { continue }
+                if let result = obj["result"] as? [String: Any] {
+                    return (result, http)
+                }
+            }
+            return (nil, http)
+        }
+
+        let initParams: [String: Any] = [
+            "protocolVersion": "2025-06-18",
+            "capabilities": [:],
+            "clientInfo": ["name": "Review Ninja", "version": "1.0"],
+        ]
+        let (initResult, initHTTP) = await postRPC(method: "initialize", params: initParams)
+        guard let initResult else { return [:] }
+        if let sid = initHTTP?.value(forHTTPHeaderField: "Mcp-Session-Id"), !sid.isEmpty {
+            sessionID = sid
+        }
+        if let proto = initResult["protocolVersion"] as? String, !proto.isEmpty {
+            protocolVersion = proto
+        }
+        _ = await postRPC(method: "notifications/initialized", params: [:], notify: true)
+
+        func prettyJSON(_ value: Any?) -> String? {
+            guard let value, JSONSerialization.isValidJSONObject(value),
+                  let data = try? JSONSerialization.data(withJSONObject: value, options: [.prettyPrinted, .sortedKeys]),
+                  let text = String(data: data, encoding: .utf8)
+            else { return nil }
+            return text
+        }
+
+        var byName: [String: FXPreview.Inspection.Tool] = [:]
+        var cursor: String?
+        for _ in 0..<5 {
+            var listParams: [String: Any] = [:]
+            if let cursor { listParams["cursor"] = cursor }
+            let (listResult, _) = await postRPC(method: "tools/list", params: listParams)
+            guard let listResult, let rawTools = listResult["tools"] as? [[String: Any]] else { break }
+            for raw in rawTools {
+                guard let name = raw["name"] as? String, !name.isEmpty else { continue }
+                let rawAnn = raw["annotations"] as? [String: Any]
+                let annotations: FXPreview.Inspection.ToolAnnotations? = rawAnn.map { a in
+                    FXPreview.Inspection.ToolAnnotations(
+                        title: a["title"] as? String,
+                        readOnlyHint: a["readOnlyHint"] as? Bool,
+                        destructiveHint: a["destructiveHint"] as? Bool,
+                        idempotentHint: a["idempotentHint"] as? Bool,
+                        openWorldHint: a["openWorldHint"] as? Bool
+                    )
+                }
+                let title = (raw["title"] as? String) ?? annotations?.title
+                let description = raw["description"] as? String
+                let schema = prettyJSON(raw["inputSchema"])
+                let outputSchema = prettyJSON(raw["outputSchema"])
+                byName[name] = FXPreview.Inspection.Tool(
+                    name: name,
+                    title: title,
+                    description: description,
+                    schema: schema,
+                    outputSchema: outputSchema,
+                    annotations: annotations
+                )
+            }
+            if let next = listResult["nextCursor"] as? String, !next.isEmpty {
+                cursor = next
+            } else {
+                break
+            }
+        }
+        return byName
+    }
+
     private static func deduplicated(_ urls: [URL]) -> [URL] {
         var seen = Set<String>()
         return urls.filter { seen.insert($0.absoluteString).inserted }

@@ -1710,7 +1710,123 @@
       border-top: 1px solid var(--line-soft);
       display: flex;
       flex-direction: column;
-      gap: 7px;
+      gap: 8px;
+    }
+    .tool-summary-name {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .tool-summary-title {
+      font-family: var(--sans);
+      font-size: 11px;
+      font-weight: 400;
+      color: var(--fg-3);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      min-width: 0;
+    }
+    .tool-param-count {
+      margin-left: auto;
+      font-family: var(--sans);
+      font-size: 10.5px;
+      font-weight: 500;
+      color: var(--fg-3);
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    .tool-badges {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+    }
+    .tool-badge {
+      display: inline-flex;
+      align-items: center;
+      font-family: var(--sans);
+      font-size: 10.5px;
+      font-weight: 500;
+      padding: 1px 6px;
+      border-radius: 999px;
+      border: 1px solid var(--line-soft);
+      background: var(--bg-subtle);
+      color: var(--fg-2);
+    }
+    .tool-badge.warn {
+      color: var(--warn);
+      border-color: color-mix(in srgb, var(--warn) 35%, transparent);
+      background: color-mix(in srgb, var(--warn) 10%, transparent);
+    }
+    .tool-badge.ok {
+      color: var(--ok);
+      border-color: color-mix(in srgb, var(--ok) 30%, transparent);
+      background: color-mix(in srgb, var(--ok) 8%, transparent);
+    }
+    .tool-params {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      border: 1px solid var(--line-soft);
+      border-radius: 8px;
+      background: var(--bg-subtle);
+      padding: 7px 9px;
+    }
+    .tool-param-row {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      padding-bottom: 6px;
+      border-bottom: 1px solid var(--line-soft);
+    }
+    .tool-param-row:last-child {
+      padding-bottom: 0;
+      border-bottom: 0;
+    }
+    .tool-param-head {
+      display: flex;
+      align-items: baseline;
+      flex-wrap: wrap;
+      gap: 5px;
+    }
+    .tool-param-name {
+      font-family: var(--mono);
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--fg);
+    }
+    .tool-param-type {
+      font-family: var(--mono);
+      font-size: 10.5px;
+      color: var(--fg-3);
+    }
+    .tool-param-req {
+      font-family: var(--sans);
+      font-size: 10px;
+      font-weight: 500;
+      color: var(--accent);
+    }
+    .tool-param-opt {
+      font-family: var(--sans);
+      font-size: 10px;
+      font-weight: 400;
+      color: var(--fg-2);
+    }
+    .tool-param-desc {
+      font-size: 11.5px;
+      line-height: 1.4;
+      color: var(--fg-2);
+    }
+    .tool-param-extra {
+      font-family: var(--mono);
+      font-size: 10.5px;
+      color: var(--fg-3);
+      word-break: break-word;
+    }
+    pre.code.schema-code {
+      max-height: 220px;
+      overflow: auto;
     }
 
     /* Trace rows */
@@ -3556,11 +3672,28 @@
             browser: true,
             authLabel: "Browser session",
             version: initJson?.result?.protocolVersion,
-            tools: (listJson?.result?.tools || []).map((t) => ({
-              name: t.name,
-              description: t.description || "",
-              schema: t.inputSchema ? JSON.stringify(t.inputSchema, null, 2) : undefined,
-            })),
+            tools: (listJson?.result?.tools || []).map((t) => {
+              const rawAnn = t.annotations && typeof t.annotations === "object" ? t.annotations : null;
+              const annotations = rawAnn
+                ? {
+                    ...(typeof rawAnn.title === "string" && rawAnn.title ? { title: rawAnn.title } : {}),
+                    ...(typeof rawAnn.readOnlyHint === "boolean" ? { readOnlyHint: rawAnn.readOnlyHint } : {}),
+                    ...(typeof rawAnn.destructiveHint === "boolean" ? { destructiveHint: rawAnn.destructiveHint } : {}),
+                    ...(typeof rawAnn.idempotentHint === "boolean" ? { idempotentHint: rawAnn.idempotentHint } : {}),
+                    ...(typeof rawAnn.openWorldHint === "boolean" ? { openWorldHint: rawAnn.openWorldHint } : {}),
+                  }
+                : undefined;
+              const hasAnn = annotations && Object.keys(annotations).length > 0;
+              const title = (typeof t.title === "string" && t.title) || annotations?.title || undefined;
+              return {
+                name: t.name,
+                ...(title ? { title } : {}),
+                description: t.description || "",
+                schema: t.inputSchema ? JSON.stringify(t.inputSchema, null, 2) : undefined,
+                outputSchema: t.outputSchema ? JSON.stringify(t.outputSchema, null, 2) : undefined,
+                ...(hasAnn ? { annotations } : {}),
+              };
+            }),
           };
         }
         setBusy(null);
@@ -6459,6 +6592,47 @@
       const body = el("div", { class: "drawer-body" });
 
       if (state.drawerTab === "tools") {
+        const parseToolSchema = (raw) => {
+          if (!raw) return null;
+          if (typeof raw === "object") return raw;
+          try { return JSON.parse(raw); } catch { return null; }
+        };
+        const formatSchemaType = (prop) => {
+          if (!prop || typeof prop !== "object") return "any";
+          if (Array.isArray(prop.enum) && prop.enum.length > 0) return "enum";
+          if (prop.const !== undefined) return "const";
+          if (Array.isArray(prop.type)) return prop.type.join(" | ");
+          if (prop.type === "array") {
+            const itemType = prop.items ? formatSchemaType(prop.items) : "any";
+            return `${itemType}[]`;
+          }
+          if (Array.isArray(prop.anyOf) && prop.anyOf.length > 0) {
+            return prop.anyOf.map(formatSchemaType).join(" | ");
+          }
+          if (Array.isArray(prop.oneOf) && prop.oneOf.length > 0) {
+            return prop.oneOf.map(formatSchemaType).join(" | ");
+          }
+          if (typeof prop.type === "string") {
+            return prop.format ? `${prop.type} (${prop.format})` : prop.type;
+          }
+          return "any";
+        };
+        const extractSchemaParams = (schemaObj) => {
+          if (!schemaObj || typeof schemaObj !== "object") return null;
+          const props = schemaObj.properties && typeof schemaObj.properties === "object"
+            ? Object.entries(schemaObj.properties)
+            : [];
+          const required = new Set(Array.isArray(schemaObj.required) ? schemaObj.required : []);
+          return props.map(([name, prop]) => ({
+            name,
+            required: required.has(name),
+            type: formatSchemaType(prop),
+            description: prop && typeof prop.description === "string" ? prop.description : "",
+            enumValues: prop && Array.isArray(prop.enum) ? prop.enum : null,
+            defaultValue: prop && prop.default !== undefined ? prop.default : undefined,
+          }));
+        };
+
         const tools = state.inspection?.tools || [];
         if (tools.length > 0) {
           body.append(el("input", {
@@ -6469,23 +6643,96 @@
           }));
           const q = state.toolFilter.trim().toLowerCase();
           const filtered = q
-            ? tools.filter((t) => t.name.toLowerCase().includes(q) || (t.description || "").toLowerCase().includes(q))
+            ? tools.filter((t) => {
+                if (t.name.toLowerCase().includes(q)) return true;
+                if ((t.title || "").toLowerCase().includes(q)) return true;
+                if ((t.description || "").toLowerCase().includes(q)) return true;
+                if ((t.schema || "").toLowerCase().includes(q)) return true;
+                return false;
+              })
             : tools;
           if (filtered.length === 0) {
             body.append(el("p", { class: "subtle", text: `No tools matching "${state.toolFilter}".` }));
           }
           for (const t of filtered) {
+            const schemaObj = parseToolSchema(t.schema);
+            const params = extractSchemaParams(schemaObj);
+            const paramCount = params ? params.length : null;
+            const prettySchema = schemaObj ? JSON.stringify(schemaObj, null, 2) : t.schema;
+            const outputObj = parseToolSchema(t.outputSchema);
+            const prettyOutput = outputObj ? JSON.stringify(outputObj, null, 2) : t.outputSchema;
+
             const itemBody = el("div", { class: "tool-item-body" },
               el("div", { class: "muted", text: t.description || "No description." }),
             );
-            if (t.schema) {
+
+            if (t.annotations && typeof t.annotations === "object") {
+              const badges = [];
+              if (t.annotations.readOnlyHint === true) badges.push(el("span", { class: "tool-badge ok", text: "Read-only" }));
+              if (t.annotations.destructiveHint === true) badges.push(el("span", { class: "tool-badge warn", text: "Destructive" }));
+              if (t.annotations.idempotentHint === true) badges.push(el("span", { class: "tool-badge", text: "Idempotent" }));
+              if (t.annotations.openWorldHint === true) badges.push(el("span", { class: "tool-badge", text: "Open-world" }));
+              if (t.annotations.openWorldHint === false) badges.push(el("span", { class: "tool-badge", text: "Closed-world" }));
+              if (badges.length > 0) itemBody.append(el("div", { class: "tool-badges" }, ...badges));
+            }
+
+            if (params !== null) {
+              if (params.length > 0) {
+                const paramList = el("div", { class: "tool-params" });
+                for (const p of params) {
+                  const extras = [];
+                  if (p.enumValues && p.enumValues.length > 0) {
+                    extras.push(`enum: ${p.enumValues.map((v) => JSON.stringify(v)).join(" | ")}`);
+                  }
+                  if (p.defaultValue !== undefined) {
+                    extras.push(`default: ${JSON.stringify(p.defaultValue)}`);
+                  }
+                  paramList.append(
+                    el("div", { class: "tool-param-row" },
+                      el("div", { class: "tool-param-head" },
+                        el("span", { class: "tool-param-name", text: p.name }),
+                        el("span", { class: "tool-param-type", text: p.type }),
+                        p.required
+                          ? el("span", { class: "tool-param-req", text: "required" })
+                          : el("span", { class: "tool-param-opt", text: "optional" }),
+                      ),
+                      p.description ? el("div", { class: "tool-param-desc", text: p.description }) : null,
+                      extras.length > 0 ? el("div", { class: "tool-param-extra", text: extras.join(" · ") }) : null,
+                    ),
+                  );
+                }
+                itemBody.append(
+                  el("div", { class: "io-label" }, el("span", { text: `Parameters (${params.length})` })),
+                  paramList,
+                );
+              } else {
+                itemBody.append(el("div", { class: "subtle", text: "No input parameters." }));
+              }
+            }
+
+            const schemaKey = `tool-schema:${t.name}`;
+            const schemaOpen = Boolean(userToggledDetails.get(schemaKey));
+            const outputKey = `tool-output-schema:${t.name}`;
+            const outputOpen = Boolean(userToggledDetails.get(outputKey));
+
+            if (prettySchema && schemaOpen) {
               const copyBtn = el("button", { type: "button", class: "ghost tiny", text: "Copy schema" });
-              copyBtn.addEventListener("click", () => copyText(t.schema, copyBtn));
+              copyBtn.addEventListener("click", () => copyText(prettySchema, copyBtn));
               itemBody.append(
                 el("div", { class: "io-label" }, el("span", { text: "Input Schema" }), copyBtn),
-                el("pre", { class: "code", text: t.schema }),
+                el("pre", { class: "code schema-code", text: prettySchema }),
               );
             }
+
+            if (prettyOutput && outputOpen) {
+              const copyOutBtn = el("button", { type: "button", class: "ghost tiny", text: "Copy output" });
+              copyOutBtn.addEventListener("click", () => copyText(prettyOutput, copyOutBtn));
+              itemBody.append(
+                el("div", { class: "io-label" }, el("span", { text: "Output Schema" }), copyOutBtn),
+                el("pre", { class: "code schema-code", text: prettyOutput }),
+              );
+            }
+
             itemBody.append(
               el("div", { class: "row" },
                 el("button", {
@@ -6505,9 +6752,47 @@
                     }
                   },
                 }),
+                prettySchema
+                  ? el("button", {
+                      type: "button",
+                      class: "ghost tiny",
+                      text: schemaOpen ? "Hide schema" : "Show schema",
+                      onClick: () => {
+                        userToggledDetails.set(schemaKey, !schemaOpen);
+                        render();
+                      },
+                    })
+                  : null,
+                prettyOutput
+                  ? el("button", {
+                      type: "button",
+                      class: "ghost tiny",
+                      text: outputOpen ? "Hide output schema" : "Show output schema",
+                      onClick: () => {
+                        userToggledDetails.set(outputKey, !outputOpen);
+                        render();
+                      },
+                    })
+                  : null,
               ),
             );
-            body.append(el("details", { class: "tool-item" }, el("summary", { text: t.name }), itemBody));
+            const showTitle = t.title && t.title.toLowerCase() !== t.name.toLowerCase();
+            const summary = el("summary", {},
+              el("span", { class: "tool-summary-name", text: t.name }),
+              showTitle ? el("span", { class: "tool-summary-title", text: t.title }) : null,
+              paramCount !== null
+                ? el("span", { class: "tool-param-count", text: `${paramCount} ${paramCount === 1 ? "param" : "params"}` })
+                : null,
+            );
+            const toolOpenKey = `tool-item:${t.name}`;
+            const details = el("details", {
+              class: "tool-item",
+              open: userToggledDetails.get(toolOpenKey) === true,
+            }, summary, itemBody);
+            details.addEventListener("toggle", () => {
+              userToggledDetails.set(toolOpenKey, details.open);
+            });
+            body.append(details);
           }
         } else {
           body.append(el("p", { class: "subtle", text: state.inspection?.signIn ? "Sign in to load the server’s MCP tools." : "No tools loaded yet." }));

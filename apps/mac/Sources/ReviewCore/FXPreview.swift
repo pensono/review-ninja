@@ -18,10 +18,65 @@ public struct FXPreview: Sendable {
     }
 
     public struct Inspection: Decodable, Sendable {
+        public struct ToolAnnotations: Codable, Equatable, Sendable {
+            public let title: String?
+            public let readOnlyHint: Bool?
+            public let destructiveHint: Bool?
+            public let idempotentHint: Bool?
+            public let openWorldHint: Bool?
+
+            public init(
+                title: String? = nil,
+                readOnlyHint: Bool? = nil,
+                destructiveHint: Bool? = nil,
+                idempotentHint: Bool? = nil,
+                openWorldHint: Bool? = nil
+            ) {
+                self.title = title
+                self.readOnlyHint = readOnlyHint
+                self.destructiveHint = destructiveHint
+                self.idempotentHint = idempotentHint
+                self.openWorldHint = openWorldHint
+            }
+        }
+
         public struct Tool: Decodable, Sendable {
             public let name: String
+            public let title: String?
             public let description: String?
             public let schema: String?
+            public let outputSchema: String?
+            public let annotations: ToolAnnotations?
+
+            public init(
+                name: String,
+                title: String? = nil,
+                description: String? = nil,
+                schema: String? = nil,
+                outputSchema: String? = nil,
+                annotations: ToolAnnotations? = nil
+            ) {
+                self.name = name
+                self.title = title
+                self.description = description
+                self.schema = schema
+                self.outputSchema = outputSchema
+                self.annotations = annotations
+            }
+
+            private enum CodingKeys: String, CodingKey {
+                case name, title, description, schema, outputSchema, annotations
+            }
+
+            public init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                name = try c.decode(String.self, forKey: .name)
+                title = try c.decodeIfPresent(String.self, forKey: .title)
+                description = try c.decodeIfPresent(String.self, forKey: .description)
+                schema = try c.decodeIfPresent(String.self, forKey: .schema)
+                outputSchema = try c.decodeIfPresent(String.self, forKey: .outputSchema)
+                annotations = try c.decodeIfPresent(ToolAnnotations.self, forKey: .annotations)
+            }
         }
         let status: String
         public var needsLogin: Bool { status == "needs_login" }
@@ -29,7 +84,7 @@ public struct FXPreview: Sendable {
         public internal(set) var endpoint: String?
         public internal(set) var oauth: OAuthMetadata?
         public let version: String?
-        public let tools: [Tool]
+        public internal(set) var tools: [Tool]
 
         static var loginRequired: Self { Self(status: "needs_login", endpoint: nil, oauth: nil, version: nil, tools: []) }
     }

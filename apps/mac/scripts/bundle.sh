@@ -120,7 +120,7 @@ can_incremental_debug() {
 
 sync_if_newer() {
   local src="$1" dst="$2"
-  if [[ ! -e "$dst" || "$src" -nt "$dst" ]]; then
+  if [[ ! -e "$dst" ]] || ! cmp -s "$src" "$dst"; then
     cp "$src" "$dst"
   fi
 }

@@ -34,6 +34,7 @@ import {
   diagnoseAuthRejection,
   diagnoseHandshakeFailure,
   extractAuthorizeUrl,
+  fetchToolDetails,
   findPersistedOAuthSession,
   getMcpAuth,
   getPersistedOAuthSession,
@@ -178,7 +179,30 @@ async function inspectEndpoint(
     }
   });
   try {
-    return await Promise.any(attempts);
+    const resolved = await Promise.any(attempts);
+    if (!resolved.signIn && resolved.tools.length > 0 && resolved.endpoint) {
+      try {
+        const resolvedPath = new URL(resolved.endpoint).pathname;
+        const enriched = await fetchToolDetails(`${origin}${resolvedPath}`, auth, signal);
+        if (enriched.size > 0) {
+          resolved.tools = resolved.tools.map((tool) => {
+            const rich = enriched.get(tool.name);
+            if (!rich) return tool;
+            return {
+              ...tool,
+              title: tool.title ?? rich.title,
+              description: tool.description || rich.description,
+              schema: tool.schema ?? rich.schema,
+              outputSchema: tool.outputSchema ?? rich.outputSchema,
+              annotations: tool.annotations ?? rich.annotations,
+            };
+          });
+        }
+      } catch {
+        // Non-fatal: keep fx's base tool list.
+      }
+    }
+    return resolved;
   } catch {
     const protectedPath = paths.find((candidate) => protectedPaths.has(candidate));
     if (protectedPath) {

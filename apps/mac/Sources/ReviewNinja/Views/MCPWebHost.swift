@@ -774,7 +774,18 @@ final class MCPPageBridge: NSObject, WKScriptMessageHandlerWithReply {
                     "name": tool.name,
                     "description": tool.description ?? "",
                 ]
+                if let title = tool.title, !title.isEmpty { item["title"] = title }
                 if let schema = tool.schema { item["schema"] = schema }
+                if let outputSchema = tool.outputSchema { item["outputSchema"] = outputSchema }
+                if let ann = tool.annotations {
+                    var annDict: [String: Any] = [:]
+                    if let t = ann.title, !t.isEmpty { annDict["title"] = t }
+                    if let v = ann.readOnlyHint { annDict["readOnlyHint"] = v }
+                    if let v = ann.destructiveHint { annDict["destructiveHint"] = v }
+                    if let v = ann.idempotentHint { annDict["idempotentHint"] = v }
+                    if let v = ann.openWorldHint { annDict["openWorldHint"] = v }
+                    if !annDict.isEmpty { item["annotations"] = annDict }
+                }
                 return item
             },
         ]

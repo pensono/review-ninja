@@ -210,6 +210,27 @@ extension FXPreview {
            let address = resolved.endpoint, let publicEndpoint = URL(string: address),
            let transportEndpoint = URL(string: publicEndpoint.path(percentEncoded: true), relativeTo: transport)?.absoluteURL {
             resolved.oauth = await detectOAuthHandler(publicEndpoint, transportEndpoint)
+        } else if !resolved.needsLogin, !resolved.tools.isEmpty,
+                  let address = resolved.endpoint, let publicEndpoint = URL(string: address),
+                  let transportEndpoint = URL(string: publicEndpoint.path(percentEncoded: true), relativeTo: transport)?.absoluteURL {
+            let enriched = await MCPOAuthDiscovery.fetchToolDetails(
+                transportURL: transportEndpoint,
+                auth: auth,
+                extraHeaders: extraHeaders
+            )
+            if !enriched.isEmpty {
+                resolved.tools = resolved.tools.map { tool in
+                    guard let rich = enriched[tool.name] else { return tool }
+                    return Inspection.Tool(
+                        name: tool.name,
+                        title: tool.title ?? rich.title,
+                        description: (tool.description?.isEmpty == false ? tool.description : nil) ?? rich.description,
+                        schema: tool.schema ?? rich.schema,
+                        outputSchema: tool.outputSchema ?? rich.outputSchema,
+                        annotations: tool.annotations ?? rich.annotations
+                    )
+                }
+            }
         }
         return resolved
     }

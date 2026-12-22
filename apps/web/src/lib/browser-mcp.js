@@ -87,9 +87,25 @@ export async function browserMcp(endpoint, call = null, sameOrigin = false, disc
         if (!Array.isArray(list?.tools)) throw new Error("Invalid tool list.");
         for (const tool of list.tools) {
           if (typeof tool?.name !== "string") continue;
+          const rawAnn = tool.annotations && typeof tool.annotations === "object" ? tool.annotations : null;
+          const annotations = rawAnn
+            ? {
+                ...(typeof rawAnn.title === "string" && rawAnn.title ? { title: rawAnn.title } : {}),
+                ...(typeof rawAnn.readOnlyHint === "boolean" ? { readOnlyHint: rawAnn.readOnlyHint } : {}),
+                ...(typeof rawAnn.destructiveHint === "boolean" ? { destructiveHint: rawAnn.destructiveHint } : {}),
+                ...(typeof rawAnn.idempotentHint === "boolean" ? { idempotentHint: rawAnn.idempotentHint } : {}),
+                ...(typeof rawAnn.openWorldHint === "boolean" ? { openWorldHint: rawAnn.openWorldHint } : {}),
+              }
+            : undefined;
+          const hasAnn = annotations && Object.keys(annotations).length > 0;
+          const title = (typeof tool.title === "string" && tool.title) || annotations?.title || undefined;
           tools.push({
-            name: tool.name, description: typeof tool.description === "string" ? tool.description : "",
+            name: tool.name,
+            ...(title ? { title } : {}),
+            description: typeof tool.description === "string" ? tool.description : "",
             schema: JSON.stringify(tool.inputSchema ?? {}),
+            ...(tool.outputSchema ? { outputSchema: JSON.stringify(tool.outputSchema) } : {}),
+            ...(hasAnn ? { annotations } : {}),
           });
         }
         cursor = list.nextCursor;

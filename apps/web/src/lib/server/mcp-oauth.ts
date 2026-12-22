@@ -1024,6 +1024,150 @@ export async function diagnoseHandshakeFailure(
   };
 }
 
+/**
+ * Queries an HTTP MCP endpoint directly (`initialize` → `tools/list`) to recover full tool metadata
+ * (`title`, `inputSchema`, `outputSchema`, `annotations`) that `fx mcp show --json` omits.
+ * Non-fatal: returns an empty map on error or timeout.
+ */
+export async function fetchToolDetails(
+  transportEndpoint: string,
+  auth: McpAuth | undefined,
+  signal: AbortSignal,
+): Promise<Map<string, import("@/lib/mcp-preview").McpToolInfo>> {
+  const result = new Map<string, import("@/lib/mcp-preview").McpToolInfo>();
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    Accept: "application/json, text/event-stream",
+  };
+  if (auth?.type === "bearer") {
+    headers.Authorization = `Bearer ${auth.token}`;
+  } else if (auth?.type === "header") {
+    headers[auth.name] = auth.value;
+  }
+
+  let nextId = 0;
+  const postRpc = async (
+    method: string,
+    params: Record<string, unknown>,
+    notify = false,
+  ): Promise<{ value: Record<string, unknown> | null; responseHeaders: Headers | null }> => {
+    const id = notify ? undefined : ++nextId;
+    const body = JSON.stringify({ jsonrpc: "2.0", method, params, ...(id !== undefined ? { id } : {}) });
+    const timeout = AbortSignal.timeout(4000);
+    let response: Response;
+    try {
+      response = await fetch(transportEndpoint, {
+        method: "POST",
+        headers,
+        body,
+        redirect: "manual",
+        cache: "no-store",
+        signal: AbortSignal.any([signal, timeout]),
+      });
+    } catch {
+      return { value: null, responseHeaders: null };
+    }
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => {});
+      return { value: null, responseHeaders: response.headers };
+    }
+    if (notify) {
+      await response.body?.cancel().catch(() => {});
+      return { value: {}, responseHeaders: response.headers };
+    }
+    const text = await response.text().catch(() => "");
+    const ct = (response.headers.get("content-type") ?? "").toLowerCase();
+    const chunks: string[] = ct.includes("text/event-stream")
+      ? text
+          .split(/\r?\n\r?\n/)
+          .map((block) =>
+            block
+              .split(/\r?\n/)
+              .filter((line) => line.startsWith("data:"))
+              .map((line) => line.slice(5).trimStart())
+              .join("\n")
+              .trim(),
+          )
+          .filter(Boolean)
+      : [text.trim()].filter(Boolean);
+
+    for (const chunk of chunks) {
+      try {
+        const parsed = JSON.parse(chunk) as Record<string, unknown>;
+        if (parsed.jsonrpc !== "2.0") continue;
+        if (id !== undefined && parsed.id !== undefined && parsed.id !== id) continue;
+        if (parsed.result && typeof parsed.result === "object") {
+          return { value: parsed.result as Record<string, unknown>, responseHeaders: response.headers };
+        }
+      } catch {
+        // Ignore non-JSON chunks
+      }
+    }
+    return { value: null, responseHeaders: response.headers };
+  };
+
+  const init = await postRpc("initialize", {
+    protocolVersion: "2025-06-18",
+    capabilities: {},
+    clientInfo: { name: "Review Ninja", version: "1.0" },
+  });
+  if (!init.value) return result;
+  const sid = init.responseHeaders?.get("mcp-session-id");
+  if (sid) headers["Mcp-Session-Id"] = sid;
+  if (typeof init.value.protocolVersion === "string" && init.value.protocolVersion) {
+    headers["MCP-Protocol-Version"] = init.value.protocolVersion;
+  }
+  await postRpc("notifications/initialized", {}, true);
+
+  const prettyJson = (val: unknown): string | undefined => {
+    if (!val || typeof val !== "object") return undefined;
+    try {
+      return JSON.stringify(val, null, 2);
+    } catch {
+      return undefined;
+    }
+  };
+
+  let cursor: string | undefined;
+  for (let page = 0; page < 5; page++) {
+    const listed = await postRpc("tools/list", cursor ? { cursor } : {});
+    if (!listed.value || !Array.isArray(listed.value.tools)) break;
+    for (const raw of listed.value.tools) {
+      if (!raw || typeof raw !== "object") continue;
+      const rec = raw as Record<string, unknown>;
+      if (typeof rec.name !== "string" || !rec.name) continue;
+      const rawAnn = rec.annotations && typeof rec.annotations === "object"
+        ? (rec.annotations as Record<string, unknown>)
+        : null;
+      const annotations = rawAnn
+        ? {
+            ...(typeof rawAnn.title === "string" && rawAnn.title ? { title: rawAnn.title } : {}),
+            ...(typeof rawAnn.readOnlyHint === "boolean" ? { readOnlyHint: rawAnn.readOnlyHint } : {}),
+            ...(typeof rawAnn.destructiveHint === "boolean" ? { destructiveHint: rawAnn.destructiveHint } : {}),
+            ...(typeof rawAnn.idempotentHint === "boolean" ? { idempotentHint: rawAnn.idempotentHint } : {}),
+            ...(typeof rawAnn.openWorldHint === "boolean" ? { openWorldHint: rawAnn.openWorldHint } : {}),
+          }
+        : undefined;
+      const hasAnn = annotations && Object.keys(annotations).length > 0;
+      const title = (typeof rec.title === "string" && rec.title) || annotations?.title || undefined;
+      result.set(rec.name, {
+        name: rec.name,
+        ...(title ? { title } : {}),
+        description: typeof rec.description === "string" ? rec.description : "",
+        schema: prettyJson(rec.inputSchema),
+        outputSchema: prettyJson(rec.outputSchema),
+        ...(hasAnn ? { annotations } : {}),
+      });
+    }
+    if (typeof listed.value.nextCursor === "string" && listed.value.nextCursor) {
+      cursor = listed.value.nextCursor;
+    } else {
+      break;
+    }
+  }
+  return result;
+}
+
 function pruneFlows() {
   const now = Date.now();
   for (const [id, flow] of pendingFlows) {

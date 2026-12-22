@@ -29,6 +29,23 @@ export interface McpOAuthProbeAttempt {
   detail: string;
 }
 
+export interface McpToolAnnotations {
+  title?: string;
+  readOnlyHint?: boolean;
+  destructiveHint?: boolean;
+  idempotentHint?: boolean;
+  openWorldHint?: boolean;
+}
+
+export interface McpToolInfo {
+  name: string;
+  title?: string;
+  description: string;
+  schema?: string;
+  outputSchema?: string;
+  annotations?: McpToolAnnotations;
+}
+
 export interface McpInspection {
   endpoint?: string;
   signIn?: "browser" | "fx";
@@ -39,7 +56,7 @@ export interface McpInspection {
   authId?: string;
   authLabel?: string;
   version?: string;
-  tools: { name: string; description: string; schema?: string }[];
+  tools: McpToolInfo[];
 }
 
 export type McpOAuthStartResult =
