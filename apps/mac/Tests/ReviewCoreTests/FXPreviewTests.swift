@@ -645,4 +645,57 @@ struct FXPreviewTests {
         reloaded.remove(endpoint: "http://app.localhost/api/mcp")
         #expect(reloaded.find(for: URL(string: "http://app.localhost/")!) == nil)
     }
+
+    @Test func oauthDiscoveryReportFormatsRedirectsAndCorsClearly() {
+        let ssoReport = FXPreview.OAuthDiscoveryReport(
+            metadata: nil,
+            attempts: [
+                .init(
+                    step: "prm",
+                    method: "GET",
+                    url: "https://preview.vercel.app/.well-known/oauth-protected-resource",
+                    source: "native",
+                    status: 302,
+                    location: "https://vercel.com/sso-api?url=https://preview.vercel.app/",
+                    outcome: "error",
+                    detail: "HTTP 302 redirect → https://vercel.com/sso-api?url=https://preview.vercel.app/"
+                ),
+            ]
+        )
+        #expect(ssoReport.failureMessage.contains("blocked by a login redirect"))
+        #expect(ssoReport.failureMessage.contains("vercel.com/sso-api"))
+        #expect(ssoReport.failureMessage.contains("Tried:"))
+
+        let corsReport = FXPreview.OAuthDiscoveryReport(
+            metadata: nil,
+            attempts: [
+                .init(
+                    step: "prm",
+                    method: "GET",
+                    url: "https://preview.vercel.app/.well-known/oauth-protected-resource",
+                    source: "browser",
+                    outcome: "error",
+                    detail: "CORS or network error (Failed to fetch — check Access-Control-Allow-Origin)"
+                ),
+            ]
+        )
+        #expect(corsReport.failureMessage.contains("Browser OAuth discovery failed"))
+        #expect(corsReport.failureMessage.contains("Access-Control-Allow-Origin"))
+
+        let protection401Report = FXPreview.OAuthDiscoveryReport(
+            metadata: nil,
+            attempts: [
+                .init(
+                    step: "prm",
+                    method: "GET",
+                    url: "https://preview.vercel.app/.well-known/oauth-protected-resource",
+                    source: "native",
+                    status: 401,
+                    outcome: "miss",
+                    detail: "HTTP 401"
+                ),
+            ]
+        )
+        #expect(protection401Report.failureMessage.contains("Deployment Protection"))
+    }
 }

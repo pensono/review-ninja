@@ -1586,13 +1586,168 @@
     .mono { font-family: var(--mono); font-size: 12px; word-break: break-all; }
     .warn-text { color: var(--warn); }
     .err-banner {
-      padding: 9px 12px;
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      padding: 10px 12px;
       border-radius: 10px;
-      background: var(--warn-bg);
-      color: var(--warn);
+      background: var(--bg-subtle);
+      border: 1px solid var(--line);
+      color: var(--fg);
       font-size: 12.5px;
+      line-height: 1.45;
+      white-space: pre-line;
+      word-break: break-word;
       user-select: text;
     }
+    .err-banner-body { flex: 1; min-width: 0; }
+    .diag-card {
+      width: 100%;
+      max-width: 580px;
+      margin: 0 auto;
+      border-radius: 10px;
+      background: var(--bg-subtle);
+      border: 1px solid var(--line);
+      user-select: text;
+    }
+    .diag-head {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 14px 10px;
+    }
+    .diag-head-text { flex: 1; min-width: 0; }
+    .diag-title {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--fg);
+      line-height: 1.35;
+    }
+    .diag-summary {
+      margin-top: 3px;
+      font-size: 12px;
+      color: var(--fg-2);
+      line-height: 1.45;
+    }
+    .diag-actions {
+      display: flex;
+      align-items: center;
+      gap: 2px;
+      flex-shrink: 0;
+    }
+    .diag-btn {
+      appearance: none;
+      border: none;
+      background: transparent;
+      color: var(--fg-2);
+      font: inherit;
+      font-size: 11.5px;
+      font-weight: 500;
+      padding: 3px 7px;
+      border-radius: 6px;
+      cursor: pointer;
+    }
+    .diag-btn:hover { background: var(--hover); color: var(--fg); }
+    .diag-close {
+      appearance: none;
+      border: none;
+      background: transparent;
+      color: var(--fg-2);
+      width: 22px;
+      height: 22px;
+      padding: 0;
+      border-radius: 6px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+    }
+    .diag-close svg { width: 12px; height: 12px; display: block; }
+    .diag-close:hover { background: var(--hover); color: var(--fg); }
+    .diag-subhead {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 6px 14px;
+      border-top: 1px solid var(--line-soft);
+      font-size: 11px;
+      color: var(--fg-3);
+    }
+    .diag-host {
+      font-family: var(--mono);
+      color: var(--fg-2);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      min-width: 0;
+    }
+    .diag-tally {
+      flex-shrink: 0;
+      font-family: var(--mono);
+      font-variant-numeric: tabular-nums;
+      color: var(--fg-3);
+    }
+    .diag-list {
+      display: flex;
+      flex-direction: column;
+      border-top: 1px solid var(--line-soft);
+      padding: 4px 0;
+    }
+    .diag-row {
+      display: grid;
+      grid-template-columns: 46px 32px minmax(0, 1fr) auto;
+      align-items: center;
+      gap: 8px;
+      height: 26px;
+      padding: 0 14px;
+      font-family: var(--mono);
+      font-size: 11.5px;
+    }
+    .diag-row:hover { background: var(--hover); }
+    .diag-src {
+      font-size: 10.5px;
+      color: var(--fg-3);
+      white-space: nowrap;
+    }
+    .diag-method {
+      font-size: 10.5px;
+      color: var(--fg-3);
+      white-space: nowrap;
+    }
+    .diag-path {
+      color: var(--fg);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      min-width: 0;
+    }
+    .diag-status {
+      font-size: 11px;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+      justify-self: end;
+      color: var(--fg-3);
+    }
+    .diag-status.err { color: var(--err); }
+    .diag-status.warn { color: var(--warn); }
+    .diag-status.ok { color: var(--ok); }
+    .diag-more {
+      appearance: none;
+      width: 100%;
+      border: none;
+      border-top: 1px solid var(--line-soft);
+      background: transparent;
+      color: var(--fg-2);
+      font: inherit;
+      font-size: 11.5px;
+      padding: 7px 14px;
+      border-radius: 0 0 10px 10px;
+      cursor: pointer;
+      text-align: left;
+    }
+    .diag-more:hover { background: var(--hover); color: var(--fg); }
     .spinner {
       width: 14px;
       height: 14px;
@@ -1820,6 +1975,10 @@
       messages: [], // { id, role, text, thinking, calls, events, usage, durationMs, stopReason, model, systemPrompt, error, at }
       trace: [],    // { id, at, category, direction, type, summary, payload }
       error: "",
+      errorTitle: "",
+      errorAttempts: [],
+      errorExpanded: false,
+      errorCopied: false,
       busy: null,   // "list" | "inspect" | "login" | "ask" | null
       busyStartedAt: 0,
       busyStartedPerf: 0,
@@ -2094,7 +2253,7 @@
 
     async function loadServers({ autoInspect = false } = {}) {
       setBusy("list");
-      state.error = "";
+      clearError();
       render();
       try {
         const init = await callHost("init", { url: rawMcpUrl });
@@ -2143,7 +2302,7 @@
         return;
       }
       setBusy("inspect");
-      state.error = "";
+      clearError();
       const authId = state.inspection?.authId;
       const endpoint = state.inspection?.endpoint;
       const targetName = endpoint || server.name;
@@ -2181,6 +2340,15 @@
         state.toolArgs = "{}";
         setBusy(null);
         if (result.signIn) {
+          if (!isNative && server.preview && !result.oauth && result.endpoint) {
+            const browserReport = await discoverOAuthInBrowser(result.endpoint);
+            if (browserReport.metadata) {
+              result.oauth = browserReport.metadata;
+            }
+            if (browserReport.attempts.length) {
+              result.oauthAttempts = [...browserReport.attempts, ...(result.oauthAttempts || [])];
+            }
+          }
           addTrace(
             "auth",
             "fx→client",
@@ -2188,6 +2356,10 @@
             `HTTP 401 on ${result.endpoint || targetName}${result.oauth ? ` · OAuth (${result.oauth.source})` : ""}`,
             result.oauth || { endpoint: result.endpoint, signIn: result.signIn },
           );
+          if (!result.oauth && result.oauthAttempts && result.oauthAttempts.length) {
+            const summary = formatOAuthFailure(result.oauthAttempts);
+            addTrace("auth", "fx→client", "oauth/discovery_miss", summary.split("\n")[0], result.oauthAttempts);
+          }
         } else {
           const ep = result.endpoint || targetName;
           const elapsed = formatDuration(Date.now() - started);
@@ -2229,11 +2401,363 @@
       render();
     }
 
+    function clearError() {
+      state.error = "";
+      state.errorTitle = "";
+      state.errorAttempts = [];
+      state.errorExpanded = false;
+      state.errorCopied = false;
+    }
+
+    function setError(message, attempts = [], title = "") {
+      state.error = message || "";
+      state.errorTitle = title || "";
+      state.errorAttempts = Array.isArray(attempts) ? attempts : [];
+      state.errorExpanded = false;
+      state.errorCopied = false;
+    }
+
+    function analyzeOAuthFailure(attempts) {
+      if (!attempts || !attempts.length) {
+        return {
+          severity: "warn",
+          title: "No OAuth endpoints found",
+          summary: "Checked common /.well-known/ paths. Enter OAuth URLs below or choose another sign-in method.",
+          callout: "",
+        };
+      }
+      const ssoRedirect = attempts.find((a) => {
+        const loc = (a.location || "").toLowerCase();
+        const det = (a.detail || "").toLowerCase();
+        return (
+          loc.includes("vercel.com/sso-api") ||
+          loc.includes("/login") ||
+          det.includes("deployment protection") ||
+          det.includes("opaque redirect")
+        );
+      });
+      const corsError = attempts.find((a) => (a.detail || "").toLowerCase().includes("cors"));
+      const anyRedirect = attempts.find((a) => a.status >= 300 && a.status < 400);
+      const wellKnownAttempts = attempts.filter((a) => a.step === "prm" || a.step === "as");
+      const allWellKnown401 = wellKnownAttempts.length > 0 && wellKnownAttempts.every((a) => a.status === 401);
+      const browserTabIssue = attempts.find((a) => a.source === "browser" && a.outcome === "error" && (a.detail || "").toLowerCase().includes("preview"));
+
+      if (ssoRedirect) {
+        let host = "";
+        try { host = ssoRedirect.location ? new URL(ssoRedirect.location).host : ""; } catch {}
+        return {
+          severity: "warn",
+          title: "Blocked by login redirect",
+          summary: host
+            ? `Discovery redirected to ${host}. Open the preview site tab and sign in first, then retry OAuth.`
+            : "Discovery hit a login redirect (likely Deployment Protection). Sign in to the preview site first, then retry OAuth.",
+          callout: browserTabIssue ? browserTabIssue.detail : "",
+        };
+      }
+      if (corsError) {
+        return {
+          severity: "err",
+          title: "Browser discovery blocked by CORS",
+          summary: "The browser could not read OAuth metadata cross-origin. Check Access-Control-Allow-Origin and Access-Control-Allow-Credentials headers on the preview server.",
+          callout: corsError.detail || "",
+        };
+      }
+      if (allWellKnown401) {
+        return {
+          severity: "warn",
+          title: "Preview rejected OAuth discovery (HTTP 401)",
+          summary: "Every /.well-known/ check returned HTTP 401 without a WWW-Authenticate header — the preview is likely behind Deployment Protection. Sign in to the preview site first, then retry OAuth.",
+          callout: browserTabIssue ? browserTabIssue.detail : "",
+        };
+      }
+      if (anyRedirect) {
+        return {
+          severity: "warn",
+          title: `OAuth discovery hit HTTP ${anyRedirect.status || 302} redirect`,
+          summary: anyRedirect.location
+            ? `Probing redirected to ${anyRedirect.location}.`
+            : "Probing returned a redirect instead of OAuth JSON metadata.",
+          callout: browserTabIssue ? browserTabIssue.detail : "",
+        };
+      }
+      return {
+        severity: "warn",
+        title: "No OAuth endpoints found",
+        summary: `Checked ${attempts.length} URL${attempts.length === 1 ? "" : "s"} without finding valid OAuth metadata. Enter OAuth URLs below or choose another sign-in method.`,
+        callout: browserTabIssue ? browserTabIssue.detail : "",
+      };
+    }
+
+    function formatOAuthFailure(attempts) {
+      const info = analyzeOAuthFailure(attempts);
+      if (!attempts || !attempts.length) return `${info.title}. ${info.summary}`;
+      const lines = attempts.map((a) => {
+        const loc = a.location ? ` → ${a.location}` : "";
+        const det = a.detail || "";
+        return `• [${a.source || "browser"}] ${a.method} ${a.url} — ${det}${loc && !det.includes(loc) ? loc : ""}`;
+      });
+      return `${info.title}\n${info.summary}\n\nTried:\n${lines.join("\n")}`;
+    }
+
+    async function discoverOAuthInBrowser(endpoint) {
+      const attempts = [];
+      let parsed;
+      try {
+        parsed = new URL(endpoint);
+      } catch {
+        return { metadata: null, attempts };
+      }
+      const origin = parsed.origin;
+      const allowLoopback = parsed.protocol === "http:" && (parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1");
+      const safeUrl = (raw) => {
+        if (typeof raw !== "string" || !raw) return null;
+        try {
+          const u = new URL(raw);
+          if (u.protocol === "https:") return u;
+          if (allowLoopback && u.protocol === "http:" && (u.hostname === "localhost" || u.hostname === "127.0.0.1")) return u;
+          return null;
+        } catch {
+          return null;
+        }
+      };
+      const parseWwwAuth = (header) => {
+        const out = {};
+        if (!header) return out;
+        const re = /([a-zA-Z0-9_-]+)\s*=\s*(?:"([^"]*)"|([^,\s]+))/g;
+        let m;
+        while ((m = re.exec(header)) !== null) out[m[1].toLowerCase()] = m[2] ?? m[3] ?? "";
+        return out;
+      };
+      const probe = async (step, method, url, headers = {}, body = undefined) => {
+        const isSameTargetOrigin = (() => {
+          try { return new URL(url).origin === origin; } catch { return false; }
+        })();
+        try {
+          const res = await fetch(url, {
+            method,
+            mode: "cors",
+            credentials: isSameTargetOrigin ? "include" : "omit",
+            redirect: "manual",
+            cache: "no-store",
+            headers: { Accept: "application/json", ...headers },
+            body,
+          });
+          if (res.type === "opaqueredirect" || (res.status >= 300 && res.status < 400)) {
+            const loc = res.headers.get("location") || undefined;
+            const detail = loc
+              ? `HTTP ${res.status || 302} redirect → ${loc}`
+              : "Redirected (opaque redirect — likely Vercel Deployment Protection or SSO login wall)";
+            attempts.push({ step, method, url, source: "browser", status: res.status || 302, location: loc, outcome: "error", detail });
+            return null;
+          }
+          const text = await res.text();
+          return { status: res.status, headers: res.headers, text };
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          const detail = err instanceof TypeError
+            ? `CORS or network error (${msg} — check Access-Control-Allow-Origin / Access-Control-Allow-Credentials or server reachability)`
+            : msg;
+          attempts.push({ step, method, url, source: "browser", outcome: "error", detail });
+          return null;
+        }
+      };
+      const fetchJson = async (step, url) => {
+        const reply = await probe(step, "GET", url);
+        if (!reply) return null;
+        if (reply.status !== 200) {
+          attempts.push({ step, method: "GET", url, source: "browser", status: reply.status, outcome: "miss", detail: `HTTP ${reply.status}` });
+          return null;
+        }
+        try {
+          return JSON.parse(reply.text);
+        } catch {
+          const ct = (reply.headers.get("content-type") || "").split(";")[0].trim() || "non-JSON";
+          attempts.push({ step, method: "GET", url, source: "browser", status: reply.status, outcome: "miss", detail: `HTTP 200 (${ct} — not valid JSON)` });
+          return null;
+        }
+      };
+
+      // 1. Probe MCP endpoint for WWW-Authenticate hints.
+      let wwwParams = {};
+      const initProbe = await probe("probe", "POST", endpoint, { "Content-Type": "application/json" });
+      if (initProbe) {
+        const www = initProbe.headers.get("www-authenticate");
+        if (www) wwwParams = parseWwwAuth(www);
+        attempts.push({
+          step: "probe",
+          method: "POST",
+          url: endpoint,
+          source: "browser",
+          status: initProbe.status,
+          outcome: www ? "ok" : "miss",
+          detail: www ? `HTTP ${initProbe.status} with WWW-Authenticate header` : `HTTP ${initProbe.status} (no WWW-Authenticate header)`,
+        });
+      }
+      const headerScopes = (wwwParams.scope || "").split(/\s+/).filter(Boolean);
+
+      // 2. RFC 9728 Protected Resource Metadata.
+      const trimmedPath = parsed.pathname === "/" ? "" : parsed.pathname.replace(/\/+$/, "");
+      const prmCandidates = [];
+      if (wwwParams.resource_metadata && safeUrl(wwwParams.resource_metadata)) prmCandidates.push(wwwParams.resource_metadata);
+      if (trimmedPath) prmCandidates.push(`${origin}/.well-known/oauth-protected-resource${trimmedPath}`);
+      prmCandidates.push(`${origin}/.well-known/oauth-protected-resource`);
+      prmCandidates.push(`${origin}/api/auth/.well-known/oauth-protected-resource`);
+
+      let prm = null;
+      for (const candidate of new Set(prmCandidates)) {
+        const data = await fetchJson("prm", candidate);
+        if (!data || typeof data !== "object") continue;
+        const servers = Array.isArray(data.authorization_servers) ? data.authorization_servers.filter((s) => typeof s === "string") : [];
+        const resource = typeof data.resource === "string" ? data.resource : undefined;
+        const scopesSupported = Array.isArray(data.scopes_supported) ? data.scopes_supported.filter((s) => typeof s === "string") : [];
+        if (servers.length > 0 || resource) {
+          prm = { resource, authorization_servers: servers, scopes_supported: scopesSupported };
+          attempts.push({
+            step: "prm",
+            method: "GET",
+            url: candidate,
+            source: "browser",
+            status: 200,
+            outcome: "ok",
+            detail: `Found PRM (${servers.length} authorization server${servers.length === 1 ? "" : "s"})`,
+          });
+          break;
+        }
+        attempts.push({
+          step: "prm",
+          method: "GET",
+          url: candidate,
+          source: "browser",
+          status: 200,
+          outcome: "miss",
+          detail: "HTTP 200, JSON missing authorization_servers and resource",
+        });
+      }
+
+      // 3. RFC 8414 Authorization Server Metadata & OIDC Discovery.
+      const issuers = [];
+      for (const raw of prm?.authorization_servers || []) {
+        const u = safeUrl(raw);
+        if (u) issuers.push(u);
+      }
+      issuers.push(new URL(origin));
+
+      const seenIssuers = new Set();
+      for (const issuerUrl of issuers) {
+        if (seenIssuers.has(issuerUrl.href)) continue;
+        seenIssuers.add(issuerUrl.href);
+        const issuerOrigin = issuerUrl.origin;
+        const issuerPath = issuerUrl.pathname === "/" ? "" : issuerUrl.pathname.replace(/\/+$/, "");
+        const candidates = [];
+        if (issuerPath) {
+          candidates.push({ url: `${issuerOrigin}/.well-known/oauth-authorization-server${issuerPath}`, source: prm ? "RFC 9728" : "RFC 8414" });
+          candidates.push({ url: `${issuerOrigin}/.well-known/openid-configuration${issuerPath}`, source: prm ? "RFC 9728" : "OpenID Connect" });
+          candidates.push({ url: `${issuerOrigin}${issuerPath}/.well-known/openid-configuration`, source: prm ? "RFC 9728" : "OpenID Connect" });
+        }
+        candidates.push({ url: `${issuerOrigin}/.well-known/oauth-authorization-server`, source: prm ? "RFC 9728" : "RFC 8414" });
+        candidates.push({ url: `${issuerOrigin}/.well-known/openid-configuration`, source: prm ? "RFC 9728" : "OpenID Connect" });
+        if (issuerOrigin === origin) {
+          candidates.push({ url: `${issuerOrigin}/api/auth/.well-known/oauth-authorization-server`, source: prm ? "RFC 9728" : "RFC 8414" });
+          candidates.push({ url: `${issuerOrigin}/api/auth/.well-known/openid-configuration`, source: prm ? "RFC 9728" : "OpenID Connect" });
+        }
+        for (const candidate of candidates) {
+          const meta = await fetchJson("as", candidate.url);
+          if (!meta || typeof meta !== "object") continue;
+          const authUrl = safeUrl(meta.authorization_endpoint);
+          const tokenUrl = safeUrl(meta.token_endpoint);
+          if (!authUrl || !tokenUrl) {
+            attempts.push({
+              step: "as",
+              method: "GET",
+              url: candidate.url,
+              source: "browser",
+              status: 200,
+              outcome: "miss",
+              detail: "HTTP 200, missing valid authorization_endpoint or token_endpoint",
+            });
+            continue;
+          }
+          const regUrl = safeUrl(meta.registration_endpoint);
+          const asScopes = Array.isArray(meta.scopes_supported) ? meta.scopes_supported.filter((s) => typeof s === "string") : [];
+          const prmScopes = prm?.scopes_supported || [];
+          const scopes = headerScopes.length > 0
+            ? headerScopes
+            : prmScopes.length > 0
+              ? prmScopes
+              : asScopes.includes("offline_access")
+                ? ["offline_access"]
+                : [];
+          attempts.push({
+            step: "as",
+            method: "GET",
+            url: candidate.url,
+            source: "browser",
+            status: 200,
+            outcome: "ok",
+            detail: `Found ${candidate.source} metadata`,
+          });
+          return {
+            metadata: {
+              issuer: typeof meta.issuer === "string" ? meta.issuer : undefined,
+              authorizationEndpoint: authUrl.href,
+              tokenEndpoint: tokenUrl.href,
+              registrationEndpoint: regUrl ? regUrl.href : undefined,
+              resource: prm?.resource,
+              scopes,
+              source: `${candidate.source} (browser)`,
+            },
+            attempts,
+          };
+        }
+      }
+
+      // 4. Direct OAuth endpoint fallback verified by RFC 6749 token error JSON.
+      const rfc6749Errors = new Set(["invalid_request", "invalid_client", "invalid_grant", "unauthorized_client", "unsupported_grant_type"]);
+      const directPairs = [
+        ["/authorize", "/token", "/register"],
+        ["/oauth/authorize", "/oauth/token", "/oauth/register"],
+        ["/oauth2/authorize", "/oauth2/token", "/oauth2/register"],
+        ["/api/oauth/authorize", "/api/oauth/token", "/api/oauth/register"],
+        ["/api/auth/oauth2/authorize", "/api/auth/oauth2/token", "/api/auth/oauth2/register"],
+      ];
+      for (const [authPath, tokenPath, regPath] of directPairs) {
+        const tokenUrl = `${origin}${tokenPath}`;
+        const reply = await probe("direct", "POST", tokenUrl, { "Content-Type": "application/x-www-form-urlencoded" }, "");
+        if (!reply) continue;
+        if (reply.status !== 400 && reply.status !== 401) {
+          attempts.push({ step: "direct", method: "POST", url: tokenUrl, source: "browser", status: reply.status, outcome: "miss", detail: `HTTP ${reply.status}` });
+          continue;
+        }
+        try {
+          const body = JSON.parse(reply.text);
+          if (typeof body?.error === "string" && rfc6749Errors.has(body.error)) {
+            attempts.push({ step: "direct", method: "POST", url: tokenUrl, source: "browser", status: reply.status, outcome: "ok", detail: `Direct token endpoint (${body.error})` });
+            return {
+              metadata: {
+                issuer: origin,
+                authorizationEndpoint: `${origin}${authPath}`,
+                tokenEndpoint: tokenUrl,
+                registrationEndpoint: `${origin}${regPath}`,
+                resource: prm?.resource,
+                scopes: headerScopes,
+                source: "Direct endpoint (browser)",
+              },
+              attempts,
+            };
+          }
+        } catch {
+          // Not valid JSON.
+        }
+        attempts.push({ step: "direct", method: "POST", url: tokenUrl, source: "browser", status: reply.status, outcome: "miss", detail: `HTTP ${reply.status} (not an RFC 6749 JSON error)` });
+      }
+      return { metadata: null, attempts };
+    }
+
     async function startOAuth(custom = false) {
       const server = currentServer();
       if (!server) return;
       state.menuOpen = false;
-      state.error = "";
+      clearError();
       setBusy("login");
       state.oauthWaitUrl = null;
       const endpoint = state.inspection?.endpoint || server.name;
@@ -2241,6 +2765,7 @@
       render();
       try {
         const payload = { server: endpoint, isPreview: Boolean(server.preview) };
+        let browserAttempts = [];
         if (server.preview) {
           const scopes = state.oauthScopes.split(/\s+/).filter(Boolean);
           if (custom) {
@@ -2253,6 +2778,16 @@
             };
           } else if (state.inspection?.oauth) {
             payload.oauth = state.inspection.oauth;
+          } else if (!isNative && endpoint.startsWith("http")) {
+            addTrace("auth", "client→fx", "oauth/discover_browser", `Probing OAuth metadata from browser for ${endpoint}`);
+            const browserReport = await discoverOAuthInBrowser(endpoint);
+            browserAttempts = browserReport.attempts;
+            if (browserReport.metadata) {
+              payload.oauth = browserReport.metadata;
+              addTrace("auth", "fx→client", "oauth/discovered", `Found ${browserReport.metadata.source}`, browserReport.metadata);
+            } else if (browserAttempts.length) {
+              addTrace("auth", "error", "oauth/browser_miss", formatOAuthFailure(browserAttempts).split("\n")[0], browserAttempts);
+            }
           }
           if (state.oauthClientId.trim()) payload.clientId = state.oauthClientId.trim();
           if (custom && scopes.length) payload.scopes = scopes;
@@ -2261,8 +2796,24 @@
         if (started && started.needsClientId) {
           setBusy(null);
           prefillOAuth(started.oauth);
-          state.error = started.message || "Enter an OAuth Client ID to continue.";
-          addTrace("auth", "fx→client", "oauth/client_id_required", state.error, started.oauth);
+          const combinedAttempts = [...browserAttempts, ...(started.attempts || [])];
+          const errorMessage = !started.oauth && combinedAttempts.length
+            ? formatOAuthFailure(combinedAttempts)
+            : (started.message || "Enter an OAuth Client ID to continue.");
+          setError(errorMessage, !started.oauth ? combinedAttempts : []);
+          addTrace(
+            "auth",
+            started.oauth ? "fx→client" : "error",
+            started.oauth ? "oauth/client_id_required" : "oauth/discovery_failed",
+            errorMessage.split("\n")[0],
+            combinedAttempts.length ? { attempts: combinedAttempts, oauth: started.oauth || null } : started.oauth,
+          );
+          if (!started.oauth) {
+            pushLog("err", "OAuth discovery failed", endpoint, errorMessage.split("\n")[0], {
+              endpoint,
+              attempts: combinedAttempts,
+            });
+          }
           render();
           return;
         }
@@ -2284,8 +2835,10 @@
         setBusy(null);
         if (completed && completed.signIn) {
           state.inspection = completed;
-          state.error = "OAuth completed, but the MCP endpoint still returned HTTP 401.";
-          addTrace("auth", "error", "oauth/rejected", state.error);
+          const summary = completed.authError || "OAuth completed, but the MCP endpoint still returned HTTP 401.";
+          const attempts = completed.oauthAttempts || [];
+          setError(summary, attempts, "MCP endpoint rejected OAuth token");
+          addTrace("auth", "error", "oauth/rejected", summary, attempts.length ? { attempts } : undefined);
         } else {
           state.inspection = completed;
           state.authForm = null;
@@ -2324,7 +2877,7 @@
       if (!server) return;
       const endpoint = state.inspection?.endpoint || server.name;
       setBusy("login");
-      state.error = "";
+      clearError();
       addTrace("auth", "client→fx", `auth/${method}`, `Connect with ${method === "bearer" ? "Bearer token" : state.headerName}`);
       render();
       try {
@@ -2334,9 +2887,11 @@
         const result = await callHost("auth", payload);
         setBusy(null);
         if (result && result.signIn) {
-          state.error = "The MCP server rejected those credentials (HTTP 401).";
+          const summary = result.authError || "The MCP server rejected those credentials (HTTP 401).";
+          const attempts = result.oauthAttempts || [];
+          setError(summary, attempts, "MCP endpoint rejected credentials");
           state.inspection = result;
-          addTrace("auth", "error", "auth/rejected", state.error);
+          addTrace("auth", "error", "auth/rejected", summary, attempts.length ? { attempts } : undefined);
         } else {
           state.inspection = result;
           state.authForm = null;
@@ -2371,7 +2926,7 @@
       const endpoint = state.inspection?.endpoint || server.name;
       state.menuOpen = false;
       state.authForm = "browser";
-      state.error = "";
+      clearError();
       addTrace("auth", "client→fx", "browser/open", `Open preview site for cookie sign-in`);
       render();
       if (isNative) {
@@ -2387,7 +2942,7 @@
       if (!server) return;
       const endpoint = state.inspection?.endpoint || server.name;
       setBusy("inspect");
-      state.error = "";
+      clearError();
       addTrace("auth", "client→fx", "browser/inspect", `Inspect ${endpoint} using browser cookies`);
       render();
       try {
@@ -2469,7 +3024,7 @@
         at: formatClock(new Date()),
       });
       setBusy("ask");
-      state.error = "";
+      clearError();
       const started = Date.now();
       addTrace("tools", "client→fx", "tools/call", `${state.tool} (browser)`, parsed);
       render();
@@ -2626,7 +3181,7 @@
         });
 
       if (fromInput) state.prompt = "";
-      state.error = "";
+      clearError();
       state.messages.push({
         id: state.nextId++,
         role: "user",
@@ -2878,7 +3433,7 @@
       state.inspection = null;
       state.authForm = null;
       state.queuedMessages = [];
-      state.error = "";
+      clearError();
       addTrace("auth", "client→fx", "auth/logout", "Cleared saved session credentials");
       await inspectServer();
     }
@@ -3137,18 +3692,18 @@
         }));
         if (server.preview) {
           menu.append(
-            el("button", { type: "button", role: "menuitem", text: "OAuth (custom client / endpoints)…", onClick: () => { state.error = ""; prefillOAuth(); } }),
+            el("button", { type: "button", role: "menuitem", text: "OAuth (custom client / endpoints)…", onClick: () => { clearError(); prefillOAuth(); } }),
             el("hr"),
             el("button", { type: "button", role: "menuitem", text: "Sign in in browser (cookies)", onClick: () => void openBrowserSignIn() }),
-            el("button", { type: "button", role: "menuitem", text: "Bearer token…", onClick: () => { state.error = ""; state.menuOpen = false; state.authForm = "bearer"; render(); } }),
-            el("button", { type: "button", role: "menuitem", text: "API key / Custom header…", onClick: () => { state.error = ""; state.menuOpen = false; state.authForm = "header"; render(); } }),
+            el("button", { type: "button", role: "menuitem", text: "Bearer token…", onClick: () => { clearError(); state.menuOpen = false; state.authForm = "bearer"; render(); } }),
+            el("button", { type: "button", role: "menuitem", text: "API key / Custom header…", onClick: () => { clearError(); state.menuOpen = false; state.authForm = "header"; render(); } }),
           );
         }
         split.append(menu);
       }
       actions.append(split);
       if (state.authForm) {
-        actions.append(el("button", { type: "button", disabled: busy, text: "Cancel", onClick: () => { state.authForm = null; state.error = ""; render(); } }));
+        actions.append(el("button", { type: "button", disabled: busy, text: "Cancel", onClick: () => { state.authForm = null; clearError(); render(); } }));
       }
       card.append(actions);
 
@@ -4261,6 +4816,162 @@
       return svg;
     }
 
+    function classifyAttemptStatus(a) {
+      const detail = (a.detail || "").trim();
+      const lower = detail.toLowerCase();
+      if (a.outcome === "ok") {
+        return { key: a.status ? String(a.status) : "ok", label: a.status ? String(a.status) : "ok", tone: "ok" };
+      }
+      if (lower.includes("cors")) {
+        return { key: "CORS", label: "CORS", tone: "err" };
+      }
+      if (a.status >= 300 && a.status < 400) {
+        let locHost = "";
+        try { locHost = a.location ? new URL(a.location).host : ""; } catch {}
+        return {
+          key: String(a.status),
+          label: locHost ? `${a.status} → ${locHost}` : `${a.status} redirect`,
+          tone: "warn",
+        };
+      }
+      if (a.status === 200 && lower.includes("not valid json")) {
+        return { key: "non-JSON", label: "200 non-JSON", tone: "miss" };
+      }
+      if (a.status === 401 || a.status === 403) {
+        return { key: String(a.status), label: String(a.status), tone: "warn" };
+      }
+      if (a.status) {
+        return { key: String(a.status), label: String(a.status), tone: a.status >= 500 ? "err" : "miss" };
+      }
+      if (a.source === "browser" && lower.includes("preview")) {
+        return { key: "skipped", label: "tab not ready", tone: "miss" };
+      }
+      return { key: "error", label: "error", tone: "err" };
+    }
+
+    function renderErrorView() {
+      const attempts = state.errorAttempts || [];
+      if (!attempts.length) {
+        return el("div", { class: "err-banner", role: "alert" },
+          el("div", { class: "err-banner-body", text: state.error }),
+          el("button", {
+            type: "button",
+            class: "diag-close",
+            title: "Dismiss",
+            "aria-label": "Dismiss error",
+            onClick: () => { clearError(); render(); },
+          }, makeCloseIcon()),
+        );
+      }
+
+      const info = state.errorTitle
+        ? { title: state.errorTitle, summary: state.error }
+        : analyzeOAuthFailure(attempts);
+      const primaryOrigin = (() => {
+        for (const a of attempts) {
+          try { return new URL(a.url).origin; } catch {}
+        }
+        return "";
+      })();
+      const primaryHost = (() => {
+        try { return primaryOrigin ? new URL(primaryOrigin).host : ""; } catch { return ""; }
+      })();
+
+      const card = el("section", { class: "diag-card", role: "alert" });
+      card.append(
+        el("div", { class: "diag-head" },
+          el("div", { class: "diag-head-text" },
+            el("div", { class: "diag-title", text: info.title }),
+            el("div", { class: "diag-summary", text: info.summary }),
+          ),
+          el("div", { class: "diag-actions" },
+            el("button", {
+              type: "button",
+              class: "diag-btn",
+              text: state.errorCopied ? "Copied" : "Copy",
+              onClick: () => {
+                const report = state.errorTitle
+                  ? `${info.title}\n${info.summary}\n\n${attempts.map((a) => `• [${a.source || "server"}] ${a.method} ${a.url} — ${a.detail || ""}`).join("\n")}`
+                  : formatOAuthFailure(attempts);
+                if (navigator.clipboard && navigator.clipboard.writeText) {
+                  navigator.clipboard.writeText(report).then(() => {
+                    state.errorCopied = true;
+                    render();
+                    setTimeout(() => { state.errorCopied = false; render(); }, 1800);
+                  }).catch(() => {});
+                }
+              },
+            }),
+            el("button", {
+              type: "button",
+              class: "diag-close",
+              title: "Dismiss",
+              "aria-label": "Dismiss",
+              onClick: () => { clearError(); render(); },
+            }, makeCloseIcon()),
+          ),
+        ),
+      );
+
+      const classified = attempts.map((a) => ({ attempt: a, status: classifyAttemptStatus(a) }));
+      const counts = new Map();
+      for (const { status } of classified) {
+        counts.set(status.key, (counts.get(status.key) || 0) + 1);
+      }
+      const tallyText = Array.from(counts.entries())
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 3)
+        .map(([k, n]) => `${n}× ${k}`)
+        .join(" · ");
+
+      card.append(
+        el("div", { class: "diag-subhead" },
+          el("span", { class: "diag-host", title: primaryOrigin || undefined, text: primaryHost || "Endpoints" }),
+          el("span", { class: "diag-tally", text: tallyText }),
+        ),
+      );
+
+      const INITIAL_LIMIT = 8;
+      const visible = state.errorExpanded ? classified : classified.slice(0, INITIAL_LIMIT);
+      const list = el("div", { class: "diag-list" });
+      for (const { attempt: a, status } of visible) {
+        let displayPath = a.url;
+        try {
+          const u = new URL(a.url);
+          displayPath = u.origin === primaryOrigin ? `${u.pathname}${u.search}` : a.url;
+        } catch {}
+
+        const tooltip = [
+          `[${a.source || "browser"}] ${a.method || "GET"} ${a.url}`,
+          a.detail || "",
+        ].filter(Boolean).join("\n");
+
+        list.append(
+          el("div", { class: "diag-row", title: tooltip },
+            el("span", { class: "diag-src", text: a.source || "browser" }),
+            el("span", { class: "diag-method", text: a.method || "GET" }),
+            el("span", { class: "diag-path", text: displayPath }),
+            el("span", { class: `diag-status ${status.tone}`, text: status.label }),
+          ),
+        );
+      }
+      card.append(list);
+
+      if (attempts.length > INITIAL_LIMIT) {
+        card.append(
+          el("button", {
+            type: "button",
+            class: "diag-more",
+            text: state.errorExpanded
+              ? "Show fewer"
+              : `Show all ${attempts.length} checks`,
+            onClick: () => { state.errorExpanded = !state.errorExpanded; render(); },
+          }),
+        );
+      }
+      return card;
+    }
+
     function renderChatColumn(server, busy) {
       const col = el("section", { class: "chat-col" });
       if (!state.drawerOpen) {
@@ -4386,7 +5097,7 @@
       }
 
       if (state.error && (!state.messages.length || state.messages[state.messages.length - 1].error !== state.error)) {
-        inner.append(el("div", { class: "err-banner", role: "alert", text: state.error }));
+        inner.append(renderErrorView());
       }
 
       scroll.append(inner);
@@ -4795,7 +5506,7 @@
               state.queuedMessages = [];
               state.systemPromptOpen = false;
               userToggledDetails.clear();
-              state.error = "";
+              clearError();
               addTrace("protocol", "system", "chat/reset", "Cleared chat transcript");
               render();
             },

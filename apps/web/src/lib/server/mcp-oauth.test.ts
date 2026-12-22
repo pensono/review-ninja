@@ -11,6 +11,8 @@ import {
   completeOAuthFlow,
   deleteMcpAuth,
   detectOAuth,
+  detectOAuthReport,
+  diagnoseAuthRejection,
   extractAuthorizeUrl,
   findPersistedOAuthSession,
   getMcpAuth,
@@ -310,5 +312,83 @@ describe("MCP OAuth autodetection and auth mechanisms", () => {
       vi.unstubAllEnvs();
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it("reports exact redirect targets and non-JSON responses when OAuth discovery fails", async () => {
+    const signal = new AbortController().signal;
+
+    // 1. Vercel Deployment Protection 302 redirect.
+    await withServer(
+      (_req, res) => {
+        res.writeHead(302, { Location: "https://vercel.com/sso-api?url=https://preview.vercel.app/" }).end();
+      },
+      async (base) => {
+        const publicUrl = new URL("http://preview.localhost/api/mcp");
+        const report = await detectOAuthReport(publicUrl, base, signal);
+        expect(report.metadata).toBeUndefined();
+        expect(report.attempts.some((a) => a.url.endsWith("/.well-known/oauth-protected-resource") && a.status === 302)).toBe(true);
+        expect(report.attempts.some((a) => a.location?.includes("vercel.com/sso-api"))).toBe(true);
+        expect(report.message).toContain("blocked by a login redirect");
+        expect(report.message).toContain("vercel.com/sso-api");
+
+        const started = await startOAuthFlow(publicUrl, base, {}, signal);
+        expect(started).toMatchObject({ needsClientId: true });
+        if ("needsClientId" in started) {
+          expect(started.message).toContain("vercel.com/sso-api");
+          expect(started.attempts?.length).toBeGreaterThan(0);
+        }
+      },
+    );
+
+    // 2. HTML 200 SPA fallback.
+    await withServer(
+      (_req, res) => {
+        res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end("<html><body>App</body></html>");
+      },
+      async (base) => {
+        const publicUrl = new URL("http://spa.localhost/mcp");
+        const report = await detectOAuthReport(publicUrl, base, signal);
+        expect(report.metadata).toBeUndefined();
+        expect(report.attempts.some((a) => a.detail.includes("text/html — not valid JSON"))).toBe(true);
+        expect(report.message).toContain("text/html — not valid JSON");
+      },
+    );
+
+    // 3. Deployment Protection returning HTTP 401 across all .well-known paths.
+    await withServer(
+      (_req, res) => {
+        res.writeHead(401).end("Unauthorized");
+      },
+      async (base) => {
+        const publicUrl = new URL("http://protected.localhost/mcp");
+        const report = await detectOAuthReport(publicUrl, base, signal);
+        expect(report.metadata).toBeUndefined();
+        expect(report.message).toContain("Deployment Protection");
+      },
+    );
+
+    // 4. Auth rejection surfaces WWW-Authenticate error and response body snippet.
+    await withServer(
+      (_req, res) => {
+        res
+          .writeHead(401, {
+            "content-type": "application/json",
+            "www-authenticate": 'Bearer error="invalid_token", error_description="Audience mismatch"',
+          })
+          .end(JSON.stringify({ error: "invalid_token" }));
+      },
+      async (base) => {
+        const diag = await diagnoseAuthRejection(
+          new URL("http://mcp.localhost/mcp"),
+          base,
+          { type: "bearer", token: "tok-1" },
+          signal,
+        );
+        expect(diag.summary).toContain("invalid_token");
+        expect(diag.summary).toContain("Audience mismatch");
+        expect(diag.attempts).toHaveLength(1);
+        expect(diag.attempts[0].detail).toContain("WWW-Authenticate");
+      },
+    );
   });
 });

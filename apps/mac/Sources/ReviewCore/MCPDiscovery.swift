@@ -90,18 +90,37 @@ extension FXPreview {
         for url: URL,
         routes: () -> [PortlessSession] = { PortlessStore.activeSessions() }
     ) async -> OAuthMetadata? {
-        guard let transport = try? Self.transport(url, routes: routes) else { return nil }
-        return await MCPOAuthDiscovery.detect(publicURL: url, transportURL: transport)
+        await detectOAuthReport(for: url, routes: routes).metadata
     }
 
-    func discover(_ url: URL, auth: Auth? = nil) async throws -> Inspection {
+    public static func detectOAuthReport(
+        for url: URL,
+        routes: () -> [PortlessSession] = { PortlessStore.activeSessions() },
+        cookies: [HTTPCookie] = []
+    ) async -> OAuthDiscoveryReport {
+        guard let transport = try? Self.transport(url, routes: routes) else {
+            return OAuthDiscoveryReport(metadata: nil, attempts: [
+                OAuthProbeAttempt(
+                    step: "probe", method: "GET", url: url.absoluteString, source: "native",
+                    outcome: "error", detail: "Could not resolve preview transport URL"
+                )
+            ])
+        }
+        return await MCPOAuthDiscovery.detectReport(publicURL: url, transportURL: transport, cookies: cookies)
+    }
+
+    func discover(
+        _ url: URL,
+        auth: Auth? = nil,
+        extraHeaders: [(name: String, value: String)] = []
+    ) async throws -> Inspection {
         let transport = try Self.transport(url)
         let paths = url.path == "/" ? ["/mcp", "/api/mcp", "/"] : [url.path(percentEncoded: true)]
         let found: Inspection? = await withTaskGroup(of: Inspection?.self) { group in
             for path in paths {
                 group.addTask {
                     guard let endpoint = URL(string: path, relativeTo: transport)?.absoluteURL,
-                        var result = try? await inspectEndpoint(endpoint, auth: auth)
+                        var result = try? await inspectEndpoint(endpoint, auth: auth, extraHeaders: extraHeaders)
                     else { return nil }
                     result.endpoint = URL(string: path, relativeTo: url)?.absoluteString
                     return result

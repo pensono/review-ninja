@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { browserMcp } from "./browser-mcp";
+import { browserMcp, browserOAuthDiscover } from "./browser-mcp";
 
 const origin = "https://app.vercel.app";
 const endpoint = `${origin}/mcp`;
@@ -67,5 +67,47 @@ describe("MCP browser sign-in", () => {
   it("rejects a sign-in page or an invalid handshake as an MCP response", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(reply(1, {})));
     await expect(browserMcp(endpoint)).rejects.toThrow("Invalid MCP handshake");
+  });
+
+  it("discovers OAuth metadata from browser with cookies and records CORS or redirect errors", async () => {
+    vi.stubGlobal("location", { origin });
+    const okFetch = vi.fn(async (url: string, options: RequestInit) => {
+      expect(options.redirect).toBe("manual");
+      if (url === endpoint) return new Response(null, { status: 401 });
+      if (url === `${origin}/.well-known/oauth-protected-resource`) {
+        expect(options.credentials).toBe("same-origin");
+        return Response.json({ resource: endpoint, authorization_servers: [origin] });
+      }
+      if (url === `${origin}/.well-known/oauth-authorization-server`) {
+        return Response.json({
+          issuer: origin,
+          authorization_endpoint: `${origin}/oauth/authorize`,
+          token_endpoint: `${origin}/oauth/token`,
+        });
+      }
+      return new Response(null, { status: 404 });
+    });
+    vi.stubGlobal("fetch", okFetch);
+    const found = await browserOAuthDiscover(endpoint, true);
+    expect(found.metadata).toMatchObject({
+      authorizationEndpoint: `${origin}/oauth/authorize`,
+      tokenEndpoint: `${origin}/oauth/token`,
+      source: "RFC 9728 (browser)",
+    });
+    expect(found.attempts.some((a) => a.step === "prm" && a.outcome === "ok")).toBe(true);
+
+    // CORS TypeError is explicitly reported so misconfigurations surface.
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("Failed to fetch")));
+    const corsFail = await browserOAuthDiscover(endpoint, false);
+    expect(corsFail.metadata).toBeNull();
+    expect(corsFail.attempts.length).toBeGreaterThan(0);
+    expect(corsFail.attempts[0].detail).toContain("CORS or network error");
+    expect(corsFail.attempts[0].detail).toContain("Access-Control-Allow-Origin");
+
+    // Opaque redirect reports Deployment Protection / SSO wall.
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ type: "opaqueredirect", status: 0, headers: new Headers() }));
+    const redirectFail = await browserOAuthDiscover(endpoint, true);
+    expect(redirectFail.metadata).toBeNull();
+    expect(redirectFail.attempts[0].detail).toContain("Deployment Protection");
   });
 });

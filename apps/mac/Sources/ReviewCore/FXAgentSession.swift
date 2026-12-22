@@ -1,4 +1,5 @@
 import Foundation
+import OSLog
 
 extension FXPreview {
     /// Supply one HTTP server to a fresh fx session, without registering it in the user's profile,
@@ -349,8 +350,10 @@ extension FXPreview {
                 guard let message = try JSONSerialization.jsonObject(with: line) as? Object else { continue }
                 let id = message["id"] as? Int
                 if let err = message["error"] {
-                    record(direction: "fx→client", type: "error", summary: "ACP error on request #\(id ?? 0)", payload: err)
-                    throw Failure(id == 1 ? "Could not start fx. Check fx login." : "fx could not run this preview. Check fx doctor.")
+                    let detail = Self.formatACPError(id: id, error: err)
+                    Logger.preview.error("\(detail, privacy: .public)")
+                    record(direction: "fx→client", type: "error", summary: detail, payload: err)
+                    throw Failure(detail)
                 }
                 if let method = message["method"] as? String {
                     if method == "session/request_permission", let requestID = message["id"] {
@@ -523,5 +526,49 @@ extension FXPreview {
             }
         }
         throw Failure("fx stopped before completing this preview.")
+    }
+
+    static func sanitizeDiagnostic(_ raw: String) -> String {
+        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        text = text.replacingOccurrences(of: #"(?i)Bearer\s+[A-Za-z0-9._~+/=-]+"#, with: "Bearer [REDACTED]", options: .regularExpression)
+        text = text.replacingOccurrences(of: #"(?i)(_vercel_jwt|x-vercel-protection-bypass)=[^;\s]+"#, with: "$1=[REDACTED]", options: .regularExpression)
+        if text.count > 600 {
+            text = String(text.prefix(600)) + "…"
+        }
+        return text
+    }
+
+    static func formatACPError(id: Int?, error: Any) -> String {
+        let step: String = switch id {
+        case 1: "initialize"
+        case 2: "session/new"
+        case 3: "session/prompt"
+        default: "request #\(id ?? 0)"
+        }
+        if let dict = error as? [String: Any] {
+            let code = (dict["code"] as? Int).map { " (\($0))" } ?? ""
+            let msg = (dict["message"] as? String).map(sanitizeDiagnostic) ?? ""
+            var dataStr = ""
+            if let str = dict["data"] as? String, !str.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                dataStr = sanitizeDiagnostic(str)
+            } else if let dataObj = dict["data"],
+                      JSONSerialization.isValidJSONObject(dataObj),
+                      let bytes = try? JSONSerialization.data(withJSONObject: dataObj),
+                      let str = String(data: bytes, encoding: .utf8), !str.isEmpty {
+                dataStr = sanitizeDiagnostic(str)
+            }
+            if !msg.isEmpty && !dataStr.isEmpty && !msg.contains(dataStr) {
+                return "ACP \(step) failed\(code): \(msg) — \(dataStr)"
+            }
+            if !msg.isEmpty {
+                return "ACP \(step) failed\(code): \(msg)"
+            }
+            if !dataStr.isEmpty {
+                return "ACP \(step) failed\(code): \(dataStr)"
+            }
+        } else if let str = error as? String, !str.isEmpty {
+            return "ACP \(step) failed: \(sanitizeDiagnostic(str))"
+        }
+        return "ACP \(step) failed. Check fx doctor."
     }
 }

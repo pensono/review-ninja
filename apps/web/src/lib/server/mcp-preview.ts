@@ -29,7 +29,8 @@ import {
   completeOAuthFlowWithTokens,
   deleteMcpAuth,
   deletePersistedOAuthSession,
-  detectOAuth,
+  detectOAuthReport,
+  diagnoseAuthRejection,
   extractAuthorizeUrl,
   findPersistedOAuthSession,
   getMcpAuth,
@@ -71,15 +72,20 @@ function run(
         maxBuffer: 32 * 1024 * 1024,
         killSignal: "SIGKILL",
       },
-      (error, stdout) => {
+      (error, stdout, stderr) => {
         if (error?.killed || signal.aborted) {
           reject(new FxError(signal.aborted ? "Preview cancelled." : "fx timed out or returned too much output."));
           return;
         }
-        // fx can return structured diagnostics even on failure. Never forward stderr,
-        // command arguments, server URLs or the raw configuration to the browser.
+        const sanitize = (s: string) =>
+          s
+            .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, "Bearer [REDACTED]")
+            .replace(/(_vercel_jwt|x-vercel-protection-bypass)=[^;\s]+/gi, "$1=[REDACTED]")
+            .trim()
+            .slice(0, 600);
+        const stderrText = typeof stderr === "string" ? sanitize(stderr) : "";
         if (args[1] === "login") {
-          if (error) reject(new FxError("fx sign-in did not complete. Try again or check fx mcp login in Terminal."));
+          if (error) reject(new FxError(stderrText ? `fx sign-in did not complete: ${stderrText}` : "fx sign-in did not complete. Try again or check fx mcp login in Terminal."));
           else resolve(null);
           return;
         }
@@ -92,12 +98,15 @@ function run(
           } else if (typeof value?.error === "string" && value.error.includes("initialize request")) {
             reject(new FxError("The server refused or did not answer fx’s MCP initialize request. Check the URL and that the server is running."));
           } else if (error || value?.error) {
-            reject(new FxError(prompt ? "fx could not run this prompt. Check fx doctor." : "Could not connect. Check fx mcp list and server sign-in."));
+            const rawErr = typeof value?.error === "string" ? sanitize(value.error) : "";
+            const detail = rawErr || stderrText;
+            const code = typeof error?.code === "number" ? ` (exit ${error.code})` : "";
+            reject(new FxError(detail ? `fx failed${code}: ${detail}` : (prompt ? `fx could not run this prompt${code}. Check fx doctor.` : `Could not connect${code}. Check fx mcp list and server sign-in.`)));
           } else {
             resolve(value);
           }
         } catch {
-          reject(new FxError("Could not read a response from Vercel’s fx CLI. Check fx --version and fx mcp list."));
+          reject(new FxError(stderrText ? `fx failed: ${stderrText}` : "Could not read a response from Vercel’s fx CLI. Check fx --version and fx mcp list."));
         }
       },
     );
@@ -163,8 +172,14 @@ async function inspectEndpoint(
     const protectedPath = paths.find((candidate) => protectedPaths.has(candidate));
     if (protectedPath) {
       const endpoint = url.origin + protectedPath;
-      const oauth = !auth ? await detectOAuth(new URL(endpoint), origin, signal) : undefined;
-      return { endpoint, signIn: "browser", oauth, tools: [] };
+      const report = !auth ? await detectOAuthReport(new URL(endpoint), origin, signal) : undefined;
+      return {
+        endpoint,
+        signIn: "browser",
+        oauth: report?.metadata,
+        oauthAttempts: report?.attempts.length ? report.attempts : undefined,
+        tools: [],
+      };
     }
     throw new FxError(`No MCP handshake from ${url.host} at ${paths.join(", ")}. Check the server, deployment access and route.`);
   } finally {
@@ -518,7 +533,11 @@ export async function previewMcp(
         const tokens = await completeOAuthFlowWithTokens(request.flowId, url.href, signal);
         const auth: McpAuth = { type: "bearer", token: tokens.accessToken };
         const result = await inspectEndpoint(runtime, cwd, url, origin, signal, auth);
-        if (result.signIn) throw new FxError("OAuth completed, but the MCP endpoint still returned HTTP 401.");
+        if (result.signIn) {
+          const diagUrl = new URL(result.endpoint ?? url.href);
+          const diag = await diagnoseAuthRejection(diagUrl, origin, auth, signal);
+          return { ...result, authError: diag.summary, oauthAttempts: diag.attempts };
+        }
         const endpoint = result.endpoint ?? url.href;
         const { authId } = savePersistedOAuthSession(endpoint, tokens, "OAuth");
         return { ...result, authId, authLabel: "OAuth" };
@@ -531,7 +550,11 @@ export async function previewMcp(
             : { type: "header", name: request.headerName, value: request.headerValue };
         const { auth, label } = validateAuth(candidate);
         const result = await inspectEndpoint(runtime, cwd, url, origin, signal, auth);
-        if (result.signIn) throw new FxError("The MCP server rejected those credentials (HTTP 401).");
+        if (result.signIn) {
+          const diagUrl = new URL(result.endpoint ?? url.href);
+          const diag = await diagnoseAuthRejection(diagUrl, origin, auth, signal);
+          return { ...result, authError: diag.summary, oauthAttempts: diag.attempts };
+        }
         const endpoint = result.endpoint ?? url.href;
         const authId = storeMcpAuth(endpoint, auth, label);
         return { ...result, authId, authLabel: label };

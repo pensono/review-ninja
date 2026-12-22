@@ -1,4 +1,5 @@
 import Foundation
+import OSLog
 
 /// Runs Vercel's local fx CLI. Discovery does not start configured servers.
 public struct FXPreview: Sendable {
@@ -642,15 +643,25 @@ public struct FXPreview: Sendable {
         return try await inspect(name)
     }
 
-    public func inspect(_ name: String, auth: Auth? = nil) async throws -> Inspection {
-        if name.contains("://"), let url = URL(string: name) { return try await discover(url, auth: auth) }
+    public func inspect(
+        _ name: String,
+        auth: Auth? = nil,
+        extraHeaders: [(name: String, value: String)] = []
+    ) async throws -> Inspection {
+        if name.contains("://"), let url = URL(string: name) {
+            return try await discover(url, auth: auth, extraHeaders: extraHeaders)
+        }
         try await check(name)
         let data = try await run(["mcp", "show", name, "--json"])
         return try inspection(data)
     }
 
-    func inspectEndpoint(_ endpoint: URL, auth: Auth? = nil) async throws -> Inspection {
-        try inspection(await run(["mcp", "show", "preview", "--json"], endpoint: endpoint, auth: auth))
+    func inspectEndpoint(
+        _ endpoint: URL,
+        auth: Auth? = nil,
+        extraHeaders: [(name: String, value: String)] = []
+    ) async throws -> Inspection {
+        try inspection(await run(["mcp", "show", "preview", "--json"], endpoint: endpoint, auth: auth, extraHeaders: extraHeaders))
     }
 
     private func inspection(_ data: Data) throws -> Inspection {
@@ -676,6 +687,7 @@ public struct FXPreview: Sendable {
         _ name: String,
         prompt: String,
         auth: Auth? = nil,
+        extraHeaders: [(name: String, value: String)] = [],
         history: [HistoryTurn] = [],
         model: String? = nil,
         effort: String? = nil,
@@ -698,7 +710,7 @@ public struct FXPreview: Sendable {
             if let validatedEffort { acpArgs += ["--effort", validatedEffort] }
             data = try await run(
                 acpArgs, prompt: fullPrompt, endpoint: Self.transport(url),
-                auth: validatedAuth, systemPrompt: validatedSystem, onEvent: onEvent
+                auth: validatedAuth, extraHeaders: extraHeaders, systemPrompt: validatedSystem, onEvent: onEvent
             )
         } else {
             try await check(name)
@@ -761,6 +773,7 @@ public struct FXPreview: Sendable {
         prompt: String? = nil,
         endpoint: URL? = nil,
         auth: Auth? = nil,
+        extraHeaders: [(name: String, value: String)] = [],
         systemPrompt: String? = nil,
         onEvent: (@Sendable (StreamEvent) -> Void)? = nil
     ) async throws -> Data {
@@ -788,14 +801,21 @@ public struct FXPreview: Sendable {
             try files.createDirectory(at: profile, withIntermediateDirectories: false)
             var env = runtime.processEnvironment(for: resolved, isolatedProfilePath: profile.path)
             var server: [String: Any] = ["type": "http", "url": endpoint.absoluteString, "startup_timeout_ms": 4500]
+            var headers: [String: String] = [:]
+            for header in extraHeaders {
+                headers[header.name] = header.value
+            }
             if let validatedAuth {
                 switch validatedAuth {
                 case .bearer(let token):
                     server["bearer_token_env"] = "REVIEW_NINJA_MCP_TOKEN"
                     env["REVIEW_NINJA_MCP_TOKEN"] = token
                 case .header(let name, let value):
-                    server["headers"] = [name: value]
+                    headers[name] = value
                 }
+            }
+            if !headers.isEmpty {
+                server["headers"] = headers
             }
             let config = try JSONSerialization.data(withJSONObject: ["mcp": ["preview": server]])
             let configURL = profile.appendingPathComponent("mcp.json")
@@ -806,15 +826,42 @@ public struct FXPreview: Sendable {
         } else {
             process.environment = runtime.processEnvironment(for: resolved)
         }
-        let input = Pipe(), output = Pipe()
+        let input = Pipe(), output = Pipe(), errPipe = Pipe()
         process.standardInput = input
         process.standardOutput = output
-        process.standardError = FileHandle.nullDevice
+        process.standardError = errPipe
+        // Drain stderr asynchronously into a bounded buffer so a chatty CLI can never block on pipe backpressure.
+        final class StderrBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var data = Data()
+            func append(_ chunk: Data) {
+                lock.lock()
+                defer { lock.unlock() }
+                let remaining = 16_384 - data.count
+                if remaining > 0 { data.append(chunk.prefix(remaining)) }
+            }
+            var text: String {
+                lock.lock()
+                defer { lock.unlock() }
+                return String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            }
+        }
+        let stderrBox = StderrBox()
+        let errReadDone = DispatchSemaphore(value: 0)
         // A fast probe can exit before the pipe reader runs. Observe termination
         // before launch instead of spinning a worker run loop in waitUntilExit().
         let exited = DispatchSemaphore(value: 0)
         process.terminationHandler = { _ in exited.signal() }
         try process.run()
+        DispatchQueue.global(qos: .utility).async {
+            let handle = errPipe.fileHandleForReading
+            while true {
+                let chunk = handle.availableData
+                if chunk.isEmpty { break }
+                stderrBox.append(chunk)
+            }
+            errReadDone.signal()
+        }
         let stop: @Sendable () -> Void = {
             if process.isRunning { kill(process.processIdentifier, SIGKILL) }
         }
@@ -836,9 +883,11 @@ public struct FXPreview: Sendable {
                     do {
                         let data: Data
                         if let endpoint, let prompt {
+                            let combinedHeaders = (validatedAuth?.acpHeaders ?? [])
+                                + extraHeaders.map { ["name": $0.name, "value": $0.value] }
                             data = try Self.acp(
                                 cwd: cwd, endpoint: endpoint, prompt: prompt,
-                                headers: validatedAuth?.acpHeaders ?? [],
+                                headers: combinedHeaders,
                                 systemPrompt: systemPrompt,
                                 input: writer, output: output.fileHandleForReading,
                                 onEvent: onEvent)
@@ -862,6 +911,7 @@ public struct FXPreview: Sendable {
                         } else {
                             exited.wait()
                         }
+                        _ = errReadDone.wait(timeout: .now() + .milliseconds(250))
                         continuation.resume(returning: data)
                     } catch {
                         stop()
@@ -871,9 +921,16 @@ public struct FXPreview: Sendable {
             }
         } onCancel: { stop() }
         try Task.checkCancellation()
-        guard process.terminationReason == .exit else { throw Failure("fx timed out or stopped unexpectedly.") }
+        let stderrText = Self.sanitizeDiagnostic(stderrBox.text)
+        guard process.terminationReason == .exit else {
+            let detail = stderrText.isEmpty ? "" : " (\(stderrText))"
+            throw Failure("fx timed out or stopped unexpectedly\(detail).")
+        }
         if login {
-            guard process.terminationStatus == 0 else { throw Failure("fx sign-in did not complete. Try again or check fx mcp login in Terminal.") }
+            guard process.terminationStatus == 0 else {
+                let detail = stderrText.isEmpty ? "Try again or check fx mcp login in Terminal." : stderrText
+                throw Failure("fx sign-in did not complete: \(detail)")
+            }
             return Data()
         }
         struct Diagnostic: Decodable { let error, status: String? }
@@ -885,7 +942,13 @@ public struct FXPreview: Sendable {
             throw Failure("The server refused or did not answer fx’s MCP initialize request. Check the URL and that the server is running.")
         }
         guard process.terminationStatus == 0, diagnostic?.error == nil else {
-            throw Failure(prompt == nil ? "Check fx mcp list and server sign-in." : "fx could not run this prompt. Check fx doctor.")
+            let rawErr = diagnostic?.error.map(Self.sanitizeDiagnostic) ?? ""
+            let detail = !rawErr.isEmpty ? rawErr : stderrText
+            if !detail.isEmpty {
+                Logger.preview.error("fx exited with \(process.terminationStatus): \(detail, privacy: .public)")
+                throw Failure("fx failed (exit \(process.terminationStatus)): \(detail)")
+            }
+            throw Failure(prompt == nil ? "fx exited with code \(process.terminationStatus). Check fx mcp list and server sign-in." : "fx exited with code \(process.terminationStatus). Check fx doctor.")
         }
         return data
     }

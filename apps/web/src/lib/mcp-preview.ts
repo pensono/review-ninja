@@ -18,11 +18,24 @@ export interface McpOAuthMetadata {
   source: string;
 }
 
+export interface McpOAuthProbeAttempt {
+  step: "probe" | "prm" | "as" | "direct";
+  method: "GET" | "POST";
+  url: string;
+  source: "browser" | "server" | "native";
+  status?: number;
+  location?: string;
+  outcome: "ok" | "miss" | "error";
+  detail: string;
+}
+
 export interface McpInspection {
   endpoint?: string;
   signIn?: "browser" | "fx";
   browser?: boolean;
   oauth?: McpOAuthMetadata;
+  oauthAttempts?: McpOAuthProbeAttempt[];
+  authError?: string;
   authId?: string;
   authLabel?: string;
   version?: string;
@@ -31,7 +44,7 @@ export interface McpInspection {
 
 export type McpOAuthStartResult =
   | { flowId: string; authorizeUrl: string }
-  | { needsClientId: true; oauth?: McpOAuthMetadata; message: string };
+  | { needsClientId: true; oauth?: McpOAuthMetadata; message: string; attempts?: McpOAuthProbeAttempt[] };
 
 export interface FxToolOutputItem {
   type: string;

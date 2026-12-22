@@ -357,8 +357,31 @@ export async function askEndpoint(
       const message = JSON.parse(line);
       const { id, method, params, result, error } = message;
       if (error) {
-        record("fx→client", "error", `ACP error on request #${id ?? 0}`, error);
-        throw new FxError(id === 1 ? "Could not start fx. Check fx login." : "fx could not run this preview. Check fx doctor.");
+        const step = id === 1 ? "initialize" : id === 2 ? "session/new" : id === 3 ? "session/prompt" : `request #${id ?? 0}`;
+        const sanitize = (s: string) =>
+          s
+            .replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, "Bearer [REDACTED]")
+            .replace(/(_vercel_jwt|x-vercel-protection-bypass)=[^;\s]+/gi, "$1=[REDACTED]")
+            .trim()
+            .slice(0, 600);
+        const errObj = error && typeof error === "object" ? (error as { code?: unknown; message?: unknown; data?: unknown }) : null;
+        const code = typeof errObj?.code === "number" ? ` (${errObj.code})` : "";
+        const msg = typeof errObj?.message === "string" ? sanitize(errObj.message) : (typeof error === "string" ? sanitize(error) : "");
+        const dataStr =
+          typeof errObj?.data === "string"
+            ? sanitize(errObj.data)
+            : errObj?.data !== undefined
+              ? sanitize(JSON.stringify(errObj.data))
+              : "";
+        const detail = msg && dataStr && !msg.includes(dataStr)
+          ? `ACP ${step} failed${code}: ${msg} — ${dataStr}`
+          : msg
+            ? `ACP ${step} failed${code}: ${msg}`
+            : dataStr
+              ? `ACP ${step} failed${code}: ${dataStr}`
+              : `ACP ${step} failed${code}. Check fx doctor.`;
+        record("fx→client", "error", detail, error);
+        throw new FxError(detail);
       }
       if (method === "session/request_permission") {
         record("fx→client", "permission", "fx requested permission (auto-denied in MCP preview)", params);

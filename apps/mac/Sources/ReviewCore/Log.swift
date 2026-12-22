@@ -17,6 +17,8 @@ extension Logger {
     public static let session = Logger(subsystem: subsystem, category: "session")
     /// Loading and acting on pull requests.
     public static let pull = Logger(subsystem: subsystem, category: "pull")
+    /// Preview browser and MCP OAuth discovery/connections.
+    public static let preview = Logger(subsystem: subsystem, category: "preview")
 }
 
 extension Duration {

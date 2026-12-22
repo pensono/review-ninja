@@ -2,6 +2,7 @@ import CryptoKit
 import Foundation
 import Network
 import Security
+import os
 
 extension FXPreview {
     public enum Auth: Equatable, Sendable {
@@ -81,10 +82,108 @@ extension FXPreview {
         }
     }
 
+    public struct OAuthProbeAttempt: Codable, Equatable, Sendable {
+        public let step: String
+        public let method: String
+        public let url: String
+        public let source: String
+        public let status: Int?
+        public let location: String?
+        public let outcome: String
+        public let detail: String
+
+        public init(
+            step: String,
+            method: String,
+            url: String,
+            source: String,
+            status: Int? = nil,
+            location: String? = nil,
+            outcome: String,
+            detail: String
+        ) {
+            self.step = step
+            self.method = method
+            self.url = url
+            self.source = source
+            self.status = status
+            self.location = location
+            self.outcome = outcome
+            self.detail = detail
+        }
+    }
+
+    public struct OAuthDiscoveryReport: Codable, Equatable, Sendable {
+        public let metadata: OAuthMetadata?
+        public let attempts: [OAuthProbeAttempt]
+
+        public init(metadata: OAuthMetadata?, attempts: [OAuthProbeAttempt]) {
+            self.metadata = metadata
+            self.attempts = attempts
+        }
+
+        public var failureMessage: String {
+            Self.formatFailure(attempts: attempts)
+        }
+
+        /// Summarizes what OAuth discovery tried and highlights the highest-signal root cause
+        /// (such as Vercel Deployment Protection redirects, CORS errors, or non-JSON responses).
+        public static func formatFailure(attempts: [OAuthProbeAttempt]) -> String {
+            guard !attempts.isEmpty else {
+                return "No OAuth endpoints found at common /.well-known/ paths. Enter OAuth URLs below or choose another method from the menu."
+            }
+            let ssoRedirect = attempts.first { attempt in
+                let loc = (attempt.location ?? "").lowercased()
+                let det = attempt.detail.lowercased()
+                return loc.contains("vercel.com/sso-api")
+                    || loc.contains("/login")
+                    || det.contains("deployment protection")
+                    || det.contains("opaque redirect")
+            }
+            let corsError = attempts.first { $0.detail.lowercased().contains("cors") }
+            let anyRedirect = attempts.first { ($0.status ?? 0) >= 300 && ($0.status ?? 0) < 400 }
+
+            let wellKnownAttempts = attempts.filter { $0.step == "prm" || $0.step == "as" }
+            let allWellKnown401 = !wellKnownAttempts.isEmpty && wellKnownAttempts.allSatisfy { $0.status == 401 }
+
+            let headline: String
+            if let hit = ssoRedirect {
+                let target = hit.location.map { " → \($0)" } ?? ""
+                headline = "OAuth discovery was blocked by a login redirect on \(hit.url)\(target). Open the preview site tab to sign in past Deployment Protection, then retry OAuth."
+            } else if let hit = corsError {
+                headline = "Browser OAuth discovery failed on \(hit.url): \(hit.detail)."
+            } else if allWellKnown401 {
+                headline = "All /.well-known/ OAuth probes returned HTTP 401 without a WWW-Authenticate header — the preview is likely behind Deployment Protection. Open the preview tab and sign in first, then retry OAuth."
+            } else if let hit = anyRedirect {
+                let target = hit.location.map { " → \($0)" } ?? ""
+                headline = "OAuth discovery hit HTTP \(hit.status ?? 302) redirect on \(hit.url)\(target)."
+            } else {
+                headline = "No OAuth endpoints found after checking \(attempts.count) URL\(attempts.count == 1 ? "" : "s")."
+            }
+
+            let lines = attempts.prefix(10).map { attempt -> String in
+                let loc = attempt.location.map { " → \($0)" } ?? ""
+                return "• [\(attempt.source)] \(attempt.method) \(attempt.url) — \(attempt.detail)\(loc.isEmpty || attempt.detail.contains(loc) ? "" : loc)"
+            }
+            let extra = attempts.count > 10 ? "\n• …and \(attempts.count - 10) more (see Trace for full list)" : ""
+            return "\(headline)\n\nTried:\n\(lines.joined(separator: "\n"))\(extra)"
+        }
+    }
+
     public struct OAuthClientIDRequired: LocalizedError, Sendable {
         public let metadata: OAuthMetadata
+        public let detail: String?
+
+        public init(metadata: OAuthMetadata, detail: String? = nil) {
+            self.metadata = metadata
+            self.detail = detail
+        }
+
         public var errorDescription: String? {
-            "This OAuth server does not advertise dynamic client registration. Enter a Client ID to continue."
+            if let detail, !detail.isEmpty {
+                return "Dynamic client registration failed (\(detail)). Enter a Client ID to continue."
+            }
+            return "This OAuth server does not advertise dynamic client registration. Enter a Client ID to continue."
         }
     }
 }
@@ -306,12 +405,15 @@ public enum MCPOAuthDiscovery {
     private static let noRedirect = NoRedirectDelegate()
     private static let maxBodyBytes = 64 * 1024
 
-    static func makeSession() -> URLSession {
+    static func makeSession(cookies: [HTTPCookie] = []) -> URLSession {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 2.5
         config.timeoutIntervalForResource = 4.0
-        config.httpShouldSetCookies = false
+        config.httpShouldSetCookies = !cookies.isEmpty
         config.httpCookieAcceptPolicy = .never
+        if !cookies.isEmpty, let storage = config.httpCookieStorage {
+            for cookie in cookies { storage.setCookie(cookie) }
+        }
         return URLSession(configuration: config, delegate: noRedirect, delegateQueue: nil)
     }
 
@@ -388,19 +490,67 @@ public enum MCPOAuthDiscovery {
         transportURL: URL,
         session: URLSession? = nil
     ) async -> FXPreview.OAuthMetadata? {
-        let client = session ?? makeSession()
+        await detectReport(publicURL: publicURL, transportURL: transportURL, session: session).metadata
+    }
+
+    public static func detectReport(
+        publicURL: URL,
+        transportURL: URL,
+        session: URLSession? = nil,
+        cookies: [HTTPCookie] = []
+    ) async -> FXPreview.OAuthDiscoveryReport {
+        let client = session ?? makeSession(cookies: cookies)
         defer { if session == nil { client.invalidateAndCancel() } }
         guard let publicOrigin = origin(of: publicURL),
               let transportOrigin = origin(of: transportURL)
-        else { return nil }
+        else {
+            return FXPreview.OAuthDiscoveryReport(metadata: nil, attempts: [
+                FXPreview.OAuthProbeAttempt(
+                    step: "probe", method: "GET", url: publicURL.absoluteString, source: "native",
+                    outcome: "error", detail: "Invalid endpoint URL"
+                )
+            ])
+        }
         let allowLoopback = transportURL.scheme?.lowercased() == "http"
+        var attempts: [FXPreview.OAuthProbeAttempt] = []
+
+        func recordHTTP(step: String, method: String, url: URL, http: HTTPURLResponse) -> String? {
+            let status = http.statusCode
+            if (300..<400).contains(status) {
+                let location = http.value(forHTTPHeaderField: "Location")
+                let detail = location.map { "HTTP \(status) redirect → \($0)" } ?? "HTTP \(status) redirect"
+                attempts.append(FXPreview.OAuthProbeAttempt(
+                    step: step, method: method, url: url.absoluteString, source: "native",
+                    status: status, location: location, outcome: "error", detail: detail
+                ))
+                return detail
+            }
+            return nil
+        }
 
         // 1. Probe the MCP endpoint to read WWW-Authenticate hints on HTTP 401.
         var wwwParams: [String: String] = [:]
-        if let response = await probe(method: "POST", url: transportURL, body: nil, contentType: "application/json", session: client) {
-            if let www = response.http.value(forHTTPHeaderField: "WWW-Authenticate") {
-                wwwParams = parseWWWAuthenticate(www)
+        switch await probe(method: "POST", url: transportURL, body: nil, contentType: "application/json", session: client) {
+        case .response(let http, _):
+            if recordHTTP(step: "probe", method: "POST", url: publicURL, http: http) == nil {
+                if let www = http.value(forHTTPHeaderField: "WWW-Authenticate") {
+                    wwwParams = parseWWWAuthenticate(www)
+                    attempts.append(FXPreview.OAuthProbeAttempt(
+                        step: "probe", method: "POST", url: publicURL.absoluteString, source: "native",
+                        status: http.statusCode, outcome: "ok", detail: "HTTP \(http.statusCode) with WWW-Authenticate header"
+                    ))
+                } else {
+                    attempts.append(FXPreview.OAuthProbeAttempt(
+                        step: "probe", method: "POST", url: publicURL.absoluteString, source: "native",
+                        status: http.statusCode, outcome: "miss", detail: "HTTP \(http.statusCode) (no WWW-Authenticate header)"
+                    ))
+                }
             }
+        case .failed(let reason):
+            attempts.append(FXPreview.OAuthProbeAttempt(
+                step: "probe", method: "POST", url: publicURL.absoluteString, source: "native",
+                outcome: "error", detail: reason
+            ))
         }
         let headerScopes = (wwwParams["scope"] ?? "").split(separator: " ").map(String.init)
 
@@ -430,10 +580,22 @@ public enum MCPOAuthDiscovery {
         var prm: PRM?
         for candidate in deduplicated(prmCandidates) {
             let fetchURL = mapOrigin(candidate, from: publicOrigin, to: transportOrigin)
-            if let decoded: PRM = await fetchJSON(url: fetchURL, session: client),
-               decoded.authorization_servers?.isEmpty == false || decoded.resource != nil {
+            guard let decoded: PRM = await fetchJSON(step: "prm", publicURL: candidate, fetchURL: fetchURL, session: client, attempts: &attempts) else {
+                continue
+            }
+            if decoded.authorization_servers?.isEmpty == false || decoded.resource != nil {
                 prm = decoded
+                let count = decoded.authorization_servers?.count ?? 0
+                attempts.append(FXPreview.OAuthProbeAttempt(
+                    step: "prm", method: "GET", url: candidate.absoluteString, source: "native",
+                    status: 200, outcome: "ok", detail: "Found PRM (\(count) authorization server\(count == 1 ? "" : "s"))"
+                ))
                 break
+            } else {
+                attempts.append(FXPreview.OAuthProbeAttempt(
+                    step: "prm", method: "GET", url: candidate.absoluteString, source: "native",
+                    status: 200, outcome: "miss", detail: "HTTP 200, JSON missing authorization_servers and resource"
+                ))
             }
         }
 
@@ -488,14 +650,22 @@ public enum MCPOAuthDiscovery {
 
             for (candidate, source) in candidates {
                 let fetchURL = mapOrigin(candidate, from: publicOrigin, to: transportOrigin)
-                guard let meta: ASMetadata = await fetchJSON(url: fetchURL, session: client),
-                      let rawAuth = meta.authorization_endpoint,
+                guard let meta: ASMetadata = await fetchJSON(step: "as", publicURL: candidate, fetchURL: fetchURL, session: client, attempts: &attempts) else {
+                    continue
+                }
+                guard let rawAuth = meta.authorization_endpoint,
                       let rawToken = meta.token_endpoint,
                       let authURL = URL(string: rawAuth),
                       let tokenURL = URL(string: rawToken),
                       isSafeOAuthURL(authURL, allowLoopback: allowLoopback),
                       isSafeOAuthURL(tokenURL, allowLoopback: allowLoopback)
-                else { continue }
+                else {
+                    attempts.append(FXPreview.OAuthProbeAttempt(
+                        step: "as", method: "GET", url: candidate.absoluteString, source: "native",
+                        status: 200, outcome: "miss", detail: "HTTP 200, missing valid authorization_endpoint or token_endpoint"
+                    ))
+                    continue
+                }
                 let regURL = meta.registration_endpoint
                     .flatMap(URL.init(string:))
                     .flatMap { isSafeOAuthURL($0, allowLoopback: allowLoopback) ? $0 : nil }
@@ -512,7 +682,11 @@ public enum MCPOAuthDiscovery {
                 } else {
                     scopes = []
                 }
-                return FXPreview.OAuthMetadata(
+                attempts.append(FXPreview.OAuthProbeAttempt(
+                    step: "as", method: "GET", url: candidate.absoluteString, source: "native",
+                    status: 200, outcome: "ok", detail: "Found \(source) metadata"
+                ))
+                let metadata = FXPreview.OAuthMetadata(
                     issuer: meta.issuer,
                     authorizationEndpoint: mapOrigin(authURL, from: transportOrigin, to: publicOrigin).absoluteString,
                     tokenEndpoint: mapOrigin(tokenURL, from: transportOrigin, to: publicOrigin).absoluteString,
@@ -521,6 +695,7 @@ public enum MCPOAuthDiscovery {
                     scopes: scopes,
                     source: source
                 )
+                return FXPreview.OAuthDiscoveryReport(metadata: metadata, attempts: attempts)
             }
         }
 
@@ -538,27 +713,149 @@ public enum MCPOAuthDiscovery {
         ]
         struct OAuthErrorReply: Decodable { let error: String }
         for pair in directPairs {
-            guard let tokenURL = URL(string: "\(transportOrigin)\(pair.token)") else { continue }
-            guard let reply = await probe(
+            guard let tokenURL = URL(string: "\(transportOrigin)\(pair.token)"),
+                  let publicTokenURL = URL(string: "\(publicOrigin)\(pair.token)")
+            else { continue }
+            switch await probe(
                 method: "POST", url: tokenURL, body: Data(),
                 contentType: "application/x-www-form-urlencoded", session: client
-            ) else { continue }
-            guard (400...401).contains(reply.http.statusCode),
-                  let parsed = try? JSONDecoder().decode(OAuthErrorReply.self, from: reply.data),
-                  rfc6749Errors.contains(parsed.error)
-            else { continue }
-            return FXPreview.OAuthMetadata(
-                issuer: publicOrigin,
-                authorizationEndpoint: "\(publicOrigin)\(pair.auth)",
-                tokenEndpoint: "\(publicOrigin)\(pair.token)",
-                registrationEndpoint: "\(publicOrigin)\(pair.register)",
-                resource: prm?.resource,
-                scopes: headerScopes,
-                source: "Direct endpoint"
-            )
+            ) {
+            case .response(let http, let data):
+                if recordHTTP(step: "direct", method: "POST", url: publicTokenURL, http: http) != nil { continue }
+                guard (400...401).contains(http.statusCode) else {
+                    attempts.append(FXPreview.OAuthProbeAttempt(
+                        step: "direct", method: "POST", url: publicTokenURL.absoluteString, source: "native",
+                        status: http.statusCode, outcome: "miss", detail: "HTTP \(http.statusCode)"
+                    ))
+                    continue
+                }
+                if let parsed = try? JSONDecoder().decode(OAuthErrorReply.self, from: data),
+                   rfc6749Errors.contains(parsed.error) {
+                    attempts.append(FXPreview.OAuthProbeAttempt(
+                        step: "direct", method: "POST", url: publicTokenURL.absoluteString, source: "native",
+                        status: http.statusCode, outcome: "ok", detail: "Direct token endpoint (\(parsed.error))"
+                    ))
+                    let metadata = FXPreview.OAuthMetadata(
+                        issuer: publicOrigin,
+                        authorizationEndpoint: "\(publicOrigin)\(pair.auth)",
+                        tokenEndpoint: "\(publicOrigin)\(pair.token)",
+                        registrationEndpoint: "\(publicOrigin)\(pair.register)",
+                        resource: prm?.resource,
+                        scopes: headerScopes,
+                        source: "Direct endpoint"
+                    )
+                    return FXPreview.OAuthDiscoveryReport(metadata: metadata, attempts: attempts)
+                }
+                attempts.append(FXPreview.OAuthProbeAttempt(
+                    step: "direct", method: "POST", url: publicTokenURL.absoluteString, source: "native",
+                    status: http.statusCode, outcome: "miss", detail: "HTTP \(http.statusCode) (not an RFC 6749 JSON error)"
+                ))
+            case .failed(let reason):
+                attempts.append(FXPreview.OAuthProbeAttempt(
+                    step: "direct", method: "POST", url: publicTokenURL.absoluteString, source: "native",
+                    outcome: "error", detail: reason
+                ))
+            }
         }
 
-        return nil
+        let report = FXPreview.OAuthDiscoveryReport(metadata: nil, attempts: attempts)
+        Logger.preview.info("MCP OAuth discovery failed for \(publicURL.absoluteString): \(report.failureMessage)")
+        return report
+    }
+
+    /// Probes an MCP endpoint directly with the given auth + cookies after `fx` reports HTTP 401 so we can surface
+    /// the exact status, `WWW-Authenticate` error, Deployment Protection hint, and server error body.
+    public static func diagnoseAuthRejection(
+        publicURL: URL,
+        transportURL: URL? = nil,
+        auth: FXPreview.Auth,
+        cookies: [HTTPCookie] = [],
+        routes: () -> [PortlessSession] = { PortlessStore.activeSessions() }
+    ) async -> (summary: String, attempts: [FXPreview.OAuthProbeAttempt]) {
+        let resolvedTransport = transportURL ?? (try? FXPreview.transport(publicURL, routes: routes)) ?? publicURL
+        let client = makeSession(cookies: cookies)
+        defer { client.invalidateAndCancel() }
+
+        let body = Data(#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"Review Ninja","version":"1.0"}}}"#.utf8)
+        var request = URLRequest(url: resolvedTransport)
+        request.httpMethod = "POST"
+        request.httpBody = body
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("application/json, text/event-stream", forHTTPHeaderField: "Accept")
+        switch auth {
+        case .bearer(let token):
+            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        case .header(let name, let value):
+            request.setValue(value, forHTTPHeaderField: name)
+        }
+
+        let hasProtectionCookie = cookies.contains { $0.name == "_vercel_jwt" || $0.name == "x-vercel-protection-bypass" }
+        let cookieNote = hasProtectionCookie ? "sent with _vercel_jwt" : "no Deployment Protection cookie"
+
+        do {
+            let (data, response) = try await client.data(for: request)
+            guard let http = response as? HTTPURLResponse else {
+                let msg = "MCP endpoint returned a non-HTTP response (\(cookieNote))."
+                return (msg, [FXPreview.OAuthProbeAttempt(step: "probe", method: "POST", url: publicURL.absoluteString, source: "native", outcome: "error", detail: msg)])
+            }
+            let status = http.statusCode
+            let www = http.value(forHTTPHeaderField: "WWW-Authenticate")
+            let location = http.value(forHTTPHeaderField: "Location")
+            let vercelErr = http.value(forHTTPHeaderField: "x-vercel-error")
+            let contentType = (http.value(forHTTPHeaderField: "Content-Type") ?? "")
+                .split(separator: ";").first.map(String.init)?.trimmingCharacters(in: .whitespaces) ?? ""
+            let rawSnippet = String(data: data.prefix(512), encoding: .utf8)?
+                .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let snippet = rawSnippet.count > 180 ? String(rawSnippet.prefix(180)) + "…" : rawSnippet
+
+            var detailParts: [String] = ["HTTP \(status)", cookieNote]
+            if let location, !location.isEmpty { detailParts.append("redirect → \(location)") }
+            if let www, !www.isEmpty { detailParts.append("WWW-Authenticate: \(www)") }
+            if let vercelErr, !vercelErr.isEmpty { detailParts.append("x-vercel-error: \(vercelErr)") }
+            if !contentType.isEmpty { detailParts.append(contentType) }
+            if !snippet.isEmpty, !contentType.lowercased().contains("html") { detailParts.append("body: \(snippet)") }
+
+            let summary: String
+            if let www, !www.isEmpty {
+                let params = parseWWWAuthenticate(www)
+                if let err = params["error"] {
+                    let desc = params["error_description"].map { " — \($0)" } ?? ""
+                    summary = "MCP server rejected the token (HTTP \(status): \(err)\(desc))."
+                } else {
+                    summary = "MCP server returned HTTP \(status) with WWW-Authenticate: \(www)."
+                }
+            } else if (300..<400).contains(status), let location {
+                summary = "MCP endpoint redirected (HTTP \(status) → \(location)) instead of accepting the token."
+            } else if status == 401, !hasProtectionCookie {
+                summary = "MCP endpoint returned HTTP 401 without WWW-Authenticate and no Deployment Protection cookie (_vercel_jwt) was available. Sign in to the preview site tab first, then retry."
+            } else if status == 401, contentType.lowercased().contains("html") {
+                summary = "MCP endpoint returned HTTP 401 HTML without WWW-Authenticate (\(cookieNote)) — likely Deployment Protection or an upstream proxy rejecting the request."
+            } else if !snippet.isEmpty, !contentType.lowercased().contains("html") {
+                summary = "MCP endpoint returned HTTP \(status) (\(cookieNote)): \(snippet)"
+            } else {
+                summary = "MCP endpoint returned HTTP \(status) without WWW-Authenticate (\(cookieNote))."
+            }
+
+            Logger.preview.info("MCP auth rejection on \(publicURL.absoluteString, privacy: .public): \(detailParts.joined(separator: " · "), privacy: .public)")
+            return (summary, [
+                FXPreview.OAuthProbeAttempt(
+                    step: "probe", method: "POST", url: publicURL.absoluteString, source: "native",
+                    status: status, location: location, outcome: "error",
+                    detail: detailParts.joined(separator: " · ")
+                ),
+            ])
+        } catch {
+            let msg = "POST \(publicURL.absoluteString) failed (\(cookieNote)): \(error.localizedDescription)"
+            Logger.preview.info("MCP auth rejection probe failed: \(msg, privacy: .public)")
+            return (msg, [
+                FXPreview.OAuthProbeAttempt(
+                    step: "probe", method: "POST", url: publicURL.absoluteString, source: "native",
+                    outcome: "error", detail: msg
+                ),
+            ])
+        }
     }
 
     private static func deduplicated(_ urls: [URL]) -> [URL] {
@@ -566,9 +863,14 @@ public enum MCPOAuthDiscovery {
         return urls.filter { seen.insert($0.absoluteString).inserted }
     }
 
+    private enum ProbeResult {
+        case response(HTTPURLResponse, Data)
+        case failed(String)
+    }
+
     private static func probe(
         method: String, url: URL, body: Data?, contentType: String?, session: URLSession
-    ) async -> (http: HTTPURLResponse, data: Data)? {
+    ) async -> ProbeResult {
         var request = URLRequest(url: url)
         request.httpMethod = method
         request.httpBody = body
@@ -577,18 +879,60 @@ public enum MCPOAuthDiscovery {
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         do {
             let (data, response) = try await session.data(for: request)
-            guard let http = response as? HTTPURLResponse, data.count <= maxBodyBytes else { return nil }
-            return (http, data)
+            guard let http = response as? HTTPURLResponse else { return .failed("Non-HTTP response") }
+            guard data.count <= maxBodyBytes else {
+                return .failed("HTTP \(http.statusCode) response exceeded \(maxBodyBytes / 1024) KB")
+            }
+            return .response(http, data)
         } catch {
-            return nil
+            return .failed(error.localizedDescription)
         }
     }
 
-    private static func fetchJSON<T: Decodable>(url: URL, session: URLSession) async -> T? {
-        guard let reply = await probe(method: "GET", url: url, body: nil, contentType: nil, session: session),
-              reply.http.statusCode == 200
-        else { return nil }
-        return try? JSONDecoder().decode(T.self, from: reply.data)
+    private static func fetchJSON<T: Decodable>(
+        step: String,
+        publicURL: URL,
+        fetchURL: URL,
+        session: URLSession,
+        attempts: inout [FXPreview.OAuthProbeAttempt]
+    ) async -> T? {
+        switch await probe(method: "GET", url: fetchURL, body: nil, contentType: nil, session: session) {
+        case .failed(let reason):
+            attempts.append(FXPreview.OAuthProbeAttempt(
+                step: step, method: "GET", url: publicURL.absoluteString, source: "native",
+                outcome: "error", detail: reason
+            ))
+            return nil
+        case .response(let http, let data):
+            let status = http.statusCode
+            if (300..<400).contains(status) {
+                let location = http.value(forHTTPHeaderField: "Location")
+                let detail = location.map { "HTTP \(status) redirect → \($0)" } ?? "HTTP \(status) redirect"
+                attempts.append(FXPreview.OAuthProbeAttempt(
+                    step: step, method: "GET", url: publicURL.absoluteString, source: "native",
+                    status: status, location: location, outcome: "error", detail: detail
+                ))
+                return nil
+            }
+            guard status == 200 else {
+                attempts.append(FXPreview.OAuthProbeAttempt(
+                    step: step, method: "GET", url: publicURL.absoluteString, source: "native",
+                    status: status, outcome: "miss", detail: "HTTP \(status)"
+                ))
+                return nil
+            }
+            do {
+                return try JSONDecoder().decode(T.self, from: data)
+            } catch {
+                let contentType = (http.value(forHTTPHeaderField: "Content-Type") ?? "")
+                    .split(separator: ";").first.map(String.init)?.trimmingCharacters(in: .whitespaces) ?? "non-JSON"
+                attempts.append(FXPreview.OAuthProbeAttempt(
+                    step: step, method: "GET", url: publicURL.absoluteString, source: "native",
+                    status: status, outcome: "miss", detail: "HTTP 200 (\(contentType) — not valid JSON)"
+                ))
+                return nil
+            }
+        }
     }
 }
 
@@ -681,7 +1025,8 @@ public final class MCPOAuthFlow: @unchecked Sendable {
         clientID: String? = nil,
         scopes: [String]? = nil,
         routes: () -> [PortlessSession] = { PortlessStore.activeSessions() },
-        session: URLSession? = nil
+        session: URLSession? = nil,
+        cookies: [HTTPCookie] = []
     ) async throws -> MCPOAuthFlow {
         let transportURL = try FXPreview.transport(publicURL, routes: routes)
         guard let publicOrigin = MCPOAuthDiscovery.origin(of: publicURL),
@@ -695,7 +1040,7 @@ public final class MCPOAuthFlow: @unchecked Sendable {
               MCPOAuthDiscovery.isSafeOAuthURL(tokenURL, allowLoopback: allowLoopback)
         else { throw FXPreview.Failure("Invalid OAuth endpoint URL.") }
 
-        let client = session ?? makeFlowSession()
+        let client = session ?? makeFlowSession(cookies: cookies)
         let ownsSession = session == nil
         let (listener, router, port) = try await startLoopbackListener()
         let redirectURI = "http://127.0.0.1:\(port)/callback"
@@ -703,14 +1048,19 @@ public final class MCPOAuthFlow: @unchecked Sendable {
         var resolvedClientID = clientID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         var resolvedClientSecret: String?
 
+        var dcrError: String?
         if resolvedClientID.isEmpty {
             if let regRaw = metadata.registrationEndpoint,
                let regURL = URL(string: regRaw),
                MCPOAuthDiscovery.isSafeOAuthURL(regURL, allowLoopback: allowLoopback) {
                 let regFetchURL = MCPOAuthDiscovery.mapOrigin(regURL, from: publicOrigin, to: transportOrigin)
-                if let registered = try? await registerClient(at: regFetchURL, redirectURI: redirectURI, session: client) {
+                do {
+                    let registered = try await registerClient(at: regFetchURL, redirectURI: redirectURI, session: client)
                     resolvedClientID = registered.clientID
                     resolvedClientSecret = registered.clientSecret
+                } catch {
+                    dcrError = "POST \(regRaw) — \(error.localizedDescription)"
+                    Logger.preview.info("MCP OAuth dynamic client registration failed: \(dcrError ?? "")")
                 }
             }
         }
@@ -718,7 +1068,7 @@ public final class MCPOAuthFlow: @unchecked Sendable {
         guard !resolvedClientID.isEmpty else {
             listener.cancel()
             if ownsSession { client.invalidateAndCancel() }
-            throw FXPreview.OAuthClientIDRequired(metadata: metadata)
+            throw FXPreview.OAuthClientIDRequired(metadata: metadata, detail: dcrError)
         }
 
         let state = randomBase64URL(byteCount: 24)
@@ -810,7 +1160,8 @@ public final class MCPOAuthFlow: @unchecked Sendable {
         _ stored: MCPOAuthSession,
         publicURL: URL,
         routes: () -> [PortlessSession] = { PortlessStore.activeSessions() },
-        session: URLSession? = nil
+        session: URLSession? = nil,
+        cookies: [HTTPCookie] = []
     ) async -> MCPOAuthTokenSet? {
         guard let refreshToken = stored.refreshToken, !refreshToken.isEmpty,
               let transportURL = try? FXPreview.transport(publicURL, routes: routes),
@@ -822,7 +1173,7 @@ public final class MCPOAuthFlow: @unchecked Sendable {
         guard MCPOAuthDiscovery.isSafeOAuthURL(tokenURL, allowLoopback: allowLoopback) else { return nil }
         let tokenTransport = MCPOAuthDiscovery.mapOrigin(tokenURL, from: publicOrigin, to: transportOrigin)
 
-        let client = session ?? makeFlowSession()
+        let client = session ?? makeFlowSession(cookies: cookies)
         defer { if session == nil { client.invalidateAndCancel() } }
 
         var request = URLRequest(url: tokenTransport)
@@ -1022,7 +1373,10 @@ public final class MCPOAuthFlow: @unchecked Sendable {
             (data, http) = try await send(grantTypes: ["authorization_code"])
         }
         guard (200...299).contains(http.statusCode) else {
-            throw FXPreview.Failure("Dynamic client registration was rejected.")
+            if (300..<400).contains(http.statusCode), let loc = http.value(forHTTPHeaderField: "Location") {
+                throw FXPreview.Failure("HTTP \(http.statusCode) redirect → \(loc)")
+            }
+            throw FXPreview.Failure("HTTP \(http.statusCode)")
         }
         struct Registered: Decodable {
             let client_id: String
@@ -1092,12 +1446,15 @@ public final class MCPOAuthFlow: @unchecked Sendable {
         connection.send(content: response, completion: .contentProcessed { _ in connection.cancel() })
     }
 
-    private static func makeFlowSession() -> URLSession {
+    private static func makeFlowSession(cookies: [HTTPCookie] = []) -> URLSession {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 15
         config.timeoutIntervalForResource = 30
-        config.httpShouldSetCookies = false
+        config.httpShouldSetCookies = !cookies.isEmpty
         config.httpCookieAcceptPolicy = .never
+        if !cookies.isEmpty, let storage = config.httpCookieStorage {
+            for cookie in cookies { storage.setCookie(cookie) }
+        }
         return URLSession(configuration: config)
     }
 

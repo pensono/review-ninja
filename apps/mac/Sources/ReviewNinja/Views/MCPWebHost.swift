@@ -193,22 +193,28 @@ final class MCPPageBridge: NSObject, WKScriptMessageHandlerWithReply {
                 existingAuthID: String?
             ) async throws -> (inspection: FXPreview.Inspection, authID: String, label: String)? {
                 guard let endpointURL = URL(string: initial.endpoint) else { return nil }
+                let protectionCookies = await MCPBrowser.deploymentProtectionCookies(for: endpointURL)
+                let protectionHeaders = await MCPBrowser.deploymentProtectionHeaders(for: endpointURL)
                 var active = initial
                 var refreshed = false
                 if active.isExpiringSoon, active.refreshToken != nil,
-                   let nextTokens = await MCPOAuthFlow.refresh(active, publicURL: endpointURL) {
+                   let nextTokens = await MCPOAuthFlow.refresh(active, publicURL: endpointURL, cookies: protectionCookies) {
                     active = MCPOAuthSessionStore.shared.save(
                         endpoint: active.endpoint, tokens: nextTokens, label: active.label
                     )
                     refreshed = true
                 }
-                var res = try await fx.inspect(active.endpoint, auth: .bearer(active.accessToken))
+                var res = try await fx.inspect(
+                    active.endpoint, auth: .bearer(active.accessToken), extraHeaders: protectionHeaders
+                )
                 if res.needsLogin, !refreshed, active.refreshToken != nil,
-                   let nextTokens = await MCPOAuthFlow.refresh(active, publicURL: endpointURL) {
+                   let nextTokens = await MCPOAuthFlow.refresh(active, publicURL: endpointURL, cookies: protectionCookies) {
                     active = MCPOAuthSessionStore.shared.save(
                         endpoint: active.endpoint, tokens: nextTokens, label: active.label
                     )
-                    res = try await fx.inspect(active.endpoint, auth: .bearer(active.accessToken))
+                    res = try await fx.inspect(
+                        active.endpoint, auth: .bearer(active.accessToken), extraHeaders: protectionHeaders
+                    )
                 }
                 if res.needsLogin {
                     MCPOAuthSessionStore.shared.remove(endpoint: active.endpoint)
@@ -255,12 +261,27 @@ final class MCPPageBridge: NSObject, WKScriptMessageHandlerWithReply {
                 }
             }
 
+            let inspectHeaders: [(name: String, value: String)] = if server.contains("://"), let url = URL(string: server) {
+                await MCPBrowser.deploymentProtectionHeaders(for: url)
+            } else {
+                []
+            }
+
             let result: FXPreview.Inspection
             if candidates.count > 1, auth == nil {
                 let servers = candidates.compactMap { URL(string: $0).flatMap(FXPreview.Server.preview) }
                 result = try await fx.findServer(in: servers)
             } else {
-                result = try await fx.inspect(server, auth: auth)
+                result = try await fx.inspect(server, auth: auth, extraHeaders: inspectHeaders)
+            }
+            var oauthOverride: FXPreview.OAuthMetadata?
+            var oauthAttempts: [FXPreview.OAuthProbeAttempt] = []
+            if result.needsLogin, auth == nil, result.oauth == nil,
+               let resolvedEndpoint = result.endpoint ?? (server.contains("://") ? server : nil),
+               let endpointURL = URL(string: resolvedEndpoint) {
+                let report = await detectPreviewOAuth(for: endpointURL)
+                oauthOverride = report.metadata
+                oauthAttempts = report.attempts
             }
             if result.needsLogin, let authID {
                 authStore.removeValue(forKey: authID)
@@ -268,7 +289,9 @@ final class MCPPageBridge: NSObject, WKScriptMessageHandlerWithReply {
             return Self.encodeInspection(
                 result,
                 authID: result.needsLogin ? nil : (auth != nil ? authID : nil),
-                authLabel: result.needsLogin ? nil : (auth != nil ? stored?.label : nil)
+                authLabel: result.needsLogin ? nil : (auth != nil ? stored?.label : nil),
+                oauthOverride: oauthOverride,
+                oauthAttempts: oauthAttempts
             )
 
         case "oauth_start":
@@ -299,20 +322,26 @@ final class MCPPageBridge: NSObject, WKScriptMessageHandlerWithReply {
                     scopes: (oauthDict["scopes"] as? [String]) ?? scopes ?? [],
                     source: (oauthDict["source"] as? String) ?? "Custom OAuth"
                 )
-            } else if let detected = await FXPreview.detectOAuth(for: endpoint) {
-                metadata = detected
             } else {
-                return [
-                    "needsClientId": true,
-                    "message": "No OAuth endpoints found at common /.well-known/ paths. Enter OAuth URLs below or choose another method from the menu.",
-                ] as [String: Any]
+                let report = await detectPreviewOAuth(for: endpoint)
+                if let detected = report.metadata {
+                    metadata = detected
+                } else {
+                    return [
+                        "needsClientId": true,
+                        "message": report.failureMessage,
+                        "attempts": Self.encodeAttempts(report.attempts),
+                    ] as [String: Any]
+                }
             }
             do {
+                let protectionCookies = await MCPBrowser.deploymentProtectionCookies(for: endpoint)
                 let flow = try await MCPOAuthFlow.start(
                     publicURL: endpoint,
                     metadata: metadata,
                     clientID: clientID?.isEmpty == false ? clientID : nil,
-                    scopes: scopes?.isEmpty == false ? scopes : nil
+                    scopes: scopes?.isEmpty == false ? scopes : nil,
+                    cookies: protectionCookies
                 )
                 let flowID = UUID().uuidString
                 let tab = tabs?.openTemporaryTab(flow.authorizeURL)
@@ -343,9 +372,33 @@ final class MCPPageBridge: NSObject, WKScriptMessageHandlerWithReply {
             case .preview(let flow, let endpoint, _):
                 let tokenSet = try await flow.waitForTokenSet()
                 let bearer = FXPreview.Auth.bearer(tokenSet.accessToken)
-                let result = try await FXPreview(folder: folder).inspect(endpoint, auth: bearer)
+                let endpointURL = URL(string: endpoint)
+                let protectionCookies = if let endpointURL {
+                    await MCPBrowser.deploymentProtectionCookies(for: endpointURL)
+                } else {
+                    [HTTPCookie]()
+                }
+                let protectionHeaders = if let endpointURL {
+                    await MCPBrowser.deploymentProtectionHeaders(for: endpointURL)
+                } else {
+                    [(name: String, value: String)]()
+                }
+                let result = try await FXPreview(folder: folder).inspect(
+                    endpoint, auth: bearer, extraHeaders: protectionHeaders
+                )
                 if result.needsLogin {
-                    return Self.encodeInspection(result, authID: nil, authLabel: nil)
+                    let diagURL = (result.endpoint.flatMap(URL.init(string:))) ?? endpointURL
+                    let diag = if let diagURL {
+                        await MCPOAuthDiscovery.diagnoseAuthRejection(
+                            publicURL: diagURL, auth: bearer, cookies: protectionCookies
+                        )
+                    } else {
+                        (summary: "OAuth completed, but the MCP endpoint still returned HTTP 401.", attempts: [FXPreview.OAuthProbeAttempt]())
+                    }
+                    return Self.encodeInspection(
+                        result, authID: nil, authLabel: nil,
+                        oauthAttempts: diag.attempts, authError: diag.summary
+                    )
                 }
                 let finalEndpoint = result.endpoint ?? endpoint
                 let saved = MCPOAuthSessionStore.shared.save(endpoint: finalEndpoint, tokens: tokenSet, label: "OAuth")
@@ -378,9 +431,33 @@ final class MCPPageBridge: NSObject, WKScriptMessageHandlerWithReply {
                 label = nil
             }
             let validated = try candidate.validated()
-            let result = try await FXPreview(folder: folder).inspect(endpoint, auth: validated)
+            let endpointURL = URL(string: endpoint)
+            let protectionCookies = if let endpointURL {
+                await MCPBrowser.deploymentProtectionCookies(for: endpointURL)
+            } else {
+                [HTTPCookie]()
+            }
+            let protectionHeaders = if let endpointURL {
+                await MCPBrowser.deploymentProtectionHeaders(for: endpointURL)
+            } else {
+                [(name: String, value: String)]()
+            }
+            let result = try await FXPreview(folder: folder).inspect(
+                endpoint, auth: validated, extraHeaders: protectionHeaders
+            )
             if result.needsLogin {
-                return Self.encodeInspection(result, authID: nil, authLabel: nil)
+                let diagURL = (result.endpoint.flatMap(URL.init(string:))) ?? endpointURL
+                let diag = if let diagURL {
+                    await MCPOAuthDiscovery.diagnoseAuthRejection(
+                        publicURL: diagURL, auth: validated, cookies: protectionCookies
+                    )
+                } else {
+                    (summary: "The MCP server rejected those credentials (HTTP 401).", attempts: [FXPreview.OAuthProbeAttempt]())
+                }
+                return Self.encodeInspection(
+                    result, authID: nil, authLabel: nil,
+                    oauthAttempts: diag.attempts, authError: diag.summary
+                )
             }
             let finalEndpoint = result.endpoint ?? endpoint
             let authID = UUID().uuidString
@@ -471,21 +548,28 @@ final class MCPPageBridge: NSObject, WKScriptMessageHandlerWithReply {
                 }
                 return nil
             }()
+            let askProtectionHeaders: [(name: String, value: String)] = if server.contains("://"), let url = URL(string: server) {
+                await MCPBrowser.deploymentProtectionHeaders(for: url)
+            } else {
+                []
+            }
             if let oauthSession {
                 var active = oauthSession
                 if active.isExpiringSoon, active.refreshToken != nil,
-                   let endpointURL = URL(string: active.endpoint),
-                   let nextTokens = await MCPOAuthFlow.refresh(active, publicURL: endpointURL) {
-                    active = MCPOAuthSessionStore.shared.save(
-                        endpoint: active.endpoint, tokens: nextTokens, label: active.label
-                    )
-                    if let authID {
-                        authStore[authID] = StoredAuth(
-                            endpoint: server,
-                            auth: .bearer(active.accessToken),
-                            label: active.label,
-                            oauthEndpoint: active.endpoint
+                   let endpointURL = URL(string: active.endpoint) {
+                    let cookies = await MCPBrowser.deploymentProtectionCookies(for: endpointURL)
+                    if let nextTokens = await MCPOAuthFlow.refresh(active, publicURL: endpointURL, cookies: cookies) {
+                        active = MCPOAuthSessionStore.shared.save(
+                            endpoint: active.endpoint, tokens: nextTokens, label: active.label
                         )
+                        if let authID {
+                            authStore[authID] = StoredAuth(
+                                endpoint: server,
+                                auth: .bearer(active.accessToken),
+                                label: active.label,
+                                oauthEndpoint: active.endpoint
+                            )
+                        }
                     }
                 }
                 auth = .bearer(active.accessToken)
@@ -508,7 +592,7 @@ final class MCPPageBridge: NSObject, WKScriptMessageHandlerWithReply {
             let effort = body["effort"] as? String
             let systemPrompt = body["systemPrompt"] as? String
             let answer = try await FXPreview(folder: folder).ask(
-                server, prompt: prompt, auth: auth, history: history,
+                server, prompt: prompt, auth: auth, extraHeaders: askProtectionHeaders, history: history,
                 model: model, effort: effort, systemPrompt: systemPrompt, onEvent: onEvent
             )
             return Self.encodeAnswer(answer)
@@ -538,6 +622,73 @@ final class MCPPageBridge: NSObject, WKScriptMessageHandlerWithReply {
         default:
             throw MCPBridgeError("Unknown MCP action: \(action)")
         }
+    }
+
+    /// Pings/warms up the preview site in a `WKWebView` (obtaining any Vercel Deployment Protection
+    /// `_vercel_jwt` cookie via existing SSO cookies), runs browser-side OAuth discovery, and falls back
+    /// to native discovery (seeded with Deployment Protection cookies) to capture exact redirect headers.
+    private func detectPreviewOAuth(for endpoint: URL) async -> FXPreview.OAuthDiscoveryReport {
+        var combinedAttempts: [FXPreview.OAuthProbeAttempt] = []
+        if let origin = URL(string: "/", relativeTo: endpoint)?.absoluteURL {
+            let siteTab: PreviewBrowser? = {
+                if let site = browserSiteTab, tabs?.browsers.contains(where: { $0 === site }) == true {
+                    return site
+                }
+                return tabs?.findBrowser(matchingOrigin: origin)
+            }()
+            if let siteTab {
+                await MCPBrowser.warmUpPreview(in: siteTab.webView, origin: origin) {
+                    siteTab.start()
+                }
+                do {
+                    let browserReport = try await MCPBrowser.detectOAuthInWebView(
+                        siteTab.webView,
+                        currentURL: siteTab.url,
+                        isLoading: siteTab.isLoading,
+                        hasFailure: siteTab.failure != nil,
+                        endpoint: endpoint
+                    )
+                    combinedAttempts.append(contentsOf: browserReport.attempts)
+                    if let metadata = browserReport.metadata {
+                        return FXPreview.OAuthDiscoveryReport(metadata: metadata, attempts: combinedAttempts)
+                    }
+                } catch {
+                    combinedAttempts.append(FXPreview.OAuthProbeAttempt(
+                        step: "probe", method: "GET", url: endpoint.absoluteString, source: "browser",
+                        outcome: "error", detail: error.localizedDescription
+                    ))
+                }
+            } else {
+                let config = WKWebViewConfiguration()
+                config.websiteDataStore = .default()
+                let probeWebView = WKWebView(frame: .zero, configuration: config)
+                await MCPBrowser.warmUpPreview(in: probeWebView, origin: origin) {
+                    probeWebView.load(URLRequest(url: origin))
+                }
+                do {
+                    let browserReport = try await MCPBrowser.detectOAuthInWebView(
+                        probeWebView,
+                        currentURL: origin,
+                        isLoading: probeWebView.isLoading,
+                        hasFailure: false,
+                        endpoint: endpoint
+                    )
+                    combinedAttempts.append(contentsOf: browserReport.attempts)
+                    if let metadata = browserReport.metadata {
+                        return FXPreview.OAuthDiscoveryReport(metadata: metadata, attempts: combinedAttempts)
+                    }
+                } catch {
+                    combinedAttempts.append(FXPreview.OAuthProbeAttempt(
+                        step: "probe", method: "GET", url: endpoint.absoluteString, source: "browser",
+                        outcome: "error", detail: error.localizedDescription
+                    ))
+                }
+            }
+        }
+        let protectionCookies = await MCPBrowser.deploymentProtectionCookies(for: endpoint)
+        let nativeReport = await FXPreview.detectOAuthReport(for: endpoint, cookies: protectionCookies)
+        combinedAttempts.append(contentsOf: nativeReport.attempts)
+        return FXPreview.OAuthDiscoveryReport(metadata: nativeReport.metadata, attempts: combinedAttempts)
     }
 
     private func resolveSiteTab(for endpoint: URL) throws -> (browser: PreviewBrowser, origin: URL) {
@@ -583,10 +734,29 @@ final class MCPPageBridge: NSObject, WKScriptMessageHandlerWithReply {
         return dict
     }
 
+    private static func encodeAttempts(_ attempts: [FXPreview.OAuthProbeAttempt]) -> [[String: Any]] {
+        attempts.map { attempt in
+            var dict: [String: Any] = [
+                "step": attempt.step,
+                "method": attempt.method,
+                "url": attempt.url,
+                "source": attempt.source,
+                "outcome": attempt.outcome,
+                "detail": attempt.detail,
+            ]
+            if let status = attempt.status { dict["status"] = status }
+            if let location = attempt.location { dict["location"] = location }
+            return dict
+        }
+    }
+
     private static func encodeInspection(
         _ inspection: FXPreview.Inspection,
         authID: String?,
-        authLabel: String?
+        authLabel: String?,
+        oauthOverride: FXPreview.OAuthMetadata? = nil,
+        oauthAttempts: [FXPreview.OAuthProbeAttempt] = [],
+        authError: String? = nil
     ) -> [String: Any] {
         var dict: [String: Any] = [
             "tools": inspection.tools.map { tool -> [String: Any] in
@@ -604,7 +774,9 @@ final class MCPPageBridge: NSObject, WKScriptMessageHandlerWithReply {
             dict["signIn"] = inspection.endpoint != nil ? "browser" : "fx"
         }
         if inspection.usesBrowser { dict["browser"] = true }
-        if let oauth = inspection.oauth { dict["oauth"] = encodeOAuth(oauth) }
+        if let oauth = oauthOverride ?? inspection.oauth { dict["oauth"] = encodeOAuth(oauth) }
+        if !oauthAttempts.isEmpty { dict["oauthAttempts"] = encodeAttempts(oauthAttempts) }
+        if let authError, !authError.isEmpty { dict["authError"] = authError }
         if let authID { dict["authId"] = authID }
         if let authLabel { dict["authLabel"] = authLabel }
         return dict

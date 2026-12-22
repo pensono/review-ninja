@@ -6,7 +6,7 @@ import { createServer, type Server } from "node:http";
 import { homedir } from "node:os";
 import path from "node:path";
 
-import type { McpOAuthMetadata, McpOAuthStartResult } from "@/lib/mcp-preview";
+import type { McpOAuthMetadata, McpOAuthProbeAttempt, McpOAuthStartResult } from "@/lib/mcp-preview";
 
 import { FxError } from "./fx-acp";
 
@@ -456,13 +456,17 @@ async function readBoundedText(response: Response): Promise<string | null> {
   }
 }
 
+type ProbeOutcome =
+  | { ok: true; status: number; headers: Headers; text: string }
+  | { ok: false; error: string };
+
 async function probeRequest(
   method: "GET" | "POST",
   url: string,
   signal: AbortSignal,
   headers: Record<string, string> = {},
   body?: string,
-): Promise<{ status: number; headers: Headers; text: string } | null> {
+): Promise<ProbeOutcome> {
   try {
     const timeout = AbortSignal.timeout(2500);
     const response = await fetch(url, {
@@ -474,21 +478,102 @@ async function probeRequest(
       signal: AbortSignal.any([signal, timeout]),
     });
     const text = await readBoundedText(response);
-    if (text === null) return null;
-    return { status: response.status, headers: response.headers, text };
+    if (text === null) {
+      return { ok: false, error: `HTTP ${response.status} response exceeded ${MAX_BODY_BYTES / 1024} KB` };
+    }
+    return { ok: true, status: response.status, headers: response.headers, text };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+async function fetchJson<T>(
+  step: McpOAuthProbeAttempt["step"],
+  publicUrl: string,
+  fetchUrl: string,
+  signal: AbortSignal,
+  attempts: McpOAuthProbeAttempt[],
+): Promise<T | null> {
+  const reply = await probeRequest("GET", fetchUrl, signal);
+  if (!reply.ok) {
+    attempts.push({ step, method: "GET", url: publicUrl, source: "server", outcome: "error", detail: reply.error });
+    return null;
+  }
+  if (reply.status >= 300 && reply.status < 400) {
+    const location = reply.headers.get("location") ?? undefined;
+    const detail = location ? `HTTP ${reply.status} redirect → ${location}` : `HTTP ${reply.status} redirect`;
+    attempts.push({ step, method: "GET", url: publicUrl, source: "server", status: reply.status, location, outcome: "error", detail });
+    return null;
+  }
+  if (reply.status !== 200) {
+    attempts.push({ step, method: "GET", url: publicUrl, source: "server", status: reply.status, outcome: "miss", detail: `HTTP ${reply.status}` });
+    return null;
+  }
+  try {
+    return JSON.parse(reply.text) as T;
   } catch {
+    const contentType = (reply.headers.get("content-type") ?? "").split(";")[0]?.trim() || "non-JSON";
+    attempts.push({
+      step,
+      method: "GET",
+      url: publicUrl,
+      source: "server",
+      status: reply.status,
+      outcome: "miss",
+      detail: `HTTP 200 (${contentType} — not valid JSON)`,
+    });
     return null;
   }
 }
 
-async function fetchJson<T>(url: string, signal: AbortSignal): Promise<T | null> {
-  const reply = await probeRequest("GET", url, signal);
-  if (!reply || reply.status !== 200) return null;
-  try {
-    return JSON.parse(reply.text) as T;
-  } catch {
-    return null;
+export interface OAuthDiscoveryReport {
+  metadata?: McpOAuthMetadata;
+  attempts: McpOAuthProbeAttempt[];
+  message: string;
+}
+
+/** Summarizes what OAuth discovery tried and highlights the clearest root cause (redirects, CORS, non-JSON, etc.). */
+export function formatOAuthDiscoveryFailure(attempts: readonly McpOAuthProbeAttempt[]): string {
+  if (attempts.length === 0) {
+    return "No OAuth endpoints found at common /.well-known/ paths. Enter OAuth URLs below or choose another method.";
   }
+  const ssoRedirect = attempts.find((a) => {
+    const loc = (a.location ?? "").toLowerCase();
+    const det = a.detail.toLowerCase();
+    return (
+      loc.includes("vercel.com/sso-api") ||
+      loc.includes("/login") ||
+      det.includes("deployment protection") ||
+      det.includes("opaque redirect")
+    );
+  });
+  const corsError = attempts.find((a) => a.detail.toLowerCase().includes("cors"));
+  const anyRedirect = attempts.find((a) => (a.status ?? 0) >= 300 && (a.status ?? 0) < 400);
+
+  const wellKnownAttempts = attempts.filter((a) => a.step === "prm" || a.step === "as");
+  const allWellKnown401 = wellKnownAttempts.length > 0 && wellKnownAttempts.every((a) => a.status === 401);
+
+  let headline: string;
+  if (ssoRedirect) {
+    const target = ssoRedirect.location ? ` → ${ssoRedirect.location}` : "";
+    headline = `OAuth discovery was blocked by a login redirect on ${ssoRedirect.url}${target}. Sign in to the preview site in your browser first, then retry OAuth.`;
+  } else if (corsError) {
+    headline = `Browser OAuth discovery failed on ${corsError.url}: ${corsError.detail}.`;
+  } else if (allWellKnown401) {
+    headline = "All /.well-known/ OAuth probes returned HTTP 401 without a WWW-Authenticate header — the preview is likely behind Deployment Protection. Open the preview tab and sign in first, then retry OAuth.";
+  } else if (anyRedirect) {
+    const target = anyRedirect.location ? ` → ${anyRedirect.location}` : "";
+    headline = `OAuth discovery hit HTTP ${anyRedirect.status ?? 302} redirect on ${anyRedirect.url}${target}.`;
+  } else {
+    headline = `No OAuth endpoints found after checking ${attempts.length} URL${attempts.length === 1 ? "" : "s"}.`;
+  }
+
+  const lines = attempts.slice(0, 10).map((a) => {
+    const loc = a.location ? ` → ${a.location}` : "";
+    return `• [${a.source}] ${a.method} ${a.url} — ${a.detail}${loc && !a.detail.includes(loc) ? loc : ""}`;
+  });
+  const extra = attempts.length > 10 ? `\n• …and ${attempts.length - 10} more (see Trace for full list)` : "";
+  return `${headline}\n\nTried:\n${lines.join("\n")}${extra}`;
 }
 
 /** Autodetects common MCP OAuth endpoints (RFC 9728, RFC 8414, OIDC, and direct fallback). */
@@ -497,16 +582,43 @@ export async function detectOAuth(
   transportOrigin: string,
   signal: AbortSignal,
 ): Promise<McpOAuthMetadata | undefined> {
+  return (await detectOAuthReport(publicUrl, transportOrigin, signal)).metadata;
+}
+
+/** Autodetects MCP OAuth endpoints while capturing every probed URL and failure reason for diagnostics. */
+export async function detectOAuthReport(
+  publicUrl: URL,
+  transportOrigin: string,
+  signal: AbortSignal,
+): Promise<OAuthDiscoveryReport> {
   const publicOrigin = publicUrl.origin;
   const allowLoopback = transportOrigin.startsWith("http://");
+  const attempts: McpOAuthProbeAttempt[] = [];
 
   // 1. Probe MCP endpoint for HTTP 401 WWW-Authenticate hints.
   let wwwParams: Record<string, string> = {};
   const probe = await probeRequest("POST", `${transportOrigin}${publicUrl.pathname}`, signal, {
     "Content-Type": "application/json",
   });
-  const www = probe?.headers.get("www-authenticate");
-  if (www) wwwParams = parseWwwAuthenticate(www);
+  if (!probe.ok) {
+    attempts.push({ step: "probe", method: "POST", url: publicUrl.href, source: "server", outcome: "error", detail: probe.error });
+  } else if (probe.status >= 300 && probe.status < 400) {
+    const location = probe.headers.get("location") ?? undefined;
+    const detail = location ? `HTTP ${probe.status} redirect → ${location}` : `HTTP ${probe.status} redirect`;
+    attempts.push({ step: "probe", method: "POST", url: publicUrl.href, source: "server", status: probe.status, location, outcome: "error", detail });
+  } else {
+    const www = probe.headers.get("www-authenticate");
+    if (www) wwwParams = parseWwwAuthenticate(www);
+    attempts.push({
+      step: "probe",
+      method: "POST",
+      url: publicUrl.href,
+      source: "server",
+      status: probe.status,
+      outcome: www ? "ok" : "miss",
+      detail: www ? `HTTP ${probe.status} with WWW-Authenticate header` : `HTTP ${probe.status} (no WWW-Authenticate header)`,
+    });
+  }
   const headerScopes = (wwwParams.scope ?? "").split(/\s+/).filter(Boolean);
 
   // 2. RFC 9728 Protected Resource Metadata.
@@ -522,8 +634,11 @@ export async function detectOAuth(
   let prm: { resource?: string; authorization_servers?: string[]; scopes_supported?: string[] } | undefined;
   for (const candidate of new Set(prmCandidates)) {
     const data = await fetchJson<{ resource?: unknown; authorization_servers?: unknown; scopes_supported?: unknown }>(
+      "prm",
+      candidate,
       mapOrigin(new URL(candidate), publicOrigin, transportOrigin),
       signal,
+      attempts,
     );
     if (!data || typeof data !== "object") continue;
     const servers = Array.isArray(data.authorization_servers)
@@ -535,8 +650,26 @@ export async function detectOAuth(
       : [];
     if (servers.length > 0 || resource) {
       prm = { resource, authorization_servers: servers, scopes_supported: scopesSupported };
+      attempts.push({
+        step: "prm",
+        method: "GET",
+        url: candidate,
+        source: "server",
+        status: 200,
+        outcome: "ok",
+        detail: `Found PRM (${servers.length} authorization server${servers.length === 1 ? "" : "s"})`,
+      });
       break;
     }
+    attempts.push({
+      step: "prm",
+      method: "GET",
+      url: candidate,
+      source: "server",
+      status: 200,
+      outcome: "miss",
+      detail: "HTTP 200, JSON missing authorization_servers and resource",
+    });
   }
 
   // 3. RFC 8414 Authorization Server Metadata & OpenID Connect Discovery.
@@ -594,11 +727,22 @@ export async function detectOAuth(
         token_endpoint?: unknown;
         registration_endpoint?: unknown;
         scopes_supported?: unknown;
-      }>(mapOrigin(new URL(candidate.url), publicOrigin, transportOrigin), signal);
-      if (!meta || typeof meta.authorization_endpoint !== "string" || typeof meta.token_endpoint !== "string") continue;
-      const authUrl = isSafeOAuthUrl(meta.authorization_endpoint, allowLoopback);
-      const tokenUrl = isSafeOAuthUrl(meta.token_endpoint, allowLoopback);
-      if (!authUrl || !tokenUrl) continue;
+      }>("as", candidate.url, mapOrigin(new URL(candidate.url), publicOrigin, transportOrigin), signal, attempts);
+      if (!meta || typeof meta !== "object") continue;
+      const authUrl = typeof meta.authorization_endpoint === "string" ? isSafeOAuthUrl(meta.authorization_endpoint, allowLoopback) : null;
+      const tokenUrl = typeof meta.token_endpoint === "string" ? isSafeOAuthUrl(meta.token_endpoint, allowLoopback) : null;
+      if (!authUrl || !tokenUrl) {
+        attempts.push({
+          step: "as",
+          method: "GET",
+          url: candidate.url,
+          source: "server",
+          status: 200,
+          outcome: "miss",
+          detail: "HTTP 200, missing valid authorization_endpoint or token_endpoint",
+        });
+        continue;
+      }
       const regUrl =
         typeof meta.registration_endpoint === "string"
           ? isSafeOAuthUrl(meta.registration_endpoint, allowLoopback)
@@ -615,14 +759,27 @@ export async function detectOAuth(
             : asScopes.includes("offline_access")
               ? ["offline_access"]
               : [];
+      attempts.push({
+        step: "as",
+        method: "GET",
+        url: candidate.url,
+        source: "server",
+        status: 200,
+        outcome: "ok",
+        detail: `Found ${candidate.source} metadata`,
+      });
       return {
-        issuer: typeof meta.issuer === "string" ? meta.issuer : undefined,
-        authorizationEndpoint: mapOrigin(authUrl, transportOrigin, publicOrigin),
-        tokenEndpoint: mapOrigin(tokenUrl, transportOrigin, publicOrigin),
-        registrationEndpoint: regUrl ? mapOrigin(regUrl, transportOrigin, publicOrigin) : undefined,
-        resource: prm?.resource,
-        scopes,
-        source: candidate.source,
+        metadata: {
+          issuer: typeof meta.issuer === "string" ? meta.issuer : undefined,
+          authorizationEndpoint: mapOrigin(authUrl, transportOrigin, publicOrigin),
+          tokenEndpoint: mapOrigin(tokenUrl, transportOrigin, publicOrigin),
+          registrationEndpoint: regUrl ? mapOrigin(regUrl, transportOrigin, publicOrigin) : undefined,
+          resource: prm?.resource,
+          scopes,
+          source: candidate.source,
+        },
+        attempts,
+        message: "",
       };
     }
   }
@@ -636,6 +793,7 @@ export async function detectOAuth(
     { auth: "/api/auth/oauth2/authorize", token: "/api/auth/oauth2/token", register: "/api/auth/oauth2/register" },
   ];
   for (const pair of directPairs) {
+    const publicTokenUrl = `${publicOrigin}${pair.token}`;
     const reply = await probeRequest(
       "POST",
       `${transportOrigin}${pair.token}`,
@@ -643,26 +801,129 @@ export async function detectOAuth(
       { "Content-Type": "application/x-www-form-urlencoded" },
       "",
     );
-    if (!reply || (reply.status !== 400 && reply.status !== 401)) continue;
+    if (!reply.ok) {
+      attempts.push({ step: "direct", method: "POST", url: publicTokenUrl, source: "server", outcome: "error", detail: reply.error });
+      continue;
+    }
+    if (reply.status >= 300 && reply.status < 400) {
+      const location = reply.headers.get("location") ?? undefined;
+      const detail = location ? `HTTP ${reply.status} redirect → ${location}` : `HTTP ${reply.status} redirect`;
+      attempts.push({ step: "direct", method: "POST", url: publicTokenUrl, source: "server", status: reply.status, location, outcome: "error", detail });
+      continue;
+    }
+    if (reply.status !== 400 && reply.status !== 401) {
+      attempts.push({ step: "direct", method: "POST", url: publicTokenUrl, source: "server", status: reply.status, outcome: "miss", detail: `HTTP ${reply.status}` });
+      continue;
+    }
     try {
       const parsed = JSON.parse(reply.text) as { error?: unknown };
       if (typeof parsed.error === "string" && RFC6749_ERRORS.has(parsed.error)) {
+        attempts.push({ step: "direct", method: "POST", url: publicTokenUrl, source: "server", status: reply.status, outcome: "ok", detail: `Direct token endpoint (${parsed.error})` });
         return {
-          issuer: publicOrigin,
-          authorizationEndpoint: `${publicOrigin}${pair.auth}`,
-          tokenEndpoint: `${publicOrigin}${pair.token}`,
-          registrationEndpoint: `${publicOrigin}${pair.register}`,
-          resource: prm?.resource,
-          scopes: headerScopes,
-          source: "Direct endpoint",
+          metadata: {
+            issuer: publicOrigin,
+            authorizationEndpoint: `${publicOrigin}${pair.auth}`,
+            tokenEndpoint: `${publicOrigin}${pair.token}`,
+            registrationEndpoint: `${publicOrigin}${pair.register}`,
+            resource: prm?.resource,
+            scopes: headerScopes,
+            source: "Direct endpoint",
+          },
+          attempts,
+          message: "",
         };
       }
     } catch {
       // Not JSON — ignore SPA or plain error pages.
     }
+    attempts.push({ step: "direct", method: "POST", url: publicTokenUrl, source: "server", status: reply.status, outcome: "miss", detail: `HTTP ${reply.status} (not an RFC 6749 JSON error)` });
   }
 
-  return undefined;
+  return { metadata: undefined, attempts, message: formatOAuthDiscoveryFailure(attempts) };
+}
+
+/**
+ * Probes an MCP endpoint directly with the given auth after `fx` reports HTTP 401 so we can surface
+ * the exact status, `WWW-Authenticate` error, redirect `Location`, and error body snippet.
+ */
+export async function diagnoseAuthRejection(
+  publicUrl: URL,
+  transportOrigin: string,
+  auth: McpAuth,
+  signal: AbortSignal,
+): Promise<{ summary: string; attempts: McpOAuthProbeAttempt[] }> {
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    Accept: "application/json, text/event-stream",
+  };
+  if (auth.type === "bearer") {
+    headers.Authorization = `Bearer ${auth.token}`;
+  } else {
+    headers[auth.name] = auth.value;
+  }
+  const initBody = JSON.stringify({
+    jsonrpc: "2.0",
+    id: 1,
+    method: "initialize",
+    params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "Review Ninja", version: "1.0" } },
+  });
+  const reply = await probeRequest("POST", `${transportOrigin}${publicUrl.pathname}`, signal, headers, initBody);
+  if (!reply.ok) {
+    const msg = `POST ${publicUrl.href} failed: ${reply.error}`;
+    return {
+      summary: msg,
+      attempts: [{ step: "probe", method: "POST", url: publicUrl.href, source: "server", outcome: "error", detail: msg }],
+    };
+  }
+  const { status, text } = reply;
+  const www = reply.headers.get("www-authenticate");
+  const location = reply.headers.get("location") ?? undefined;
+  const vercelErr = reply.headers.get("x-vercel-error");
+  const contentType = (reply.headers.get("content-type") ?? "").split(";")[0]?.trim() ?? "";
+  const compact = text.slice(0, 512).replace(/\s+/g, " ").trim();
+  const snippet = compact.length > 180 ? `${compact.slice(0, 180)}…` : compact;
+
+  const detailParts = [`HTTP ${status}`];
+  if (location) detailParts.push(`redirect → ${location}`);
+  if (www) detailParts.push(`WWW-Authenticate: ${www}`);
+  if (vercelErr) detailParts.push(`x-vercel-error: ${vercelErr}`);
+  if (contentType) detailParts.push(contentType);
+  if (snippet && !contentType.toLowerCase().includes("html")) detailParts.push(`body: ${snippet}`);
+
+  let summary: string;
+  if (www) {
+    const params = parseWwwAuthenticate(www);
+    if (params.error) {
+      const desc = params.error_description ? ` — ${params.error_description}` : "";
+      summary = `MCP server rejected the token (HTTP ${status}: ${params.error}${desc}).`;
+    } else {
+      summary = `MCP server returned HTTP ${status} with WWW-Authenticate: ${www}.`;
+    }
+  } else if (status >= 300 && status < 400 && location) {
+    summary = `MCP endpoint redirected (HTTP ${status} → ${location}) instead of accepting the token.`;
+  } else if (status === 401 && contentType.toLowerCase().includes("html")) {
+    summary = "MCP endpoint returned HTTP 401 HTML without WWW-Authenticate — likely Deployment Protection or an upstream proxy rejecting the request.";
+  } else if (snippet && !contentType.toLowerCase().includes("html")) {
+    summary = `MCP endpoint returned HTTP ${status}: ${snippet}`;
+  } else {
+    summary = `MCP endpoint returned HTTP ${status} without a WWW-Authenticate header (likely Deployment Protection or missing server-side token support).`;
+  }
+
+  return {
+    summary,
+    attempts: [
+      {
+        step: "probe",
+        method: "POST",
+        url: publicUrl.href,
+        source: "server",
+        status,
+        location,
+        outcome: "error",
+        detail: detailParts.join(" · "),
+      },
+    ],
+  };
 }
 
 function pruneFlows() {
@@ -702,6 +963,7 @@ export async function startOAuthFlow(
   const publicOrigin = publicUrl.origin;
 
   let metadata: McpOAuthMetadata | undefined;
+  let discoveryReport: OAuthDiscoveryReport | undefined;
   if (options.oauth?.authorizationEndpoint && options.oauth?.tokenEndpoint) {
     metadata = {
       issuer: options.oauth.issuer,
@@ -713,13 +975,15 @@ export async function startOAuthFlow(
       source: "Custom OAuth",
     };
   } else {
-    metadata = await detectOAuth(publicUrl, transportOrigin, signal);
+    discoveryReport = await detectOAuthReport(publicUrl, transportOrigin, signal);
+    metadata = discoveryReport.metadata;
   }
 
   if (!metadata) {
     return {
       needsClientId: true,
-      message: "No OAuth endpoints found at common /.well-known/ paths. Enter OAuth URLs below or choose another method.",
+      message: discoveryReport?.message ?? formatOAuthDiscoveryFailure([]),
+      attempts: discoveryReport?.attempts ?? [],
     };
   }
 
@@ -792,6 +1056,7 @@ export async function startOAuthFlow(
 
   let clientId = options.clientId?.trim() ?? "";
   let clientSecret: string | undefined;
+  let dcrError: string | undefined;
 
   if (!clientId && metadata.registrationEndpoint) {
     const regUrl = isSafeOAuthUrl(metadata.registrationEndpoint, allowLoopback);
@@ -806,6 +1071,7 @@ export async function startOAuthFlow(
           response_types: ["code"],
           token_endpoint_auth_method: "none",
         }),
+        redirect: "manual",
         signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
       });
       try {
@@ -818,10 +1084,17 @@ export async function startOAuthFlow(
           if (typeof regData.client_id === "string" && regData.client_id) {
             clientId = regData.client_id;
             if (typeof regData.client_secret === "string") clientSecret = regData.client_secret;
+          } else {
+            dcrError = `POST ${metadata.registrationEndpoint} returned HTTP ${regResponse.status} without client_id`;
           }
+        } else if (regResponse.status >= 300 && regResponse.status < 400) {
+          const loc = regResponse.headers.get("location");
+          dcrError = `POST ${metadata.registrationEndpoint} — HTTP ${regResponse.status} redirect${loc ? ` → ${loc}` : ""}`;
+        } else {
+          dcrError = `POST ${metadata.registrationEndpoint} — HTTP ${regResponse.status}`;
         }
-      } catch {
-        // Fall through to clientId required prompt.
+      } catch (err) {
+        dcrError = `POST ${metadata.registrationEndpoint} — ${err instanceof Error ? err.message : String(err)}`;
       }
     }
   }
@@ -831,7 +1104,9 @@ export async function startOAuthFlow(
     return {
       needsClientId: true,
       oauth: metadata,
-      message: "This OAuth server does not advertise dynamic client registration. Enter a Client ID to continue.",
+      message: dcrError
+        ? `Dynamic client registration failed (${dcrError}). Enter a Client ID to continue.`
+        : "This OAuth server does not advertise dynamic client registration. Enter a Client ID to continue.",
     };
   }
 
