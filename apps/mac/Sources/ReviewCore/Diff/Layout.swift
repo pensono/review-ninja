@@ -85,6 +85,8 @@ public struct DiffLayout: Equatable, Sendable {
     public var items: [DisplayItem] = []
     /// Index in `items` of the first line of each block of changes.
     public var changeItems: [Int] = []
+    /// Index range in `items` (inclusive) covering each block of changes.
+    public var changeBlocks: [ClosedRange<Int>] = []
     /// For each row, the index of the item showing it, or -1 while folded away.
     public var rowToItem: [Int] = []
     /// Threads that could not be placed on a line: outdated, or on the whole
@@ -335,11 +337,98 @@ public func buildLayout(
     }
     pushGap(rows.count)
 
-    for row in diff.changes {
-        let item = rowToItem[row]
-        if item != -1, layout.changeItems.last != item { layout.changeItems.append(item) }
+    for changeIndex in diff.changes.indices {
+        var first = Int.max
+        var last = -1
+        for row in diff.rows(ofChange: changeIndex) {
+            let item = rowToItem[row]
+            if item == -1 { continue }
+            first = min(first, item)
+            last = max(last, item)
+        }
+        guard last != -1 else { continue }
+        if let previous = layout.changeBlocks.last, previous.lowerBound == first {
+            layout.changeBlocks[layout.changeBlocks.count - 1] = first...max(previous.upperBound, last)
+        } else {
+            layout.changeItems.append(first)
+            layout.changeBlocks.append(first...last)
+        }
     }
     layout.items = items
     layout.rowToItem = rowToItem
     return layout
+}
+
+/// Vertical bounds of a change block in the diff scroll coordinate space.
+public struct ChangeBlockBounds: Equatable, Sendable {
+    public let top: Double
+    public let bottom: Double
+
+    public init(top: Double, bottom: Double) {
+        self.top = top
+        self.bottom = bottom
+    }
+}
+
+/// Selected change block and target scroll offset for jumping between blocks.
+public struct ChangeJumpTarget: Equatable, Sendable {
+    public let index: Int
+    public let scrollY: Double
+
+    public init(index: Int, scrollY: Double) {
+        self.index = index
+        self.scrollY = scrollY
+    }
+}
+
+/// Computes the target scroll offset for a change block:
+/// - Centered in the viewport when the block fits within the middle half (`height <= viewportHeight / 2`).
+/// - Top aligned a quarter of the way down the viewport (`top - viewportHeight / 4`) when it extends beyond the middle half.
+public func scrollOffset(
+    forBlock block: ChangeBlockBounds,
+    viewportHeight: Double,
+    maxScrollY: Double
+) -> Double {
+    let blockHeight = block.bottom - block.top
+    let raw =
+        blockHeight > viewportHeight * 0.5
+        ? block.top - viewportHeight * 0.25
+        : (block.top + block.bottom - viewportHeight) / 2
+    return min(max(0, raw), max(0, maxScrollY))
+}
+
+/// Finds the next (`direction > 0`) or previous (`direction < 0`) change block that is not
+/// fully contained inside the middle half `[viewportTop + H/4, viewportTop + 3H/4]` of the screen.
+public func findChangeJump(
+    blocks: [ChangeBlockBounds],
+    viewportTop: Double,
+    viewportHeight: Double,
+    maxScrollY: Double,
+    direction: Int
+) -> ChangeJumpTarget? {
+    guard !blocks.isEmpty, viewportHeight > 0, direction != 0 else { return nil }
+    let eps = 1.0
+    let middleTop = viewportTop + viewportHeight * 0.25
+    let middleBottom = viewportTop + viewportHeight * 0.75
+
+    if direction > 0 {
+        for (index, block) in blocks.enumerated() {
+            guard block.top > middleTop + eps, block.bottom > middleBottom + eps else { continue }
+            let targetY = scrollOffset(forBlock: block, viewportHeight: viewportHeight, maxScrollY: maxScrollY)
+            if targetY > viewportTop + eps {
+                return ChangeJumpTarget(index: index, scrollY: targetY)
+            }
+        }
+        return nil
+    } else {
+        for index in blocks.indices.reversed() {
+            let block = blocks[index]
+            guard block.top < middleTop - eps else { continue }
+            let targetY = scrollOffset(forBlock: block, viewportHeight: viewportHeight, maxScrollY: maxScrollY)
+            if targetY < viewportTop - eps {
+                return ChangeJumpTarget(index: index, scrollY: targetY)
+            }
+        }
+        return nil
+    }
 }

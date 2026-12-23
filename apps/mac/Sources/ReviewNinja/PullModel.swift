@@ -3401,6 +3401,51 @@ final class PullModel {
         }
     }
 
+    enum MergeActivity: Equatable {
+        case merging
+        case enablingAutoMerge
+        case disablingAutoMerge
+        case readying
+
+        var label: String {
+            switch self {
+            case .merging: "Merging…"
+            case .enablingAutoMerge: "Enabling…"
+            case .disablingAutoMerge: "Disabling…"
+            case .readying: "Marking Ready…"
+            }
+        }
+    }
+
+    private(set) var mergeActivity: MergeActivity?
+
+    func startMerge(_ method: MergeMethod) {
+        guard mergeActivity == nil, detail?.headOid != nil else { return }
+        mergeActivity = .merging
+        Task {
+            defer { mergeActivity = nil }
+            _ = await merge(method)
+        }
+    }
+
+    func startEnableAutoMerge(_ method: MergeMethod) {
+        guard mergeActivity == nil, detail?.headOid != nil else { return }
+        mergeActivity = .enablingAutoMerge
+        Task {
+            defer { mergeActivity = nil }
+            _ = await enableAutoMerge(method)
+        }
+    }
+
+    func startDisableAutoMerge() {
+        guard mergeActivity == nil else { return }
+        mergeActivity = .disablingAutoMerge
+        Task {
+            defer { mergeActivity = nil }
+            _ = await disableAutoMerge()
+        }
+    }
+
     func merge(_ method: MergeMethod) async -> Bool {
         guard let headOid = detail?.headOid else { return false }
         let merged = await send(.merge(method, headOid: headOid), id: "merge")

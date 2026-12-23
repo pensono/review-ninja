@@ -1289,7 +1289,7 @@ export function Overview({
                               {pillInner}
                             </button>
                             {isShowingComments && (
-                              <div className="absolute right-0 z-30 mt-1.5 w-[340px] rounded-lg border border-line bg-raised p-2 shadow-popover">
+                              <div className="absolute right-0 z-30 mt-1.5 w-[340px] rounded-lg border border-line bg-raised p-3 shadow-popover">
                                 <MergeCommentsCallout
                                   comments={{
                                     approvalNotes: summary.approvalNote ? [summary.approvalNote] : [],

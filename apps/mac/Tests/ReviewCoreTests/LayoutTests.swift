@@ -347,4 +347,103 @@ private func describe(_ item: DisplayItem) -> String {
         #expect(first.x == first.defaultX - 300)
         #expect(first.y == first.defaultY + 40)
     }
+
+    @Test func recordsInclusiveItemRangesForEachChangeBlock() {
+        let base = (1...20).map { "line \($0)" }
+        var head = base
+        head[4] = "FIVE"
+        head.insert(contentsOf: ["new a", "new b", "new c"], at: 14)
+        let diff = buildFileDiff(
+            status: "modified", patch: nil,
+            headText: head.joined(separator: "\n"),
+            baseText: base.joined(separator: "\n"))!
+
+        let unified = buildLayout(
+            diff: diff, mode: .unified, collapseUnchanged: false,
+            expandedFolds: [], threads: [], composer: nil)
+        #expect(unified.changeBlocks.count == 2)
+        #expect(unified.changeBlocks[0].lowerBound == unified.changeItems[0])
+        // Replaced line 5 is 1 del + 1 add in unified mode -> 2 items.
+        #expect(unified.changeBlocks[0].count == 2)
+        // Three inserted lines -> 3 items.
+        #expect(unified.changeBlocks[1].count == 3)
+
+        let split = buildLayout(
+            diff: diff, mode: .split, collapseUnchanged: false,
+            expandedFolds: [], threads: [], composer: nil)
+        #expect(split.changeBlocks.count == 2)
+        // Replaced line 5 pairs into a single split row.
+        #expect(split.changeBlocks[0].count == 1)
+        #expect(split.changeBlocks[1].count == 3)
+    }
+
+    @Test func jumpsToCenterOfNextBlockOutsideMiddleHalf() {
+        // Viewport height 800 -> middle half is [scrollY + 200, scrollY + 600].
+        let blocks = [
+            ChangeBlockBounds(top: 300, bottom: 340),  // fully inside middle half at scrollY = 0
+            ChangeBlockBounds(top: 420, bottom: 480),  // also fully inside [200, 600]
+            ChangeBlockBounds(top: 580, bottom: 640),  // straddles q3 = 600 -> next target
+            ChangeBlockBounds(top: 1200, bottom: 1260),
+        ]
+
+        let first = findChangeJump(
+            blocks: blocks, viewportTop: 0, viewportHeight: 800, maxScrollY: 2000, direction: 1)
+        #expect(first == ChangeJumpTarget(index: 2, scrollY: 210))
+
+        // After centering block 2 at scrollY = 210 (middle half [410, 810]), block 2 is contained,
+        // so jumping forward again moves to block 3 centered at (1200 + 1260 - 800) / 2 = 830.
+        let second = findChangeJump(
+            blocks: blocks, viewportTop: 210, viewportHeight: 800, maxScrollY: 2000, direction: 1)
+        #expect(second == ChangeJumpTarget(index: 3, scrollY: 830))
+    }
+
+    @Test func alignsTallBlockTopToQuarterDownAndDoesNotGetStuck() {
+        // Viewport height 800 -> middle half height is 400; block 1 has height 600 (> 400).
+        let blocks = [
+            ChangeBlockBounds(top: 300, bottom: 340),
+            ChangeBlockBounds(top: 900, bottom: 1500),  // tall block
+            ChangeBlockBounds(top: 1700, bottom: 1740),
+        ]
+
+        let toTall = findChangeJump(
+            blocks: blocks, viewportTop: 0, viewportHeight: 800, maxScrollY: 3000, direction: 1)
+        // Top 900 aligned at 1/4 down (200) -> scrollY = 700.
+        #expect(toTall == ChangeJumpTarget(index: 1, scrollY: 700))
+
+        // Pressing next again from scrollY = 700 (q1 = 900) advances past the tall block to block 2.
+        let pastTall = findChangeJump(
+            blocks: blocks, viewportTop: 700, viewportHeight: 800, maxScrollY: 3000, direction: 1)
+        #expect(pastTall == ChangeJumpTarget(index: 2, scrollY: 1320))
+
+        // Pressing previous from block 2 (scrollY = 1320, q1 = 1520) returns to the tall block at 700.
+        let backToTall = findChangeJump(
+            blocks: blocks, viewportTop: 1320, viewportHeight: 800, maxScrollY: 3000, direction: -1)
+        #expect(backToTall == ChangeJumpTarget(index: 1, scrollY: 700))
+
+        // Pressing previous again from scrollY = 700 (q1 = 900) moves to block 0 (clamped to 0).
+        let backToFirst = findChangeJump(
+            blocks: blocks, viewportTop: 700, viewportHeight: 800, maxScrollY: 3000, direction: -1)
+        #expect(backToFirst == ChangeJumpTarget(index: 0, scrollY: 0))
+
+        // At scrollY = 0, cannot jump further up.
+        let noneAbove = findChangeJump(
+            blocks: blocks, viewportTop: 0, viewportHeight: 800, maxScrollY: 3000, direction: -1)
+        #expect(noneAbove == nil)
+    }
+
+    @Test func clampsAtMaxScrollYAndStopsAtEndOfFile() {
+        let blocks = [
+            ChangeBlockBounds(top: 100, bottom: 140),
+            ChangeBlockBounds(top: 1700, bottom: 1740),
+        ]
+        // Max scroll is 1200, while centering block 1 wants 1320 -> clamps to 1200.
+        let toEnd = findChangeJump(
+            blocks: blocks, viewportTop: 0, viewportHeight: 800, maxScrollY: 1200, direction: 1)
+        #expect(toEnd == ChangeJumpTarget(index: 1, scrollY: 1200))
+
+        // Once already at maxScrollY = 1200, next returns nil instead of looping in place.
+        let pastEnd = findChangeJump(
+            blocks: blocks, viewportTop: 1200, viewportHeight: 800, maxScrollY: 1200, direction: 1)
+        #expect(pastEnd == nil)
+    }
 }

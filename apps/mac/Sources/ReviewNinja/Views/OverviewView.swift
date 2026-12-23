@@ -639,7 +639,7 @@ private struct OverviewReviewerPill: View {
                     showComments = false
                     model.showTab(.comments)
                 }
-                .padding(10)
+                .padding(12)
                 .frame(width: 340)
             }
         } else {

@@ -37,6 +37,7 @@ import { featuredReviewers, type FeaturedReviewers } from "@/lib/review";
 import { useDelayed } from "@/lib/use-delayed";
 import { cn } from "@/lib/util";
 
+import { MERGE_ACTIVITY_LABEL, type MergeActivity } from "./merge-popover";
 import { BotDetail, BotFace, ChecksList, passingChecks, PREVIEWABLE_BOTS, REVIEWING_BOTS, ReviewsDetail } from "./status";
 
 export type PullTab = "overview" | "changes" | "comments" | "preview";
@@ -65,6 +66,8 @@ interface PullHeaderProps {
   merge: React.ReactNode;
   /** What the merge button says and looks like: merge, auto-merge, auto-merging, or conflicts. */
   mergeState: MergeButton;
+  /** In-flight merge action, rendered inline inside the main toolbar button. */
+  mergeActivity?: MergeActivity | null;
   /** Changes to the pull request itself, such as closing it; no menu without any. */
   more: MenuItem[];
   onRequestReviewer?: (login: string, isTeam?: boolean) => Promise<void>;
@@ -421,6 +424,7 @@ export function PullHeader({
   review,
   merge,
   mergeState,
+  mergeActivity = null,
   more,
   onRequestReviewer,
   onRemoveReviewer,
@@ -569,53 +573,103 @@ export function PullHeader({
         )}
         {action.type === "approved" && (
           <Button
-            variant="merge"
+            variant={
+              mergeActivity === "enabling-auto-merge" || mergeActivity === "readying"
+                ? "primary"
+                : mergeActivity === "disabling-auto-merge"
+                  ? "default"
+                  : "merge"
+            }
             disabled={Boolean(pull.isPartial)}
-            aria-expanded={reviewOpen}
+            aria-busy={mergeActivity !== null}
+            aria-expanded={reviewOpen && mergeActivity === null}
             aria-haspopup="dialog"
-            onClick={() => onReviewOpenChange(!reviewOpen)}
-            title="You approved this. Merge or change your review (R)"
+            onClick={() => {
+              if (mergeActivity === null) onReviewOpenChange(!reviewOpen);
+            }}
+            title={
+              mergeActivity
+                ? MERGE_ACTIVITY_LABEL[mergeActivity]
+                : "You approved this. Merge or change your review (R)"
+            }
           >
-            Approved
+            {mergeActivity ? (
+              <>
+                <Spinner
+                  size={12}
+                  className={
+                    mergeActivity === "disabling-auto-merge" ? "text-fg-2" : "text-white"
+                  }
+                />
+                {MERGE_ACTIVITY_LABEL[mergeActivity]}
+              </>
+            ) : (
+              "Approved"
+            )}
           </Button>
         )}
         {action.type === "merge" && (
           <Button
             variant={
-              mergeState.type === "conflicts"
-                ? "warn"
-                : mergeState.type === "draft"
-                  ? "draft"
-                  : mergeState.type === "ready" || mergeState.type === "auto-merging"
-                    ? "merge"
-                    : "default"
+              mergeActivity
+                ? mergeActivity === "merging"
+                  ? "merge"
+                  : mergeActivity === "disabling-auto-merge"
+                    ? "default"
+                    : "primary"
+                : mergeState.type === "conflicts"
+                  ? "warn"
+                  : mergeState.type === "draft"
+                    ? "draft"
+                    : mergeState.type === "ready" || mergeState.type === "auto-merging"
+                      ? "merge"
+                      : "default"
             }
             disabled={Boolean(pull.isPartial)}
-            aria-expanded={reviewOpen}
+            aria-busy={mergeActivity !== null}
+            aria-expanded={reviewOpen && mergeActivity === null}
             aria-haspopup="dialog"
-            onClick={() => onReviewOpenChange(!reviewOpen)}
+            onClick={() => {
+              if (mergeActivity === null) onReviewOpenChange(!reviewOpen);
+            }}
             title={
-              mergeState.type === "conflicts"
-                ? "This branch has conflicts to resolve first (R)"
-                : mergeState.type === "draft"
-                  ? "Mark this pull request ready for review (R)"
-                  : mergeState.type === "auto-merging"
-                    ? `Set to ${MERGE_METHOD_ACTION[mergeState.method].toLowerCase()} once requirements are met (R)`
-                    : mergeState.type === "enable-auto-merge"
-                      ? "Enable auto-merge for this pull request (R)"
-                      : "Merge this pull request (R)"
+              mergeActivity
+                ? MERGE_ACTIVITY_LABEL[mergeActivity]
+                : mergeState.type === "conflicts"
+                  ? "This branch has conflicts to resolve first (R)"
+                  : mergeState.type === "draft"
+                    ? "Mark this pull request ready for review (R)"
+                    : mergeState.type === "auto-merging"
+                      ? `Set to ${MERGE_METHOD_ACTION[mergeState.method].toLowerCase()} once requirements are met (R)`
+                      : mergeState.type === "enable-auto-merge"
+                        ? "Enable auto-merge for this pull request (R)"
+                        : "Merge this pull request (R)"
             }
           >
-            {mergeState.type !== "auto-merging" && mergeState.type !== "draft" && <GitMergeIcon size={13} />}
-            {mergeState.type === "conflicts"
-              ? "Merge Conflicts"
-              : mergeState.type === "draft"
-                ? "Ready for Review"
-                : mergeState.type === "auto-merging"
-                  ? "Auto-Merge Enabled"
-                  : mergeState.type === "enable-auto-merge"
-                    ? "Enable Auto Merge"
-                    : "Merge"}
+            {mergeActivity ? (
+              <>
+                <Spinner
+                  size={12}
+                  className={
+                    mergeActivity === "disabling-auto-merge" ? "text-fg-2" : "text-white"
+                  }
+                />
+                {MERGE_ACTIVITY_LABEL[mergeActivity]}
+              </>
+            ) : (
+              <>
+                {mergeState.type !== "auto-merging" && mergeState.type !== "draft" && <GitMergeIcon size={13} />}
+                {mergeState.type === "conflicts"
+                  ? "Merge Conflicts"
+                  : mergeState.type === "draft"
+                    ? "Ready for Review"
+                    : mergeState.type === "auto-merging"
+                      ? "Auto-Merge Enabled"
+                      : mergeState.type === "enable-auto-merge"
+                        ? "Enable Auto Merge"
+                        : "Merge"}
+              </>
+            )}
           </Button>
         )}
         {action.type === "merged" && (
@@ -631,7 +685,7 @@ export function PullHeader({
             Merged
           </Button>
         )}
-        {reviewOpen && !pull.isPartial && (
+        {reviewOpen && !pull.isPartial && mergeActivity === null && (
           <div
             role="dialog"
             aria-label={

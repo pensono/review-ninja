@@ -179,9 +179,6 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
     private var hadComposer = false
     /// The first item of the change last jumped to, marked in the gutter.
     private(set) var activeItem: Int?
-    /// The change last jumped to. It is trusted only until the user scrolls by
-    /// hand; after that the next jump is worked out from what is on screen.
-    private var changeCursor: Int?
     private var widthSettled: DispatchWorkItem?
 
     private static let codeID = NSUserInterfaceItemIdentifier("code")
@@ -230,7 +227,6 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
         scrollView.automaticallyAdjustsContentInsets = false
         // Keeps the last line clear of the sideways scroll bar.
         scrollView.contentInsets.bottom = HorizontalScrollBar.height
-        scrollView.onUserScroll = { [weak self] in self?.changeCursor = nil }
         scrollView.onHorizontalScroll = { [weak self] delta in self?.scrollSideways(by: delta) ?? false }
         scrollView.canScrollHorizontally = { [weak self] delta in self?.canScrollSideways(by: delta) ?? false }
         scrollBar.onScroll = { [weak self] offset in self?.setHOffset(offset) }
@@ -256,7 +252,6 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
         ruler.scrollView = scrollView
         ruler.onJump = { [weak self] item in
             guard let self, !self.items.isEmpty else { return }
-            self.changeCursor = nil
             self.scroll(toItem: min(item, self.items.count - 1), centered: true)
         }
         stickyView.coordinator = self
@@ -383,7 +378,6 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
             positioned = false
             hadComposer = false
             activeItem = nil
-            changeCursor = nil
             lastFloatingMaxBottom = 0
         } else {
             stickyScopes = new.stickyScopes
@@ -449,7 +443,6 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
         flushReveal()
         if let request = new.scrollRequest, request.id != appliedScrollRequest {
             appliedScrollRequest = request.id
-            changeCursor = nil
             switch request.target {
             case .top: scroll(toY: 0)
             case .item(let index): if items.indices.contains(index) { scroll(toItem: index, centered: true) }
@@ -667,7 +660,6 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
             }
             return
         }
-        changeCursor = nil
         let targetY = tableView.rect(ofRow: item).minY - CGFloat(slotIndex) * Theme.lineHeight
         scroll(toY: targetY)
     }
@@ -716,33 +708,45 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
         }
     }
 
-    /// Scrolls a block of changes, by its index in the diff's changes, to the middle of the view, or to the top
-    /// when it is too tall to fit.
+    private var maxScrollY: CGFloat {
+        max(0, tableView.frame.height + scrollView.contentInsets.bottom - clip.bounds.height)
+    }
+
+    private var visibleViewportHeight: CGFloat {
+        max(0, clip.bounds.height - HorizontalScrollBar.height)
+    }
+
+    private func blockBounds(_ block: ClosedRange<Int>) -> ChangeBlockBounds {
+        ChangeBlockBounds(
+            top: Double(tableView.rect(ofRow: block.lowerBound).minY),
+            bottom: Double(tableView.rect(ofRow: block.upperBound).maxY)
+        )
+    }
+
+    /// Scrolls a block of changes, by its index in the diff's changes, to the middle of the view,
+    /// or aligns its top a quarter of the way down when it extends beyond the middle half.
     private func center(change: Int) {
         let shown = parent.diff.rows(ofChange: change).map { parent.layout.rowToItem[$0] }.filter { $0 != -1 }
         guard let first = shown.min(), let last = shown.max() else { return }
-        let top = tableView.rect(ofRow: first).minY
-        let bottom = tableView.rect(ofRow: last).maxY
-        let height = clip.bounds.height - HorizontalScrollBar.height
-        if bottom - top > height - Theme.scrollPadding * 2 {
-            scroll(toY: top - Theme.scrollPadding)
-        } else {
-            scroll(toY: (top + bottom - height) / 2)
-        }
-        changeCursor = parent.layout.changeItems.firstIndex(of: first)
+        let offset = scrollOffset(
+            forBlock: blockBounds(first...last),
+            viewportHeight: Double(visibleViewportHeight),
+            maxScrollY: Double(maxScrollY)
+        )
+        scroll(toY: CGFloat(offset))
     }
 
     // MARK: Navigation
 
     func show(_ position: InitialPosition) {
-        let changes = parent.layout.changeItems
+        let blocks = parent.layout.changeBlocks
         switch position {
         case .automatic:
             break
         case .firstChange:
-            if !changes.isEmpty { jump(to: 0) }
+            if !blocks.isEmpty { jump(to: 0) }
         case .lastChange:
-            if !changes.isEmpty { jump(to: changes.count - 1) }
+            if !blocks.isEmpty { jump(to: blocks.count - 1) }
         case .thread(let id):
             if parent.floatingComments {
                 floatingOverlay.focus(id)
@@ -813,7 +817,6 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
         let bottom = clip.bounds.maxY - HorizontalScrollBar.height
         if rect.minY < top || rect.maxY > bottom {
             scroll(toY: rect.midY - clip.bounds.height / 2)
-            changeCursor = nil
         }
         if let start = request.start { revealColumn(start, row: request.row) }
     }
@@ -826,38 +829,39 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
         }
     }
 
-    private func jump(to change: Int) {
-        let item = parent.layout.changeItems[change]
-        scroll(toItem: item, centered: false)
-        changeCursor = change
-        activeItem = item
+    private func jump(to blockIndex: Int) {
+        let block = parent.layout.changeBlocks[blockIndex]
+        let offset = scrollOffset(
+            forBlock: blockBounds(block),
+            viewportHeight: Double(visibleViewportHeight),
+            maxScrollY: Double(maxScrollY)
+        )
+        scroll(toY: CGFloat(offset))
+        activeItem = block.lowerBound
         redrawVisibleRows()
     }
 
     func goToChange(_ direction: Int) -> Bool {
-        let changes = parent.layout.changeItems
-        guard !changes.isEmpty else { return false }
-
-        var target: Int
-        if let cursor = changeCursor {
-            target = cursor + direction
-        } else {
-            let line = clip.bounds.minY + Theme.scrollPadding
-            let top = { (item: Int) in self.tableView.rect(ofRow: item).minY }
-            if direction > 0 {
-                target = changes.firstIndex { top($0) > line + 1 } ?? changes.count
-            } else {
-                target = changes.lastIndex { top($0) < line - 1 } ?? -1
-            }
+        let blocks = parent.layout.changeBlocks
+        guard !blocks.isEmpty else { return false }
+        let bounds = blocks.map(blockBounds)
+        guard let target = findChangeJump(
+            blocks: bounds,
+            viewportTop: Double(clip.bounds.minY),
+            viewportHeight: Double(visibleViewportHeight),
+            maxScrollY: Double(maxScrollY),
+            direction: direction
+        ) else {
+            return false
         }
-        guard changes.indices.contains(target) else { return false }
-        jump(to: target)
+        scroll(toY: CGFloat(target.scrollY))
+        activeItem = blocks[target.index].lowerBound
+        redrawVisibleRows()
         return true
     }
 
     private func scroll(toY y: CGFloat) {
-        let limit = max(0, tableView.frame.height + scrollView.contentInsets.bottom - clip.bounds.height)
-        clip.scroll(to: NSPoint(x: 0, y: min(max(0, y.rounded()), limit)))
+        clip.scroll(to: NSPoint(x: 0, y: min(max(0, y.rounded()), maxScrollY)))
         scrollView.reflectScrolledClipView(clip)
     }
 
@@ -2027,14 +2031,12 @@ final class SplitHandleView: NSView {
 }
 
 final class DiffScrollView: NSScrollView {
-    var onUserScroll: (() -> Void)?
     /// Receives sideways movement. Returns whether it was used.
     var onHorizontalScroll: ((CGFloat) -> Bool)?
     /// Reports whether sideways movement in the given direction can still scroll code.
     var canScrollHorizontally: ((CGFloat) -> Bool)?
 
     override func scrollWheel(with event: NSEvent) {
-        onUserScroll?()
         var dx = event.scrollingDeltaX
         if !event.hasPreciseScrollingDeltas { dx *= 12 }
         // The code scrolls sideways under a fixed gutter, which the scroll view

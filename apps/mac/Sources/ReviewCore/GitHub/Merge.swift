@@ -48,6 +48,15 @@ public enum MergeMethod: String, Sendable, CaseIterable {
         case .rebase: "Only rebase merges are allowed"
         }
     }
+
+    /// Compact label for the footer tray when only one method is allowed.
+    public var shortOnly: String {
+        switch self {
+        case .merge: "Merge commit only"
+        case .squash: "Squash only"
+        case .rebase: "Rebase only"
+        }
+    }
 }
 
 /// What the button at the end of the toolbar does.

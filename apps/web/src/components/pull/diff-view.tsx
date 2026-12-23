@@ -17,11 +17,15 @@ import {
 
 import { EMPTY_QUERY } from "@/components/query-input";
 import { sendToCursorChat, type CursorChatTarget } from "@/lib/cursor-chat";
-import { changeRows, firstChangeToShow } from "@/lib/diff/first-change";
+import { firstChangeToShow } from "@/lib/diff/first-change";
 import type { Range } from "@/lib/diff/intraline";
 import {
   buildLayout,
+  findChangeJump,
+  scrollOffsetForBlock,
   threadRow,
+  type ChangeBlock,
+  type ChangeBlockBounds,
   type ComposerAnchor,
   type DisplayItem,
   type ViewMode,
@@ -497,52 +501,65 @@ export function DiffView({
   // ---- Navigation ---------------------------------------------------------
 
   /**
-   * The change last jumped to. It is trusted only until the user scrolls by
-   * hand; after that the next jump is worked out from what is on screen.
-   */
-  const cursor = useRef<number | null>(null);
-  /**
-   * The change the file opened centered on, by its index in the diff's changes. It stays centered while the view
-   * settles, as the page around it finishes laying out, until anything else scrolls the view.
+   * The change block currently being aligned (from initial open or a jump), by
+   * its index in `layout.changeBlocks`. It stays aligned while the view settles
+   * as surrounding wrapped rows finish measuring, until anything else scrolls.
    */
   const centered = useRef<number | null>(null);
 
-  const jumpTo = useCallback(
-    (changeIndex: number) => {
-      const item = layout.changeItems[changeIndex];
-      centered.current = null;
-      virtualizer.scrollToIndex(item, { align: "start" });
-      cursor.current = changeIndex;
-      setActiveItem(item);
+  const measureBlock = useCallback(
+    (block: ChangeBlock): ChangeBlockBounds => ({
+      top: virtualizer.measurementsCache[block.first]?.start ?? block.first * ROW_HEIGHT,
+      bottom: virtualizer.measurementsCache[block.last]?.end ?? (block.last + 1) * ROW_HEIGHT,
+    }),
+    [virtualizer],
+  );
+
+  const scrollToBlock = useCallback(
+    (blockIndex: number) => {
+      const block = layout.changeBlocks[blockIndex];
+      if (!block) return;
+      const height = scroller.current?.clientHeight || viewport.height;
+      const maxScrollY = Math.max(0, (scroller.current?.scrollHeight ?? scrollContentHeight) - height);
+      const offset = scrollOffsetForBlock(measureBlock(block), height, maxScrollY);
+      virtualizer.scrollToOffset(Math.round(offset));
     },
-    [layout.changeItems, virtualizer],
+    [layout.changeBlocks, measureBlock, scrollContentHeight, viewport.height, virtualizer],
+  );
+
+  const jumpTo = useCallback(
+    (blockIndex: number) => {
+      const block = layout.changeBlocks[blockIndex];
+      if (!block) return;
+      centered.current = blockIndex;
+      scrollToBlock(blockIndex);
+      setActiveItem(block.first);
+    },
+    [layout.changeBlocks, scrollToBlock],
   );
 
   const goToChange = useCallback(
     (direction: 1 | -1): boolean => {
-      const changes = layout.changeItems;
+      const blocks = layout.changeBlocks;
       const element = scroller.current;
-      if (!element || changes.length === 0) return false;
+      if (!element || blocks.length === 0) return false;
 
-      let target: number;
-      if (cursor.current !== null) {
-        target = cursor.current + direction;
-      } else {
-        const line = element.scrollTop + SCROLL_PADDING;
-        const startOf = (item: number) =>
-          virtualizer.measurementsCache[item]?.start ?? item * ROW_HEIGHT;
-        if (direction === 1) {
-          target = changes.findIndex((item) => startOf(item) > line + 1);
-          if (target === -1) target = changes.length;
-        } else {
-          target = changes.findLastIndex((item) => startOf(item) < line - 1);
-        }
-      }
-      if (target < 0 || target >= changes.length) return false;
-      jumpTo(target);
+      const height = element.clientHeight || viewport.height;
+      const maxScrollY = Math.max(0, element.scrollHeight - height);
+      const target = findChangeJump(
+        blocks.map(measureBlock),
+        element.scrollTop,
+        height,
+        maxScrollY,
+        direction,
+      );
+      if (!target) return false;
+      centered.current = target.index;
+      virtualizer.scrollToOffset(Math.round(target.scrollY));
+      setActiveItem(blocks[target.index].first);
       return true;
     },
-    [layout.changeItems, virtualizer, jumpTo],
+    [layout.changeBlocks, measureBlock, viewport.height, virtualizer],
   );
 
   // ---- Revealing a row ----------------------------------------------------
@@ -604,33 +621,6 @@ export function DiffView({
     [flushReveal],
   );
 
-  /**
-   * Scrolls a block of changes, by its index in the diff's changes, to the middle of the view, or to the top when
-   * it is too tall to fit.
-   */
-  const centerChange = useCallback(
-    (change: number) => {
-      const [start, end] = changeRows(diff, change);
-      let first = Infinity;
-      let last = -1;
-      for (let row = start; row < end; row++) {
-        const item = layout.rowToItem[row];
-        if (item === -1) continue;
-        first = Math.min(first, item);
-        last = Math.max(last, item);
-      }
-      if (last === -1) return;
-      const top = virtualizer.measurementsCache[first]?.start ?? first * ROW_HEIGHT;
-      const bottom = virtualizer.measurementsCache[last]?.end ?? (last + 1) * ROW_HEIGHT;
-      const height = viewport.height;
-      const offset = bottom - top > height - SCROLL_PADDING * 2 ? top - SCROLL_PADDING : (top + bottom - height) / 2;
-      virtualizer.scrollToOffset(Math.max(0, Math.round(offset)));
-      const index = layout.changeItems.indexOf(first);
-      cursor.current = index === -1 ? null : index;
-    },
-    [diff, layout.rowToItem, layout.changeItems, virtualizer, viewport.height],
-  );
-
   // Position the view once per file: where the user left it, else at a
   // requested conversation, line or change, else with its first change in the middle.
   // When upgrading from an instant patch preview to the full diff, reposition once more on the full file.
@@ -660,19 +650,27 @@ export function DiffView({
       }
       return;
     }
-    const changes = layout.changeItems;
-    if (changes.length === 0) return;
-    if (initialPosition === "last-change") return jumpTo(changes.length - 1);
+    const blocks = layout.changeBlocks;
+    if (blocks.length === 0) return;
+    if (initialPosition === "last-change") return jumpTo(blocks.length - 1);
     if (initialPosition === "first-change") return jumpTo(0);
     if (scrollMemory.has(path)) return;
-    centered.current = firstChangeToShow(diff, skipImports);
-    if (centered.current !== null) centerChange(centered.current);
+    const change = firstChangeToShow(diff, skipImports);
+    if (change !== null) {
+      const firstItem = layout.rowToItem[diff.changes[change]];
+      const blockIndex = blocks.findIndex((block) => block.first === firstItem);
+      if (blockIndex !== -1) {
+        centered.current = blockIndex;
+        scrollToBlock(blockIndex);
+      }
+    }
   }, [
     isPreview,
     viewport.height,
     initialPosition,
     items,
-    layout.changeItems,
+    layout.changeBlocks,
+    layout.rowToItem,
     virtualizer,
     jumpTo,
     scrollMemory,
@@ -680,15 +678,15 @@ export function DiffView({
     revealRow,
     diff,
     skipImports,
-    centerChange,
+    scrollToBlock,
     floatingComments,
     threads,
   ]);
 
   // Rows above the change are estimated until drawn, and move it when measured.
   useEffect(() => {
-    if (centered.current !== null) centerChange(centered.current);
-  }, [centerChange, contentHeight]);
+    if (centered.current !== null) scrollToBlock(centered.current);
+  }, [scrollToBlock, contentHeight]);
 
   // A conversation revealed while collapsed is scrolled to once it has been laid out.
   const pendingThread = useRef<string | null>(null);
@@ -703,7 +701,6 @@ export function DiffView({
   }, [items, virtualizer]);
 
   const forgetCursor = useCallback(() => {
-    cursor.current = null;
     centered.current = null;
   }, []);
 

@@ -7,6 +7,11 @@ import SwiftUI
 struct HeaderActionButton: View {
     let app: AppModel
     let model: PullModel
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var activeMergeActivity: PullModel.MergeActivity? {
+        model.mergeActivity ?? (model.isSlow(.draft(false)) ? .readying : nil)
+    }
 
     var body: some View {
         let detail = model.detail
@@ -14,22 +19,42 @@ struct HeaderActionButton: View {
         let action = detail?.headerAction ?? .review(update: false)
         let showsMerge = isReady && detail?.showsMergeInPopover == true
         let button = mergeButton(options: model.mergeOptions, isDraft: detail?.summary.isDraft == true)
+        let activity = activeMergeActivity
         styled(
             Button {
+                guard activity == nil else { return }
                 app.showReview.toggle()
             } label: {
-                Text(Self.labelText(for: detail, mergeOptions: model.mergeOptions))
+                if let activity {
+                    HStack(spacing: 6) {
+                        ProgressView()
+                            .controlSize(.small)
+                            .scaleEffect(0.7)
+                            .frame(width: 12, height: 12)
+                            .environment(
+                                \.colorScheme,
+                                activity == .disablingAutoMerge ? colorScheme : .dark
+                            )
+                        Text(activity.label)
+                    }
                     .padding(.horizontal, 6)
+                } else {
+                    Text(Self.labelText(for: detail, mergeOptions: model.mergeOptions))
+                        .padding(.horizontal, 6)
+                }
             },
-            action: action, merge: button
+            action: action, merge: button, activity: activity
         )
-        .help(help(action, merge: button))
+        .help(activity?.label ?? help(action, merge: button))
         .disabled(!isReady)
         .task(id: "\(showsMerge):\(detail?.headOid ?? "")") {
             if showsMerge { await model.loadMergeOptions() }
         }
         .popover(
-            isPresented: Binding(get: { app.showReview && isReady }, set: { app.showReview = $0 }),
+            isPresented: Binding(
+                get: { app.showReview && isReady && activity == nil },
+                set: { app.showReview = $0 }
+            ),
             arrowEdge: .bottom
         ) {
             HeaderActionPopoverContent(app: app, model: model)
@@ -110,18 +135,28 @@ struct HeaderActionButton: View {
         }
     }
 
-    @ViewBuilder private func styled(_ button: some View, action: HeaderAction, merge: MergeButton) -> some View {
-        switch action {
-        case .review: button.buttonStyle(.borderedProminent)
-        case .approved: button.buttonStyle(.borderedProminent).tint(.merge)
-        case .merge:
-            switch merge {
-            case .conflicts: button.buttonStyle(.borderedProminent).tint(.warning)
-            case .draft: button.buttonStyle(.borderedProminent).tint(.draft)
-            case .ready, .autoMerging: button.buttonStyle(.borderedProminent).tint(.merge)
-            case .merge, .enableAutoMerge: button
+    @ViewBuilder private func styled(
+        _ button: some View, action: HeaderAction, merge: MergeButton, activity: PullModel.MergeActivity?
+    ) -> some View {
+        if let activity {
+            switch activity {
+            case .merging: button.buttonStyle(.borderedProminent).tint(.merge)
+            case .enablingAutoMerge, .readying: button.buttonStyle(.borderedProminent)
+            case .disablingAutoMerge: button
             }
-        case .merged: button.buttonStyle(.borderedProminent).tint(.merged)
+        } else {
+            switch action {
+            case .review: button.buttonStyle(.borderedProminent)
+            case .approved: button.buttonStyle(.borderedProminent).tint(.merge)
+            case .merge:
+                switch merge {
+                case .conflicts: button.buttonStyle(.borderedProminent).tint(.warning)
+                case .draft: button.buttonStyle(.borderedProminent).tint(.draft)
+                case .ready, .autoMerging: button.buttonStyle(.borderedProminent).tint(.merge)
+                case .merge, .enableAutoMerge: button
+                }
+            case .merged: button.buttonStyle(.borderedProminent).tint(.merged)
+            }
         }
     }
 }
@@ -193,14 +228,19 @@ struct MergePopover: View {
     @State private var bypass = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 0) {
             if let options = model.mergeOptions {
                 content(options)
             } else if let error = model.mergeOptionsError {
-                status("exclamationmark.triangle.fill", .orange, "Could not check whether this can merge", error)
-                HStack {
+                VStack(alignment: .leading, spacing: 10) {
+                    status("exclamationmark.triangle.fill", .orange, "Could not check whether this can merge", error)
+                }
+                .padding(14)
+                footerTray {
                     Spacer()
+                    if !embedded { ghostCancelButton }
                     Button("Try Again") { Task { await model.loadMergeOptions() } }
+                        .controlSize(.small)
                 }
             } else {
                 HStack(spacing: 8) {
@@ -208,11 +248,11 @@ struct MergePopover: View {
                     Text("Checking whether this can merge…").foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
+                .padding(14)
             }
         }
         .font(.system(size: 13))
-        .padding(14)
-        .frame(width: embedded ? nil : 380)
+        .frame(width: embedded ? nil : 356)
         .frame(maxWidth: embedded ? .infinity : nil, alignment: .leading)
         .task { await model.loadMergeOptions() }
     }
@@ -229,83 +269,97 @@ struct MergePopover: View {
         let isNeedsBypass = if case .needsBypass = readiness { true } else { false }
         let bypassing = isNeedsBypass && bypass
         let chosen = method.flatMap { options.methods.contains($0) ? $0 : nil } ?? options.initialMethod
-        let busy = model.isBusy("merge")
-
-        if let autoMerge {
-            if options.status == .dirty {
-                status(
-                    "xmark.octagon.fill", .diffDel, "Auto-merge is blocked by conflicts",
-                    "This branch has conflicts to resolve first.")
-            } else {
-                let base = "Will \(autoMerge.method.action.lowercased()) once ready."
-                let detail =
-                    switch readiness {
-                    case .blocked(let reason), .needsBypass(let reason): "\(base) \(reason)"
-                    case .ready: base
-                    }
-                status("clock.fill", .diffAdd, "Auto-merge enabled", detail)
-            }
-        } else {
-            switch readiness {
-            case .ready(let note):
-                status("checkmark.circle.fill", .diffAdd, "Ready to merge", note)
-            case .needsBypass(let reason):
-                status("exclamationmark.triangle.fill", .orange, "Merging is blocked", reason)
-            case .blocked(let reason):
-                if canAuto {
-                    status("exclamationmark.triangle.fill", .orange, "Merging is blocked", reason)
-                } else {
-                    status("xmark.octagon.fill", .diffDel, "This can't merge yet", reason)
-                }
-            }
-        }
-
-        if options.methods.count > 1, autoMerge == nil || bypassing {
-            Picker("Method", selection: Binding(get: { chosen }, set: { method = $0 })) {
-                ForEach(options.methods, id: \.self) { Text($0.name).tag(Optional($0)) }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .padding(.leading, Self.textInset)
-        }
-
+        let busy = model.mergeActivity != nil || model.isBusy("merge")
+        let blocked = if case .blocked = readiness { true } else { false }
+        let showMethodControl = (autoMerge == nil || bypassing) && (!blocked || canAuto)
         let reviewComments = mergeComments(
             reviewers: detail.reviewers, activity: detail.activity, threads: detail.threads)
-        if !reviewComments.isEmpty {
-            MergeCommentsCallout(comments: reviewComments) { thread in
-                onClose()
-                model.openThread(path: thread.path, id: thread.id)
-            } onOpenAll: {
-                onClose()
-                model.showTab(.comments)
-            }
-        }
 
-        if isNeedsBypass {
-            row {
-                Toggle("Bypass rules and merge", isOn: $bypass).toggleStyle(.checkbox).labelsHidden()
-            } content: {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Bypass rules and merge")
-                    Text("Merges now, without waiting for the requirements to be met.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+        let openCount = reviewComments.openThreads.count
+
+        VStack(alignment: .leading, spacing: 10) {
+            if let autoMerge {
+                if options.status == .dirty {
+                    status(
+                        "xmark.octagon.fill", .diffDel, "Auto-merge is blocked by conflicts",
+                        "This branch has conflicts to resolve first.", openCount: openCount)
+                } else {
+                    let base = "Will \(autoMerge.method.action.lowercased()) once ready."
+                    let detail =
+                        switch readiness {
+                        case .blocked(let reason), .needsBypass(let reason): "\(base) \(reason)"
+                        case .ready: base
+                        }
+                    status("clock.fill", .diffAdd, "Auto-merge enabled", detail, openCount: openCount)
                 }
-                .contentShape(Rectangle())
-                .onTapGesture { bypass.toggle() }
-                .accessibilityHidden(true)
+            } else {
+                switch readiness {
+                case .ready(let note):
+                    status("checkmark.circle.fill", .diffAdd, "Ready to merge", note, openCount: openCount)
+                case .needsBypass(let reason):
+                    status("exclamationmark.triangle.fill", .orange, "Merging is blocked", reason, openCount: openCount)
+                case .blocked(let reason):
+                    if canAuto {
+                        status(
+                            "exclamationmark.triangle.fill", .orange, "Merging is blocked", reason, openCount: openCount)
+                    } else {
+                        status("xmark.octagon.fill", .diffDel, "This can't merge yet", reason, openCount: openCount)
+                    }
+                }
+            }
+
+            if !reviewComments.isEmpty {
+                MergeCommentsCallout(comments: reviewComments) { thread in
+                    onClose()
+                    model.openThread(path: thread.path, id: thread.id)
+                } onOpenAll: {
+                    onClose()
+                    model.showTab(.comments)
+                }
+            }
+
+            if isNeedsBypass {
+                HStack(alignment: .top, spacing: Self.markSpacing) {
+                    Toggle("Bypass rules and merge", isOn: $bypass)
+                        .toggleStyle(.checkbox)
+                        .labelsHidden()
+                        .frame(width: Self.markWidth)
+                        .padding(.top, 1)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Bypass rules and merge").fontWeight(.medium)
+                        Text("Merges now, without waiting for the requirements to be met.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .contentShape(Rectangle())
+                    .onTapGesture { bypass.toggle() }
+                    .accessibilityHidden(true)
+                }
             }
         }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
 
-        let blocked = if case .blocked = readiness { true } else { false }
-        if autoMerge == nil || bypassing, !blocked || canAuto, options.methods.count == 1, let chosen {
-            Text(chosen.only).font(.caption).foregroundStyle(.tertiary).padding(.leading, Self.textInset)
-        }
+        footerTray {
+            if showMethodControl {
+                if options.methods.count > 1 {
+                    Picker("Merge method", selection: Binding(get: { chosen }, set: { method = $0 })) {
+                        ForEach(options.methods, id: \.self) { Text($0.name).tag(Optional($0)) }
+                    }
+                    .pickerStyle(.menu)
+                    .labelsHidden()
+                    .fixedSize()
+                } else if let chosen {
+                    Text(chosen.shortOnly)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.tertiary)
+                }
+            }
 
-        HStack(spacing: 8) {
-            Spacer()
-            if busy || model.isSlow(.draft(false)) { ProgressView().controlSize(.small) }
-            if !embedded { Button("Cancel", action: onClose) }
+            Spacer(minLength: 8)
+
+            if !embedded { ghostCancelButton }
+
             let allowed =
                 switch readiness {
                 case .ready: true
@@ -315,23 +369,24 @@ struct MergePopover: View {
             if autoMerge != nil, !bypassing {
                 if options.canDisableAutoMerge {
                     Button("Disable Auto Merge") {
-                        Task {
-                            if await model.disableAutoMerge() { onClose() }
-                        }
+                        model.startDisableAutoMerge()
+                        onClose()
                     }
                     .disabled(busy)
                 }
             } else if detail.summary.isDraft, options.status != .dirty, detail.summary.viewerCanUpdate == true {
                 // Conflicts block it too, and are named first; readying it would not make it mergeable.
-                Button("Ready for Review") { model.setDraft(false) }
-                    .keyboardShortcut(.return, modifiers: .command)
-                    .buttonStyle(.borderedProminent)
+                Button("Ready for Review") {
+                    model.setDraft(false)
+                    onClose()
+                }
+                .keyboardShortcut(.return, modifiers: .command)
+                .buttonStyle(.borderedProminent)
             } else if canAuto, !bypassing {
                 Button("Enable Auto Merge") {
                     guard let chosen else { return }
-                    Task {
-                        if await model.enableAutoMerge(chosen) { onClose() }
-                    }
+                    model.startEnableAutoMerge(chosen)
+                    onClose()
                 }
                 .keyboardShortcut(.return, modifiers: .command)
                 .buttonStyle(.borderedProminent)
@@ -339,9 +394,8 @@ struct MergePopover: View {
             } else {
                 Button(chosen?.action ?? "Merge") {
                     guard let chosen else { return }
-                    Task {
-                        if await model.merge(chosen) { onClose() }
-                    }
+                    model.startMerge(chosen)
+                    onClose()
                 }
                 .keyboardShortcut(.return, modifiers: .command)
                 .buttonStyle(.borderedProminent)
@@ -349,13 +403,30 @@ struct MergePopover: View {
                 .disabled(!allowed || chosen == nil || busy)
             }
         }
-        .controlSize(.small)
+    }
+
+    private var ghostCancelButton: some View {
+        Button("Cancel", action: onClose)
+            .buttonStyle(PopoverGhostButtonStyle())
+            .focusable(false)
+    }
+
+    private func footerTray<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        VStack(spacing: 0) {
+            Divider()
+            HStack(spacing: 8) {
+                content()
+            }
+            .controlSize(.small)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity)
+            .background(Color.primary.opacity(0.035))
+        }
     }
 
     private static let markWidth: CGFloat = 18
     private static let markSpacing: CGFloat = 10
-    /// Where text starts, past the column of status icons and checkboxes.
-    private static let textInset = markWidth + markSpacing
 
     private func row(@ViewBuilder mark: () -> some View, @ViewBuilder content: () -> some View) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: Self.markSpacing) {
@@ -364,15 +435,49 @@ struct MergePopover: View {
         }
     }
 
-    private func status(_ symbol: String, _ color: Color, _ title: String, _ detail: String?) -> some View {
+    private func status(
+        _ symbol: String, _ color: Color, _ title: String, _ detail: String?, openCount: Int = 0
+    ) -> some View {
         row {
             Image(systemName: symbol).font(.system(size: 16)).foregroundStyle(color)
         } content: {
             VStack(alignment: .leading, spacing: 2) {
-                Text(title).fontWeight(.semibold)
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(title).fontWeight(.semibold)
+                    Spacer(minLength: 4)
+                    if openCount > 0 {
+                        Text("\(openCount) Open \(openCount == 1 ? "Comment" : "Comments")")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(Color.warning)
+                            .fixedSize()
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(Color.warning.opacity(0.15), in: RoundedRectangle(cornerRadius: 5))
+                    }
+                }
                 if let detail { Text(detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
             }
         }
+    }
+}
+
+private struct PopoverGhostButtonStyle: ButtonStyle {
+    @State private var hovering = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(hovering || configuration.isPressed ? .primary : .secondary)
+            .padding(.horizontal, 8)
+            .frame(height: 22)
+            .background(
+                configuration.isPressed
+                    ? Color.primary.opacity(0.11)
+                    : hovering ? Color.primary.opacity(0.065) : Color.clear,
+                in: RoundedRectangle(cornerRadius: 5)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 5))
+            .onHover { hovering = $0 }
     }
 }
 
@@ -384,78 +489,72 @@ struct MergeCommentsCallout: View {
     let onOpenThread: (ReviewThread) -> Void
     var onOpenAll: (() -> Void)? = nil
 
-    private var title: String {
-        if let titleOverride { return titleOverride }
-        let open = comments.openThreads.count
-        let notes = comments.approvalNotes.count
-        if open > 0 && notes > 0 {
-            return "Comments from approvals (\(open) open)"
-        } else if open > 0 {
-            return "\(open) open \(open == 1 ? "comment" : "comments")"
-        } else {
-            return notes == 1 ? "Comment on approval" : "Comments on approvals"
-        }
-    }
-
     var body: some View {
         let visibleThreads = Array(comments.openThreads.prefix(6))
         let overflow = max(0, comments.openThreads.count - visibleThreads.count)
+        let hasOpen = !visibleThreads.isEmpty
+        let hasNotes = !comments.approvalNotes.isEmpty
+        let standalone = titleOverride != nil
 
         VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                Image(systemName: "text.bubble")
-                    .font(.system(size: 11, weight: .semibold))
-                Text(title)
+            if let titleOverride {
+                Text(titleOverride)
                     .font(.system(size: 11.5, weight: .semibold))
-                Spacer()
+                    .foregroundStyle(hasOpen ? Color.warning : Color.secondary)
             }
-            .foregroundStyle(comments.openThreads.isEmpty ? Color.secondary : Color.orange)
 
-            VStack(alignment: .leading, spacing: 6) {
-                ForEach(comments.approvalNotes) { note in
-                    HStack(alignment: .top, spacing: 7) {
-                        Avatar(actor: note.reviewer, size: 16)
-                            .padding(.top, 1)
-                        (Text(note.reviewer.login).fontWeight(.semibold) + Text(": ") + Text(note.text))
-                            .font(.system(size: 12))
-                            .foregroundStyle(.primary)
-                            .lineLimit(3)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    .help(note.text)
-                }
-
-                ForEach(visibleThreads) { thread in
-                    MergeCommentThreadRow(thread: thread) {
-                        onOpenThread(thread)
+            if hasNotes {
+                let notesList = VStack(alignment: .leading, spacing: 5) {
+                    ForEach(comments.approvalNotes) { note in
+                        HStack(alignment: .top, spacing: 7) {
+                            Avatar(actor: note.reviewer, size: 16)
+                                .padding(.top, 1)
+                            (Text(note.reviewer.login).fontWeight(.semibold)
+                                + Text(" · ").foregroundColor(.secondary)
+                                + Text(note.text))
+                                .font(.system(size: 12))
+                                .foregroundStyle(.primary)
+                                .lineLimit(3)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .help(note.text)
                     }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
 
-                if overflow > 0, let onOpenAll {
-                    Button {
-                        onOpenAll()
-                    } label: {
-                        Text("View \(overflow) more in Comments →")
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(Color.accentColor)
+                if standalone {
+                    notesList
+                } else {
+                    notesList
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
+                        .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 8))
+                }
+            }
+
+            if hasOpen {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(visibleThreads) { thread in
+                        MergeCommentThreadRow(thread: thread) {
+                            onOpenThread(thread)
+                        }
                     }
-                    .buttonStyle(.plain)
-                    .padding(.top, 2)
+
+                    if overflow > 0, let onOpenAll {
+                        Button {
+                            onOpenAll()
+                        } label: {
+                            Text("View \(overflow) more in Comments →")
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(Color.accentColor)
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.top, 2)
+                    }
                 }
             }
         }
-        .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            (comments.openThreads.isEmpty ? Color.primary.opacity(0.04) : Color.orange.opacity(0.08)),
-            in: RoundedRectangle(cornerRadius: 8)
-        )
-        .overlay {
-            RoundedRectangle(cornerRadius: 8)
-                .strokeBorder(
-                    comments.openThreads.isEmpty ? Color(nsColor: .separatorColor) : Color.orange.opacity(0.28)
-                )
-        }
     }
 }
 
@@ -497,14 +596,14 @@ private struct MergeCommentThreadRow: View {
                     .font(.system(size: 9.5, weight: .semibold))
                     .foregroundStyle(.tertiary)
             }
-            .padding(.horizontal, 7)
+            .padding(.horizontal, 8)
             .padding(.vertical, 5)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
-                hovering ? Color.primary.opacity(0.1) : Color.primary.opacity(0.05),
-                in: RoundedRectangle(cornerRadius: 5)
+                hovering ? Color.warning.opacity(0.22) : Color.warning.opacity(0.14),
+                in: RoundedRectangle(cornerRadius: 6)
             )
-            .contentShape(RoundedRectangle(cornerRadius: 5))
+            .contentShape(RoundedRectangle(cornerRadius: 6))
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }

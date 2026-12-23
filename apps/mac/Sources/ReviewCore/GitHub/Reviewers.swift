@@ -185,8 +185,13 @@ public func plainCommentExcerpt(_ body: String) -> String {
     // Drop HTML comments (often injected by bots/templates) and simple inline tags.
     text = text.replacingOccurrences(of: #"<!--[\s\S]*?-->"#, with: " ", options: .regularExpression)
     text = text.replacingOccurrences(of: #"<[^>]+>"#, with: " ", options: .regularExpression)
-    // Turn Markdown links `[label](url)` into `label`.
-    text = text.replacingOccurrences(of: #"\[([^\]]+)\]\([^)]+\)"#, with: "$1", options: .regularExpression)
+    // Turn Markdown links `[label](url)` and images `![alt](url)` into plain text.
+    text = text.replacingOccurrences(of: #"!?\[([^\]]+)\]\([^)]+\)"#, with: "$1", options: .regularExpression)
+    // Strip heading, quote, and list prefixes at line starts.
+    text = text.replacingOccurrences(of: #"(?m)^\s*(?:#{1,6}\s+|>\s+)"#, with: "", options: .regularExpression)
+    // Strip inline emphasis, strikethrough, and code backtick markers.
+    text = text.replacingOccurrences(of: #"(\*\*|__|~~|`)"#, with: "", options: .regularExpression)
+    text = text.replacingOccurrences(of: #"(?<!\w)\*([^*\n]+)\*(?!\w)"#, with: "$1", options: .regularExpression)
     // Collapse whitespace.
     text = text.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
     return text.trimmingCharacters(in: .whitespacesAndNewlines)

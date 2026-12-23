@@ -84,7 +84,7 @@ import { useGoToDefinition } from "./use-go-to-definition";
 import { FilePane, UnchangedFilePane, type ShownCommits } from "./file-pane";
 import { FileTree, type TreeWords } from "./file-tree";
 import { MentionProvider } from "./mention-textarea";
-import { MergePopover } from "./merge-popover";
+import { MergePopover, type MergeActivity } from "./merge-popover";
 import { Overview } from "./overview";
 import { PreviewCommentControl } from "./preview-comment";
 import { PreviewSlot, previewKey } from "./preview-pool";
@@ -253,6 +253,13 @@ function PullWorkspace({
   const diffView = useRef<DiffViewHandle>(null);
   const commentsView = useRef<CommentsHandle>(null);
   const [commentsPlace, setCommentsPlace] = useState<CommentsPlace>({ filter: null, selected: null });
+  const [mergeActivity, setMergeActivity] = useState<MergeActivity | null>(null);
+  const startMergeActivity = useCallback((activity: MergeActivity, run: () => Promise<void>) => {
+    setMergeActivity(activity);
+    void run()
+      .catch(() => {})
+      .finally(() => setMergeActivity(null));
+  }, []);
   const filter = useRef<HTMLInputElement>(null);
   const [scrollMemory] = useState(() => new Map<string, number>());
 
@@ -1182,6 +1189,7 @@ function PullWorkspace({
                 pull={pull}
                 actions={actions}
                 embedded
+                onStartActivity={startMergeActivity}
                 onOpenThread={openThread}
                 onOpenCommentsTab={() => showTab("comments")}
                 onClose={() => setReviewing(false)}
@@ -1223,12 +1231,14 @@ function PullWorkspace({
           )
         }
         mergeState={mergeButton(mergeOptions.data, pull.isDraft)}
+        mergeActivity={mergeActivity}
         more={moreMenu}
         merge={
           <MergePopover
             pullRef={pullRef}
             pull={pull}
             actions={actions}
+            onStartActivity={startMergeActivity}
             onOpenThread={openThread}
             onOpenCommentsTab={() => showTab("comments")}
             onClose={() => setReviewing(false)}

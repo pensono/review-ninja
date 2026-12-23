@@ -240,4 +240,9 @@ private func codex(_ status: BotStatus, reviewedOids: [String] = ["665d4b0"]) ->
         #expect(merge.approvalNotes.map(\.reviewer.login) == ["maya"])
         #expect(merge.openThreads.map(\.id) == ["maya-open", "bob-open"])
     }
+
+    @Test func stripsMarkdownFormattingFromCommentExcerpts() {
+        #expect(plainCommentExcerpt("**Pipes page cannot** load `foo`") == "Pipes page cannot load foo")
+        #expect(plainCommentExcerpt("### Heading\n> *Quoted* [link](https://example.com)") == "Heading Quoted link")
+    }
 }

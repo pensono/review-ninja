@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { ReviewThread } from "@/lib/github/types";
 
-import { buildLayout, type DisplayItem, type LayoutInput } from "./layout";
+import { buildLayout, findChangeJump, scrollOffsetForBlock, type DisplayItem, type LayoutInput } from "./layout";
 import { buildFileDiff } from "./model";
 
 /** A 30-line file where line 10 is replaced and two lines are added after line 20. */
@@ -244,5 +244,60 @@ describe("buildLayout", () => {
     expect(result.floatingThreads[0].startRowIndex).not.toBeNull();
     expect(result.floatingThreads[1].rowIndex).toBeNull();
     expect(result.floatingComposer).toEqual({ rowIndex: 10, startRowIndex: 9, side: "RIGHT" });
+  });
+
+  it("records inclusive item ranges for each change block", () => {
+    const unified = layout({ mode: "unified", collapseUnchanged: false });
+    expect(unified.changeBlocks).toHaveLength(2);
+    expect(unified.changeBlocks[0].first).toBe(unified.changeItems[0]);
+    // Replaced line 10 is 1 del + 1 add in unified mode -> 2 items.
+    expect(unified.changeBlocks[0].last - unified.changeBlocks[0].first + 1).toBe(2);
+    // Two added lines -> 2 items.
+    expect(unified.changeBlocks[1].last - unified.changeBlocks[1].first + 1).toBe(2);
+
+    const split = layout({ mode: "split", collapseUnchanged: false });
+    expect(split.changeBlocks).toHaveLength(2);
+    // Replaced line 10 pairs into a single split row.
+    expect(split.changeBlocks[0].last - split.changeBlocks[0].first + 1).toBe(1);
+    expect(split.changeBlocks[1].last - split.changeBlocks[1].first + 1).toBe(2);
+  });
+});
+
+describe("findChangeJump", () => {
+  it("skips blocks fully inside the middle half and centers the next one", () => {
+    // Viewport height 800 -> middle half is [scrollY + 200, scrollY + 600].
+    const blocks = [
+      { top: 300, bottom: 340 }, // inside [200, 600]
+      { top: 420, bottom: 480 }, // also inside [200, 600]
+      { top: 580, bottom: 640 }, // straddles q3 = 600 -> next target
+      { top: 1200, bottom: 1260 },
+    ];
+
+    expect(findChangeJump(blocks, 0, 800, 2000, 1)).toEqual({ index: 2, scrollY: 210 });
+    expect(findChangeJump(blocks, 210, 800, 2000, 1)).toEqual({ index: 3, scrollY: 830 });
+  });
+
+  it("aligns blocks taller than the middle half with their top a quarter down and advances cleanly", () => {
+    const blocks = [
+      { top: 300, bottom: 340 },
+      { top: 900, bottom: 1500 }, // height 600 > 400
+      { top: 1700, bottom: 1740 },
+    ];
+
+    expect(scrollOffsetForBlock(blocks[1], 800, 3000)).toBe(700);
+    expect(findChangeJump(blocks, 0, 800, 3000, 1)).toEqual({ index: 1, scrollY: 700 });
+    expect(findChangeJump(blocks, 700, 800, 3000, 1)).toEqual({ index: 2, scrollY: 1320 });
+    expect(findChangeJump(blocks, 1320, 800, 3000, -1)).toEqual({ index: 1, scrollY: 700 });
+    expect(findChangeJump(blocks, 700, 800, 3000, -1)).toEqual({ index: 0, scrollY: 0 });
+    expect(findChangeJump(blocks, 0, 800, 3000, -1)).toBeNull();
+  });
+
+  it("clamps at maxScrollY and returns null once at the end of the file", () => {
+    const blocks = [
+      { top: 100, bottom: 140 },
+      { top: 1700, bottom: 1740 },
+    ];
+    expect(findChangeJump(blocks, 0, 800, 1200, 1)).toEqual({ index: 1, scrollY: 1200 });
+    expect(findChangeJump(blocks, 1200, 800, 1200, 1)).toBeNull();
   });
 });

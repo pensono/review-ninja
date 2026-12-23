@@ -63,10 +63,27 @@ export interface LayoutInput {
   floatingComments?: boolean;
 }
 
+export interface ChangeBlock {
+  first: number;
+  last: number;
+}
+
+export interface ChangeBlockBounds {
+  top: number;
+  bottom: number;
+}
+
+export interface ChangeJumpTarget {
+  index: number;
+  scrollY: number;
+}
+
 export interface Layout {
   items: DisplayItem[];
   /** Index in `items` of the first line of each block of changes. */
   changeItems: number[];
+  /** Inclusive index range in `items` covering each block of changes. */
+  changeBlocks: ChangeBlock[];
   /** For each row, the index of the item showing it, or -1 while folded away. */
   rowToItem: Int32Array;
   /**
@@ -341,10 +358,90 @@ export function buildLayout(input: LayoutInput): Layout {
   pushGap(rows.length);
 
   const changeItems: number[] = [];
-  for (const row of diff.changes) {
-    const item = rowToItem[row];
-    if (item !== -1 && changeItems[changeItems.length - 1] !== item) changeItems.push(item);
+  const changeBlocks: ChangeBlock[] = [];
+  for (const start of diff.changes) {
+    let end = start;
+    while (end < rows.length && rows[end].kind !== "context") end++;
+    let first = Infinity;
+    let last = -1;
+    for (let row = start; row < end; row++) {
+      const item = rowToItem[row];
+      if (item === -1) continue;
+      if (item < first) first = item;
+      if (item > last) last = item;
+    }
+    if (last === -1) continue;
+    const prev = changeBlocks[changeBlocks.length - 1];
+    if (prev && prev.first === first) {
+      prev.last = Math.max(prev.last, last);
+    } else {
+      changeItems.push(first);
+      changeBlocks.push({ first, last });
+    }
   }
 
-  return { items, changeItems, rowToItem, unanchored, collapsedThreads, openRowThreads, floatingThreads, floatingComposer };
+  return {
+    items,
+    changeItems,
+    changeBlocks,
+    rowToItem,
+    unanchored,
+    collapsedThreads,
+    openRowThreads,
+    floatingThreads,
+    floatingComposer,
+  };
+}
+
+/**
+ * Computes the target scroll offset for a change block:
+ * - Centered in the viewport when the block fits within the middle half (`height <= viewportHeight / 2`).
+ * - Top aligned a quarter of the way down the viewport (`top - viewportHeight / 4`) when it extends beyond the middle half.
+ */
+export function scrollOffsetForBlock(
+  block: ChangeBlockBounds,
+  viewportHeight: number,
+  maxScrollY: number,
+): number {
+  const blockHeight = block.bottom - block.top;
+  const raw =
+    blockHeight > viewportHeight * 0.5
+      ? block.top - viewportHeight * 0.25
+      : (block.top + block.bottom - viewportHeight) / 2;
+  return Math.min(Math.max(0, raw), Math.max(0, maxScrollY));
+}
+
+/**
+ * Finds the next (`direction = 1`) or previous (`direction = -1`) change block that is not
+ * fully contained inside the middle half `[viewportTop + H/4, viewportTop + 3H/4]` of the screen.
+ */
+export function findChangeJump(
+  blocks: readonly ChangeBlockBounds[],
+  viewportTop: number,
+  viewportHeight: number,
+  maxScrollY: number,
+  direction: 1 | -1,
+): ChangeJumpTarget | null {
+  if (blocks.length === 0 || viewportHeight <= 0) return null;
+  const eps = 1;
+  const middleTop = viewportTop + viewportHeight * 0.25;
+  const middleBottom = viewportTop + viewportHeight * 0.75;
+
+  if (direction > 0) {
+    for (let index = 0; index < blocks.length; index++) {
+      const block = blocks[index];
+      if (block.top <= middleTop + eps || block.bottom <= middleBottom + eps) continue;
+      const scrollY = scrollOffsetForBlock(block, viewportHeight, maxScrollY);
+      if (scrollY > viewportTop + eps) return { index, scrollY };
+    }
+    return null;
+  }
+
+  for (let index = blocks.length - 1; index >= 0; index--) {
+    const block = blocks[index];
+    if (block.top >= middleTop - eps) continue;
+    const scrollY = scrollOffsetForBlock(block, viewportHeight, maxScrollY);
+    if (scrollY < viewportTop - eps) return { index, scrollY };
+  }
+  return null;
 }
