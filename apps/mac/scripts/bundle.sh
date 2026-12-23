@@ -6,7 +6,7 @@
 #   MARKETING_VERSION      Overrides CFBundleShortVersionString (e.g. 0.2.0).
 #   BUILD_NUMBER           Overrides CFBundleVersion (e.g. 20261202080000).
 #   CODESIGN_IDENTITY      Signing identity (defaults to auto-detected
-#                          "Review Ninja Development" / "Apple Development" for
+#                          "Apple Development" / "Review Ninja Development" for
 #                          debug builds, or "-" for ad-hoc).
 #   CODESIGN_ENTITLEMENTS  Entitlements plist passed to codesign when signing
 #                          with a real identity (defaults to Resources/ReviewNinja.entitlements).
@@ -73,14 +73,16 @@ stamp="$dir/.dev-bundle-stamp"
 detect_dev_identity() {
   local identities
   identities="$(security find-identity -v -p codesigning 2>/dev/null || true)"
-  if grep -Fq '"Review Ninja Development"' <<< "$identities"; then
-    echo "Review Ninja Development"
-    return 0
-  fi
+  # Prefer an Apple-signed development cert so macOS Keychain XARA assigns a stable
+  # teamid: partition across debug rebuilds (self-signed certs fall back to per-build cdhash).
   local apple_dev
   apple_dev="$(sed -n 's/.*"\(Apple Development:[^"]*\)".*/\1/p' <<< "$identities" | head -n 1)"
   if [[ -n "$apple_dev" ]]; then
     echo "$apple_dev"
+    return 0
+  fi
+  if grep -Fq '"Review Ninja Development"' <<< "$identities"; then
+    echo "Review Ninja Development"
     return 0
   fi
   echo "-"
