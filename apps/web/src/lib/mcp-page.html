@@ -567,6 +567,7 @@
     .messages {
       flex: 1;
       overflow-y: auto;
+      scrollbar-gutter: stable;
       padding: 46px 24px 28px;
       display: flex;
       flex-direction: column;
@@ -748,16 +749,16 @@
     .turn-log {
       display: flex;
       flex-direction: column;
-      gap: 1px;
+      gap: 2px;
     }
     details.log-item {
+      border: 1px solid transparent;
       border-radius: 10px;
       overflow: hidden;
     }
     details.log-item[open] {
       background: var(--bg-subtle);
-      border: 1px solid var(--line-soft);
-      margin: 2px 0;
+      border-color: var(--line-soft);
     }
     details.log-item > summary {
       display: flex;
@@ -767,7 +768,7 @@
       cursor: pointer;
       list-style: none;
       user-select: none;
-      border-radius: 8px;
+      border-radius: 9px;
       font-size: 12px;
       color: var(--fg-2);
       transition: background 0.12s ease, color 0.12s ease;
@@ -776,7 +777,6 @@
     details.log-item > summary:hover { background: var(--hover); color: var(--fg); }
     details.log-item[open] > summary {
       border-radius: 0;
-      border-bottom: 1px solid var(--line-soft);
       background: transparent;
       color: var(--fg);
     }
@@ -827,9 +827,11 @@
       display: flex;
       flex-direction: column;
       gap: 9px;
+      border-top: 1px solid var(--line-soft);
     }
     details.log-group > .log-group-body {
       padding: 4px 6px 6px;
+      border-top: 1px solid var(--line-soft);
     }
     details.log-group details.log-item[open] {
       background: var(--bg);
