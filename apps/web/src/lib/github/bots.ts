@@ -1,4 +1,4 @@
-import type { BotLink, BotStatus, BotSummary, Preview } from "./types";
+import type { BotLink, BotProject, BotStatus, BotSummary, Preview } from "./types";
 import { commitOidMatches } from "../review";
 import { deploymentIdFromInspectorUrl } from "../vercel-deployment";
 
@@ -18,6 +18,7 @@ interface Reading {
   status: BotStatus;
   text: string;
   links?: BotLink[];
+  projects?: BotProject[];
   previews?: Preview[];
   /** Outranks the same service's other posts, however recent they are. */
   authoritative?: boolean;
@@ -102,6 +103,7 @@ function readVercel(body: string): Reading | null {
   const parts: string[] = [];
   const ready: string[] = [];
   const links: BotLink[] = [];
+  const botProjects: BotProject[] = [];
   const previews: Preview[] = [];
   for (const project of active) {
     const [word, status] = VERCEL_STATUS[project.nextCommitStatus ?? ""] ?? ["building", "pending"];
@@ -115,6 +117,7 @@ function readVercel(body: string): Reading | null {
         ? project.previewUrl
         : `https://${project.previewUrl}`
       : null;
+    const logsUrl = project.inspectorUrl || undefined;
     // A deployment still building shows Vercel's progress page, and then the deployment, in the Preview tab.
     if (url) {
       const deploymentId = deploymentIdFromInspectorUrl(project.inspectorUrl);
@@ -127,17 +130,22 @@ function readVercel(body: string): Reading | null {
       if (deploymentId || at) preview.deploymentReady = status === "success";
       previews.push(preview);
     }
+    const botProject: BotProject = { name: project.name, status };
+    if (url) botProject.deploymentUrl = url;
+    if (logsUrl) botProject.logsUrl = logsUrl;
+    if (at) botProject.at = at;
+    botProjects.push(botProject);
     if (status === "success" && url) {
       links.push(link(named ? project.name : "Preview", url));
-    } else if (status === "failure" && project.inspectorUrl) {
-      links.push(link(named ? `${project.name} logs` : "Build logs", project.inspectorUrl));
+    } else if (status === "failure" && logsUrl) {
+      links.push(link(named ? `${project.name} logs` : "Build logs", logsUrl));
     }
   }
   if (ready.length === 1) parts.push(`${ready[0]} ready`);
   else if (ready.length === active.length) parts.push(`${ready.length} deployments ready`);
   else if (ready.length > 1) parts.push(`${ready.length} ready`);
   if (skipped > 0) parts.push(`${skipped} skipped`);
-  return { status: worst(statuses), text: parts.join(" · "), links, previews };
+  return { status: worst(statuses), text: parts.join(" · "), links, projects: botProjects, previews };
 }
 
 /** Supabase reports on the preview database it makes for the branch, in status tables of emoji. */
@@ -434,6 +442,7 @@ export function summarizeBots(
           status: reading.status,
           text: reading.text,
           links: reading.links ?? [],
+          ...(reading.projects?.length ? { projects: reading.projects } : {}),
           url: post.url,
           at: post.at,
           reviewedOids,

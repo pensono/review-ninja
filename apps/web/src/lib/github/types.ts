@@ -313,6 +313,16 @@ export interface BotLink {
   at?: string;
 }
 
+/** One project reported by a deploy bot (such as Vercel), with its deployment and logs links. */
+export interface BotProject {
+  name: string;
+  status: BotStatus;
+  deploymentUrl?: string;
+  logsUrl?: string;
+  /** When this project's deployment last changed, if reported. */
+  at?: string;
+}
+
 /** A deployment of the pull request's head that can be browsed. */
 export interface Preview {
   /** The project deployed, e.g. "web". */
@@ -347,6 +357,8 @@ export interface BotSummary {
   /** One line, e.g. "regbase-research ready · 3 skipped". */
   text: string;
   links: BotLink[];
+  /** Per-project deployment and logs links for deploy bots such as Vercel. */
+  projects?: BotProject[];
   /** The full comment on GitHub. */
   url: string | null;
   at: string;

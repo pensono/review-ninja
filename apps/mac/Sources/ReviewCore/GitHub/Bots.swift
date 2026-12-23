@@ -37,6 +37,7 @@ private struct Reading {
     var status: BotStatus
     var text: String
     var links: [BotLink] = []
+    var projects: [BotProject] = []
     /// Outranks the same service's other posts, however recent they are.
     var authoritative = false
     /// True only when dedicated UI replaces this specific comment in the timeline.
@@ -117,6 +118,7 @@ private func readVercel(_ body: String, _: BotContext) -> Reading? {
     var parts: [String] = []
     var ready: [String] = []
     var links: [BotLink] = []
+    var botProjects: [BotProject] = []
     var previews: [Preview] = []
     for project in active {
         let date = updated[project.name]
@@ -132,8 +134,11 @@ private func readVercel(_ body: String, _: BotContext) -> Reading? {
         let previewURL = project.previewUrl.flatMap { preview in
             preview.isEmpty ? nil : URL(string: preview.hasPrefix("http") ? preview : "https://\(preview)")
         }
+        let logsURL = project.inspectorUrl.flatMap { inspector in
+            inspector.isEmpty ? nil : URL(string: inspector)
+        }
         let deploymentID = project.inspectorUrl.flatMap(VercelResponseInfo.deploymentID(fromInspectorURL:))
-        let inspectorURL = deploymentID != nil ? project.inspectorUrl.flatMap(URL.init(string:)) : nil
+        let inspectorURL = deploymentID != nil ? logsURL : nil
         // A deployment still building shows Vercel's progress page, and then the deployment, in the Preview tab.
         if let previewURL {
             previews.append(
@@ -146,10 +151,18 @@ private func readVercel(_ body: String, _: BotContext) -> Reading? {
                     inspectorURL: inspectorURL
                 ))
         }
+        botProjects.append(
+            BotProject(
+                name: project.name,
+                status: status,
+                deploymentURL: previewURL,
+                logsURL: logsURL,
+                date: date
+            ))
         if status == .success, let previewURL {
             links.append(BotLink(label: named ? project.name : "Preview", url: previewURL, date: date))
-        } else if status == .failure, let inspector = project.inspectorUrl, let url = URL(string: inspector) {
-            links.append(BotLink(label: named ? "\(project.name) logs" : "Build logs", url: url, date: date))
+        } else if status == .failure, let logsURL {
+            links.append(BotLink(label: named ? "\(project.name) logs" : "Build logs", url: logsURL, date: date))
         }
     }
     if ready.count == 1 {
@@ -161,7 +174,12 @@ private func readVercel(_ body: String, _: BotContext) -> Reading? {
     }
     if skipped > 0 { parts.append("\(skipped) skipped") }
     return Reading(
-        status: statuses.max() ?? .neutral, text: parts.joined(separator: " · "), links: links, previews: previews)
+        status: statuses.max() ?? .neutral,
+        text: parts.joined(separator: " · "),
+        links: links,
+        projects: botProjects,
+        previews: previews
+    )
 }
 
 // MARK: Supabase
@@ -481,7 +499,8 @@ public func summarizeBots(
             let reviewedOids = reading.reviewedOids ?? (reviewedOid(post).map { [$0] } ?? [])
             return BotSummary(
                 id: post.id, name: bot.name, avatarURL: post.avatarURL, status: reading.status, text: reading.text,
-                links: reading.links, url: post.url, date: post.date, reviewedOids: reviewedOids)
+                links: reading.links, projects: reading.projects, url: post.url, date: post.date,
+                reviewedOids: reviewedOids)
         }
         if bot.login == greptileLogin && (greptileApproved || greptileThumbsUp) {
             let status: BotStatus =

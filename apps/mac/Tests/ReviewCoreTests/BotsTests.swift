@@ -81,6 +81,60 @@ private func one(_ posts: [BotPost], openFindings: Int = 0) throws -> BotSummary
         ])
     }
 
+    @Test func exposesDeploymentAndLogsForEachActiveProject() throws {
+        let row = { (name: String, at: String) in
+            "| <a href=\"https://vercel.com/o/\(name)\"><img src=\"x\" /></a> [\(name)](https://vercel.com/o/\(name)) | [Ready](https://vercel.com/o/\(name)/1) | | <relative-time datetime=\"\(at)\">then</relative-time> |"
+        }
+        let body = try [
+            vercel([
+                [
+                    "name": "web",
+                    "nextCommitStatus": "DEPLOYED",
+                    "previewUrl": "web-git-x.vercel.app",
+                    "inspectorUrl": "https://vercel.com/o/web/1",
+                ],
+                [
+                    "name": "docs",
+                    "nextCommitStatus": "BUILDING",
+                    "previewUrl": "docs-git-x.vercel.app",
+                    "inspectorUrl": "https://vercel.com/o/docs/2",
+                ],
+                [
+                    "name": "api",
+                    "nextCommitStatus": "FAILED",
+                    "inspectorUrl": "https://vercel.com/o/api/3",
+                ],
+                ["name": "admin", "nextCommitStatus": "SKIPPED"],
+            ]),
+            row("web", "2026-11-19T10:00:00.000Z"),
+            row("docs", "2026-11-19T10:01:00Z"),
+        ].joined(separator: "\n")
+        let bot = try one([post("vercel", body)])
+        #expect(bot.projects == [
+            BotProject(
+                name: "web",
+                status: .success,
+                deploymentURL: URL(string: "https://web-git-x.vercel.app")!,
+                logsURL: URL(string: "https://vercel.com/o/web/1")!,
+                date: ISO8601DateFormatter().date(from: "2026-11-19T10:00:00Z")
+            ),
+            BotProject(
+                name: "docs",
+                status: .pending,
+                deploymentURL: URL(string: "https://docs-git-x.vercel.app")!,
+                logsURL: URL(string: "https://vercel.com/o/docs/2")!,
+                date: ISO8601DateFormatter().date(from: "2026-11-19T10:01:00Z")
+            ),
+            BotProject(
+                name: "api",
+                status: .failure,
+                deploymentURL: nil,
+                logsURL: URL(string: "https://vercel.com/o/api/3")!,
+                date: nil
+            ),
+        ])
+    }
+
     @Test func leavesCommentsWithoutTheHiddenDataAlone() {
         #expect(summarizeBots([post("vercel", "Thanks for the PR!")], openCodexFindings: 0).bots.isEmpty)
     }

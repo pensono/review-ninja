@@ -102,11 +102,55 @@ function TimeAgo({ at, className }: { at: string; className?: string }) {
 /** Automations whose popover links open in the Preview tab by default. */
 export const PREVIEWABLE_BOTS = new Set(["Supabase", "Vercel"]);
 
+function BotLinkAction({
+  label,
+  url,
+  browserLabel,
+  onOpenInPreview,
+}: {
+  label: string;
+  url: string;
+  browserLabel: string;
+  onOpenInPreview?: (url: string) => void;
+}) {
+  if (!onOpenInPreview) {
+    return (
+      <a href={url} target="_blank" rel="noopener noreferrer" className="truncate text-accent hover:underline">
+        {label}
+      </a>
+    );
+  }
+  return (
+    <span className="inline-flex min-w-0 items-center gap-1.5">
+      <button
+        type="button"
+        onClick={() => onOpenInPreview(url)}
+        title="Open in Preview"
+        className="min-w-0 truncate text-left text-accent hover:underline"
+      >
+        {label}
+      </button>
+      <a
+        href={url}
+        target="_blank"
+        rel="noopener noreferrer"
+        title="Open in a new tab"
+        aria-label={browserLabel}
+        className="shrink-0 text-fg-3 hover:text-fg"
+      >
+        <ExternalLink size={11} />
+      </a>
+    </span>
+  );
+}
+
 /** One automation's summary, as its header button shows it. */
 export function BotDetail({ bot, onOpenInPreview }: { bot: BotSummary; onOpenInPreview?: (url: string) => void }) {
   const Logo = BOT_LOGOS[bot.name];
   // The status and links line up with the name, past the logo.
   const indent = Logo ? "pl-[22px]" : "";
+  const projects = bot.projects ?? [];
+  const hasItemDates = projects.some((p) => p.at) || bot.links.some((link) => link.at);
   return (
     <div className="flex w-[340px] flex-col gap-2.5">
       <div className="flex flex-col gap-0.5">
@@ -114,8 +158,8 @@ export function BotDetail({ bot, onOpenInPreview }: { bot: BotSummary; onOpenInP
           {Logo && <Logo className="shrink-0 text-fg" />}
           <span className="min-w-0 truncate font-medium">{bot.name}</span>
           <span className="ml-auto flex shrink-0 items-center gap-2 pl-2">
-            {/* Dated links carry their own times, so the comment's time is shown only without them. */}
-            {!bot.links.some((link) => link.at) && <TimeAgo at={bot.at} />}
+            {/* Dated items carry their own times, so the comment's time is shown only without them. */}
+            {!hasItemDates && <TimeAgo at={bot.at} />}
             {bot.url && (
               <a
                 href={bot.url}
@@ -131,45 +175,54 @@ export function BotDetail({ bot, onOpenInPreview }: { bot: BotSummary; onOpenInP
         </div>
         <span className={cn("selectable text-fg-2", indent)}>{bot.text}</span>
       </div>
-      {bot.links.length > 0 && (
-        <div className={cn("flex flex-col gap-1.5", indent)}>
-          {bot.links.map((link) => (
-            <div key={link.url} className="flex items-center gap-1.5">
-              {onOpenInPreview ? (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => onOpenInPreview(link.url)}
-                    title="Open in Preview"
-                    className="min-w-0 truncate text-left text-accent hover:underline"
-                  >
-                    {link.label}
-                  </button>
-                  <a
-                    href={link.url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    title="Open in a new tab"
-                    aria-label={`Open ${link.label} in a new tab`}
-                    className="shrink-0 text-fg-3 hover:text-fg"
-                  >
-                    <ExternalLink size={11} />
-                  </a>
-                </>
-              ) : (
-                <a
-                  href={link.url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="truncate text-accent hover:underline"
-                >
-                  {link.label}
-                </a>
+      {projects.length > 0 ? (
+        <div className={cn("flex flex-col gap-2.5", indent)}>
+          {projects.map((project, index) => (
+            <div key={`${project.name}-${index}`} className="flex flex-col gap-0.5">
+              <div className="flex items-center gap-1.5">
+                <BotStatusIcon status={project.status} />
+                <span className="min-w-0 truncate font-medium">{project.name}</span>
+                {project.at && <TimeAgo at={project.at} className="ml-auto shrink-0 pl-2" />}
+              </div>
+              {(project.deploymentUrl || project.logsUrl) && (
+                <div className="flex items-center gap-3.5 pl-[19px]">
+                  {project.deploymentUrl && (
+                    <BotLinkAction
+                      label="Deployment"
+                      url={project.deploymentUrl}
+                      browserLabel={`Open ${project.name} deployment in a new tab`}
+                      onOpenInPreview={onOpenInPreview}
+                    />
+                  )}
+                  {project.logsUrl && (
+                    <BotLinkAction
+                      label="Logs"
+                      url={project.logsUrl}
+                      browserLabel={`Open ${project.name} logs in a new tab`}
+                      onOpenInPreview={onOpenInPreview}
+                    />
+                  )}
+                </div>
               )}
-              {link.at && <TimeAgo at={link.at} className="ml-auto shrink-0 pl-2" />}
             </div>
           ))}
         </div>
+      ) : (
+        bot.links.length > 0 && (
+          <div className={cn("flex flex-col gap-1.5", indent)}>
+            {bot.links.map((link) => (
+              <div key={link.url} className="flex items-center gap-1.5">
+                <BotLinkAction
+                  label={link.label}
+                  url={link.url}
+                  browserLabel={`Open ${link.label} in a new tab`}
+                  onOpenInPreview={onOpenInPreview}
+                />
+                {link.at && <TimeAgo at={link.at} className="ml-auto shrink-0 pl-2" />}
+              </div>
+            ))}
+          </div>
+        )
       )}
     </div>
   );

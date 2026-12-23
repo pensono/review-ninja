@@ -171,8 +171,8 @@ struct BotDetail: View {
     @FocusState private var focusedLink: URL?
 
     var body: some View {
-        // Dated links carry their own times, so the comment's time is shown only without them.
-        let linksDated = bot.links.contains { $0.date != nil }
+        // Dated items carry their own times, so the comment's time is shown only without them.
+        let linksDated = bot.projects.contains { $0.date != nil } || bot.links.contains { $0.date != nil }
         let logo = BrandLogo.bots[bot.name]
         // The status and links line up with the name, past the logo.
         let indent: CGFloat = logo == nil ? 0 : 22
@@ -199,37 +199,54 @@ struct BotDetail: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.leading, indent)
             }
-            if !bot.links.isEmpty {
+            if !bot.projects.isEmpty {
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(Array(bot.projects.enumerated()), id: \.offset) { _, project in
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack(spacing: 6) {
+                                BotStatusIcon(status: project.status)
+                                    .font(.system(size: 10, weight: .bold))
+                                    .frame(width: 12)
+                                Text(project.name)
+                                    .fontWeight(.medium)
+                                    .lineLimit(1)
+                                Spacer(minLength: 6)
+                                if let date = project.date {
+                                    Ago(date, phrase: true).foregroundStyle(.tertiary)
+                                }
+                            }
+                            if project.deploymentURL != nil || project.logsURL != nil {
+                                HStack(spacing: 14) {
+                                    if let url = project.deploymentURL {
+                                        linkControl(
+                                            label: "Deployment",
+                                            url: url,
+                                            browserLabel: "Open \(project.name) deployment in Browser"
+                                        )
+                                    }
+                                    if let url = project.logsURL {
+                                        linkControl(
+                                            label: "Logs",
+                                            url: url,
+                                            browserLabel: "Open \(project.name) logs in Browser"
+                                        )
+                                    }
+                                }
+                                .padding(.leading, 18)
+                            }
+                        }
+                    }
+                }
+                .padding(.leading, indent)
+            } else if !bot.links.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
                     ForEach(bot.links, id: \.url) { link in
                         HStack(spacing: 6) {
-                            if let onOpenInPreview {
-                                Button {
-                                    onOpenInPreview(link.url)
-                                } label: {
-                                    Text(link.label)
-                                        .lineLimit(1)
-                                        .foregroundStyle(Color.accentColor)
-                                }
-                                .buttonStyle(.plain)
-                                .focused($focusedLink, equals: link.url)
-                                .help("Open in Preview")
-                                .handCursor()
-                                Link(destination: link.url) {
-                                    Image(systemName: "arrow.up.right.square")
-                                        .font(.system(size: 11))
-                                }
-                                .foregroundStyle(.tertiary)
-                                .focusEffectDisabled()
-                                .help("Open in Browser")
-                                .accessibilityLabel("Open \(link.label) in Browser")
-                                .handCursor()
-                            } else {
-                                Link(link.label, destination: link.url)
-                                    .lineLimit(1)
-                                    .focused($focusedLink, equals: link.url)
-                                    .handCursor()
-                            }
+                            linkControl(
+                                label: link.label,
+                                url: link.url,
+                                browserLabel: "Open \(link.label) in Browser"
+                            )
                             Spacer(minLength: 6)
                             if let date = link.date {
                                 Ago(date, phrase: true).foregroundStyle(.tertiary)
@@ -246,7 +263,40 @@ struct BotDetail: View {
         .task {
             // The popover's window only becomes key after it appears; focus set before then is dropped.
             try? await Task.sleep(for: .milliseconds(50))
-            focusedLink = bot.links.first?.url
+            focusedLink = bot.projects.compactMap { $0.deploymentURL ?? $0.logsURL }.first ?? bot.links.first?.url
+        }
+    }
+
+    @ViewBuilder
+    private func linkControl(label: String, url: URL, browserLabel: String) -> some View {
+        if let onOpenInPreview {
+            HStack(spacing: 5) {
+                Button {
+                    onOpenInPreview(url)
+                } label: {
+                    Text(label)
+                        .lineLimit(1)
+                        .foregroundStyle(Color.accentColor)
+                }
+                .buttonStyle(.plain)
+                .focused($focusedLink, equals: url)
+                .help("Open in Preview")
+                .handCursor()
+                Link(destination: url) {
+                    Image(systemName: "arrow.up.right.square")
+                        .font(.system(size: 11))
+                }
+                .foregroundStyle(.tertiary)
+                .focusEffectDisabled()
+                .help("Open in Browser")
+                .accessibilityLabel(browserLabel)
+                .handCursor()
+            }
+        } else {
+            Link(label, destination: url)
+                .lineLimit(1)
+                .focused($focusedLink, equals: url)
+                .handCursor()
         }
     }
 }

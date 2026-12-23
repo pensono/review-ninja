@@ -102,6 +102,57 @@ describe("Vercel", () => {
     );
   });
 
+  it("exposes deployment and logs URLs for each active project", () => {
+    const row = (name: string, at: string) =>
+      `| <a href="https://vercel.com/o/${name}"><img src="x" /></a> [${name}](https://vercel.com/o/${name}) | [Ready](https://vercel.com/o/${name}/1) | | <relative-time datetime="${at}">then</relative-time> |`;
+    const body = [
+      vercel([
+        {
+          name: "web",
+          nextCommitStatus: "DEPLOYED",
+          previewUrl: "web-git-x.vercel.app",
+          inspectorUrl: "https://vercel.com/o/web/1",
+        },
+        {
+          name: "docs",
+          nextCommitStatus: "BUILDING",
+          previewUrl: "docs-git-x.vercel.app",
+          inspectorUrl: "https://vercel.com/o/docs/2",
+        },
+        {
+          name: "api",
+          nextCommitStatus: "FAILED",
+          inspectorUrl: "https://vercel.com/o/api/3",
+        },
+        { name: "admin", nextCommitStatus: "SKIPPED", previewUrl: "" },
+      ]),
+      row("web", "2026-11-19T10:00:00.000Z"),
+      row("docs", "2026-11-19T10:01:00Z"),
+    ].join("\n");
+    const { bots } = summarizeBots([post("vercel", body)], 0);
+    expect(bots[0].projects).toEqual([
+      {
+        name: "web",
+        status: "success",
+        deploymentUrl: "https://web-git-x.vercel.app",
+        logsUrl: "https://vercel.com/o/web/1",
+        at: "2026-11-19T10:00:00.000Z",
+      },
+      {
+        name: "docs",
+        status: "pending",
+        deploymentUrl: "https://docs-git-x.vercel.app",
+        logsUrl: "https://vercel.com/o/docs/2",
+        at: "2026-11-19T10:01:00Z",
+      },
+      {
+        name: "api",
+        status: "failure",
+        logsUrl: "https://vercel.com/o/api/3",
+      },
+    ]);
+  });
+
   it("leaves a comment without the hidden data alone", () => {
     expect(summarizeBots([post("vercel", "Thanks for the PR!")], 0).bots).toEqual([]);
   });

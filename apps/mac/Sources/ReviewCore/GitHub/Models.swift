@@ -670,6 +670,30 @@ public struct BotLink: Hashable, Sendable {
     }
 }
 
+/// One project reported by a deploy bot (such as Vercel), with its deployment and logs links.
+public struct BotProject: Hashable, Sendable {
+    public var name: String
+    public var status: BotStatus
+    public var deploymentURL: URL?
+    public var logsURL: URL?
+    /// When this project's deployment last changed, if reported.
+    public var date: Date?
+
+    public init(
+        name: String,
+        status: BotStatus,
+        deploymentURL: URL? = nil,
+        logsURL: URL? = nil,
+        date: Date? = nil
+    ) {
+        self.name = name
+        self.status = status
+        self.deploymentURL = deploymentURL
+        self.logsURL = logsURL
+        self.date = date
+    }
+}
+
 /// The gist of an automated service's comments: a deploy, a preview database, a code review.
 public struct BotSummary: Identifiable, Hashable, Sendable {
     /// The comment or review the summary was read from.
@@ -680,6 +704,8 @@ public struct BotSummary: Identifiable, Hashable, Sendable {
     /// One line, such as "regbase-research ready · 3 skipped".
     public var text: String
     public var links: [BotLink]
+    /// Per-project deployment and logs links for deploy bots such as Vercel.
+    public var projects: [BotProject]
     /// The full comment on GitHub.
     public var url: URL?
     public var date: Date
@@ -693,6 +719,7 @@ public struct BotSummary: Identifiable, Hashable, Sendable {
         status: BotStatus,
         text: String,
         links: [BotLink],
+        projects: [BotProject] = [],
         url: URL?,
         date: Date,
         reviewedOids: [String] = []
@@ -703,6 +730,7 @@ public struct BotSummary: Identifiable, Hashable, Sendable {
         self.status = status
         self.text = text
         self.links = links
+        self.projects = projects
         self.url = url
         self.date = date
         self.reviewedOids = reviewedOids
