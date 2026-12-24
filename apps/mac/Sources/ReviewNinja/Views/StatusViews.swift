@@ -332,6 +332,29 @@ private final class MenuActionBox: NSObject {
     }
 }
 
+@MainActor
+private func buildNativeMenu(from items: [NativeMenuItem]) -> NSMenu? {
+    guard !items.isEmpty else { return nil }
+    let menu = NSMenu()
+    menu.autoenablesItems = false
+    for entry in items {
+        switch entry {
+        case .separator:
+            menu.addItem(.separator())
+        case .action(let title, let systemImage, let action):
+            let box = MenuActionBox(action)
+            let item = NSMenuItem(title: title, action: #selector(MenuActionBox.invoke), keyEquivalent: "")
+            item.target = box
+            item.representedObject = box
+            if let systemImage {
+                item.image = NSImage(systemSymbolName: systemImage, accessibilityDescription: nil)
+            }
+            menu.addItem(item)
+        }
+    }
+    return menu
+}
+
 private final class NativeContextMenuView: NSView {
     var build: @MainActor () -> [NativeMenuItem]
 
@@ -363,26 +386,108 @@ private final class NativeContextMenuView: NSView {
     }
 
     override func menu(for event: NSEvent) -> NSMenu? {
-        let items = build()
-        guard !items.isEmpty else { return nil }
-        let menu = NSMenu()
-        menu.autoenablesItems = false
-        for entry in items {
-            switch entry {
-            case .separator:
-                menu.addItem(.separator())
-            case .action(let title, let systemImage, let action):
-                let box = MenuActionBox(action)
-                let item = NSMenuItem(title: title, action: #selector(MenuActionBox.invoke), keyEquivalent: "")
-                item.target = box
-                item.representedObject = box
-                if let systemImage {
-                    item.image = NSImage(systemSymbolName: systemImage, accessibilityDescription: nil)
-                }
-                menu.addItem(item)
-            }
+        buildNativeMenu(from: build())
+    }
+}
+
+/// Shared non-observable registry backing a single AppKit context-menu host view for a scrollable container,
+/// avoiding mounting one `NSViewRepresentable` per row inside a `ScrollView`.
+@MainActor
+final class NativeContextMenuRegistry {
+    let coordinateSpace = UUID()
+    private var frames: [AnyHashable: CGRect] = [:]
+    private var builders: [AnyHashable: @MainActor () -> [NativeMenuItem]] = [:]
+
+    func setFrame(_ rect: CGRect, for id: AnyHashable) {
+        frames[id] = rect
+    }
+
+    func setBuilder(_ build: @escaping @MainActor () -> [NativeMenuItem], for id: AnyHashable) {
+        builders[id] = build
+    }
+
+    func remove(_ id: AnyHashable) {
+        frames.removeValue(forKey: id)
+        builders.removeValue(forKey: id)
+    }
+
+    func builder(at point: CGPoint) -> (@MainActor () -> [NativeMenuItem])? {
+        for (id, frame) in frames where frame.contains(point) {
+            if let build = builders[id] { return build }
         }
-        return menu
+        return nil
+    }
+}
+
+private struct NativeContextMenuScopeHost: NSViewRepresentable {
+    let registry: NativeContextMenuRegistry
+
+    func makeNSView(context: Context) -> NativeContextMenuScopeView {
+        NativeContextMenuScopeView(registry: registry)
+    }
+
+    func updateNSView(_ nsView: NativeContextMenuScopeView, context: Context) {
+        nsView.registry = registry
+    }
+}
+
+private final class NativeContextMenuScopeView: NSView {
+    var registry: NativeContextMenuRegistry
+
+    init(registry: NativeContextMenuRegistry) {
+        self.registry = registry
+        super.init(frame: .zero)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError()
+    }
+
+    override var isFlipped: Bool { true }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard let event = NSApp.currentEvent else { return nil }
+        let isContextClick =
+            event.type == .rightMouseDown
+            || (event.type == .leftMouseDown && event.modifierFlags.contains(.control))
+        guard isContextClick else { return nil }
+        let local = convert(point, from: superview)
+        guard bounds.contains(local), registry.builder(at: local) != nil else { return nil }
+        return self
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        if event.modifierFlags.contains(.control), let menu = menu(for: event) {
+            NSMenu.popUpContextMenu(menu, with: event, for: self)
+            return
+        }
+        super.mouseDown(with: event)
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let local = convert(event.locationInWindow, from: nil)
+        guard let build = registry.builder(at: local) else { return nil }
+        return buildNativeMenu(from: build())
+    }
+}
+
+private struct ScopedNativeContextMenuModifier<ID: Hashable>: ViewModifier {
+    let registry: NativeContextMenuRegistry
+    let id: ID
+    let build: @MainActor () -> [NativeMenuItem]
+
+    func body(content: Content) -> some View {
+        let _ = registry.setBuilder(build, for: AnyHashable(id))
+        content
+            .onGeometryChange(for: CGRect.self) { proxy in
+                proxy.frame(in: .named(registry.coordinateSpace))
+            } action: { rect in
+                registry.setFrame(rect, for: AnyHashable(id))
+            }
+            .onDisappear {
+                registry.remove(AnyHashable(id))
+            }
     }
 }
 
@@ -416,6 +521,24 @@ extension View {
         overlay {
             NativeContextMenuOverlay(build: build)
         }
+    }
+
+    /// Attaches a single AppKit context-menu host to a scrollable container so descendant rows can register
+    /// synchronous menus without mounting an `NSViewRepresentable` on every row.
+    func nativeContextMenuScope(_ registry: NativeContextMenuRegistry) -> some View {
+        coordinateSpace(name: registry.coordinateSpace)
+            .overlay {
+                NativeContextMenuScopeHost(registry: registry)
+            }
+    }
+
+    /// Registers a row's synchronous AppKit context menu with an ancestor `nativeContextMenuScope`.
+    func scopedNativeContextMenu<ID: Hashable>(
+        in registry: NativeContextMenuRegistry,
+        id: ID,
+        _ build: @escaping @MainActor () -> [NativeMenuItem]
+    ) -> some View {
+        modifier(ScopedNativeContextMenuModifier(registry: registry, id: id, build: build))
     }
 
     /// Marks the view's corner with a colored dot, holding a count when there is one. The corner is that of a box

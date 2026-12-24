@@ -930,6 +930,7 @@ private final class PagerMonitorView: NSView {
         transition?.interactiveIndex = position
 
         let link = displayLink(target: self, selector: #selector(stepSpring(_:)))
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
         link.add(to: .main, forMode: .common)
         displayLink = link
     }

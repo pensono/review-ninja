@@ -45,17 +45,16 @@ private func shortPlace(_ thread: ReviewThread) -> String {
     return "L\(line)"
 }
 
-private struct CommentsList: View {
-    let model: PullModel
-    let detail: PullDetail
-    @State private var hoveredID: String?
-    @FocusState private var listFocused: Bool
-    @Environment(\.controlActiveState) private var activeState
+private struct CommentThreadRowButton: View {
+    let thread: ReviewThread
+    let selected: Bool
+    let emphasized: Bool
+    let onSelect: () -> Void
 
-    private func threadButton(_ thread: ReviewThread, selected: Bool) -> some View {
-        let emphasized = selected && listFocused && activeState != .inactive
-        let hovered = hoveredID == thread.id && !selected
-        return ThreadRow(thread: thread, emphasized: emphasized)
+    @State private var hovered = false
+
+    var body: some View {
+        ThreadRow(thread: thread, emphasized: emphasized)
             .padding(.horizontal, 8)
             .padding(.vertical, 5)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -70,23 +69,26 @@ private struct CommentsList: View {
                 }
             }
             .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .onTapGesture {
-                listFocused = true
-                model.selectedThreadID = thread.id
-            }
-            .onHover { inside in
-                if inside {
-                    hoveredID = thread.id
-                } else if hoveredID == thread.id {
-                    hoveredID = nil
-                }
-            }
+            .onTapGesture(perform: onSelect)
+            .onHover { hovered = $0 }
             .accessibilityElement(children: .combine)
             .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
-            .accessibilityAction {
-                listFocused = true
-                model.selectedThreadID = thread.id
-            }
+            .accessibilityAction { onSelect() }
+    }
+}
+
+private struct CommentsList: View {
+    let model: PullModel
+    let detail: PullDetail
+    @FocusState private var listFocused: Bool
+    @Environment(\.controlActiveState) private var activeState
+
+    private func threadButton(_ thread: ReviewThread, selected: Bool) -> some View {
+        let emphasized = selected && listFocused && activeState != .inactive
+        return CommentThreadRowButton(thread: thread, selected: selected, emphasized: emphasized) {
+            listFocused = true
+            model.selectedThreadID = thread.id
+        }
     }
 
     var body: some View {
@@ -98,7 +100,7 @@ private struct CommentsList: View {
             // ScrollView rather than List: on macOS, List(.sidebar) can cache a single-line row height on mount or
             // scrollTo and clip multi-line rows.
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
+                LazyVStack(alignment: .leading, spacing: 14) {
                     if passes.isEmpty {
                         Text(emptyText(model.shownCommentsFilter))
                             .font(.system(size: 12))
@@ -107,7 +109,7 @@ private struct CommentsList: View {
                             .padding(.vertical, 4)
                     }
                     ForEach(passes) { listed in
-                        VStack(alignment: .leading, spacing: 2) {
+                        LazyVStack(alignment: .leading, spacing: 2) {
                             PassHeader(pass: listed.pass, headline: listed.pass.oid.flatMap { headlines[$0] })
                                 .padding(.horizontal, 8)
                                 .padding(.bottom, 2)

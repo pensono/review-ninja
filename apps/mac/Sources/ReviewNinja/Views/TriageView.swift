@@ -10,7 +10,6 @@ struct TriageView: View {
     @State private var expandedLimits: [String: Int] = [:]
     @State private var suggestedRepos: [String] = []
     @State private var selectedOnboardingRepos: [String] = []
-    @State private var hoveredPullKey: String?
     @State private var tabTransition = PullTabTransition()
     @State private var detailWidth: CGFloat = 0
     @State private var tabBarWidth: CGFloat = 0
@@ -95,7 +94,6 @@ struct TriageView: View {
                                             list: list,
                                             isEditing: isEditing,
                                             visibleLimit: expandedLimits[list.id] ?? 25,
-                                            hoveredPullKey: $hoveredPullKey,
                                             onToggleEdit: {
                                                 withAnimation(.snappy(duration: 0.2)) {
                                                     editingListID = editingListID == list.id ? nil : list.id
@@ -461,11 +459,11 @@ private struct TriageListCard: View {
     let list: TriageList
     let isEditing: Bool
     let visibleLimit: Int
-    @Binding var hoveredPullKey: String?
     let onToggleEdit: () -> Void
     let onShowMore: () -> Void
 
     @State private var hoveringShowMore = false
+    @State private var contextMenuRegistry = NativeContextMenuRegistry()
 
     private var section: InboxSection? { app.triageResults[list.id] }
     private var error: String? { app.triageErrors[list.id] }
@@ -556,7 +554,7 @@ private struct TriageListCard: View {
         } else {
             let shown = Array(allPulls.prefix(visibleLimit))
             let remaining = max(0, allPulls.count - shown.count)
-            VStack(spacing: 0) {
+            LazyVStack(spacing: 0) {
                 ForEach(Array(shown.enumerated()), id: \.element.id) { idx, pull in
                     if idx > 0 {
                         Rectangle()
@@ -571,7 +569,7 @@ private struct TriageListCard: View {
                         sort: list.sort,
                         prefixStyle: repoPrefixStyle,
                         rowStyle: app.triageRowStyle,
-                        hoveredPullKey: $hoveredPullKey
+                        menuRegistry: contextMenuRegistry
                     )
                 }
                 if remaining > 0 {
@@ -594,6 +592,7 @@ private struct TriageListCard: View {
                     .handCursor()
                 }
             }
+            .nativeContextMenuScope(contextMenuRegistry)
         }
     }
 }
@@ -605,12 +604,12 @@ private struct TriagePullRow: View {
     let sort: TriageSort
     let prefixStyle: RepoPrefixStyle
     let rowStyle: TriageRowStyle
-    @Binding var hoveredPullKey: String?
+    let menuRegistry: NativeContextMenuRegistry
 
+    @State private var hovered = false
     @State private var pinHovered = false
 
     private var pinned: Bool { app.saved.isPinned(pull.id) }
-    private var hovered: Bool { hoveredPullKey == rowKey }
     private var timestamp: Date { sort == .created ? pull.createdAt : pull.updatedAt }
     private var hasBadges: Bool {
         pull.reviewDecision != nil || pull.checkState != nil || (pull.openThreadCount ?? 0) > 0
@@ -823,10 +822,15 @@ private struct TriagePullRow: View {
         .contentShape(Rectangle())
         .onTapGesture { app.open(pull.ref) }
         .onHover { inside in
-            if inside { hoveredPullKey = rowKey } else if hoveredPullKey == rowKey { hoveredPullKey = nil }
+            guard inside != hovered else { return }
+            hovered = inside
+            if inside { NSCursor.pointingHand.push() } else { NSCursor.pop() }
         }
-        .nativeContextMenu { contextMenuItems }
-        .handCursor()
+        .onDisappear {
+            if hovered { NSCursor.pop() }
+            hovered = false
+        }
+        .scopedNativeContextMenu(in: menuRegistry, id: rowKey) { contextMenuItems }
     }
 
     private var contextMenuItems: [NativeMenuItem] {

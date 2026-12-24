@@ -11,13 +11,23 @@ struct SyncSpinner: View {
     var keepsSpace = true
     @State private var shown = false
 
+    private var placeholderSide: CGFloat {
+        switch size {
+        case .mini: 10
+        case .small: 16
+        default: 32
+        }
+    }
+
     var body: some View {
         HStack(spacing: 0) {
-            if shown || keepsSpace {
+            if shown {
                 ProgressView()
                     .controlSize(size)
-                    .opacity(shown ? 1 : 0)
-                    .accessibilityHidden(!shown)
+            } else if keepsSpace {
+                Color.clear
+                    .frame(width: placeholderSide, height: placeholderSide)
+                    .accessibilityHidden(true)
             }
         }
         .task(id: [active, immediate]) {

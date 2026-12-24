@@ -299,6 +299,28 @@ struct ReviewerContextMenu: View {
     }
 }
 
+private struct HoverHighlightRowButton<Label: View>: View {
+    var restOpacity: Double = 0
+    let action: () -> Void
+    @ViewBuilder let label: () -> Label
+
+    @State private var hovered = false
+
+    var body: some View {
+        Button(action: action) {
+            label()
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    hovered ? Color.primary.opacity(0.08) : Color.primary.opacity(restOpacity),
+                    in: RoundedRectangle(cornerRadius: 6)
+                )
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+    }
+}
+
 /// Searchable list of org members, repo participants, and (on demand) other GitHub users.
 struct AddReviewerPicker: View {
     let model: PullModel
@@ -313,7 +335,6 @@ struct AddReviewerPicker: View {
     @State private var githubResults: [ReviewerCandidate] = []
     @State private var githubSearchedQuery: String?
     @State private var searchingGitHub = false
-    @State private var hoveredID: String?
     @FocusState private var searchFocused: Bool
 
     init(model: PullModel, detail: PullDetail, listHeight: CGFloat? = nil, onDone: @escaping () -> Void) {
@@ -384,11 +405,10 @@ struct AddReviewerPicker: View {
 
     @ViewBuilder
     private func candidateRow(_ candidate: ReviewerCandidate) -> some View {
-        let hovered = hoveredID == candidate.id
         let reviewed = !candidate.isTeam && reviewedLogins.contains(candidate.login.lowercased())
         let badge: String? =
             candidate.isTeam ? "Team" : reviewed ? "Re-request" : candidate.suggested ? "Suggested" : nil
-        Button {
+        HoverHighlightRowButton {
             pick(candidate.login, avatarURL: candidate.avatarURL, isTeam: candidate.isTeam)
         } label: {
             PersonCandidateRow(
@@ -401,12 +421,7 @@ struct AddReviewerPicker: View {
             )
             .padding(.horizontal, 8)
             .padding(.vertical, 5)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(hovered ? Color.primary.opacity(0.08) : Color.clear, in: RoundedRectangle(cornerRadius: 6))
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .onHover { hoveredID = $0 ? candidate.id : (hoveredID == candidate.id ? nil : hoveredID) }
     }
 
     var body: some View {
@@ -475,7 +490,7 @@ struct AddReviewerPicker: View {
             .padding(.horizontal, 10)
 
             ScrollView {
-                VStack(alignment: .leading, spacing: 2) {
+                LazyVStack(alignment: .leading, spacing: 2) {
                     if loading && org.isEmpty && participants.isEmpty {
                         HStack(spacing: 8) {
                             ProgressView().controlSize(.small)
@@ -504,9 +519,7 @@ struct AddReviewerPicker: View {
                             if !org.isEmpty || !participants.isEmpty {
                                 Divider().padding(.vertical, 6).padding(.horizontal, 8)
                             }
-                            let buttonID = "expand-github"
-                            let hovered = hoveredID == buttonID
-                            Button {
+                            HoverHighlightRowButton(restOpacity: 0.04) {
                                 expandGitHubSearch()
                             } label: {
                                 HStack(spacing: 8) {
@@ -522,14 +535,7 @@ struct AddReviewerPicker: View {
                                 }
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 6)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(
-                                    hovered ? Color.primary.opacity(0.08) : Color.primary.opacity(0.04),
-                                    in: RoundedRectangle(cornerRadius: 6))
-                                .contentShape(Rectangle())
                             }
-                            .buttonStyle(.plain)
-                            .onHover { hoveredID = $0 ? buttonID : (hoveredID == buttonID ? nil : hoveredID) }
                         } else {
                             sectionLabel("OTHER GITHUB USERS", topDivider: !org.isEmpty || !participants.isEmpty)
                             if searchingGitHub {
@@ -549,9 +555,7 @@ struct AddReviewerPicker: View {
                             } else {
                                 ForEach(external) { candidateRow($0) }
                                 if let directLogin {
-                                    let id = "direct:\(directLogin)"
-                                    let hovered = hoveredID == id
-                                    Button {
+                                    HoverHighlightRowButton {
                                         pick(directLogin)
                                     } label: {
                                         HStack(spacing: 8) {
@@ -564,14 +568,7 @@ struct AddReviewerPicker: View {
                                         }
                                         .padding(.horizontal, 8)
                                         .padding(.vertical, 6)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                        .background(
-                                            hovered ? Color.primary.opacity(0.08) : Color.clear,
-                                            in: RoundedRectangle(cornerRadius: 6))
-                                        .contentShape(Rectangle())
                                     }
-                                    .buttonStyle(.plain)
-                                    .onHover { hoveredID = $0 ? id : (hoveredID == id ? nil : hoveredID) }
                                 }
                             }
                         }

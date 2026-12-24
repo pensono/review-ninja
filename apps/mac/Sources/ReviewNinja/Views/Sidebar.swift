@@ -268,17 +268,157 @@ private struct PinDrag: Equatable {
     var translation: CGFloat
 }
 
-private struct PinRowHeights: PreferenceKey {
-    static let defaultValue: [String: CGFloat] = [:]
-
-    static func reduce(value: inout [String: CGFloat], nextValue: () -> [String: CGFloat]) {
-        value.merge(nextValue()) { $1 }
-    }
+/// Non-observable storage for pinned row heights, read only during active pin drag reordering.
+@MainActor
+private final class PinHeightStore {
+    var heights: [String: CGFloat] = [:]
 }
 
 private struct SidebarRowKey: Hashable {
     var section: String
     var ref: PullRef
+}
+
+private struct SidebarRowContainer: View {
+    let item: SidebarItem
+    let rowKey: SidebarRowKey
+    let selected: Bool
+    let emphasized: Bool
+    let dragging: Bool
+    let suppressHover: Bool
+    let renaming: Bool
+    let renameDraft: Binding<String>
+    let renameFocused: FocusState<Bool>.Binding
+    let menuRegistry: NativeContextMenuRegistry
+    let onCommitRename: () -> Void
+    let onCancelRename: () -> Void
+    let onSelect: () -> Void
+    let menuItems: @MainActor () -> [NativeMenuItem]
+
+    @State private var hovered = false
+
+    var body: some View {
+        let showHover = hovered && !selected && !dragging && !suppressHover
+        Group {
+            switch item {
+            case .pull(let pull):
+                PullRow(
+                    pull: pull,
+                    emphasized: emphasized,
+                    renaming: renaming,
+                    renameDraft: renameDraft,
+                    renameFocused: renameFocused,
+                    onCommitRename: onCommitRename,
+                    onCancelRename: onCancelRename)
+            case .session(let session):
+                SessionRow(session: session, emphasized: emphasized)
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background {
+            if dragging {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(Color(nsColor: .controlBackgroundColor))
+                    .shadow(color: .black.opacity(0.25), radius: 6, y: 2)
+            } else if emphasized {
+                RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.accentColor)
+            } else if selected {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(Color(nsColor: .unemphasizedSelectedContentBackgroundColor))
+            } else if showHover {
+                RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.primary.opacity(0.05))
+            }
+        }
+        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .onTapGesture {
+            guard !renaming else { return }
+            onSelect()
+        }
+        .onHover { hovered = $0 }
+        .scopedNativeContextMenu(in: menuRegistry, id: rowKey, menuItems)
+        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+        .accessibilityAction { onSelect() }
+    }
+}
+
+private struct SidebarSectionHeader<MenuContent: View>: View {
+    let title: String
+    let alone: Bool
+    let isTop: Bool
+    let refreshing: Bool
+    let refreshAsked: Bool
+    let onToggleAlone: () -> Void
+    @ViewBuilder let menuContent: () -> MenuContent
+
+    @State private var hovered = false
+
+    var body: some View {
+        HStack {
+            Text(title)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.secondary)
+            if isTop {
+                SyncSpinner(
+                    active: refreshing, delay: .milliseconds(300),
+                    immediate: refreshAsked, size: .mini, keepsSpace: false
+                )
+                .help("Refreshing")
+            }
+            Spacer()
+            Button(alone ? "Show All" : "Show Only", action: onToggleAlone)
+                .buttonStyle(.plain)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .opacity(alone || hovered ? 1 : 0)
+                .help(alone ? "Show every section" : "Show only this section, with all it has")
+        }
+        .padding(.horizontal, 8)
+        .padding(.bottom, 2)
+        .contentShape(Rectangle())
+        .contextMenu { menuContent() }
+        .onHover { hovered = $0 }
+    }
+}
+
+private struct TriageSidebarRow: View {
+    let selected: Bool
+    let emphasized: Bool
+    let onSelect: () -> Void
+
+    @State private var hovered = false
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: selected ? "tray.fill" : "tray")
+                .font(.system(size: 13.5, weight: .regular))
+                .foregroundStyle(emphasized ? Color.white : Color.secondary)
+                .frame(width: 16, alignment: .center)
+            Text("Triage")
+                .font(.system(size: 13, weight: selected ? .medium : .regular))
+                .foregroundStyle(emphasized ? Color.white : Color.primary)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background {
+            if emphasized {
+                RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.accentColor)
+            } else if selected {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(Color(nsColor: .unemphasizedSelectedContentBackgroundColor))
+            } else if hovered {
+                RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.primary.opacity(0.05))
+            }
+        }
+        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .onTapGesture(perform: onSelect)
+        .onHover { hovered = $0 }
+        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+        .accessibilityAction { onSelect() }
+    }
 }
 
 private enum SidebarItem: Identifiable {
@@ -340,14 +480,12 @@ private let sectionPageSize = 20
 struct Sidebar: View {
     @Bindable var app: AppModel
     @State private var visibleLimits: [String: Int] = [:]
-    @State private var hoveredHeader: String?
-    @State private var hoveredRow: SidebarRowKey?
-    @State private var hoveringTriage = false
     #if DEBUG
     @State private var hoveringReload = false
     #endif
     @State private var pinDrag: PinDrag?
-    @State private var pinHeights: [String: CGFloat] = [:]
+    @State private var pinHeights = PinHeightStore()
+    @State private var contextMenuRegistry = NativeContextMenuRegistry()
     @State private var renamingRow: SidebarRowKey?
     @State private var renamingPull: PullSummary?
     @State private var renameDraft = ""
@@ -457,58 +595,25 @@ struct Sidebar: View {
         let isRenaming = renamingRow == key
         let selected = !app.showingTriage && app.pull?.ref == item.id
         let emphasized = selected && sidebarFocused && activeState != .inactive && !dragging
-        let hovered = hoveredRow == key && !selected && !dragging && pinDrag == nil
-        return Group {
-            switch item {
-            case .pull(let pull):
-                PullRow(
-                    pull: pull,
-                    emphasized: emphasized,
-                    renaming: isRenaming,
-                    renameDraft: $renameDraft,
-                    renameFocused: $renameFieldFocused,
-                    onCommitRename: commitRename,
-                    onCancelRename: cancelRename)
-            case .session(let session):
-                SessionRow(session: session, emphasized: emphasized)
-            }
-        }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 5)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background {
-            if dragging {
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(Color(nsColor: .controlBackgroundColor))
-                    .shadow(color: .black.opacity(0.25), radius: 6, y: 2)
-            } else if emphasized {
-                RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.accentColor)
-            } else if selected {
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(Color(nsColor: .unemphasizedSelectedContentBackgroundColor))
-            } else if hovered {
-                RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.primary.opacity(0.05))
-            }
-        }
-        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .onTapGesture {
-            guard !isRenaming else { return }
-            sidebarFocused = true
-            app.open(item.id)
-        }
-        .onHover { inside in
-            if inside {
-                hoveredRow = key
-            } else if hoveredRow == key {
-                hoveredRow = nil
-            }
-        }
-        .nativeContextMenu { rowMenuItems(item, row: key) }
-        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
-        .accessibilityAction {
-            sidebarFocused = true
-            app.open(item.id)
-        }
+        return SidebarRowContainer(
+            item: item,
+            rowKey: key,
+            selected: selected,
+            emphasized: emphasized,
+            dragging: dragging,
+            suppressHover: pinDrag != nil,
+            renaming: isRenaming,
+            renameDraft: $renameDraft,
+            renameFocused: $renameFieldFocused,
+            menuRegistry: contextMenuRegistry,
+            onCommitRename: commitRename,
+            onCancelRename: cancelRename,
+            onSelect: {
+                sidebarFocused = true
+                app.open(item.id)
+            },
+            menuItems: { rowMenuItems(item, row: key) }
+        )
     }
 
     private func rowMenuItems(_ item: SidebarItem, row key: SidebarRowKey) -> [NativeMenuItem] {
@@ -580,7 +685,7 @@ struct Sidebar: View {
     }
 
     private func pinTop(of id: String, in order: [String]) -> CGFloat {
-        order.prefix { $0 != id }.reduce(0) { $0 + (pinHeights[$1] ?? 0) + Self.rowSpacing }
+        order.prefix { $0 != id }.reduce(0) { $0 + (pinHeights.heights[$1] ?? 0) + Self.rowSpacing }
     }
 
     /// How far the dragged pin sits from its place in the order so far, keeping it under the pointer and within
@@ -588,9 +693,9 @@ struct Sidebar: View {
     private func pinOffset(of drag: PinDrag) -> CGFloat {
         let count = drag.start.count
         let total =
-            drag.start.reduce(0) { $0 + (pinHeights[$1] ?? 0) }
+            drag.start.reduce(0) { $0 + (pinHeights.heights[$1] ?? 0) }
             + CGFloat(max(0, count - 1)) * Self.rowSpacing
-        let height = pinHeights[drag.id] ?? 0
+        let height = pinHeights.heights[drag.id] ?? 0
         let wanted = pinTop(of: drag.id, in: drag.start) + drag.translation
         let clamped = min(max(wanted, 0), max(0, total - height))
         return clamped - pinTop(of: drag.id, in: drag.order)
@@ -602,9 +707,9 @@ struct Sidebar: View {
                 guard renamingRow == nil, ids.count > 1 else { return }
                 var current = pinDrag ?? PinDrag(id: id, start: ids, order: ids, translation: 0)
                 current.translation = value.translation.height
-                let height = pinHeights[id] ?? 0
+                let height = pinHeights.heights[id] ?? 0
                 let center = pinTop(of: id, in: current.start) + current.translation + height / 2
-                let stepHeights = pinHeights.mapValues { Double($0 + Self.rowSpacing) }
+                let stepHeights = pinHeights.heights.mapValues { Double($0 + Self.rowSpacing) }
                 let order = dragOrder(current.start, moving: id, center: center, heights: stepHeights)
                 if order == current.order {
                     pinDrag = current
@@ -635,10 +740,10 @@ struct Sidebar: View {
                 if let item = byID[id] {
                     let dragging = pinDrag?.id == id
                     sidebarRow(item, in: "pinned", dragging: dragging)
-                        .background {
-                            GeometryReader { geometry in
-                                Color.clear.preference(key: PinRowHeights.self, value: [id: geometry.size.height])
-                            }
+                        .onGeometryChange(for: CGFloat.self) { proxy in
+                            proxy.size.height
+                        } action: { height in
+                            pinHeights.heights[id] = height
                         }
                         .offset(y: pinDrag.map { dragging ? pinOffset(of: $0) : 0 } ?? 0)
                         .zIndex(dragging ? 1 : 0)
@@ -648,7 +753,6 @@ struct Sidebar: View {
             }
         }
         .coordinateSpace(name: Self.pinnedSpace)
-        .onPreferenceChange(PinRowHeights.self) { pinHeights = $0 }
     }
 
     private func shows(_ section: SidebarSection) -> Bool {
@@ -675,39 +779,16 @@ struct Sidebar: View {
         let (shownItems, limited, total) = displayedItems(of: section)
         let remaining = max(0, total - shownItems.count)
         let isExpanded = shownItems.count > sectionRows
-        return VStack(alignment: .leading, spacing: Self.rowSpacing) {
-            HStack {
-                Text(section.title)
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                if isTop {
-                    SyncSpinner(
-                        active: app.inboxLoading || app.savedLoading, delay: .milliseconds(300),
-                        immediate: app.sidebarRefreshAsked, size: .mini, keepsSpace: false
-                    )
-                    .help("Refreshing")
-                }
-                Spacer()
-                Button(alone ? "Show All" : "Show Only") {
-                    app.setSidebarSection(alone ? nil : section.id)
-                }
-                .buttonStyle(.plain)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .opacity(alone || hoveredHeader == section.id ? 1 : 0)
-                .help(alone ? "Show every section" : "Show only this section, with all it has")
-            }
-            .padding(.horizontal, 8)
-            .padding(.bottom, 2)
-            .contentShape(Rectangle())
-            .contextMenu { headerMenu(section, alone: alone, listed: listed) }
-            .onHover { inside in
-                if inside {
-                    hoveredHeader = section.id
-                } else if hoveredHeader == section.id {
-                    hoveredHeader = nil
-                }
-            }
+        return LazyVStack(alignment: .leading, spacing: Self.rowSpacing) {
+            SidebarSectionHeader(
+                title: section.title,
+                alone: alone,
+                isTop: isTop,
+                refreshing: app.inboxLoading || app.savedLoading,
+                refreshAsked: app.sidebarRefreshAsked,
+                onToggleAlone: { app.setSidebarSection(alone ? nil : section.id) },
+                menuContent: { headerMenu(section, alone: alone, listed: listed) }
+            )
 
             if section.id == "pinned", filter.isEmpty {
                 pinnedRows(shownItems)
@@ -822,37 +903,7 @@ struct Sidebar: View {
     private var triageRow: some View {
         let selected = app.showingTriage
         let emphasized = selected && sidebarFocused && activeState != .inactive
-        return HStack(spacing: 8) {
-            Image(systemName: selected ? "tray.fill" : "tray")
-                .font(.system(size: 13.5, weight: .regular))
-                .foregroundStyle(emphasized ? Color.white : Color.secondary)
-                .frame(width: 16, alignment: .center)
-            Text("Triage")
-                .font(.system(size: 13, weight: selected ? .medium : .regular))
-                .foregroundStyle(emphasized ? Color.white : Color.primary)
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 6)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background {
-            if emphasized {
-                RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.accentColor)
-            } else if selected {
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(Color(nsColor: .unemphasizedSelectedContentBackgroundColor))
-            } else if hoveringTriage {
-                RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.primary.opacity(0.05))
-            }
-        }
-        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .onTapGesture {
-            sidebarFocused = true
-            app.openTriage()
-        }
-        .onHover { hoveringTriage = $0 }
-        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
-        .accessibilityAction {
+        return TriageSidebarRow(selected: selected, emphasized: emphasized) {
             sidebarFocused = true
             app.openTriage()
         }
@@ -866,7 +917,7 @@ struct Sidebar: View {
         let top = shownSections.first(where: shows)?.id
         // ScrollView rather than List: on macOS, List ignores SwiftUI row animations and jumps rows in and out.
         ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
+            LazyVStack(alignment: .leading, spacing: 14) {
                 triageRow
                 ForEach(shownSections) { section in
                     if shows(section) {
@@ -881,6 +932,7 @@ struct Sidebar: View {
             .padding(.horizontal, 10)
             .padding(.top, 4)
             .padding(.bottom, 10)
+            .nativeContextMenuScope(contextMenuRegistry)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .contentShape(Rectangle())

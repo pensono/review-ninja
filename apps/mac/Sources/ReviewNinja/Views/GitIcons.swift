@@ -102,6 +102,24 @@ enum GitIconKind {
         cg.restoreGState()
     }
 
+    private struct CacheKey: Hashable {
+        let kind: GitIconKind
+        let tenths: Int
+    }
+
+    @MainActor
+    private static var templateCache: [CacheKey: NSImage] = [:]
+
+    /// Cached template `NSImage` for crisp, low-overhead rendering across repeated list rows.
+    @MainActor
+    func cachedTemplateNSImage(size: CGFloat = 14) -> NSImage {
+        let key = CacheKey(kind: self, tenths: Int((size * 10).rounded()))
+        if let cached = Self.templateCache[key] { return cached }
+        let image = templateNSImage(size: size)
+        Self.templateCache[key] = image
+        return image
+    }
+
     /// Template `NSImage` for AppKit menus and `Label` slots that expect an `Image(nsImage:)`.
     func templateNSImage(size: CGFloat = 14) -> NSImage {
         let image = NSImage(size: NSSize(width: size, height: size), flipped: true) { rect in
@@ -134,99 +152,8 @@ struct GitIcon: View {
     }
 
     var body: some View {
-        Canvas { context, canvasSize in
-            let side = min(canvasSize.width, canvasSize.height)
-            let scale = side / 16.0
-            let ox = (canvasSize.width - side) / 2
-            let oy = (canvasSize.height - side) / 2
-            let shading = GraphicsContext.Shading.foreground
-
-            func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
-                CGPoint(x: ox + x * scale, y: oy + y * scale)
-            }
-
-            func fillDot(_ cx: CGFloat, _ cy: CGFloat, r: CGFloat) {
-                let d = r * 2 * scale
-                let rect = CGRect(x: ox + (cx - r) * scale, y: oy + (cy - r) * scale, width: d, height: d)
-                context.fill(Path(ellipseIn: rect), with: shading)
-            }
-
-            func strokeDot(_ cx: CGFloat, _ cy: CGFloat, r: CGFloat, lineWidth: CGFloat) {
-                let d = r * 2 * scale
-                let rect = CGRect(x: ox + (cx - r) * scale, y: oy + (cy - r) * scale, width: d, height: d)
-                context.stroke(Path(ellipseIn: rect), with: shading, lineWidth: lineWidth * scale)
-            }
-
-            let solidStroke = StrokeStyle(lineWidth: 2.1 * scale, lineCap: .round, lineJoin: .round)
-
-            switch kind {
-            case .pullOpen:
-                var path = Path()
-                path.move(to: pt(4.2, 3.4))
-                path.addLine(to: pt(4.2, 12.6))
-                path.move(to: pt(11.8, 12.0))
-                path.addLine(to: pt(11.8, 6.2))
-                path.addQuadCurve(to: pt(9.0, 3.6), control: pt(11.8, 3.6))
-                context.stroke(path, with: shading, style: solidStroke)
-                fillDot(4.2, 3.4, r: 2.2)
-                fillDot(4.2, 12.6, r: 2.2)
-                fillDot(11.8, 12.6, r: 2.2)
-
-            case .pullDraft:
-                strokeDot(4.2, 3.4, r: 1.9, lineWidth: 1.75)
-                strokeDot(4.2, 12.6, r: 1.9, lineWidth: 1.75)
-                strokeDot(11.8, 12.6, r: 1.9, lineWidth: 1.75)
-                var dashes = Path()
-                dashes.move(to: pt(4.2, 6.2))
-                dashes.addLine(to: pt(4.2, 9.8))
-                dashes.move(to: pt(11.8, 3.8))
-                dashes.addLine(to: pt(11.8, 9.8))
-                context.stroke(
-                    dashes,
-                    with: shading,
-                    style: StrokeStyle(
-                        lineWidth: 1.75 * scale,
-                        lineCap: .round,
-                        lineJoin: .round,
-                        dash: [1.5 * scale, 2.3 * scale]
-                    )
-                )
-
-            case .pullMerged:
-                var path = Path()
-                path.move(to: pt(3.8, 12.2))
-                path.addCurve(to: pt(8.0, 4.0), control1: pt(3.8, 7.8), control2: pt(8.0, 8.0))
-                path.move(to: pt(12.2, 12.2))
-                path.addCurve(to: pt(8.0, 4.0), control1: pt(12.2, 7.8), control2: pt(8.0, 8.0))
-                context.stroke(path, with: shading, style: solidStroke)
-                fillDot(8.0, 3.4, r: 2.35)
-                fillDot(3.8, 12.4, r: 2.15)
-                fillDot(12.2, 12.4, r: 2.15)
-
-            case .pullClosed:
-                var path = Path()
-                path.move(to: pt(4.2, 3.4))
-                path.addLine(to: pt(4.2, 12.6))
-                path.move(to: pt(9.2, 5.5))
-                path.addLine(to: pt(14.0, 10.3))
-                path.move(to: pt(14.0, 5.5))
-                path.addLine(to: pt(9.2, 10.3))
-                context.stroke(path, with: shading, style: solidStroke)
-                fillDot(4.2, 3.4, r: 2.2)
-                fillDot(4.2, 12.6, r: 2.2)
-
-            case .branch:
-                var path = Path()
-                path.move(to: pt(8.0, 12.0))
-                path.addCurve(to: pt(3.8, 3.8), control1: pt(8.0, 8.0), control2: pt(3.8, 8.2))
-                path.move(to: pt(8.0, 12.0))
-                path.addCurve(to: pt(12.2, 3.8), control1: pt(8.0, 8.0), control2: pt(12.2, 8.2))
-                context.stroke(path, with: shading, style: solidStroke)
-                fillDot(8.0, 12.6, r: 2.35)
-                fillDot(3.8, 3.6, r: 2.15)
-                fillDot(12.2, 3.6, r: 2.15)
-            }
-        }
-        .frame(width: size, height: size)
+        Image(nsImage: kind.cachedTemplateNSImage(size: size))
+            .renderingMode(.template)
+            .frame(width: size, height: size)
     }
 }
