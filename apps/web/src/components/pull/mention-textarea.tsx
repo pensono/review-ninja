@@ -44,6 +44,12 @@ import {
   type MentionCandidate,
   type MentionRange,
 } from "@/lib/mentions";
+import {
+  getCachedReviewerCandidates,
+  isLoadingReviewerCandidates,
+  loadReviewerCandidates,
+  reviewerRepoKey,
+} from "@/lib/reviewer-candidates-cache";
 import { cn } from "@/lib/util";
 
 interface MentionContextValue {
@@ -56,25 +62,26 @@ interface MentionContextValue {
 
 const MentionContext = createContext<MentionContextValue | null>(null);
 
-const remoteCache = new Map<string, ReviewerCandidate[]>();
-const remoteInFlight = new Map<string, Promise<ReviewerCandidate[]>>();
-
-/** Provides PR participants immediately and lazily fetches org/repo mentionable users on first `@`. */
+/** Provides PR participants immediately and hydrates org/repo mentionable users from the shared repo cache. */
 export function MentionProvider({ pull, children }: { pull: PullDetail; children: ReactNode }) {
-  const pullKey = `${pull.owner}/${pull.repo}#${pull.number}`;
+  const repoKey = reviewerRepoKey(pull.owner, pull.repo);
   const [loaded, setLoaded] = useState<{ key: string; list: ReviewerCandidate[] } | null>(() => {
-    const cached = remoteCache.get(pullKey);
-    return cached ? { key: pullKey, list: cached } : null;
+    const cached = getCachedReviewerCandidates(pull.owner, pull.repo);
+    return cached ? { key: repoKey, list: cached.candidates } : null;
   });
-  const [loadingKey, setLoadingKey] = useState<string | null>(() => (remoteInFlight.has(pullKey) ? pullKey : null));
+  const [loadingKey, setLoadingKey] = useState<string | null>(() =>
+    isLoadingReviewerCandidates(pull.owner, pull.repo) ? repoKey : null,
+  );
 
   const participants = useMemo(() => pullMentionParticipants(pull), [pull]);
   const candidates = useMemo(() => {
-    const remote = loaded?.key === pullKey ? loaded.list : (remoteCache.get(pullKey) ?? []);
+    const remote =
+      loaded?.key === repoKey ? loaded.list : (getCachedReviewerCandidates(pull.owner, pull.repo)?.candidates ?? []);
     return mergeMentionCandidates(participants, remote);
-  }, [participants, loaded, pullKey]);
+  }, [participants, loaded, repoKey, pull.owner, pull.repo]);
 
-  const isLoading = loadingKey === pullKey && loaded?.key !== pullKey && !remoteCache.has(pullKey);
+  const hasCached = loaded?.key === repoKey || getCachedReviewerCandidates(pull.owner, pull.repo) !== null;
+  const isLoading = loadingKey === repoKey && !hasCached;
 
   const mountedRef = useRef(true);
   useEffect(() => {
@@ -85,34 +92,21 @@ export function MentionProvider({ pull, children }: { pull: PullDetail; children
   }, []);
 
   const ensureLoaded = useCallback(() => {
-    if (remoteCache.has(pullKey)) {
-      const cached = remoteCache.get(pullKey)!;
-      setLoaded((prev) => (prev?.key === pullKey ? prev : { key: pullKey, list: cached }));
-      setLoadingKey((prev) => (prev === pullKey ? null : prev));
-      return;
+    const cached = getCachedReviewerCandidates(pull.owner, pull.repo);
+    if (cached) {
+      setLoaded((prev) => (prev?.key === repoKey ? prev : { key: repoKey, list: cached.candidates }));
+      setLoadingKey((prev) => (prev === repoKey ? null : prev));
+      if (!cached.isStale) return;
+    } else {
+      setLoadingKey(repoKey);
     }
-    setLoadingKey(pullKey);
-    let promise = remoteInFlight.get(pullKey);
-    if (!promise) {
-      promise = api
-        .reviewerCandidates({ owner: pull.owner, repo: pull.repo, number: pull.number })
-        .then((fetched) => {
-          remoteCache.set(pullKey, fetched);
-          return fetched;
-        })
-        .catch(() => [] as ReviewerCandidate[])
-        .finally(() => {
-          remoteInFlight.delete(pullKey);
-        });
-      remoteInFlight.set(pullKey, promise);
-    }
-    void promise.then((fetched) => {
+    void loadReviewerCandidates({ owner: pull.owner, repo: pull.repo, number: pull.number }).then((fetched) => {
       if (mountedRef.current) {
-        setLoaded({ key: pullKey, list: fetched });
-        setLoadingKey((prev) => (prev === pullKey ? null : prev));
+        if (fetched.length > 0 || !cached) setLoaded({ key: repoKey, list: fetched });
+        setLoadingKey((prev) => (prev === repoKey ? null : prev));
       }
     });
-  }, [pullKey, pull.owner, pull.repo, pull.number]);
+  }, [repoKey, pull.owner, pull.repo, pull.number]);
 
   const pullRef = useMemo<PullRef>(
     () => ({ owner: pull.owner, repo: pull.repo, number: pull.number }),

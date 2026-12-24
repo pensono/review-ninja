@@ -76,6 +76,25 @@ const VERCEL_STATUS: Record<string, [word: string, status: BotStatus]> = {
   CANCELED: ["canceled", "neutral"],
 };
 
+/** Maps a Vercel deployment inspector URL (`https://vercel.com/<team>/<project>/<id>`) to its logs page (`.../logs`). */
+function vercelDeploymentLogsUrl(raw: string | undefined): string | undefined {
+  if (!raw) return undefined;
+  try {
+    const parsed = new URL(raw);
+    const host = parsed.hostname.toLowerCase();
+    if (host === "vercel.com" || host === "www.vercel.com") {
+      const segments = parsed.pathname.split("/").filter(Boolean);
+      if (segments.length === 3) {
+        parsed.pathname = `/${segments.join("/")}/logs`;
+        return parsed.toString();
+      }
+    }
+    return raw;
+  } catch {
+    return raw;
+  }
+}
+
 /** Vercel keeps one comment up to date, with its deployments as base64 JSON in a hidden link definition. */
 function readVercel(body: string): Reading | null {
   const data = body.match(/^\[vc\]: #[^:\s]*:(\S+)/m)?.[1];
@@ -117,7 +136,8 @@ function readVercel(body: string): Reading | null {
         ? project.previewUrl
         : `https://${project.previewUrl}`
       : null;
-    const logsUrl = project.inspectorUrl || undefined;
+    const rawInspectorUrl = project.inspectorUrl || undefined;
+    const logsUrl = vercelDeploymentLogsUrl(rawInspectorUrl);
     // A deployment still building shows Vercel's progress page, and then the deployment, in the Preview tab.
     if (url) {
       const deploymentId = deploymentIdFromInspectorUrl(project.inspectorUrl);
@@ -137,8 +157,8 @@ function readVercel(body: string): Reading | null {
     botProjects.push(botProject);
     if (status === "success" && url) {
       links.push(link(named ? project.name : "Preview", url));
-    } else if (status === "failure" && logsUrl) {
-      links.push(link(named ? `${project.name} logs` : "Build logs", logsUrl));
+    } else if (status === "failure" && rawInspectorUrl) {
+      links.push(link(named ? `${project.name} logs` : "Build logs", rawInspectorUrl));
     }
   }
   if (ready.length === 1) parts.push(`${ready[0]} ready`);

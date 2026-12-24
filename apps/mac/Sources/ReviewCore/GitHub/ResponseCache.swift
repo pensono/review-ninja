@@ -11,10 +11,16 @@ public actor ResponseCache {
         var body: Data
     }
 
+    struct CachedReviewerCandidates: Codable, Sendable {
+        var candidates: [ReviewerCandidate]
+        var updatedAt: Date
+    }
+
     private struct MemoryState: Sendable {
         var details: [PullRef: PullDetail] = [:]
         var detailOrder: [PullRef] = []
         var summaries: [PullRef: PullSummary] = [:]
+        var reviewerCandidates: [String: CachedReviewerCandidates] = [:]
     }
 
     private let directory: URL
@@ -72,6 +78,62 @@ public actor ResponseCache {
             }
             return nil
         }
+    }
+
+    /// Normalizes a repository key (`owner/repo`) for repo-scoped caches.
+    public static func repoKey(owner: String, repo: String) -> String {
+        "\(owner.lowercased())/\(repo.lowercased())"
+    }
+
+    private static func reviewerCandidatesFileName(for repoKey: String) -> String {
+        var hash = SHA256()
+        hash.update(data: Data("reviewers:".utf8))
+        hash.update(data: Data(repoKey.utf8))
+        return "reviewers-" + hash.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// Synchronously returns cached reviewer candidates for `owner/repo` from memory or disk, or nil if absent/expired.
+    public nonisolated func reviewerCandidates(
+        owner: String,
+        repo: String
+    ) -> (candidates: [ReviewerCandidate], updatedAt: Date)? {
+        let key = Self.repoKey(owner: owner, repo: repo)
+        if let hit = memory.withLock({ $0.reviewerCandidates[key] }) {
+            return (hit.candidates, hit.updatedAt)
+        }
+        let path = directory.appending(path: Self.reviewerCandidatesFileName(for: key))
+        guard let values = try? path.resourceValues(forKeys: [.contentModificationDateKey]),
+            let modified = values.contentModificationDate, Date.now.timeIntervalSince(modified) < maxAge,
+            let data = try? Data(contentsOf: path),
+            let decoded = try? JSONDecoder().decode(CachedReviewerCandidates.self, from: data)
+        else { return nil }
+        memory.withLock { $0.reviewerCandidates[key] = decoded }
+        return (decoded.candidates, decoded.updatedAt)
+    }
+
+    /// Keeps reviewer candidates for `owner/repo` in memory immediately and persists them to disk asynchronously.
+    public nonisolated func recordReviewerCandidates(
+        _ candidates: [ReviewerCandidate],
+        owner: String,
+        repo: String,
+        updatedAt: Date = .now
+    ) {
+        let key = Self.repoKey(owner: owner, repo: repo)
+        let entry = CachedReviewerCandidates(candidates: candidates, updatedAt: updatedAt)
+        memory.withLock { $0.reviewerCandidates[key] = entry }
+        Task { await self.writeReviewerCandidates(entry, for: key) }
+    }
+
+    func writeReviewerCandidates(_ entry: CachedReviewerCandidates, for key: String) {
+        guard let data = try? JSONEncoder().encode(entry), data.count < limit / 4 else { return }
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try data.write(to: file(Self.reviewerCandidatesFileName(for: key)), options: .atomic)
+        } catch {
+            Logger.cache.error("Could not keep reviewer candidates: \(error.localizedDescription, privacy: .public)")
+            return
+        }
+        schedulePrune()
     }
 
     /// The app's cache. The folder name carries a format version: bump it when what is kept changes shape.

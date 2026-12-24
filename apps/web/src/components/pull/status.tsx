@@ -44,6 +44,7 @@ import {
   reviewerComments,
   type ReviewReadyRules,
 } from "@/lib/review";
+import { getCachedReviewerCandidates, loadReviewerCandidates, reviewerRepoKey } from "@/lib/reviewer-candidates-cache";
 import { cn } from "@/lib/util";
 
 export function BotStatusIcon({ status }: { status: BotStatus }) {
@@ -287,14 +288,24 @@ export function AddReviewerPicker({
   onRequest: (login: string, isTeam?: boolean) => Promise<void>;
   onClose: () => void;
 }) {
+  const repoKey = reviewerRepoKey(pull.owner, pull.repo);
   const [query, setQuery] = useState("");
-  const [candidates, setCandidates] = useState<ReviewerCandidate[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [loaded, setLoaded] = useState<{ key: string; list: ReviewerCandidate[] } | null>(() => {
+    const cached = getCachedReviewerCandidates(pull.owner, pull.repo);
+    return cached ? { key: repoKey, list: cached.candidates } : null;
+  });
+  const [settledKey, setSettledKey] = useState<string | null>(() =>
+    getCachedReviewerCandidates(pull.owner, pull.repo) ? repoKey : null,
+  );
   const [githubResults, setGithubResults] = useState<ReviewerCandidate[]>([]);
   const [githubSearchedQuery, setGithubSearchedQuery] = useState<string | null>(null);
   const [searchingGitHub, setSearchingGitHub] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const searchSeqRef = useRef(0);
+
+  const cachedForRepo = getCachedReviewerCandidates(pull.owner, pull.repo);
+  const candidates = loaded?.key === repoKey ? loaded.list : (cachedForRepo?.candidates ?? []);
+  const loading = settledKey !== repoKey && loaded?.key !== repoKey && cachedForRepo === null;
 
   useEffect(() => {
     inputRef.current?.focus();
@@ -302,19 +313,22 @@ export function AddReviewerPicker({
 
   useEffect(() => {
     let active = true;
-    api
-      .reviewerCandidates({ owner: pull.owner, repo: pull.repo, number: pull.number })
+    const cached = getCachedReviewerCandidates(pull.owner, pull.repo);
+    if (cached && !cached.isStale) return;
+    loadReviewerCandidates({ owner: pull.owner, repo: pull.repo, number: pull.number })
       .then((fetched) => {
-        if (active) setCandidates(fetched);
+        if (active && (fetched.length > 0 || !cached)) {
+          setLoaded({ key: repoKey, list: fetched });
+        }
       })
       .catch(() => {})
       .finally(() => {
-        if (active) setLoading(false);
+        if (active) setSettledKey(repoKey);
       });
     return () => {
       active = false;
     };
-  }, [pull.owner, pull.repo, pull.number]);
+  }, [repoKey, pull.owner, pull.repo, pull.number]);
 
   const stripped = query.trim().replace(/^@/, "");
   const needle = stripped.toLowerCase();

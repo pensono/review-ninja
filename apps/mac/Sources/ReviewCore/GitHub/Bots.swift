@@ -94,6 +94,20 @@ private func parseVercelDate(_ text: String) -> Date? {
     return fractional.date(from: text) ?? ISO8601DateFormatter().date(from: text)
 }
 
+/// Maps a Vercel deployment inspector URL (`https://vercel.com/<team>/<project>/<id>`) to its logs page (`.../logs`).
+private func vercelDeploymentLogsURL(from raw: String) -> URL? {
+    guard !raw.isEmpty, var components = URLComponents(string: raw),
+        let host = components.host?.lowercased()
+    else { return nil }
+    if host == "vercel.com" || host == "www.vercel.com" {
+        let segments = components.path.split(separator: "/", omittingEmptySubsequences: true)
+        if segments.count == 3 {
+            components.path = "/" + segments.joined(separator: "/") + "/logs"
+        }
+    }
+    return components.url
+}
+
 /// Vercel keeps one comment up to date, with its deployments as base64 JSON in a hidden link definition.
 private func readVercel(_ body: String, _: BotContext) -> Reading? {
     struct Payload: Decodable { var projects: [VercelProject]? }
@@ -134,11 +148,12 @@ private func readVercel(_ body: String, _: BotContext) -> Reading? {
         let previewURL = project.previewUrl.flatMap { preview in
             preview.isEmpty ? nil : URL(string: preview.hasPrefix("http") ? preview : "https://\(preview)")
         }
-        let logsURL = project.inspectorUrl.flatMap { inspector in
+        let rawInspectorURL = project.inspectorUrl.flatMap { inspector in
             inspector.isEmpty ? nil : URL(string: inspector)
         }
+        let logsURL = project.inspectorUrl.flatMap(vercelDeploymentLogsURL(from:))
         let deploymentID = project.inspectorUrl.flatMap(VercelResponseInfo.deploymentID(fromInspectorURL:))
-        let inspectorURL = deploymentID != nil ? logsURL : nil
+        let inspectorURL = deploymentID != nil ? rawInspectorURL : nil
         // A deployment still building shows Vercel's progress page, and then the deployment, in the Preview tab.
         if let previewURL {
             previews.append(
@@ -161,8 +176,8 @@ private func readVercel(_ body: String, _: BotContext) -> Reading? {
             ))
         if status == .success, let previewURL {
             links.append(BotLink(label: named ? project.name : "Preview", url: previewURL, date: date))
-        } else if status == .failure, let logsURL {
-            links.append(BotLink(label: named ? "\(project.name) logs" : "Build logs", url: logsURL, date: date))
+        } else if status == .failure, let rawInspectorURL {
+            links.append(BotLink(label: named ? "\(project.name) logs" : "Build logs", url: rawInspectorURL, date: date))
         }
     }
     if ready.count == 1 {

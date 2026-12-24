@@ -2,6 +2,7 @@ import { hashKey, type QueryClient, type QueryKey, type QueryPersister } from "@
 
 import { keys, type Session } from "@/lib/api";
 import type { InboxSection, PullDetail, PullRef, PullSummary } from "@/lib/github/types";
+import { clearReviewerCandidatesCache } from "@/lib/reviewer-candidates-cache";
 
 import { clear, read, readSync, removeMatching, write } from "./store";
 
@@ -115,6 +116,7 @@ export function forgetEverything() {
   for (const key of Object.keys(localStorage)) {
     if (key === ACCOUNT_KEY || key.startsWith(LEGACY_INBOX_PREFIX)) localStorage.removeItem(key);
   }
+  clearReviewerCandidatesCache();
   return clear();
 }
 
@@ -132,6 +134,7 @@ export async function claimAccount(client: QueryClient, login: string, sessionKe
   if (previous === login) return;
   localStorage.setItem(ACCOUNT_KEY, login);
   if (previous === null) return;
+  clearReviewerCandidatesCache();
   await clear();
   const session = JSON.stringify(sessionKey);
   client.removeQueries({ predicate: (query) => query.queryHash !== session });

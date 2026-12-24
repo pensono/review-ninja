@@ -1631,8 +1631,46 @@ final class AppModel {
         repoPeopleCache = [:]
         githubUserSearchCache = [:]
         repoLabelsCache = [:]
+        for task in reviewerCandidatesTasks.values { task.cancel() }
+        reviewerCandidatesTasks = [:]
         let cache = cache
         Task { await cache.removeAll() }
+    }
+
+    @ObservationIgnored private var reviewerCandidatesTasks: [String: Task<[ReviewerCandidate], Never>] = [:]
+
+    /// Loads reviewer candidates for `ref`'s repository (`owner/repo`), returning fresh cached entries immediately
+    /// and deduplicating concurrent fetches across pull requests in the same repository.
+    func loadReviewerCandidates(
+        for ref: PullRef,
+        forceRefresh: Bool = false,
+        staleAfter: TimeInterval = 5 * 60
+    ) async -> [ReviewerCandidate] {
+        let key = ResponseCache.repoKey(owner: ref.owner, repo: ref.repo)
+        let cached = cache.reviewerCandidates(owner: ref.owner, repo: ref.repo)
+        if !forceRefresh, let cached, Date.now.timeIntervalSince(cached.updatedAt) < staleAfter {
+            return cached.candidates
+        }
+        if let existing = reviewerCandidatesTasks[key] {
+            return await existing.value
+        }
+        guard let client else { return cached?.candidates ?? [] }
+        let task = Task<[ReviewerCandidate], Never> { @MainActor in
+            defer { self.reviewerCandidatesTasks.removeValue(forKey: key) }
+            do {
+                let loaded = try await client.reviewerCandidates(ref)
+                self.cache.recordReviewerCandidates(loaded, owner: ref.owner, repo: ref.repo)
+                return loaded
+            } catch is CancellationError {
+                return self.cache.reviewerCandidates(owner: ref.owner, repo: ref.repo)?.candidates ?? []
+            } catch {
+                Logger.pull.error("Could not load reviewer candidates for \(ref): \(error)")
+                self.handleAuthFailure(error)
+                return self.cache.reviewerCandidates(owner: ref.owner, repo: ref.repo)?.candidates ?? []
+            }
+        }
+        reviewerCandidatesTasks[key] = task
+        return await task.value
     }
 
     // MARK: Inbox

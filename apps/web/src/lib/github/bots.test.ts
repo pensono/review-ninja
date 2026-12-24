@@ -135,20 +135,20 @@ describe("Vercel", () => {
         name: "web",
         status: "success",
         deploymentUrl: "https://web-git-x.vercel.app",
-        logsUrl: "https://vercel.com/o/web/1",
+        logsUrl: "https://vercel.com/o/web/1/logs",
         at: "2026-11-19T10:00:00.000Z",
       },
       {
         name: "docs",
         status: "pending",
         deploymentUrl: "https://docs-git-x.vercel.app",
-        logsUrl: "https://vercel.com/o/docs/2",
+        logsUrl: "https://vercel.com/o/docs/2/logs",
         at: "2026-11-19T10:01:00Z",
       },
       {
         name: "api",
         status: "failure",
-        logsUrl: "https://vercel.com/o/api/3",
+        logsUrl: "https://vercel.com/o/api/3/logs",
       },
     ]);
   });

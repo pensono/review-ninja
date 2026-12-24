@@ -372,6 +372,7 @@ final class PullModel {
         self.ref = ref
         self.app = app
         session = nil
+        cachedReviewerCandidates = app.cache.reviewerCandidates(owner: ref.owner, repo: ref.repo)?.candidates
         if let hydrated = app.cache.pull(
             for: ref,
             viewerLogin: app.viewer?.login,
@@ -811,6 +812,7 @@ final class PullModel {
             apply(fresh)
             loadedAt = .now
             loadError = nil
+            prewarmReviewerCandidates()
             if !unkeptDiffs.isEmpty {
                 for path in unkeptDiffs { diffStates[path] = nil }
                 unkeptDiffs = []
@@ -3256,47 +3258,45 @@ final class PullModel {
 
     private(set) var cachedReviewerCandidates: [ReviewerCandidate]?
     private(set) var isLoadingMentionCandidates = false
-    private var reviewerCandidatesTask: Task<[ReviewerCandidate], Never>?
+
+    var initialReviewerCandidates: [ReviewerCandidate] {
+        guard !isSession else { return [] }
+        if let cachedReviewerCandidates { return cachedReviewerCandidates }
+        return app.cache.reviewerCandidates(owner: ref.owner, repo: ref.repo)?.candidates ?? []
+    }
 
     var mentionCandidates: [MentionCandidate] {
         let participants = detail.map { pullMentionParticipants(from: $0) } ?? []
-        return mergeMentionCandidates(participants: participants, remote: cachedReviewerCandidates ?? [])
+        return mergeMentionCandidates(participants: participants, remote: initialReviewerCandidates)
     }
 
     func ensureMentionCandidatesLoaded() {
-        guard !isSession, cachedReviewerCandidates == nil else { return }
-        _ = startLoadingReviewerCandidates()
+        guard !isSession else { return }
+        if let cached = app.cache.reviewerCandidates(owner: ref.owner, repo: ref.repo) {
+            cachedReviewerCandidates = cached.candidates
+            if Date.now.timeIntervalSince(cached.updatedAt) < 5 * 60 { return }
+        }
+        Task { _ = await loadReviewerCandidates() }
     }
 
-    func loadReviewerCandidates() async -> [ReviewerCandidate] {
+    func prewarmReviewerCandidates() {
+        guard !isSession else { return }
+        if let cached = app.cache.reviewerCandidates(owner: ref.owner, repo: ref.repo) {
+            if cachedReviewerCandidates == nil { cachedReviewerCandidates = cached.candidates }
+            if Date.now.timeIntervalSince(cached.updatedAt) < 5 * 60 { return }
+        }
+        Task { _ = await loadReviewerCandidates() }
+    }
+
+    func loadReviewerCandidates(forceRefresh: Bool = false) async -> [ReviewerCandidate] {
         guard !isSession else { return [] }
-        return await startLoadingReviewerCandidates().value
-    }
-
-    private func startLoadingReviewerCandidates() -> Task<[ReviewerCandidate], Never> {
-        if let existing = reviewerCandidatesTask {
-            return existing
+        isLoadingMentionCandidates = initialReviewerCandidates.isEmpty
+        defer { isLoadingMentionCandidates = false }
+        let loaded = await app.loadReviewerCandidates(for: ref, forceRefresh: forceRefresh)
+        if !loaded.isEmpty || cachedReviewerCandidates == nil {
+            cachedReviewerCandidates = loaded
         }
-        isLoadingMentionCandidates = true
-        let task = Task<[ReviewerCandidate], Never> { @MainActor in
-            defer {
-                self.reviewerCandidatesTask = nil
-                self.isLoadingMentionCandidates = false
-            }
-            do {
-                let loaded = try await self.client.reviewerCandidates(self.ref)
-                self.cachedReviewerCandidates = loaded
-                return loaded
-            } catch is CancellationError {
-                return self.cachedReviewerCandidates ?? []
-            } catch {
-                Logger.pull.error("Could not load reviewer candidates for \(self.ref): \(error)")
-                self.app.handleAuthFailure(error)
-                return self.cachedReviewerCandidates ?? []
-            }
-        }
-        reviewerCandidatesTask = task
-        return task
+        return cachedReviewerCandidates ?? loaded
     }
 
     func searchGitHubUsers(_ query: String) async -> [ReviewerCandidate] {

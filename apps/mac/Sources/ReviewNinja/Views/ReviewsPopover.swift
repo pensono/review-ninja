@@ -308,13 +308,23 @@ struct AddReviewerPicker: View {
     var onDone: () -> Void
 
     @State private var query = ""
-    @State private var candidates: [ReviewerCandidate] = []
-    @State private var loading = false
+    @State private var candidates: [ReviewerCandidate]
+    @State private var loading: Bool
     @State private var githubResults: [ReviewerCandidate] = []
     @State private var githubSearchedQuery: String?
     @State private var searchingGitHub = false
     @State private var hoveredID: String?
     @FocusState private var searchFocused: Bool
+
+    init(model: PullModel, detail: PullDetail, listHeight: CGFloat? = nil, onDone: @escaping () -> Void) {
+        self.model = model
+        self.detail = detail
+        self.listHeight = listHeight
+        self.onDone = onDone
+        let initial = model.initialReviewerCandidates
+        _candidates = State(initialValue: initial)
+        _loading = State(initialValue: initial.isEmpty)
+    }
 
     private var authorLogin: String? { detail.summary.author?.login.lowercased() }
 
@@ -577,8 +587,10 @@ struct AddReviewerPicker: View {
         .font(.system(size: 13))
         .onAppear {
             searchFocused = true
-            if let cached = model.cachedReviewerCandidates {
+            let cached = model.initialReviewerCandidates
+            if !cached.isEmpty && candidates.isEmpty {
                 candidates = cached
+                loading = false
             }
         }
         .onChange(of: query) { _, _ in
@@ -589,10 +601,12 @@ struct AddReviewerPicker: View {
             }
         }
         .task {
-            loading = candidates.isEmpty
+            if candidates.isEmpty { loading = true }
             let fetched = await model.loadReviewerCandidates()
             guard !Task.isCancelled else { return }
-            candidates = fetched
+            if !fetched.isEmpty || candidates.isEmpty {
+                candidates = fetched
+            }
             loading = false
         }
     }

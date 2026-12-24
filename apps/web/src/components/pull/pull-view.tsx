@@ -41,6 +41,7 @@ import {
 } from "@/lib/pull-hooks";
 import { previewPool } from "@/lib/preview-cache";
 import { previewTabs, pullPlace, rememberPlace } from "@/lib/pull-places";
+import { prewarmReviewerCandidates } from "@/lib/reviewer-candidates-cache";
 import { togglePin, usePinned, visitPull } from "@/lib/saved-pulls";
 import type { SearchQuery } from "@/lib/search";
 import {
@@ -671,6 +672,12 @@ function PullWorkspace({
     },
     [owner, repo, number, allPreviewPages, rememberedPreview, open],
   );
+
+  // Pre-warm repo reviewer candidates in the background once the PR loads so Add Reviewer and @mentions open instantly.
+  useEffect(() => {
+    if (isPending || pull.isPartial) return;
+    prewarmReviewerCandidates(pullRef);
+  }, [isPending, pull.isPartial, pullRef]);
 
   // Load all files' contents, diffs, sticky scopes, and syntax highlights once the Changes tab is open.
   const stickyModel = prefs.stickySignatures ? prefs.stickyModel : null;

@@ -59,6 +59,29 @@ struct ResponseCacheTests {
         #expect(await cache.response(for: "key", url: url) == nil)
     }
 
+    @Test func persistsReviewerCandidatesPerRepositoryAcrossLaunches() async throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: "ResponseCacheReviewers-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let alice = ReviewerCandidate(login: "alice", name: "Alice", avatarURL: nil, isTeam: false, group: .org)
+        let now = Date(timeIntervalSince1970: 1_766_500_000)
+
+        let first = ResponseCache(directory: dir)
+        await first.writeReviewerCandidates(
+            ResponseCache.CachedReviewerCandidates(candidates: [alice], updatedAt: now),
+            for: ResponseCache.repoKey(owner: "Acme", repo: "Web")
+        )
+
+        // Fresh ResponseCache instance (simulating relaunch) reads synchronously from disk, case-insensitively.
+        let second = ResponseCache(directory: dir)
+        let restored = try #require(second.reviewerCandidates(owner: "acme", repo: "web"))
+        #expect(restored.candidates == [alice])
+        #expect(abs(restored.updatedAt.timeIntervalSince(now)) < 1)
+
+        await second.removeAll()
+        #expect(second.reviewerCandidates(owner: "acme", repo: "web") == nil)
+    }
+
     @Test func dropsTheLeastRecentlyUsedPastTheLimitAndAnyUnusedTooLong() {
         let now = Date.now
         let files = [
