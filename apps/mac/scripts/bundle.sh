@@ -105,7 +105,12 @@ else
   identity="-"
 fi
 
-expected_stamp="identity=${identity};appstore=${is_appstore};skip_fx=${SKIP_EMBEDDED_FX:-0}"
+auto_checks="true"
+if [[ "$config" == "debug" ]]; then
+  auto_checks="false"
+fi
+
+expected_stamp="identity=${identity};appstore=${is_appstore};skip_fx=${SKIP_EMBEDDED_FX:-0};auto_checks=${auto_checks}"
 
 can_incremental_debug() {
   [[ "$config" == "debug" ]] || return 1
@@ -259,7 +264,7 @@ else
 
   /usr/libexec/PlistBuddy -c "Add :SUFeedURL string $feed_url" "$staging/Contents/Info.plist"
   /usr/libexec/PlistBuddy -c "Add :SUPublicEDKey string $public_ed_key" "$staging/Contents/Info.plist"
-  /usr/libexec/PlistBuddy -c "Add :SUEnableAutomaticChecks bool true" "$staging/Contents/Info.plist"
+  /usr/libexec/PlistBuddy -c "Add :SUEnableAutomaticChecks bool $auto_checks" "$staging/Contents/Info.plist"
   /usr/libexec/PlistBuddy -c "Add :SUAutomaticallyUpdate bool false" "$staging/Contents/Info.plist"
 fi
 
