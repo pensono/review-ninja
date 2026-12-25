@@ -94,6 +94,19 @@ private struct MainView: View {
                 }
             }
             .background(SidebarDividerInstaller())
+            .modifier(GlassToolbarBackgroundModifier())
+        }
+    }
+}
+
+/// On macOS 26, hides the detail column's window toolbar background so AppKit does not insert an
+/// `NSHardPocketView` behind the toolbar that lightens toolbar button glass platters relative to the tab bar.
+private struct GlassToolbarBackgroundModifier: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(macOS 26, *) {
+            content.toolbarBackground(.hidden, for: .windowToolbar)
+        } else {
+            content
         }
     }
 }
