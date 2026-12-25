@@ -59,9 +59,11 @@ struct TriageView: View {
                         let isEditing = editingListID == list.id
                         let section = app.triageResults[list.id]
                         let error = app.triageErrors[list.id]
-                        let pulls = section?.pulls ?? []
+                        let titleMatchedPulls = list.filterPulls(section?.pulls ?? [])
                         let visiblePulls =
-                            app.triageHidePinned ? pulls.filter { !app.saved.isPinned($0.id) } : pulls
+                            app.triageHidePinned
+                            ? titleMatchedPulls.filter { !app.saved.isPinned($0.id) }
+                            : titleMatchedPulls
                         let isCanvasEmpty =
                             !isEditing
                             && (!list.isConfigured || (error == nil && section != nil && visiblePulls.isEmpty))
@@ -73,7 +75,7 @@ struct TriageView: View {
                                         TriageEmptyState(
                                             list: list,
                                             hiddenPinnedCount: list.isConfigured
-                                                ? max(0, pulls.count - visiblePulls.count)
+                                                ? max(0, titleMatchedPulls.count - visiblePulls.count)
                                                 : 0,
                                             isEditing: false,
                                             onConfigure: {
@@ -467,12 +469,15 @@ private struct TriageListCard: View {
 
     private var section: InboxSection? { app.triageResults[list.id] }
     private var error: String? { app.triageErrors[list.id] }
+    private var titleMatchedPulls: [PullSummary] {
+        list.filterPulls(section?.pulls ?? [])
+    }
     private var allPulls: [PullSummary] {
-        let pulls = section?.pulls ?? []
+        let pulls = titleMatchedPulls
         return app.triageHidePinned ? pulls.filter { !app.saved.isPinned($0.id) } : pulls
     }
     private var hiddenPinnedCount: Int {
-        max(0, (section?.pulls.count ?? 0) - allPulls.count)
+        max(0, titleMatchedPulls.count - allPulls.count)
     }
 
     private var repoPrefixStyle: RepoPrefixStyle {
@@ -554,7 +559,7 @@ private struct TriageListCard: View {
         } else {
             let shown = Array(allPulls.prefix(visibleLimit))
             let remaining = max(0, allPulls.count - shown.count)
-            LazyVStack(spacing: 0) {
+            VStack(spacing: 0) {
                 ForEach(Array(shown.enumerated()), id: \.element.id) { idx, pull in
                     if idx > 0 {
                         Rectangle()
@@ -895,9 +900,11 @@ struct TriageListEditor: View {
 
     @State private var nameDraft: String
     @State private var rawQueryDraft: String
+    @State private var titleDraft = ""
     @State private var editorWidth: CGFloat = 0
     @FocusState private var nameFocused: Bool
     @FocusState private var rawQueryFocused: Bool
+    @FocusState private var titleFocused: Bool
 
     private var stackModePicker: Bool {
         editorWidth > 0 ? editorWidth < Self.stackModeThreshold : bordered
@@ -940,9 +947,28 @@ struct TriageListEditor: View {
         }
     }
 
+    private func commitTitleDraft() {
+        let trimmed = titleDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        titleDraft = ""
+        guard !trimmed.isEmpty else { return }
+        guard !list.titleFilters.contains(where: { $0.caseInsensitiveCompare(trimmed) == .orderedSame }) else {
+            return
+        }
+        app.updateTriageList(list.id) { item in
+            item.titleFilters.append(trimmed)
+        }
+    }
+
+    private func removeTitleFilter(_ term: String) {
+        app.updateTriageList(list.id) { item in
+            item.titleFilters.removeAll { $0 == term }
+        }
+    }
+
     private func commitAll() {
         if showNameField { commitName() }
         commitRawQuery()
+        if !list.useRawQuery { commitTitleDraft() }
     }
 
     private func toggleQueryMode() {
@@ -1155,6 +1181,65 @@ struct TriageListEditor: View {
                             ) { next in
                                 app.updateTriageList(list.id) { $0.labels = next }
                             }
+                        }
+                    }
+
+                    GridRow(alignment: .top) {
+                        rowLabel("Title", topPadding: filterLabelTopPadding)
+                        filterControl(
+                            modeTitle: "Title filter mode",
+                            mode: Binding(
+                                get: { list.titleFiltersMode },
+                                set: { mode in app.updateTriageList(list.id) { $0.titleFiltersMode = mode } }
+                            )
+                        ) {
+                            VStack(alignment: .leading, spacing: 6) {
+                                TextField(
+                                    "Title substrings",
+                                    text: $titleDraft,
+                                    prompt: Text("Type substring, press Return…")
+                                )
+                                .labelsHidden()
+                                .textFieldStyle(.roundedBorder)
+                                .font(.system(size: 12))
+                                .focused($titleFocused)
+                                .onSubmit(commitTitleDraft)
+                                .onChange(of: titleFocused) { wasFocused, nowFocused in
+                                    if wasFocused && !nowFocused { commitTitleDraft() }
+                                }
+
+                                if !list.titleFilters.isEmpty {
+                                    FlowRow(spacing: 6, verticalAlignment: .center) {
+                                        ForEach(list.titleFilters, id: \.self) { term in
+                                            HStack(spacing: 4) {
+                                                Text(term)
+                                                    .font(.system(size: 12, weight: .medium))
+                                                    .foregroundStyle(Color.accentColor)
+                                                    .lineLimit(1)
+                                                Button {
+                                                    removeTitleFilter(term)
+                                                } label: {
+                                                    Image(systemName: "xmark")
+                                                        .font(.system(size: 8.5, weight: .bold))
+                                                        .foregroundStyle(Color.accentColor.opacity(0.75))
+                                                }
+                                                .buttonStyle(.plain)
+                                                .help("Remove \(term)")
+                                                .handCursor()
+                                            }
+                                            .padding(.leading, 9)
+                                            .padding(.trailing, 7)
+                                            .frame(height: 24)
+                                            .background(Color.accentColor.opacity(0.15), in: Capsule())
+                                            .overlay {
+                                                Capsule().strokeBorder(Color.accentColor.opacity(0.42))
+                                            }
+                                        }
+                                    }
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
                         }
                     }
 

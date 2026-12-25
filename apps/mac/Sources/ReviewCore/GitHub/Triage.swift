@@ -121,6 +121,10 @@ public struct TriageList: Codable, Equatable, Identifiable, Sendable {
     public var labels: [String]
     /// Whether `labels` includes or excludes those labels.
     public var labelsMode: TriageFilterMode
+    /// Optional case-insensitive PR title substrings; include matches any, exclude rejects any.
+    public var titleFilters: [String]
+    /// Whether `titleFilters` includes or excludes matching PR titles.
+    public var titleFiltersMode: TriageFilterMode
     public var drafts: TriageDraftFilter
     public var authors: TriageAuthorFilter
     public var sort: TriageSort
@@ -140,6 +144,8 @@ public struct TriageList: Codable, Equatable, Identifiable, Sendable {
         peopleMode: TriageFilterMode = .include,
         labels: [String] = [],
         labelsMode: TriageFilterMode = .include,
+        titleFilters: [String] = [],
+        titleFiltersMode: TriageFilterMode = .include,
         drafts: TriageDraftFilter = .include,
         authors: TriageAuthorFilter = .anyone,
         sort: TriageSort = .updated,
@@ -155,6 +161,8 @@ public struct TriageList: Codable, Equatable, Identifiable, Sendable {
         self.peopleMode = peopleMode
         self.labels = labels
         self.labelsMode = labelsMode
+        self.titleFilters = titleFilters
+        self.titleFiltersMode = titleFiltersMode
         self.drafts = drafts
         self.authors = authors
         self.sort = sort
@@ -164,7 +172,8 @@ public struct TriageList: Codable, Equatable, Identifiable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, repos, reposMode, people, peopleMode, labels, labelsMode, drafts, authors, sort, query,
+        case id, name, repos, reposMode, people, peopleMode, labels, labelsMode,
+            titleFilters, titleFiltersMode, drafts, authors, sort, query,
             useRawQuery, rawQuery
     }
 
@@ -178,6 +187,8 @@ public struct TriageList: Codable, Equatable, Identifiable, Sendable {
         peopleMode = try container.decodeIfPresent(TriageFilterMode.self, forKey: .peopleMode) ?? .include
         labels = try container.decodeIfPresent([String].self, forKey: .labels) ?? []
         labelsMode = try container.decodeIfPresent(TriageFilterMode.self, forKey: .labelsMode) ?? .include
+        titleFilters = try container.decodeIfPresent([String].self, forKey: .titleFilters) ?? []
+        titleFiltersMode = try container.decodeIfPresent(TriageFilterMode.self, forKey: .titleFiltersMode) ?? .include
         drafts = try container.decodeIfPresent(TriageDraftFilter.self, forKey: .drafts) ?? .include
         authors = try container.decodeIfPresent(TriageAuthorFilter.self, forKey: .authors) ?? .anyone
         sort = try container.decodeIfPresent(TriageSort.self, forKey: .sort) ?? .updated
@@ -328,6 +339,23 @@ public struct TriageList: Codable, Equatable, Identifiable, Sendable {
             terms.insert("author:\(person)", at: 3 + repos.count)
             return terms.joined(separator: " ")
         }
+    }
+
+    /// Whether a pull request title passes this list's substring filters.
+    public func matchesTitle(_ title: String) -> Bool {
+        guard !useRawQuery else { return true }
+        let terms = titleFilters
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        guard !terms.isEmpty else { return true }
+        let matched = terms.contains { title.localizedCaseInsensitiveContains($0) }
+        return titleFiltersMode == .include ? matched : !matched
+    }
+
+    /// Filters pull requests by this list's title substring rules.
+    public func filterPulls(_ pulls: [PullSummary]) -> [PullSummary] {
+        guard !useRawQuery, !titleFilters.isEmpty else { return pulls }
+        return pulls.filter { matchesTitle($0.title) }
     }
 
     /// Starter preset for a single repo or set of repos.

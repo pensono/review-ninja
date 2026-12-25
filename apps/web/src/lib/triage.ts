@@ -25,6 +25,8 @@ export interface TriageList {
   peopleMode: TriageFilterMode;
   labels: string[];
   labelsMode: TriageFilterMode;
+  titleFilters: string[];
+  titleFiltersMode: TriageFilterMode;
   drafts: TriageDraftFilter;
   authors: TriageAuthorFilter;
   sort: TriageSort;
@@ -44,6 +46,10 @@ export function createTriageList(partial: Partial<TriageList> = {}): TriageList 
     peopleMode: isTriageFilterMode(partial.peopleMode) ? partial.peopleMode : "include",
     labels: partial.labels ?? [],
     labelsMode: isTriageFilterMode(partial.labelsMode) ? partial.labelsMode : "include",
+    titleFilters: Array.isArray(partial.titleFilters)
+      ? partial.titleFilters.filter((term): term is string => typeof term === "string")
+      : [],
+    titleFiltersMode: isTriageFilterMode(partial.titleFiltersMode) ? partial.titleFiltersMode : "include",
     drafts: partial.drafts ?? "include",
     authors: partial.authors ?? "anyone",
     sort: partial.sort ?? "updated",
@@ -243,6 +249,28 @@ export function mergeTriageSearches<T extends { id: string; createdAt: string; u
   );
   const total = Math.max(pulls.length, ...results.map((result) => result.total));
   return { total, pulls: pulls.slice(0, limit) };
+}
+
+/** Whether a pull request title passes a triage list's case-insensitive substring filters. */
+export function triageMatchesTitle(
+  title: string,
+  list: Pick<TriageList, "useRawQuery" | "titleFilters" | "titleFiltersMode">,
+): boolean {
+  if (list.useRawQuery) return true;
+  const terms = list.titleFilters.map((term) => term.trim()).filter(Boolean);
+  if (terms.length === 0) return true;
+  const lower = title.toLowerCase();
+  const matched = terms.some((term) => lower.includes(term.toLowerCase()));
+  return list.titleFiltersMode === "exclude" ? !matched : matched;
+}
+
+/** Filters pull requests by a triage list's title substring rules. */
+export function filterTriagePulls<T extends { title: string }>(
+  pulls: readonly T[],
+  list: Pick<TriageList, "useRawQuery" | "titleFilters" | "titleFiltersMode">,
+): T[] {
+  if (list.useRawQuery || list.titleFilters.length === 0) return [...pulls];
+  return pulls.filter((pull) => triageMatchesTitle(pull.title, list));
 }
 
 /** Encodes a triage list's query-relevant settings into URL parameters for `/api/triage`. */

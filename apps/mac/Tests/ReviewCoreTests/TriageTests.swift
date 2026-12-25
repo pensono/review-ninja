@@ -141,8 +141,72 @@ struct TriageTests {
         #expect(decoded.reposMode == .include)
         #expect(decoded.peopleMode == .include)
         #expect(decoded.labelsMode == .include)
+        #expect(decoded.titleFilters.isEmpty)
+        #expect(decoded.titleFiltersMode == .include)
         #expect(!decoded.useRawQuery)
         #expect(decoded.rawQuery.isEmpty)
+    }
+
+    @Test func filtersPullsByTitleSubstringsCaseInsensitively() {
+        let depsFix = PullSummary(
+            id: "1",
+            ref: PullRef(owner: "acme", repo: "web", number: 1),
+            title: "fix(deps): move svgo to css-select 7",
+            url: nil,
+            state: .open,
+            isDraft: false,
+            author: nil,
+            createdAt: Date(timeIntervalSince1970: 100),
+            updatedAt: Date(timeIntervalSince1970: 500),
+            reviewDecision: nil,
+            checkState: nil
+        )
+        let depsChore = PullSummary(
+            id: "2",
+            ref: PullRef(owner: "acme", repo: "web", number: 2),
+            title: "chore(deps): override vulnerable axios",
+            url: nil,
+            state: .open,
+            isDraft: false,
+            author: nil,
+            createdAt: Date(timeIntervalSince1970: 200),
+            updatedAt: Date(timeIntervalSince1970: 400),
+            reviewDecision: nil,
+            checkState: nil
+        )
+        let scraper = PullSummary(
+            id: "3",
+            ref: PullRef(owner: "acme", repo: "web", number: 3),
+            title: "Wait out governor.wyo.gov connection-reset outages",
+            url: nil,
+            state: .open,
+            isDraft: false,
+            author: nil,
+            createdAt: Date(timeIntervalSince1970: 300),
+            updatedAt: Date(timeIntervalSince1970: 300),
+            reviewDecision: nil,
+            checkState: nil
+        )
+        let all = [depsFix, depsChore, scraper]
+
+        let includeDeps = TriageList(repos: ["acme/web"], titleFilters: ["(DEPS)"], titleFiltersMode: .include)
+        #expect(includeDeps.filterPulls(all).map(\.id) == ["1", "2"])
+
+        let includePartial = TriageList(
+            repos: ["acme/web"], titleFilters: ["svgo", "outage"], titleFiltersMode: .include)
+        #expect(includePartial.filterPulls(all).map(\.id) == ["1", "3"])
+
+        let excludeDeps = TriageList(repos: ["acme/web"], titleFilters: ["(deps)"], titleFiltersMode: .exclude)
+        #expect(excludeDeps.filterPulls(all).map(\.id) == ["3"])
+
+        let rawMode = TriageList(
+            repos: ["acme/web"],
+            titleFilters: ["(deps)"],
+            titleFiltersMode: .exclude,
+            useRawQuery: true,
+            rawQuery: "is:pr is:open repo:acme/web"
+        )
+        #expect(rawMode.filterPulls(all).map(\.id) == ["1", "2", "3"])
     }
 
     @Test func rawQueryRunsVerbatimWithEditableBaseQualifiers() {

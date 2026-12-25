@@ -11,6 +11,7 @@ import {
   Plus,
   SlidersHorizontal,
   Sparkles,
+  X,
 } from "lucide-react";
 import Link from "next/link";
 import { useMemo, useRef, useState } from "react";
@@ -41,6 +42,7 @@ import { pullQueryOptions } from "@/lib/pull-hooks";
 import { savedPullsOnly, togglePin, useSavedPulls } from "@/lib/saved-pulls";
 import {
   createTriageList,
+  filterTriagePulls,
   isTriageListConfigured,
   triageDisplayName,
   triageParams,
@@ -148,6 +150,7 @@ export function TriageListEditor({
     if (list.rawQuery) setRawDraft(list.rawQuery);
   }
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const [titleDraft, setTitleDraft] = useState("");
 
   const commitName = () => {
     const trimmed = nameDraft.trim();
@@ -164,6 +167,24 @@ export function TriageListEditor({
     }
   };
 
+  const appendTitleFilter = (base: TriageList, draft: string): TriageList => {
+    const trimmed = draft.trim();
+    if (!trimmed) return base;
+    const lower = trimmed.toLowerCase();
+    if (base.titleFilters.some((existing) => existing.toLowerCase() === lower)) return base;
+    return { ...base, titleFilters: [...base.titleFilters, trimmed] };
+  };
+
+  const commitTitleDraft = () => {
+    const next = appendTitleFilter(list, titleDraft);
+    setTitleDraft("");
+    if (next !== list) onChange(next);
+  };
+
+  const removeTitleFilter = (term: string) => {
+    onChange({ ...list, titleFilters: list.titleFilters.filter((existing) => existing !== term) });
+  };
+
   const commitAll = () => {
     let next = list;
     if (showNameField) {
@@ -173,6 +194,9 @@ export function TriageListEditor({
     if (next.useRawQuery) {
       const trimmedRaw = rawDraft.trim();
       if (trimmedRaw !== next.rawQuery) next = { ...next, rawQuery: trimmedRaw };
+    } else if (titleDraft.trim()) {
+      next = appendTitleFilter(next, titleDraft);
+      setTitleDraft("");
     }
     if (next !== list) onChange(next);
   };
@@ -340,6 +364,63 @@ export function TriageListEditor({
               listedRepos={list.reposMode === "include" ? list.repos : []}
               onChange={(labels) => onChange({ ...list, labels })}
             />
+          </div>
+
+          <span className="text-fg-2 sm:self-start sm:pt-1 sm:text-right">Title</span>
+          <div className="flex flex-col items-start gap-1.5 @[560px]:flex-row @[560px]:gap-2">
+            <select
+              aria-label="Title filter mode"
+              value={list.titleFiltersMode}
+              onChange={(event) =>
+                onChange({ ...list, titleFiltersMode: event.target.value as TriageFilterMode })
+              }
+              className="h-6 w-[88px] shrink-0 rounded-md border border-line bg-bg px-2 text-xs text-fg outline-none focus:border-accent"
+            >
+              <option value="include">Include</option>
+              <option value="exclude">Exclude</option>
+            </select>
+            <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+              <input
+                aria-label="Title substrings"
+                value={titleDraft}
+                placeholder="Type substring, press Enter…"
+                spellCheck={false}
+                autoComplete="off"
+                onChange={(event) => setTitleDraft(event.target.value)}
+                onBlur={commitTitleDraft}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    commitTitleDraft();
+                  } else if (event.key === "Backspace" && !titleDraft && list.titleFilters.length > 0) {
+                    event.preventDefault();
+                    removeTitleFilter(list.titleFilters[list.titleFilters.length - 1]);
+                  }
+                }}
+                className="selectable h-6 w-full rounded-md border border-line bg-bg px-2 text-xs text-fg outline-none placeholder:text-fg-3 focus:border-accent"
+              />
+              {list.titleFilters.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {list.titleFilters.map((term) => (
+                    <span
+                      key={term}
+                      className="inline-flex h-6 max-w-full items-center gap-1 rounded-full border border-accent/40 bg-accent-soft px-2.5 pr-1.5 text-xs font-medium text-accent"
+                    >
+                      <span className="truncate">{term}</span>
+                      <button
+                        type="button"
+                        onClick={() => removeTitleFilter(term)}
+                        aria-label={`Remove ${term}`}
+                        title={`Remove ${term}`}
+                        className="inline-flex size-3.5 shrink-0 items-center justify-center rounded-full text-accent/75 transition-colors hover:bg-accent/15 hover:text-accent"
+                      >
+                        <X size={10} aria-hidden />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
           </div>
 
           <span className="text-fg-2 sm:text-right">Drafts</span>
@@ -649,11 +730,15 @@ function TriageListCard({
   onRefresh: () => void;
 }) {
   const configured = isTriageListConfigured(list);
-  const allPulls = useMemo(() => {
-    const pulls = data?.pulls ?? [];
-    return hidePinned ? pulls.filter((p) => !pinnedIds.has(p.id)) : pulls;
-  }, [data?.pulls, hidePinned, pinnedIds]);
-  const hiddenPinnedCount = Math.max(0, (data?.pulls.length ?? 0) - allPulls.length);
+  const titleMatchedPulls = useMemo(
+    () => filterTriagePulls(data?.pulls ?? [], list),
+    [data?.pulls, list],
+  );
+  const allPulls = useMemo(
+    () => (hidePinned ? titleMatchedPulls.filter((p) => !pinnedIds.has(p.id)) : titleMatchedPulls),
+    [titleMatchedPulls, hidePinned, pinnedIds],
+  );
+  const hiddenPinnedCount = Math.max(0, titleMatchedPulls.length - allPulls.length);
   const prefixStyle: RepoPrefixStyle = useMemo(() => {
     const singleConcreteRepo =
       list.reposMode === "include" && list.repos.length === 1 && !isOrgScope(list.repos[0]);

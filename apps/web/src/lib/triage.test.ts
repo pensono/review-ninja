@@ -4,11 +4,13 @@ import { actorSearchLogin } from "./github/types";
 import { parseRepos } from "./priority";
 import {
   createTriageList,
+  filterTriagePulls,
   formatTriageTabLabel,
   isTriageListConfigured,
   mergeTriageSearches,
   triageDisplayName,
   triageFromParams,
+  triageMatchesTitle,
   triageParams,
   triageQueries,
   triageSeedRawQuery,
@@ -258,5 +260,45 @@ describe("triage", () => {
     expect(formatTriageTabLabel("core, sdk, web-client, mobile")).toBe("Core, Sdk");
     expect(formatTriageTabLabel("   ")).toBe("Untitled");
     expect(triageTabLabel(createTriageList({ name: "team frontend prs" }))).toBe("Team Frontend");
+  });
+
+  it("filters pull requests by case-insensitive title substrings (include and exclude)", () => {
+    const pulls = [
+      { id: "1", title: "fix(deps): move svgo to css-select 7" },
+      { id: "2", title: "chore(deps): override vulnerable axios" },
+      { id: "3", title: "Wait out governor.wyo.gov connection-reset outages" },
+    ];
+
+    const includeDeps = createTriageList({
+      repos: ["acme/web"],
+      titleFilters: ["(DEPS)"],
+      titleFiltersMode: "include",
+    });
+    expect(filterTriagePulls(pulls, includeDeps).map((p) => p.id)).toEqual(["1", "2"]);
+
+    const includeAny = createTriageList({
+      repos: ["acme/web"],
+      titleFilters: ["svgo", "outage"],
+      titleFiltersMode: "include",
+    });
+    expect(filterTriagePulls(pulls, includeAny).map((p) => p.id)).toEqual(["1", "3"]);
+
+    const excludeDeps = createTriageList({
+      repos: ["acme/web"],
+      titleFilters: ["(deps)"],
+      titleFiltersMode: "exclude",
+    });
+    expect(filterTriagePulls(pulls, excludeDeps).map((p) => p.id)).toEqual(["3"]);
+
+    expect(triageMatchesTitle("anything", createTriageList({ titleFilters: ["   "] }))).toBe(true);
+
+    const rawMode = createTriageList({
+      repos: ["acme/web"],
+      titleFilters: ["(deps)"],
+      titleFiltersMode: "exclude",
+      useRawQuery: true,
+      rawQuery: "is:pr is:open repo:acme/web",
+    });
+    expect(filterTriagePulls(pulls, rawMode).map((p) => p.id)).toEqual(["1", "2", "3"]);
   });
 });
