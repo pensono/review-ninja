@@ -618,13 +618,6 @@ struct StatusItems: View {
 
     var body: some View {
         HStack(spacing: 2) {
-            SyncSpinner(
-                active: !model.isSession && (model.isLoading || detail.isPartial),
-                delay: detail.isPartial ? .milliseconds(150) : .milliseconds(300),
-                immediate: model.reloadAsked,
-                keepsSpace: false
-            )
-            .help(detail.isPartial ? "Loading pull request" : "Refreshing")
             if detail.isPartial {
                 if let tone = summaryChecksTone {
                     Image(systemName: "flask")

@@ -706,6 +706,7 @@ private struct PullView: View {
         let statusCost: CGFloat = {
             guard let detail = model.detail else { return 0 }
             if detail.isPartial {
+                guard detail.summary.checkState != nil else { return 0 }
                 return (statusWidth > 0 ? statusWidth + 24 : 44) + 18
             }
             let pill: CGFloat
@@ -714,7 +715,7 @@ private struct PullView: View {
             } else {
                 let checks: CGFloat = detail.checks.isEmpty ? 0 : (detail.checksBadge.count != nil ? 40 : 30)
                 let otherBots = detail.bots.filter { !reviewingBots.contains($0.name) }.count
-                pill = 36 + checks + 48 + CGFloat(otherBots) * 32
+                pill = 12 + checks + 48 + CGFloat(otherBots) * 32
             }
             return pill + 18
         }()
@@ -1047,12 +1048,10 @@ private struct PullView: View {
                 ToolbarSpacer(.fixed)
             }
         }
-        if !fold.status {
+        if !fold.status, let detail = model.detail, !detail.isPartial || detail.summary.checkState != nil {
             ToolbarItem {
-                if let detail = model.detail {
-                    StatusItems(app: app, model: model, detail: detail)
-                        .measureWidth { statusWidth = $0 }
-                }
+                StatusItems(app: app, model: model, detail: detail)
+                    .measureWidth { statusWidth = $0 }
             }
             if #available(macOS 26, *) {
                 ToolbarSpacer(.fixed)
