@@ -7,123 +7,49 @@ import SwiftUI
 struct HeaderActionButton: View {
     let app: AppModel
     let model: PullModel
-
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.controlActiveState) private var controlActiveState
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    @State private var presentedState: VisualState?
     @State private var displayedWidth: CGFloat = 0
+    @State private var widthTask: Task<Void, Never>?
     @State private var lastPullID: String?
     @State private var snapNextWidth = false
-
-    private enum Tone: Equatable {
-        case neutral
-        case accent
-        case merge
-        case warning
-        case draft
-        case merged
-
-        var isProminent: Bool { self != .neutral }
-
-        var tintColor: Color {
-            switch self {
-            case .neutral: .clear
-            case .accent: .accentColor
-            case .merge: .merge
-            case .warning: .warning
-            case .draft: .draft
-            case .merged: .merged
-            }
-        }
-    }
-
-    private struct VisualState: Equatable {
-        let text: String
-        let transitionKey: String
-        let tone: Tone
-        let isBusy: Bool
-        let spinnerUsesSystemScheme: Bool
-    }
-
-    private struct ChangeToken: Equatable {
-        let pullID: String?
-        let state: VisualState
-    }
 
     private var activeMergeActivity: PullModel.MergeActivity? {
         model.mergeActivity ?? (model.isSlow(.draft(false)) ? .readying : nil)
     }
 
-    private var pillHeight: CGFloat {
-        if #available(macOS 26, *) { return 32 }
-        return 26
-    }
-
-    private var horizontalPadding: CGFloat {
-        if #available(macOS 26, *) { return 14 }
-        return 12
-    }
-
     private var morphAnimation: Animation {
         reduceMotion
             ? .easeInOut(duration: 0.16)
-            : .spring(duration: 0.42, bounce: 0.15)
+            : .easeOut(duration: 0.24)
     }
 
-    @ViewBuilder
-    private func applyMorphTransition<V: View>(_ view: V, active: Bool) -> some View {
-        if !active {
-            view.transition(.identity)
-        } else if reduceMotion {
-            view.transition(.opacity)
-        } else if #available(macOS 15, *) {
-            view.transition(.blurReplace)
-        } else {
-            view.transition(.opacity.combined(with: .scale(scale: 0.94)))
+    private func animateWidth(to target: CGFloat) {
+        widthTask?.cancel()
+        widthTask = nil
+        let start = displayedWidth
+        guard start > 0, abs(target - start) > 0.5 else {
+            displayedWidth = target
+            return
         }
-    }
-
-    private func visualState(
-        detail: PullDetail?, action: HeaderAction, merge: MergeButton, activity: PullModel.MergeActivity?
-    ) -> VisualState {
-        let text = activity?.label ?? Self.labelText(for: detail, mergeOptions: model.mergeOptions)
-        let pending = detail?.pendingCommentCount ?? 0
-        let transitionKey: String
-        if activity == nil, case .review = action, pending > 0 {
-            transitionKey = "review-pending"
-        } else {
-            transitionKey = text
-        }
-        let tone: Tone
-        if let activity {
-            switch activity {
-            case .merging: tone = .merge
-            case .enablingAutoMerge, .readying: tone = .accent
-            case .disablingAutoMerge: tone = .neutral
+        let duration: Double = reduceMotion ? 0.16 : 0.32
+        widthTask = Task { @MainActor in
+            let begin = ContinuousClock.now
+            while !Task.isCancelled {
+                let elapsed = begin.duration(to: .now)
+                let seconds = Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) * 1e-18
+                let t = min(max(seconds / duration, 0), 1)
+                let eased = 1 - pow(1 - t, 3)
+                displayedWidth = start + (target - start) * eased
+                if t >= 1 { break }
+                try? await Task.sleep(for: .milliseconds(8))
             }
-        } else {
-            switch action {
-            case .review: tone = .accent
-            case .approved: tone = .merge
-            case .merge:
-                switch merge {
-                case .conflicts: tone = .warning
-                case .draft: tone = .draft
-                case .ready, .autoMerging: tone = .merge
-                case .merge, .enableAutoMerge: tone = .neutral
-                }
-            case .merged: tone = .merged
+            if !Task.isCancelled {
+                displayedWidth = target
+                widthTask = nil
             }
         }
-        return VisualState(
-            text: text,
-            transitionKey: transitionKey,
-            tone: tone,
-            isBusy: activity != nil,
-            spinnerUsesSystemScheme: activity == .disablingAutoMerge
-        )
     }
 
     var body: some View {
@@ -134,62 +60,66 @@ struct HeaderActionButton: View {
         let showsMerge = isReady && detail?.showsMergeInPopover == true
         let button = mergeButton(options: model.mergeOptions, isDraft: detail?.summary.isDraft == true)
         let activity = activeMergeActivity
-        let targetState = visualState(detail: detail, action: action, merge: button, activity: activity)
-        let shownState = presentedState ?? targetState
-        let token = ChangeToken(pullID: pullID, state: targetState)
+        let text = activity?.label ?? Self.labelText(for: detail, mergeOptions: model.mergeOptions)
+        let pending = detail?.pendingCommentCount ?? 0
+        let transitionKey = (activity == nil && isReviewAction(action) && pending > 0) ? "review-pending" : text
+        let labelAnimation: Animation? = (pullID != lastPullID || snapNextWidth) ? nil : morphAnimation
 
-        Button {
-            guard activity == nil else { return }
-            app.showReview.toggle()
-        } label: {
-            labelRow(for: shownState, animated: true)
-                .frame(width: displayedWidth > 0 ? displayedWidth : nil, height: pillHeight)
-                .clipShape(Capsule())
-        }
-        .buttonStyle(
-            LiquidActionPillStyle(
-                tone: shownState.tone,
-                isDisabled: !isReady,
-                activeState: controlActiveState,
-                colorScheme: colorScheme
-            )
-        )
-        .background {
-            labelRow(for: targetState, animated: false)
-                .hidden()
-                .allowsHitTesting(false)
-                .onGeometryChange(for: CGFloat.self) { proxy in
-                    ceil(proxy.size.width)
-                } action: { newWidth in
-                    guard newWidth > 0 else { return }
-                    if displayedWidth == 0 || pullID != lastPullID || snapNextWidth {
-                        displayedWidth = newWidth
-                        snapNextWidth = false
-                    } else if abs(newWidth - displayedWidth) > 0.5 {
-                        withAnimation(morphAnimation) {
-                            displayedWidth = newWidth
+        styled(
+            Button {
+                guard activity == nil else { return }
+                app.showReview.toggle()
+            } label: {
+                ZStack {
+                    applyLabelTransition(
+                        labelContent(text: text, activity: activity)
+                            .id(transitionKey)
+                    )
+                }
+                .animation(labelAnimation, value: transitionKey)
+                .frame(width: displayedWidth > 0 ? displayedWidth : nil)
+                .clipped()
+                .background {
+                    labelContent(text: text, activity: activity)
+                        .fixedSize()
+                        .hidden()
+                        .allowsHitTesting(false)
+                        .onGeometryChange(for: CGFloat.self) { proxy in
+                            ceil(proxy.size.width)
+                        } action: { newWidth in
+                            guard newWidth > 0 else { return }
+                            if displayedWidth == 0 || pullID != lastPullID || snapNextWidth {
+                                widthTask?.cancel()
+                                widthTask = nil
+                                lastPullID = pullID
+                                snapNextWidth = false
+                                displayedWidth = newWidth
+                            } else if abs(newWidth - displayedWidth) > 0.5 {
+                                animateWidth(to: newWidth)
+                            }
                         }
-                    }
                 }
-        }
-        .onAppear {
-            lastPullID = pullID
-            presentedState = targetState
-        }
-        .onChange(of: token) { _, next in
-            if next.pullID != lastPullID {
-                lastPullID = next.pullID
-                presentedState = next.state
-                snapNextWidth = true
-            } else {
-                snapNextWidth = false
-                withAnimation(morphAnimation) {
-                    presentedState = next.state
-                }
-            }
-        }
+            },
+            action: action, merge: button, activity: activity
+        )
         .help(activity?.label ?? help(action, merge: button))
         .disabled(!isReady)
+        .onAppear { lastPullID = pullID }
+        .onDisappear {
+            widthTask?.cancel()
+            widthTask = nil
+        }
+        .onChange(of: pullID) { _, next in
+            if next != lastPullID {
+                widthTask?.cancel()
+                widthTask = nil
+                lastPullID = next
+                snapNextWidth = true
+            }
+        }
+        .onChange(of: transitionKey) { _, _ in
+            if pullID == lastPullID { snapNextWidth = false }
+        }
         .task(id: "\(showsMerge):\(detail?.headOid ?? "")") {
             if showsMerge { await model.loadMergeOptions() }
         }
@@ -204,75 +134,41 @@ struct HeaderActionButton: View {
         }
     }
 
-    @ViewBuilder
-    private func labelRow(for state: VisualState, animated: Bool) -> some View {
-        let fgAlpha: Double = controlActiveState == .inactive ? 0.85 : 1.0
-        let fgColor: Color = state.tone.isProminent
-            ? Color.white.opacity(fgAlpha)
-            : Color.primary.opacity(fgAlpha)
-
-        HStack(spacing: 6) {
-            if state.isBusy {
-                applyMorphTransition(
-                    ProgressView()
-                        .controlSize(.small)
-                        .scaleEffect(0.7)
-                        .frame(width: 12, height: 12)
-                        .environment(
-                            \.colorScheme,
-                            state.spinnerUsesSystemScheme ? colorScheme : .dark
-                        ),
-                    active: animated
-                )
-            }
-            applyMorphTransition(
-                Text(state.text)
-                    .font(.system(size: 13, weight: .medium))
-                    .lineLimit(1)
-                    .contentTransition(.numericText())
-                    .id(state.transitionKey),
-                active: animated
-            )
-        }
-        .foregroundStyle(fgColor)
-        .padding(.horizontal, horizontalPadding)
-        .fixedSize(horizontal: true, vertical: false)
+    private func isReviewAction(_ action: HeaderAction) -> Bool {
+        if case .review = action { return true }
+        return false
     }
 
-    private struct LiquidActionPillStyle: ButtonStyle {
-        let tone: Tone
-        let isDisabled: Bool
-        let activeState: ControlActiveState
-        let colorScheme: ColorScheme
-
-        func makeBody(configuration: Configuration) -> some View {
-            let pressed = configuration.isPressed && !isDisabled
-            if #available(macOS 26, *) {
-                configuration.label
-                    .contentShape(Capsule())
-                    .glassEffect(
-                        .regular.tint(tone.tintColor).interactive(!isDisabled),
-                        in: .capsule
-                    )
-                    .opacity(isDisabled ? 0.48 : (activeState == .inactive && tone.isProminent ? 0.86 : 1))
-            } else {
-                let neutralFill: Color = colorScheme == .dark
-                    ? Color.white.opacity(pressed ? 0.16 : 0.11)
-                    : Color.black.opacity(pressed ? 0.09 : 0.05)
-                let fill: Color = tone.isProminent ? tone.tintColor : neutralFill
-                let rim: Color = tone.isProminent
-                    ? Color.white.opacity(0.22)
-                    : Color(nsColor: .separatorColor).opacity(0.85)
-                configuration.label
-                    .background(Capsule().fill(fill))
-                    .overlay { Capsule().strokeBorder(rim, lineWidth: 0.75) }
-                    .brightness(pressed && tone.isProminent ? -0.06 : 0)
-                    .scaleEffect(pressed ? 0.97 : 1)
-                    .animation(.easeOut(duration: 0.12), value: pressed)
-                    .contentShape(Capsule())
-                    .opacity(isDisabled ? 0.48 : 1)
-            }
+    @ViewBuilder
+    private func applyLabelTransition<V: View>(_ view: V) -> some View {
+        if reduceMotion {
+            view.transition(.opacity)
+        } else if #available(macOS 15, *) {
+            view.transition(.blurReplace)
+        } else {
+            view.transition(.opacity)
         }
+    }
+
+    @ViewBuilder
+    private func labelContent(text: String, activity: PullModel.MergeActivity?) -> some View {
+        HStack(spacing: 6) {
+            if let activity {
+                ProgressView()
+                    .controlSize(.small)
+                    .scaleEffect(0.7)
+                    .frame(width: 12, height: 12)
+                    .environment(
+                        \.colorScheme,
+                        activity == .disablingAutoMerge ? colorScheme : .dark
+                    )
+            }
+            Text(text)
+                .lineLimit(1)
+                .contentTransition(.numericText())
+        }
+        .padding(.horizontal, 6)
+        .fixedSize(horizontal: true, vertical: false)
     }
 
     static func labelText(for detail: PullDetail?, mergeOptions: MergeOptions?) -> String {
@@ -346,6 +242,41 @@ struct HeaderActionButton: View {
         case .merged:
             let verb = model.detail?.viewerHasReviewed == true ? "Update" : "Submit"
             return "This has merged. \(verb) a review anyway (R)"
+        }
+    }
+
+    private func buttonTone(
+        action: HeaderAction, merge: MergeButton, activity: PullModel.MergeActivity?
+    ) -> (prominent: Bool, tint: Color?) {
+        if let activity {
+            switch activity {
+            case .merging: return (true, .merge)
+            case .enablingAutoMerge, .readying: return (true, nil)
+            case .disablingAutoMerge: return (false, nil)
+            }
+        }
+        switch action {
+        case .review: return (true, nil)
+        case .approved: return (true, .merge)
+        case .merge:
+            switch merge {
+            case .conflicts: return (true, .warning)
+            case .draft: return (true, .draft)
+            case .ready, .autoMerging: return (true, .merge)
+            case .merge, .enableAutoMerge: return (false, nil)
+            }
+        case .merged: return (true, .merged)
+        }
+    }
+
+    @ViewBuilder private func styled(
+        _ button: some View, action: HeaderAction, merge: MergeButton, activity: PullModel.MergeActivity?
+    ) -> some View {
+        let tone = buttonTone(action: action, merge: merge, activity: activity)
+        if tone.prominent {
+            button.buttonStyle(.borderedProminent).tint(tone.tint)
+        } else {
+            button
         }
     }
 }
