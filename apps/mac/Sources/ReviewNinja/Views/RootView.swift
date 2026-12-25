@@ -1083,9 +1083,14 @@ private struct PullView: View {
         if !fold.primaryAction {
             if #available(macOS 26, *) {
                 ToolbarSpacer(.fixed, placement: .primaryAction)
-            }
-            ToolbarItem(placement: .primaryAction) {
-                HeaderActionButton(app: app, model: model)
+                ToolbarItem(placement: .primaryAction) {
+                    HeaderActionButton(app: app, model: model)
+                }
+                .sharedBackgroundVisibility(.hidden)
+            } else {
+                ToolbarItem(placement: .primaryAction) {
+                    HeaderActionButton(app: app, model: model)
+                }
             }
         }
     }

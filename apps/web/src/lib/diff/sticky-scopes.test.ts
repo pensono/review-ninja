@@ -152,6 +152,48 @@ describe("computeStickyScopes (VS Code models)", () => {
     ]);
   });
 
+  it("folding model includes both the top signature line and the opening brace line for multiline headers", () => {
+    const ts = fileDiff(
+      [
+        "export async function searchTariffs(", // 0
+        "  query: string,", // 1
+        "  options: SearchOptions,", // 2
+        "): Promise<TariffSearchResult> {", // 3
+        "  if (", // 4
+        "    options.chapter &&", // 5
+        "    options.section", // 6
+        "  ) {", // 7
+        "    return options.chapter;", // 8
+        "  }", // 9
+        "}", // 10
+      ],
+      "src/search.ts",
+    );
+    expect(computeStickyScopes(ts.diff, ts.path, "folding").new).toEqual([
+      { headerRow: 0, endRow: 10, depth: 0 },
+      { headerRow: 3, endRow: 10, depth: 1 },
+      { headerRow: 4, endRow: 9, depth: 2 },
+      { headerRow: 7, endRow: 9, depth: 3 },
+    ]);
+
+    const py = fileDiff(
+      [
+        "async def run(", // 0
+        "    self,", // 1
+        "    x: int,", // 2
+        ") -> int:", // 3
+        "    if x > 0:", // 4
+        "        return x", // 5
+      ],
+      "worker.py",
+    );
+    expect(computeStickyScopes(py.diff, py.path, "folding").new).toEqual([
+      { headerRow: 0, endRow: 5, depth: 0 },
+      { headerRow: 3, endRow: 5, depth: 1 },
+      { headerRow: 4, endRow: 5, depth: 2 },
+    ]);
+  });
+
   it("handles Rust lifetimes, where clauses, and Python/Markdown scopes", () => {
     const rust = fileDiff(
       [

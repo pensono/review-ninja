@@ -7,44 +7,187 @@ import SwiftUI
 struct HeaderActionButton: View {
     let app: AppModel
     let model: PullModel
+
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.controlActiveState) private var controlActiveState
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    @State private var presentedState: VisualState?
+    @State private var displayedWidth: CGFloat = 0
+    @State private var lastPullID: String?
+    @State private var snapNextWidth = false
+
+    private enum Tone: Equatable {
+        case neutral
+        case accent
+        case merge
+        case warning
+        case draft
+        case merged
+
+        var isProminent: Bool { self != .neutral }
+
+        var tintColor: Color {
+            switch self {
+            case .neutral: .clear
+            case .accent: .accentColor
+            case .merge: .merge
+            case .warning: .warning
+            case .draft: .draft
+            case .merged: .merged
+            }
+        }
+    }
+
+    private struct VisualState: Equatable {
+        let text: String
+        let transitionKey: String
+        let tone: Tone
+        let isBusy: Bool
+        let spinnerUsesSystemScheme: Bool
+    }
+
+    private struct ChangeToken: Equatable {
+        let pullID: String?
+        let state: VisualState
+    }
 
     private var activeMergeActivity: PullModel.MergeActivity? {
         model.mergeActivity ?? (model.isSlow(.draft(false)) ? .readying : nil)
     }
 
+    private var pillHeight: CGFloat {
+        if #available(macOS 26, *) { return 32 }
+        return 26
+    }
+
+    private var horizontalPadding: CGFloat {
+        if #available(macOS 26, *) { return 14 }
+        return 12
+    }
+
+    private var morphAnimation: Animation {
+        reduceMotion
+            ? .easeInOut(duration: 0.16)
+            : .spring(duration: 0.42, bounce: 0.15)
+    }
+
+    @ViewBuilder
+    private func applyMorphTransition<V: View>(_ view: V, active: Bool) -> some View {
+        if !active {
+            view.transition(.identity)
+        } else if reduceMotion {
+            view.transition(.opacity)
+        } else if #available(macOS 15, *) {
+            view.transition(.blurReplace)
+        } else {
+            view.transition(.opacity.combined(with: .scale(scale: 0.94)))
+        }
+    }
+
+    private func visualState(
+        detail: PullDetail?, action: HeaderAction, merge: MergeButton, activity: PullModel.MergeActivity?
+    ) -> VisualState {
+        let text = activity?.label ?? Self.labelText(for: detail, mergeOptions: model.mergeOptions)
+        let pending = detail?.pendingCommentCount ?? 0
+        let transitionKey: String
+        if activity == nil, case .review = action, pending > 0 {
+            transitionKey = "review-pending"
+        } else {
+            transitionKey = text
+        }
+        let tone: Tone
+        if let activity {
+            switch activity {
+            case .merging: tone = .merge
+            case .enablingAutoMerge, .readying: tone = .accent
+            case .disablingAutoMerge: tone = .neutral
+            }
+        } else {
+            switch action {
+            case .review: tone = .accent
+            case .approved: tone = .merge
+            case .merge:
+                switch merge {
+                case .conflicts: tone = .warning
+                case .draft: tone = .draft
+                case .ready, .autoMerging: tone = .merge
+                case .merge, .enableAutoMerge: tone = .neutral
+                }
+            case .merged: tone = .merged
+            }
+        }
+        return VisualState(
+            text: text,
+            transitionKey: transitionKey,
+            tone: tone,
+            isBusy: activity != nil,
+            spinnerUsesSystemScheme: activity == .disablingAutoMerge
+        )
+    }
+
     var body: some View {
         let detail = model.detail
+        let pullID = detail?.summary.id
         let isReady = detail != nil && detail?.isPartial == false
         let action = detail?.headerAction ?? .review(update: false)
         let showsMerge = isReady && detail?.showsMergeInPopover == true
         let button = mergeButton(options: model.mergeOptions, isDraft: detail?.summary.isDraft == true)
         let activity = activeMergeActivity
-        styled(
-            Button {
-                guard activity == nil else { return }
-                app.showReview.toggle()
-            } label: {
-                if let activity {
-                    HStack(spacing: 6) {
-                        ProgressView()
-                            .controlSize(.small)
-                            .scaleEffect(0.7)
-                            .frame(width: 12, height: 12)
-                            .environment(
-                                \.colorScheme,
-                                activity == .disablingAutoMerge ? colorScheme : .dark
-                            )
-                        Text(activity.label)
-                    }
-                    .padding(.horizontal, 6)
-                } else {
-                    Text(Self.labelText(for: detail, mergeOptions: model.mergeOptions))
-                        .padding(.horizontal, 6)
-                }
-            },
-            action: action, merge: button, activity: activity
+        let targetState = visualState(detail: detail, action: action, merge: button, activity: activity)
+        let shownState = presentedState ?? targetState
+        let token = ChangeToken(pullID: pullID, state: targetState)
+
+        Button {
+            guard activity == nil else { return }
+            app.showReview.toggle()
+        } label: {
+            labelRow(for: shownState, animated: true)
+                .frame(width: displayedWidth > 0 ? displayedWidth : nil, height: pillHeight)
+                .clipShape(Capsule())
+        }
+        .buttonStyle(
+            LiquidActionPillStyle(
+                tone: shownState.tone,
+                isDisabled: !isReady,
+                activeState: controlActiveState,
+                colorScheme: colorScheme
+            )
         )
+        .background {
+            labelRow(for: targetState, animated: false)
+                .hidden()
+                .allowsHitTesting(false)
+                .onGeometryChange(for: CGFloat.self) { proxy in
+                    ceil(proxy.size.width)
+                } action: { newWidth in
+                    guard newWidth > 0 else { return }
+                    if displayedWidth == 0 || pullID != lastPullID || snapNextWidth {
+                        displayedWidth = newWidth
+                        snapNextWidth = false
+                    } else if abs(newWidth - displayedWidth) > 0.5 {
+                        withAnimation(morphAnimation) {
+                            displayedWidth = newWidth
+                        }
+                    }
+                }
+        }
+        .onAppear {
+            lastPullID = pullID
+            presentedState = targetState
+        }
+        .onChange(of: token) { _, next in
+            if next.pullID != lastPullID {
+                lastPullID = next.pullID
+                presentedState = next.state
+                snapNextWidth = true
+            } else {
+                snapNextWidth = false
+                withAnimation(morphAnimation) {
+                    presentedState = next.state
+                }
+            }
+        }
         .help(activity?.label ?? help(action, merge: button))
         .disabled(!isReady)
         .task(id: "\(showsMerge):\(detail?.headOid ?? "")") {
@@ -58,6 +201,77 @@ struct HeaderActionButton: View {
             arrowEdge: .bottom
         ) {
             HeaderActionPopoverContent(app: app, model: model)
+        }
+    }
+
+    @ViewBuilder
+    private func labelRow(for state: VisualState, animated: Bool) -> some View {
+        let fgAlpha: Double = controlActiveState == .inactive ? 0.85 : 1.0
+        let fgColor: Color = state.tone.isProminent
+            ? Color.white.opacity(fgAlpha)
+            : Color.primary.opacity(fgAlpha)
+
+        HStack(spacing: 6) {
+            if state.isBusy {
+                applyMorphTransition(
+                    ProgressView()
+                        .controlSize(.small)
+                        .scaleEffect(0.7)
+                        .frame(width: 12, height: 12)
+                        .environment(
+                            \.colorScheme,
+                            state.spinnerUsesSystemScheme ? colorScheme : .dark
+                        ),
+                    active: animated
+                )
+            }
+            applyMorphTransition(
+                Text(state.text)
+                    .font(.system(size: 13, weight: .medium))
+                    .lineLimit(1)
+                    .contentTransition(.numericText())
+                    .id(state.transitionKey),
+                active: animated
+            )
+        }
+        .foregroundStyle(fgColor)
+        .padding(.horizontal, horizontalPadding)
+        .fixedSize(horizontal: true, vertical: false)
+    }
+
+    private struct LiquidActionPillStyle: ButtonStyle {
+        let tone: Tone
+        let isDisabled: Bool
+        let activeState: ControlActiveState
+        let colorScheme: ColorScheme
+
+        func makeBody(configuration: Configuration) -> some View {
+            let pressed = configuration.isPressed && !isDisabled
+            if #available(macOS 26, *) {
+                configuration.label
+                    .contentShape(Capsule())
+                    .glassEffect(
+                        .regular.tint(tone.tintColor).interactive(!isDisabled),
+                        in: .capsule
+                    )
+                    .opacity(isDisabled ? 0.48 : (activeState == .inactive && tone.isProminent ? 0.86 : 1))
+            } else {
+                let neutralFill: Color = colorScheme == .dark
+                    ? Color.white.opacity(pressed ? 0.16 : 0.11)
+                    : Color.black.opacity(pressed ? 0.09 : 0.05)
+                let fill: Color = tone.isProminent ? tone.tintColor : neutralFill
+                let rim: Color = tone.isProminent
+                    ? Color.white.opacity(0.22)
+                    : Color(nsColor: .separatorColor).opacity(0.85)
+                configuration.label
+                    .background(Capsule().fill(fill))
+                    .overlay { Capsule().strokeBorder(rim, lineWidth: 0.75) }
+                    .brightness(pressed && tone.isProminent ? -0.06 : 0)
+                    .scaleEffect(pressed ? 0.97 : 1)
+                    .animation(.easeOut(duration: 0.12), value: pressed)
+                    .contentShape(Capsule())
+                    .opacity(isDisabled ? 0.48 : 1)
+            }
         }
     }
 
@@ -132,31 +346,6 @@ struct HeaderActionButton: View {
         case .merged:
             let verb = model.detail?.viewerHasReviewed == true ? "Update" : "Submit"
             return "This has merged. \(verb) a review anyway (R)"
-        }
-    }
-
-    @ViewBuilder private func styled(
-        _ button: some View, action: HeaderAction, merge: MergeButton, activity: PullModel.MergeActivity?
-    ) -> some View {
-        if let activity {
-            switch activity {
-            case .merging: button.buttonStyle(.borderedProminent).tint(.merge)
-            case .enablingAutoMerge, .readying: button.buttonStyle(.borderedProminent)
-            case .disablingAutoMerge: button
-            }
-        } else {
-            switch action {
-            case .review: button.buttonStyle(.borderedProminent)
-            case .approved: button.buttonStyle(.borderedProminent).tint(.merge)
-            case .merge:
-                switch merge {
-                case .conflicts: button.buttonStyle(.borderedProminent).tint(.warning)
-                case .draft: button.buttonStyle(.borderedProminent).tint(.draft)
-                case .ready, .autoMerging: button.buttonStyle(.borderedProminent).tint(.merge)
-                case .merge, .enableAutoMerge: button
-                }
-            case .merged: button.buttonStyle(.borderedProminent).tint(.merged)
-            }
         }
     }
 }

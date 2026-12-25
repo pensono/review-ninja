@@ -1078,7 +1078,11 @@ private func scanFoldingSegment(_ rows: [SideRow], mode: LanguageMode) -> [Stick
     switch mode {
     case .markdown:
         return regions + scanMarkdownSegment(rows)
-    case .python, .yaml, .ruby:
+    case .python:
+        return regions + scanPythonSegment(rows) + scanIndentationSegment(rows)
+    case .ruby:
+        return regions + scanRubySegment(rows) + scanIndentationSegment(rows)
+    case .yaml:
         return regions + scanIndentationSegment(rows)
     case .json:
         return regions + scanJsonSegment(rows)
@@ -1089,23 +1093,51 @@ private func scanFoldingSegment(_ rows: [SideRow], mode: LanguageMode) -> [Stick
     let lang: BraceLang =
         if case .brace(let l) = mode { l } else { .cstyle }
     var scopes = regions
+    switch mode {
+    case .brace(let l):
+        scopes.append(contentsOf: scanBraceSegment(rows, lang: l))
+    case .css:
+        scopes.append(contentsOf: scanCssSegment(rows))
+    default:
+        break
+    }
+
     var state = LineScanState()
-    var stack: [(headerRow: Int, kind: UInt8)] = []
+    var stack: [(headerRow: Int, extraHeaderRow: Int?, kind: UInt8)] = []
+    var parenStack: [Int] = []
     let lbrace = UInt8(ascii: "{")
     let rbrace = UInt8(ascii: "}")
     let lbrack = UInt8(ascii: "[")
     let rbrack = UInt8(ascii: "]")
+    let lparen = UInt8(ascii: "(")
+    let rparen = UInt8(ascii: ")")
+    let semi = UInt8(ascii: ";")
 
     for row in rows {
         let (code, _) = scanCodeLine(row.text, lang: lang, state: &state)
+        var lineClosedParenStart: Int?
         for ch in code.utf8 {
-            if ch == lbrace || ch == lbrack {
-                stack.append((headerRow: row.index, kind: ch))
+            if ch == lparen {
+                parenStack.append(row.index)
+            } else if ch == rparen {
+                if let opened = parenStack.popLast(), opened < row.index {
+                    lineClosedParenStart = opened
+                }
+            } else if ch == semi {
+                lineClosedParenStart = nil
+            } else if ch == lbrace || ch == lbrack {
+                let extra = ch == lbrace ? lineClosedParenStart : nil
+                lineClosedParenStart = nil
+                stack.append((headerRow: row.index, extraHeaderRow: extra, kind: ch))
             } else if ch == rbrace || ch == rbrack {
+                lineClosedParenStart = nil
                 let expected = ch == rbrace ? lbrace : lbrack
                 if let matchIdx = stack.lastIndex(where: { $0.kind == expected }) {
                     let closed = stack.remove(at: matchIdx)
                     if row.index > closed.headerRow {
+                        if let extra = closed.extraHeaderRow, extra < closed.headerRow {
+                            scopes.append(StickyScope(headerRow: extra, endRow: row.index, depth: matchIdx))
+                        }
                         scopes.append(StickyScope(headerRow: closed.headerRow, endRow: row.index, depth: matchIdx))
                     }
                 }

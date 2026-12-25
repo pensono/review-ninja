@@ -127,6 +127,45 @@ struct StickyScopesTests {
         #expect(computeStickyScopes(plain, path: "notes.txt", model: .indentation).new == expectedPlain)
     }
 
+    @Test func foldingModelIncludesBothTopSignatureLineAndBraceLineForMultilineHeaders() {
+        let ts = makeDiff([
+            "export async function searchTariffs(", // 0
+            "  query: string,", // 1
+            "  options: SearchOptions,", // 2
+            "): Promise<TariffSearchResult> {", // 3
+            "  if (", // 4
+            "    options.chapter &&", // 5
+            "    options.section", // 6
+            "  ) {", // 7
+            "    return options.chapter;", // 8
+            "  }", // 9
+            "}", // 10
+        ])
+
+        #expect(
+            computeStickyScopes(ts, path: "src/search.ts", model: .folding).new == [
+                StickyScope(headerRow: 0, endRow: 10, depth: 0),
+                StickyScope(headerRow: 3, endRow: 10, depth: 1),
+                StickyScope(headerRow: 4, endRow: 9, depth: 2),
+                StickyScope(headerRow: 7, endRow: 9, depth: 3),
+            ])
+
+        let py = makeDiff([
+            "async def run(", // 0
+            "    self,", // 1
+            "    x: int,", // 2
+            ") -> int:", // 3
+            "    if x > 0:", // 4
+            "        return x", // 5
+        ])
+        #expect(
+            computeStickyScopes(py, path: "worker.py", model: .folding).new == [
+                StickyScope(headerRow: 0, endRow: 5, depth: 0),
+                StickyScope(headerRow: 3, endRow: 5, depth: 1),
+                StickyScope(headerRow: 4, endRow: 5, depth: 2),
+            ])
+    }
+
     @Test func tracksRustPythonAndMarkdownScopes() {
         let rust = makeDiff([
             "impl<'a, T> Parser<'a, T>", // 0

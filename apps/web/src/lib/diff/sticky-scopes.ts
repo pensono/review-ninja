@@ -1147,27 +1147,50 @@ function scanFoldingSegment(rows: SideRow[], mode: LanguageMode): StickyScope[] 
   const regions = scanRegionMarkers(rows);
 
   if (mode.kind === "markdown") return [...regions, ...scanMarkdownSegment(rows)];
-  if (mode.kind === "python" || mode.kind === "yaml" || mode.kind === "ruby") {
-    return [...regions, ...scanIndentationSegment(rows)];
-  }
+  if (mode.kind === "python") return [...regions, ...scanPythonSegment(rows), ...scanIndentationSegment(rows)];
+  if (mode.kind === "ruby") return [...regions, ...scanRubySegment(rows), ...scanIndentationSegment(rows)];
+  if (mode.kind === "yaml") return [...regions, ...scanIndentationSegment(rows)];
   if (mode.kind === "json") return [...regions, ...scanJsonSegment(rows)];
 
   const lang: BraceLang = mode.kind === "brace" ? mode.lang : "cstyle";
   const scopes: StickyScope[] = [...regions];
+  if (mode.kind === "brace") {
+    scopes.push(...scanBraceSegment(rows, mode.lang));
+  } else if (mode.kind === "css") {
+    scopes.push(...scanCssSegment(rows));
+  }
+
   const state: LineScanState = { blockCommentDepth: 0, multilineQuote: null, parenDepth: 0, bracketDepth: 0 };
-  const stack: Array<{ headerRow: number; kind: "{" | "[" }> = [];
+  const stack: Array<{ headerRow: number; extraHeaderRow: number | null; kind: "{" | "[" }> = [];
+  const parenStack: number[] = [];
 
   for (const row of rows) {
     const { code } = scanCodeLine(row.text, lang, state);
+    let lineClosedParenStart: number | null = null;
     for (const ch of code) {
-      if (ch === "{" || ch === "[") {
-        stack.push({ headerRow: row.index, kind: ch });
+      if (ch === "(") {
+        parenStack.push(row.index);
+      } else if (ch === ")") {
+        const opened = parenStack.pop();
+        if (opened !== undefined && opened < row.index) {
+          lineClosedParenStart = opened;
+        }
+      } else if (ch === ";") {
+        lineClosedParenStart = null;
+      } else if (ch === "{" || ch === "[") {
+        const extraHeaderRow = ch === "{" ? lineClosedParenStart : null;
+        lineClosedParenStart = null;
+        stack.push({ headerRow: row.index, extraHeaderRow, kind: ch });
       } else if (ch === "}" || ch === "]") {
+        lineClosedParenStart = null;
         const expected = ch === "}" ? "{" : "[";
         for (let k = stack.length - 1; k >= 0; k--) {
           if (stack[k].kind === expected) {
             const [closed] = stack.splice(k, 1);
             if (row.index > closed.headerRow) {
+              if (closed.extraHeaderRow !== null && closed.extraHeaderRow < closed.headerRow) {
+                scopes.push({ headerRow: closed.extraHeaderRow, endRow: row.index, depth: k });
+              }
               scopes.push({ headerRow: closed.headerRow, endRow: row.index, depth: k });
             }
             break;

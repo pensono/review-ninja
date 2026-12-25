@@ -12,7 +12,7 @@ import {
   Rows2,
   WrapText,
 } from "lucide-react";
-import { useEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { GitMergeIcon } from "@/components/git-icons";
 import { BOT_LOGOS } from "@/components/logos";
@@ -406,6 +406,183 @@ export function PageHeader({
   );
 }
 
+interface MorphingHeaderActionButtonProps {
+  pull: PullDetail;
+  action: ReturnType<typeof headerAction>;
+  pending: number;
+  mergeState: MergeButton;
+  mergeActivity: MergeActivity | null;
+  reviewOpen: boolean;
+  onToggle: () => void;
+}
+
+function MorphingHeaderActionButton({
+  pull,
+  action,
+  pending,
+  mergeState,
+  mergeActivity,
+  reviewOpen,
+  onToggle,
+}: MorphingHeaderActionButtonProps) {
+  const activeBusy = (action.type === "approved" || action.type === "merge") ? mergeActivity : null;
+
+  const variant: React.ComponentProps<typeof Button>["variant"] = (() => {
+    if (action.type === "review") return "primary";
+    if (action.type === "merged") return "merged";
+    if (action.type === "approved") {
+      if (activeBusy === "enabling-auto-merge" || activeBusy === "readying") return "primary";
+      if (activeBusy === "disabling-auto-merge") return "default";
+      return "merge";
+    }
+    if (activeBusy) {
+      if (activeBusy === "merging") return "merge";
+      if (activeBusy === "disabling-auto-merge") return "default";
+      return "primary";
+    }
+    if (mergeState.type === "conflicts") return "warn";
+    if (mergeState.type === "draft") return "draft";
+    if (mergeState.type === "ready" || mergeState.type === "auto-merging") return "merge";
+    return "default";
+  })();
+
+  const title = (() => {
+    if (action.type === "review") return `${action.update ? "Update" : "Submit"} your review (R)`;
+    if (action.type === "merged") {
+      return `This has merged. ${pull.viewerHasReviewed ? "Update" : "Submit"} a review anyway (R)`;
+    }
+    if (activeBusy) return MERGE_ACTIVITY_LABEL[activeBusy];
+    if (action.type === "approved") return "You approved this. Merge or change your review (R)";
+    if (mergeState.type === "conflicts") return "This branch has conflicts to resolve first (R)";
+    if (mergeState.type === "draft") return "Mark this pull request ready for review (R)";
+    if (mergeState.type === "auto-merging") {
+      return `Set to ${MERGE_METHOD_ACTION[mergeState.method].toLowerCase()} once requirements are met (R)`;
+    }
+    if (mergeState.type === "enable-auto-merge") return "Enable auto-merge for this pull request (R)";
+    return "Merge this pull request (R)";
+  })();
+
+  const contentKey = (() => {
+    if (activeBusy) return `busy:${activeBusy}`;
+    if (action.type === "review") return pending > 0 ? "review:pending" : `review:${action.update}`;
+    if (action.type === "approved") return "approved";
+    if (action.type === "merged") return "merged";
+    return `merge:${mergeState.type}`;
+  })();
+
+  const renderContent = () => {
+    if (action.type === "review") {
+      return (
+        <>
+          {pending > 0 ? "Submit Review" : action.update ? "Commented" : "Submit Review"}
+          {pending > 0 && (
+            <span className="rounded-full bg-white/25 px-1.5 text-[11px] leading-4 tabular-nums">{pending}</span>
+          )}
+        </>
+      );
+    }
+    if (action.type === "merged") {
+      return (
+        <>
+          <GitMergeIcon size={13} />
+          Merged
+        </>
+      );
+    }
+    if (activeBusy) {
+      return (
+        <>
+          <Spinner
+            size={12}
+            className={activeBusy === "disabling-auto-merge" ? "text-fg-2" : "text-white"}
+          />
+          {MERGE_ACTIVITY_LABEL[activeBusy]}
+        </>
+      );
+    }
+    if (action.type === "approved") return "Approved";
+    return (
+      <>
+        {mergeState.type !== "auto-merging" && mergeState.type !== "draft" && <GitMergeIcon size={13} />}
+        {mergeState.type === "conflicts"
+          ? "Merge Conflicts"
+          : mergeState.type === "draft"
+            ? "Ready for Review"
+            : mergeState.type === "auto-merging"
+              ? "Auto-Merge Enabled"
+              : mergeState.type === "enable-auto-merge"
+                ? "Enable Auto Merge"
+                : "Merge"}
+      </>
+    );
+  };
+
+  const probeRef = useRef<HTMLSpanElement>(null);
+  const lastPullIdRef = useRef(pull.id);
+  const hasMeasuredRef = useRef(false);
+  const [measuredWidth, setMeasuredWidth] = useState<number | null>(null);
+  const [animateMorph, setAnimateMorph] = useState(false);
+
+  useLayoutEffect(() => {
+    const probe = probeRef.current;
+    if (!probe) return;
+    const nextWidth = Math.ceil(probe.getBoundingClientRect().width);
+    if (nextWidth <= 0) return;
+
+    const switchedPull = lastPullIdRef.current !== pull.id;
+    lastPullIdRef.current = pull.id;
+
+    if (!hasMeasuredRef.current || switchedPull) {
+      hasMeasuredRef.current = true;
+      setAnimateMorph(false);
+      setMeasuredWidth(nextWidth);
+    } else {
+      setAnimateMorph(true);
+      setMeasuredWidth(nextWidth);
+    }
+  }, [pull.id, contentKey, pending]);
+
+  return (
+    <div className="relative inline-flex">
+      <span
+        ref={probeRef}
+        aria-hidden
+        className="pointer-events-none invisible fixed -top-[9999px] inline-flex h-7 items-center justify-center gap-1.5 border border-transparent px-2.5 text-[13px] font-medium whitespace-nowrap"
+      >
+        {renderContent()}
+      </span>
+      <Button
+        variant={variant}
+        disabled={Boolean(pull.isPartial)}
+        aria-busy={activeBusy !== null || undefined}
+        aria-expanded={reviewOpen && activeBusy === null}
+        aria-haspopup="dialog"
+        onClick={() => {
+          if (activeBusy === null) onToggle();
+        }}
+        title={title}
+        style={measuredWidth !== null ? { width: `${measuredWidth}px` } : undefined}
+        className={cn(
+          "overflow-hidden px-0",
+          variant !== "default" &&
+            "border border-transparent shadow-[inset_0_1px_0_rgb(255_255_255/0.2),0_1px_2px_rgb(0_0_0/0.1)]",
+          animateMorph ? "action-morph-pill" : "transition-none",
+        )}
+      >
+        <span
+          key={contentKey}
+          className={cn(
+            "inline-flex items-center justify-center gap-1.5 px-2.5 whitespace-nowrap",
+            animateMorph && "action-morph-content",
+          )}
+        >
+          {renderContent()}
+        </span>
+      </Button>
+    </div>
+  );
+}
+
 export function PullHeader({
   pull,
   stateSlow,
@@ -556,135 +733,15 @@ export function PullHeader({
       {moreMenu.at && <ContextMenu at={moreMenu.at} items={more} label="More actions" onClose={moreMenu.close} />}
 
       <div ref={reviewRoot} className="relative">
-        {action.type === "review" && (
-          <Button
-            variant="primary"
-            disabled={Boolean(pull.isPartial)}
-            aria-expanded={reviewOpen}
-            aria-haspopup="dialog"
-            onClick={() => onReviewOpenChange(!reviewOpen)}
-            title={`${action.update ? "Update" : "Submit"} your review (R)`}
-          >
-            {pending > 0 ? "Submit Review" : action.update ? "Commented" : "Submit Review"}
-            {pending > 0 && (
-              <span className="rounded-full bg-white/25 px-1.5 text-[11px] leading-4 tabular-nums">{pending}</span>
-            )}
-          </Button>
-        )}
-        {action.type === "approved" && (
-          <Button
-            variant={
-              mergeActivity === "enabling-auto-merge" || mergeActivity === "readying"
-                ? "primary"
-                : mergeActivity === "disabling-auto-merge"
-                  ? "default"
-                  : "merge"
-            }
-            disabled={Boolean(pull.isPartial)}
-            aria-busy={mergeActivity !== null}
-            aria-expanded={reviewOpen && mergeActivity === null}
-            aria-haspopup="dialog"
-            onClick={() => {
-              if (mergeActivity === null) onReviewOpenChange(!reviewOpen);
-            }}
-            title={
-              mergeActivity
-                ? MERGE_ACTIVITY_LABEL[mergeActivity]
-                : "You approved this. Merge or change your review (R)"
-            }
-          >
-            {mergeActivity ? (
-              <>
-                <Spinner
-                  size={12}
-                  className={
-                    mergeActivity === "disabling-auto-merge" ? "text-fg-2" : "text-white"
-                  }
-                />
-                {MERGE_ACTIVITY_LABEL[mergeActivity]}
-              </>
-            ) : (
-              "Approved"
-            )}
-          </Button>
-        )}
-        {action.type === "merge" && (
-          <Button
-            variant={
-              mergeActivity
-                ? mergeActivity === "merging"
-                  ? "merge"
-                  : mergeActivity === "disabling-auto-merge"
-                    ? "default"
-                    : "primary"
-                : mergeState.type === "conflicts"
-                  ? "warn"
-                  : mergeState.type === "draft"
-                    ? "draft"
-                    : mergeState.type === "ready" || mergeState.type === "auto-merging"
-                      ? "merge"
-                      : "default"
-            }
-            disabled={Boolean(pull.isPartial)}
-            aria-busy={mergeActivity !== null}
-            aria-expanded={reviewOpen && mergeActivity === null}
-            aria-haspopup="dialog"
-            onClick={() => {
-              if (mergeActivity === null) onReviewOpenChange(!reviewOpen);
-            }}
-            title={
-              mergeActivity
-                ? MERGE_ACTIVITY_LABEL[mergeActivity]
-                : mergeState.type === "conflicts"
-                  ? "This branch has conflicts to resolve first (R)"
-                  : mergeState.type === "draft"
-                    ? "Mark this pull request ready for review (R)"
-                    : mergeState.type === "auto-merging"
-                      ? `Set to ${MERGE_METHOD_ACTION[mergeState.method].toLowerCase()} once requirements are met (R)`
-                      : mergeState.type === "enable-auto-merge"
-                        ? "Enable auto-merge for this pull request (R)"
-                        : "Merge this pull request (R)"
-            }
-          >
-            {mergeActivity ? (
-              <>
-                <Spinner
-                  size={12}
-                  className={
-                    mergeActivity === "disabling-auto-merge" ? "text-fg-2" : "text-white"
-                  }
-                />
-                {MERGE_ACTIVITY_LABEL[mergeActivity]}
-              </>
-            ) : (
-              <>
-                {mergeState.type !== "auto-merging" && mergeState.type !== "draft" && <GitMergeIcon size={13} />}
-                {mergeState.type === "conflicts"
-                  ? "Merge Conflicts"
-                  : mergeState.type === "draft"
-                    ? "Ready for Review"
-                    : mergeState.type === "auto-merging"
-                      ? "Auto-Merge Enabled"
-                      : mergeState.type === "enable-auto-merge"
-                        ? "Enable Auto Merge"
-                        : "Merge"}
-              </>
-            )}
-          </Button>
-        )}
-        {action.type === "merged" && (
-          <Button
-            variant="merged"
-            disabled={Boolean(pull.isPartial)}
-            aria-expanded={reviewOpen}
-            aria-haspopup="dialog"
-            onClick={() => onReviewOpenChange(!reviewOpen)}
-            title={`This has merged. ${pull.viewerHasReviewed ? "Update" : "Submit"} a review anyway (R)`}
-          >
-            <GitMergeIcon size={13} />
-            Merged
-          </Button>
-        )}
+        <MorphingHeaderActionButton
+          pull={pull}
+          action={action}
+          pending={pending}
+          mergeState={mergeState}
+          mergeActivity={mergeActivity}
+          reviewOpen={reviewOpen}
+          onToggle={() => onReviewOpenChange(!reviewOpen)}
+        />
         {reviewOpen && !pull.isPartial && mergeActivity === null && (
           <div
             role="dialog"
