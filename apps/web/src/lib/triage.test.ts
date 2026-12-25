@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { actorSearchLogin } from "./github/types";
 import { parseRepos } from "./priority";
 import {
+  applyRawTriageQuery,
   createTriageList,
   filterTriagePulls,
   formatTriageTabLabel,
@@ -237,6 +238,58 @@ describe("triage", () => {
     const emptyRaw = createTriageList({ repos: ["acme/web"], useRawQuery: true, rawQuery: "  " });
     expect(isTriageListConfigured(emptyRaw)).toBe(false);
     expect(triageQueries(emptyRaw)).toEqual([]);
+  });
+
+  it("seeds raw query from all visual filters and parses back best-effort", () => {
+    const visual = createTriageList({
+      name: "Deps",
+      repos: ["acme/web", "acme/*"],
+      people: ["dependabot[bot]"],
+      peopleMode: "exclude",
+      labels: ["bug", "high priority"],
+      labelsMode: "include",
+      titleFilters: ["(deps)", "bump"],
+      titleFiltersMode: "exclude",
+      drafts: "readyOnly",
+      authors: "excludeMe",
+      sort: "created",
+      query: "base:main",
+    });
+
+    const seeded = triageSeedRawQuery(visual);
+    expect(seeded).toBe(
+      'is:pr is:open archived:false repo:acme/web org:acme draft:false -author:@me -author:dependabot[bot] label:"bug","high priority" -"(deps)" in:title -"bump" in:title base:main sort:created-desc',
+    );
+
+    const parsed = applyRawTriageQuery(createTriageList({ name: "Deps" }), seeded);
+    expect(parsed.useRawQuery).toBe(false);
+    expect(parsed.repos).toEqual(["acme/web", "acme/*"]);
+    expect(parsed.reposMode).toBe("include");
+    expect(parsed.people).toEqual(["dependabot[bot]"]);
+    expect(parsed.peopleMode).toBe("exclude");
+    expect(parsed.labels).toEqual(["bug", "high priority"]);
+    expect(parsed.labelsMode).toBe("include");
+    expect(parsed.titleFilters).toEqual(["(deps)", "bump"]);
+    expect(parsed.titleFiltersMode).toBe("exclude");
+    expect(parsed.drafts).toBe("readyOnly");
+    expect(parsed.authors).toBe("excludeMe");
+    expect(parsed.sort).toBe("created");
+    expect(parsed.query).toBe("base:main");
+
+    const custom = applyRawTriageQuery(
+      createTriageList(),
+      'is:pr is:open -repo:acme/noisy -org:legacy author:alice author:bob -label:"do not merge" in:title scraper draft:true comments:>2',
+    );
+    expect(custom.repos).toEqual(["acme/noisy", "legacy/*"]);
+    expect(custom.reposMode).toBe("exclude");
+    expect(custom.people).toEqual(["alice", "bob"]);
+    expect(custom.peopleMode).toBe("include");
+    expect(custom.labels).toEqual(["do not merge"]);
+    expect(custom.labelsMode).toBe("exclude");
+    expect(custom.titleFilters).toEqual(["scraper"]);
+    expect(custom.titleFiltersMode).toBe("include");
+    expect(custom.drafts).toBe("draftsOnly");
+    expect(custom.query).toBe("comments:>2");
   });
 
   it("formats bot actors with [bot] for GitHub search queries", () => {

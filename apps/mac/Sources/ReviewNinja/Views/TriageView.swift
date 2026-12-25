@@ -973,19 +973,25 @@ struct TriageListEditor: View {
 
     private func toggleQueryMode() {
         if list.useRawQuery {
-            commitRawQuery()
+            let trimmed = rawQueryDraft.trimmingCharacters(in: .whitespacesAndNewlines)
             app.updateTriageList(list.id) { item in
-                item.useRawQuery = false
+                item = item.applyingRawQuery(trimmed)
             }
         } else {
-            let seeded = list.rawQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                ? list.seedRawQuery
-                : list.rawQuery
-            rawQueryDraft = seeded
+            let pendingTitle = titleDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+            titleDraft = ""
+            var seeded = ""
             app.updateTriageList(list.id) { item in
+                if !pendingTitle.isEmpty,
+                    !item.titleFilters.contains(where: { $0.caseInsensitiveCompare(pendingTitle) == .orderedSame })
+                {
+                    item.titleFilters.append(pendingTitle)
+                }
+                seeded = item.seedRawQuery
                 item.rawQuery = seeded
                 item.useRawQuery = true
             }
+            rawQueryDraft = seeded
             Task { @MainActor in
                 try? await Task.sleep(for: .milliseconds(30))
                 rawQueryFocused = true

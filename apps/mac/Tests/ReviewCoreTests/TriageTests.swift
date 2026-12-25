@@ -225,6 +225,58 @@ struct TriageTests {
         #expect(emptyRaw.queries.isEmpty)
     }
 
+    @Test func seedsRawQueryFromAllVisualFiltersAndParsesBackBestEffort() {
+        let visual = TriageList(
+            name: "Deps",
+            repos: ["acme/web", "acme/*"],
+            people: ["dependabot[bot]"],
+            peopleMode: .exclude,
+            labels: ["bug", "high priority"],
+            labelsMode: .include,
+            titleFilters: ["(deps)", "bump"],
+            titleFiltersMode: .exclude,
+            drafts: .readyOnly,
+            authors: .excludeMe,
+            sort: .created,
+            query: "base:main"
+        )
+        let seeded = visual.seedRawQuery
+        #expect(
+            seeded
+                == #"is:pr is:open archived:false repo:acme/web org:acme draft:false -author:@me -author:dependabot[bot] label:"bug","high priority" -"(deps)" in:title -"bump" in:title base:main sort:created-desc"#
+        )
+
+        let parsed = TriageList(name: "Deps").applyingRawQuery(seeded)
+        #expect(!parsed.useRawQuery)
+        #expect(parsed.repos == ["acme/web", "acme/*"])
+        #expect(parsed.reposMode == .include)
+        #expect(parsed.people == ["dependabot[bot]"])
+        #expect(parsed.peopleMode == .exclude)
+        #expect(parsed.labels == ["bug", "high priority"])
+        #expect(parsed.labelsMode == .include)
+        #expect(parsed.titleFilters == ["(deps)", "bump"])
+        #expect(parsed.titleFiltersMode == .exclude)
+        #expect(parsed.drafts == .readyOnly)
+        #expect(parsed.authors == .excludeMe)
+        #expect(parsed.sort == .created)
+        #expect(parsed.query == "base:main")
+
+        // Also handles `in:title <term>` order, excluded repos, included people, and unrecognized qualifiers.
+        let custom = TriageList().applyingRawQuery(
+            #"is:pr is:open -repo:acme/noisy -org:legacy author:alice author:bob -label:"do not merge" in:title scraper draft:true comments:>2"#
+        )
+        #expect(custom.repos == ["acme/noisy", "legacy/*"])
+        #expect(custom.reposMode == .exclude)
+        #expect(custom.people == ["alice", "bob"])
+        #expect(custom.peopleMode == .include)
+        #expect(custom.labels == ["do not merge"])
+        #expect(custom.labelsMode == .exclude)
+        #expect(custom.titleFilters == ["scraper"])
+        #expect(custom.titleFiltersMode == .include)
+        #expect(custom.drafts == .draftsOnly)
+        #expect(custom.query == "comments:>2")
+    }
+
     @Test func displayNameFallsBackToReposOrScope() {
         #expect(TriageList(name: "My Board", repos: ["acme/web"]).displayName == "My Board")
         #expect(TriageList(repos: ["acme/web"]).displayName == "web")

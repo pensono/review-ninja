@@ -290,10 +290,321 @@ public struct TriageList: Codable, Equatable, Identifiable, Sendable {
 
     /// Default full query string seeded when switching from visual filters into raw GitHub query mode.
     public var seedRawQuery: String {
-        var visual = self
-        visual.useRawQuery = false
-        if let first = visual.queries.first { return first }
-        return "is:pr is:open archived:false \(sort.qualifier)"
+        let trimmedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasCustomSort = trimmedQuery.range(of: #"\bsort:"#, options: .regularExpression) != nil
+
+        var parts: [String] = ["is:pr", "is:open", "archived:false"]
+        parts.append(contentsOf: repos.map { repoSearchQualifier($0, exclude: reposMode == .exclude) })
+        if let draft = drafts.qualifier { parts.append(draft) }
+        if people.isEmpty || peopleMode == .exclude {
+            if let author = authors.qualifier { parts.append(author) }
+            if peopleMode == .exclude {
+                parts.append(contentsOf: people.map { "-author:\($0)" })
+            }
+        } else {
+            parts.append(contentsOf: people.map { "author:\($0)" })
+            if authors == .reviewRequested, let author = authors.qualifier {
+                parts.append(author)
+            }
+        }
+        if !labels.isEmpty {
+            let clean = labels.map { "\"\($0.replacingOccurrences(of: "\"", with: ""))\"" }
+            switch labelsMode {
+            case .include:
+                parts.append("label:\(clean.joined(separator: ","))")
+            case .exclude:
+                parts.append(contentsOf: clean.map { "-label:\($0)" })
+            }
+        }
+        let cleanedTitles = titleFilters
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "\"", with: "") }
+            .filter { !$0.isEmpty }
+        for term in cleanedTitles {
+            parts.append(titleFiltersMode == .exclude ? "-\"\(term)\"" : "\"\(term)\"")
+            parts.append("in:title")
+        }
+        if !trimmedQuery.isEmpty { parts.append(trimmedQuery) }
+        if !hasCustomSort { parts.append(sort.qualifier) }
+        return parts.joined(separator: " ")
+    }
+
+    /// Best-effort conversion from a raw GitHub search query back into visual filter fields.
+    /// Unrecognized qualifiers (or mixed include+exclude pairs) are preserved in `query`.
+    public func applyingRawQuery(_ raw: String) -> TriageList {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        var next = self
+        next.rawQuery = trimmed
+        next.useRawQuery = false
+        next.repos = []
+        next.reposMode = .include
+        next.people = []
+        next.peopleMode = .include
+        next.labels = []
+        next.labelsMode = .include
+        next.titleFilters = []
+        next.titleFiltersMode = .include
+        next.drafts = .include
+        next.authors = .anyone
+        next.sort = .updated
+        next.query = ""
+
+        guard !trimmed.isEmpty else { return next }
+
+        let tokens = Self.tokenizeSearchQuery(trimmed)
+        var includedRepos: [String] = []
+        var excludedRepos: [String] = []
+        var includedPeople: [String] = []
+        var excludedPeople: [String] = []
+        var includedLabels: [String] = []
+        var excludedLabels: [String] = []
+        var includedTitles: [String] = []
+        var excludedTitles: [String] = []
+        var extras: [String] = []
+
+        func appendUnique(_ value: String, to list: inout [String]) {
+            guard !value.isEmpty,
+                !list.contains(where: { $0.caseInsensitiveCompare(value) == .orderedSame })
+            else { return }
+            list.append(value)
+        }
+
+        func isTitleTerm(_ token: String) -> Bool {
+            let body = token.hasPrefix("-") ? String(token.dropFirst()) : token
+            guard !body.isEmpty else { return false }
+            if body.hasPrefix("\"") && body.hasSuffix("\"") && body.count >= 2 { return true }
+            return !body.contains(":")
+        }
+
+        func unquote(_ value: String) -> String {
+            var s = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            if s.hasPrefix("\""), s.hasSuffix("\""), s.count >= 2 {
+                s = String(s.dropFirst().dropLast())
+            }
+            return s.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+
+        func splitLabelValues(_ rawValue: String) -> [String] {
+            var out: [String] = []
+            var current = ""
+            var inQuotes = false
+            for ch in rawValue {
+                if ch == "\"" {
+                    inQuotes.toggle()
+                } else if ch == "," && !inQuotes {
+                    let cleaned = current.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !cleaned.isEmpty { out.append(cleaned) }
+                    current = ""
+                } else {
+                    current.append(ch)
+                }
+            }
+            let tail = current.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !tail.isEmpty { out.append(tail) }
+            return out
+        }
+
+        var idx = 0
+        while idx < tokens.count {
+            let token = tokens[idx]
+            let lower = token.lowercased()
+
+            // Pair `<term> in:title`
+            if idx + 1 < tokens.count, tokens[idx + 1].lowercased() == "in:title", isTitleTerm(token) {
+                let negated = token.hasPrefix("-")
+                let value = unquote(negated ? String(token.dropFirst()) : token)
+                if negated {
+                    appendUnique(value, to: &excludedTitles)
+                } else {
+                    appendUnique(value, to: &includedTitles)
+                }
+                idx += 2
+                continue
+            }
+
+            // Pair `in:title <term>`
+            if lower == "in:title", idx + 1 < tokens.count, isTitleTerm(tokens[idx + 1]) {
+                let termToken = tokens[idx + 1]
+                let negated = termToken.hasPrefix("-")
+                let value = unquote(negated ? String(termToken.dropFirst()) : termToken)
+                if negated {
+                    appendUnique(value, to: &excludedTitles)
+                } else {
+                    appendUnique(value, to: &includedTitles)
+                }
+                idx += 2
+                continue
+            }
+
+            // Base qualifiers automatically supplied by visual mode.
+            if lower == "is:pr" || lower == "type:pr" || lower == "is:open" || lower == "state:open"
+                || lower == "archived:false"
+            {
+                idx += 1
+                continue
+            }
+
+            if lower == "draft:false" {
+                next.drafts = .readyOnly
+                idx += 1
+                continue
+            }
+            if lower == "draft:true" {
+                next.drafts = .draftsOnly
+                idx += 1
+                continue
+            }
+            if lower == "sort:updated-desc" {
+                next.sort = .updated
+                idx += 1
+                continue
+            }
+            if lower == "sort:created-desc" {
+                next.sort = .created
+                idx += 1
+                continue
+            }
+            if lower == "-author:@me" {
+                next.authors = .excludeMe
+                idx += 1
+                continue
+            }
+            if lower == "author:@me" {
+                next.authors = .onlyMe
+                idx += 1
+                continue
+            }
+            if lower == "review-requested:@me" {
+                next.authors = .reviewRequested
+                idx += 1
+                continue
+            }
+
+            let negated = token.hasPrefix("-")
+            let body = negated ? String(token.dropFirst()) : token
+            if let colon = body.firstIndex(of: ":") {
+                let key = body[..<colon].lowercased()
+                let value = String(body[body.index(after: colon)...])
+                switch key {
+                case "repo":
+                    let cleaned = unquote(value)
+                    if cleaned.contains("/") {
+                        if negated {
+                            appendUnique(cleaned, to: &excludedRepos)
+                        } else {
+                            appendUnique(cleaned, to: &includedRepos)
+                        }
+                        idx += 1
+                        continue
+                    }
+                case "org":
+                    let cleaned = unquote(value)
+                    if !cleaned.isEmpty {
+                        let scope = "\(cleaned)/*"
+                        if negated {
+                            appendUnique(scope, to: &excludedRepos)
+                        } else {
+                            appendUnique(scope, to: &includedRepos)
+                        }
+                        idx += 1
+                        continue
+                    }
+                case "author":
+                    var cleaned = unquote(value)
+                    if cleaned.hasPrefix("@") { cleaned.removeFirst() }
+                    if !cleaned.isEmpty {
+                        if negated {
+                            appendUnique(cleaned, to: &excludedPeople)
+                        } else {
+                            appendUnique(cleaned, to: &includedPeople)
+                        }
+                        idx += 1
+                        continue
+                    }
+                case "label":
+                    let values = splitLabelValues(value)
+                    if !values.isEmpty {
+                        for label in values {
+                            if negated {
+                                appendUnique(label, to: &excludedLabels)
+                            } else {
+                                appendUnique(label, to: &includedLabels)
+                            }
+                        }
+                        idx += 1
+                        continue
+                    }
+                default:
+                    break
+                }
+            }
+
+            extras.append(token)
+            idx += 1
+        }
+
+        if !includedRepos.isEmpty {
+            next.repos = includedRepos
+            next.reposMode = .include
+            extras.append(contentsOf: excludedRepos.map { repoSearchQualifier($0, exclude: true) })
+        } else if !excludedRepos.isEmpty {
+            next.repos = excludedRepos
+            next.reposMode = .exclude
+        }
+
+        if !includedPeople.isEmpty {
+            next.people = includedPeople
+            next.peopleMode = .include
+            extras.append(contentsOf: excludedPeople.map { "-author:\($0)" })
+        } else if !excludedPeople.isEmpty {
+            next.people = excludedPeople
+            next.peopleMode = .exclude
+        }
+
+        if !includedLabels.isEmpty {
+            next.labels = includedLabels
+            next.labelsMode = .include
+            extras.append(
+                contentsOf: excludedLabels.map { "-label:\"\($0.replacingOccurrences(of: "\"", with: ""))\"" })
+        } else if !excludedLabels.isEmpty {
+            next.labels = excludedLabels
+            next.labelsMode = .exclude
+        }
+
+        if !includedTitles.isEmpty {
+            next.titleFilters = includedTitles
+            next.titleFiltersMode = .include
+            for term in excludedTitles {
+                extras.append("-\"\(term.replacingOccurrences(of: "\"", with: ""))\"")
+                extras.append("in:title")
+            }
+        } else if !excludedTitles.isEmpty {
+            next.titleFilters = excludedTitles
+            next.titleFiltersMode = .exclude
+        }
+
+        next.query = extras.joined(separator: " ")
+        return next
+    }
+
+    private static func tokenizeSearchQuery(_ query: String) -> [String] {
+        var tokens: [String] = []
+        var current = ""
+        var inQuotes = false
+        for ch in query {
+            if ch == "\"" {
+                inQuotes.toggle()
+                current.append(ch)
+            } else if ch.isWhitespace && !inQuotes {
+                if !current.isEmpty {
+                    tokens.append(current)
+                    current = ""
+                }
+            } else {
+                current.append(ch)
+            }
+        }
+        if !current.isEmpty { tokens.append(current) }
+        return tokens
     }
 
     /// GitHub search queries implementing this list's filters.

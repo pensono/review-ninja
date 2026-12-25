@@ -41,6 +41,7 @@ import { isOrgScope } from "@/lib/priority";
 import { pullQueryOptions } from "@/lib/pull-hooks";
 import { savedPullsOnly, togglePin, useSavedPulls } from "@/lib/saved-pulls";
 import {
+  applyRawTriageQuery,
   createTriageList,
   filterTriagePulls,
   isTriageListConfigured,
@@ -203,12 +204,13 @@ export function TriageListEditor({
 
   const toggleQueryMode = () => {
     if (list.useRawQuery) {
-      const trimmed = rawDraft.trim();
-      onChange({ ...list, rawQuery: trimmed, useRawQuery: false });
+      onChange(applyRawTriageQuery(list, rawDraft));
     } else {
-      const seeded = list.rawQuery.trim() ? list.rawQuery : triageSeedRawQuery(list);
+      const withDraft = appendTitleFilter(list, titleDraft);
+      if (titleDraft) setTitleDraft("");
+      const seeded = triageSeedRawQuery(withDraft);
       setRawDraft(seeded);
-      onChange({ ...list, rawQuery: seeded, useRawQuery: true });
+      onChange({ ...withDraft, rawQuery: seeded, useRawQuery: true });
       requestAnimationFrame(() => textareaRef.current?.focus());
     }
   };

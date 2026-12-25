@@ -175,9 +175,301 @@ function labelQualifiers(labels: string[], mode: TriageFilterMode): string[] {
 
 /** Seeds a full editable GitHub query string when switching from visual filters to raw query mode. */
 export function triageSeedRawQuery(list: TriageList): string {
-  const visual = triageQueries({ ...list, useRawQuery: false });
-  if (visual.length > 0) return visual[0];
-  return `${BASE} ${list.sort === "created" ? "sort:created-desc" : "sort:updated-desc"}`;
+  const trimmedQuery = list.query.trim();
+  const hasExplicitSort = /\bsort:/.test(trimmedQuery);
+  const sortSuffix = hasExplicitSort
+    ? null
+    : list.sort === "created"
+      ? "sort:created-desc"
+      : "sort:updated-desc";
+
+  const parts: string[] = [BASE];
+  const excludingRepos = list.reposMode === "exclude";
+  parts.push(...list.repos.map((r) => repoSearchQualifier(r, excludingRepos)));
+
+  if (list.drafts === "readyOnly") parts.push("draft:false");
+  else if (list.drafts === "draftsOnly") parts.push("draft:true");
+
+  const excludingPeople = list.peopleMode === "exclude";
+  if (list.people.length === 0 || excludingPeople) {
+    if (list.authors === "excludeMe") parts.push("-author:@me");
+    else if (list.authors === "onlyMe") parts.push("author:@me");
+    else if (list.authors === "reviewRequested") parts.push("review-requested:@me");
+    if (excludingPeople) {
+      for (const person of list.people) parts.push(`-author:${person}`);
+    }
+  } else {
+    for (const person of list.people) parts.push(`author:${person}`);
+    if (list.authors === "reviewRequested") parts.push("review-requested:@me");
+  }
+
+  parts.push(...labelQualifiers(list.labels, list.labelsMode ?? "include"));
+
+  const cleanedTitles = list.titleFilters
+    .map((term) => term.trim().replaceAll('"', ""))
+    .filter(Boolean);
+  for (const term of cleanedTitles) {
+    parts.push(list.titleFiltersMode === "exclude" ? `-"${term}"` : `"${term}"`, "in:title");
+  }
+
+  if (trimmedQuery) parts.push(trimmedQuery);
+  if (sortSuffix) parts.push(sortSuffix);
+  return parts.join(" ");
+}
+
+function tokenizeSearchQuery(query: string): string[] {
+  const tokens: string[] = [];
+  let current = "";
+  let inQuotes = false;
+  for (const ch of query) {
+    if (ch === '"') {
+      inQuotes = !inQuotes;
+      current += ch;
+    } else if (/\s/.test(ch) && !inQuotes) {
+      if (current) {
+        tokens.push(current);
+        current = "";
+      }
+    } else {
+      current += ch;
+    }
+  }
+  if (current) tokens.push(current);
+  return tokens;
+}
+
+function unquoteToken(value: string): string {
+  const trimmed = value.trim();
+  if (trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 2) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
+
+function isTitleTermToken(token: string): boolean {
+  const body = token.startsWith("-") ? token.slice(1) : token;
+  if (!body) return false;
+  if (body.startsWith('"') && body.endsWith('"') && body.length >= 2) return true;
+  return !body.includes(":");
+}
+
+function splitLabelValues(rawValue: string): string[] {
+  const out: string[] = [];
+  let current = "";
+  let inQuotes = false;
+  for (const ch of rawValue) {
+    if (ch === '"') {
+      inQuotes = !inQuotes;
+    } else if (ch === "," && !inQuotes) {
+      const cleaned = current.trim();
+      if (cleaned) out.push(cleaned);
+      current = "";
+    } else {
+      current += ch;
+    }
+  }
+  const tail = current.trim();
+  if (tail) out.push(tail);
+  return out;
+}
+
+function appendUniqueCaseInsensitive(target: string[], value: string) {
+  if (!value) return;
+  const lower = value.toLowerCase();
+  if (!target.some((existing) => existing.toLowerCase() === lower)) {
+    target.push(value);
+  }
+}
+
+/**
+ * Best-effort conversion from a raw GitHub search query back into visual filter fields.
+ * Unrecognized qualifiers (or mixed include+exclude pairs) are preserved in `query`.
+ */
+export function applyRawTriageQuery(list: TriageList, raw: string): TriageList {
+  const trimmed = raw.trim();
+  const next: TriageList = {
+    ...list,
+    rawQuery: trimmed,
+    useRawQuery: false,
+    repos: [],
+    reposMode: "include",
+    people: [],
+    peopleMode: "include",
+    labels: [],
+    labelsMode: "include",
+    titleFilters: [],
+    titleFiltersMode: "include",
+    drafts: "include",
+    authors: "anyone",
+    sort: "updated",
+    query: "",
+  };
+
+  if (!trimmed) return next;
+
+  const tokens = tokenizeSearchQuery(trimmed);
+  const includedRepos: string[] = [];
+  const excludedRepos: string[] = [];
+  const includedPeople: string[] = [];
+  const excludedPeople: string[] = [];
+  const includedLabels: string[] = [];
+  const excludedLabels: string[] = [];
+  const includedTitles: string[] = [];
+  const excludedTitles: string[] = [];
+  const extras: string[] = [];
+
+  for (let i = 0; i < tokens.length; ) {
+    const token = tokens[i];
+    const lower = token.toLowerCase();
+
+    if (i + 1 < tokens.length && tokens[i + 1].toLowerCase() === "in:title" && isTitleTermToken(token)) {
+      const negated = token.startsWith("-");
+      const value = unquoteToken(negated ? token.slice(1) : token);
+      appendUniqueCaseInsensitive(negated ? excludedTitles : includedTitles, value);
+      i += 2;
+      continue;
+    }
+
+    if (lower === "in:title" && i + 1 < tokens.length && isTitleTermToken(tokens[i + 1])) {
+      const termToken = tokens[i + 1];
+      const negated = termToken.startsWith("-");
+      const value = unquoteToken(negated ? termToken.slice(1) : termToken);
+      appendUniqueCaseInsensitive(negated ? excludedTitles : includedTitles, value);
+      i += 2;
+      continue;
+    }
+
+    if (
+      lower === "is:pr" ||
+      lower === "type:pr" ||
+      lower === "is:open" ||
+      lower === "state:open" ||
+      lower === "archived:false"
+    ) {
+      i += 1;
+      continue;
+    }
+
+    if (lower === "draft:false") {
+      next.drafts = "readyOnly";
+      i += 1;
+      continue;
+    }
+    if (lower === "draft:true") {
+      next.drafts = "draftsOnly";
+      i += 1;
+      continue;
+    }
+    if (lower === "sort:updated-desc") {
+      next.sort = "updated";
+      i += 1;
+      continue;
+    }
+    if (lower === "sort:created-desc") {
+      next.sort = "created";
+      i += 1;
+      continue;
+    }
+    if (lower === "-author:@me") {
+      next.authors = "excludeMe";
+      i += 1;
+      continue;
+    }
+    if (lower === "author:@me") {
+      next.authors = "onlyMe";
+      i += 1;
+      continue;
+    }
+    if (lower === "review-requested:@me") {
+      next.authors = "reviewRequested";
+      i += 1;
+      continue;
+    }
+
+    const negated = token.startsWith("-");
+    const body = negated ? token.slice(1) : token;
+    const colon = body.indexOf(":");
+    if (colon > 0) {
+      const key = body.slice(0, colon).toLowerCase();
+      const value = body.slice(colon + 1);
+      if (key === "repo") {
+        const cleaned = unquoteToken(value);
+        if (cleaned.includes("/")) {
+          appendUniqueCaseInsensitive(negated ? excludedRepos : includedRepos, cleaned);
+          i += 1;
+          continue;
+        }
+      } else if (key === "org") {
+        const cleaned = unquoteToken(value);
+        if (cleaned) {
+          appendUniqueCaseInsensitive(negated ? excludedRepos : includedRepos, `${cleaned}/*`);
+          i += 1;
+          continue;
+        }
+      } else if (key === "author") {
+        let cleaned = unquoteToken(value);
+        if (cleaned.startsWith("@")) cleaned = cleaned.slice(1);
+        if (cleaned) {
+          appendUniqueCaseInsensitive(negated ? excludedPeople : includedPeople, cleaned);
+          i += 1;
+          continue;
+        }
+      } else if (key === "label") {
+        const values = splitLabelValues(value);
+        if (values.length > 0) {
+          for (const label of values) {
+            appendUniqueCaseInsensitive(negated ? excludedLabels : includedLabels, label);
+          }
+          i += 1;
+          continue;
+        }
+      }
+    }
+
+    extras.push(token);
+    i += 1;
+  }
+
+  if (includedRepos.length > 0) {
+    next.repos = includedRepos;
+    next.reposMode = "include";
+    extras.push(...excludedRepos.map((r) => repoSearchQualifier(r, true)));
+  } else if (excludedRepos.length > 0) {
+    next.repos = excludedRepos;
+    next.reposMode = "exclude";
+  }
+
+  if (includedPeople.length > 0) {
+    next.people = includedPeople;
+    next.peopleMode = "include";
+    extras.push(...excludedPeople.map((p) => `-author:${p}`));
+  } else if (excludedPeople.length > 0) {
+    next.people = excludedPeople;
+    next.peopleMode = "exclude";
+  }
+
+  if (includedLabels.length > 0) {
+    next.labels = includedLabels;
+    next.labelsMode = "include";
+    extras.push(...excludedLabels.map((l) => `-label:"${l.replaceAll('"', "")}"`));
+  } else if (excludedLabels.length > 0) {
+    next.labels = excludedLabels;
+    next.labelsMode = "exclude";
+  }
+
+  if (includedTitles.length > 0) {
+    next.titleFilters = includedTitles;
+    next.titleFiltersMode = "include";
+    for (const term of excludedTitles) {
+      extras.push(`-"${term.replaceAll('"', "")}"`, "in:title");
+    }
+  } else if (excludedTitles.length > 0) {
+    next.titleFilters = excludedTitles;
+    next.titleFiltersMode = "exclude";
+  }
+
+  next.query = extras.join(" ");
+  return next;
 }
 
 /**
