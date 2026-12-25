@@ -7,8 +7,10 @@ import {
   createTriageList,
   filterTriagePulls,
   formatTriageTabLabel,
+  horizontalTabOrigins,
   isTriageListConfigured,
   mergeTriageSearches,
+  reorderHorizontalTabs,
   triageDisplayName,
   triageFromParams,
   triageMatchesTitle,
@@ -353,5 +355,29 @@ describe("triage", () => {
       rawQuery: "is:pr is:open repo:acme/web",
     });
     expect(filterTriagePulls(pulls, rawMode).map((p) => p.id)).toEqual(["1", "2", "3"]);
+  });
+
+  it("reorders variable-width horizontal tabs without oscillation", () => {
+    const widths = { wide: 150, narrow: 50, mid: 90 };
+    const origins = horizontalTabOrigins(["wide", "narrow", "mid"], widths, 3, 2);
+    expect(origins).toEqual({ wide: 3, narrow: 155, mid: 207 });
+
+    const afterFirstSwap = reorderHorizontalTabs(["wide", "narrow", "mid"], "wide", 31, widths, 3, 2);
+    expect(afterFirstSwap).toEqual(["narrow", "wide", "mid"]);
+
+    // Staying at the same X does not oscillate back.
+    expect(reorderHorizontalTabs(afterFirstSwap, "wide", 31, widths, 3, 2)).toEqual(["narrow", "wide", "mid"]);
+
+    // Fast drag skips across multiple tabs in one step.
+    expect(reorderHorizontalTabs(["wide", "narrow", "mid"], "wide", 140, widths, 3, 2)).toEqual([
+      "narrow",
+      "mid",
+      "wide",
+    ]);
+
+    // Dragging a narrow tab leftward across a wide tab swaps and remains stable.
+    const movedLeft = reorderHorizontalTabs(["wide", "narrow", "mid"], "narrow", 70, widths, 3, 2);
+    expect(movedLeft).toEqual(["narrow", "wide", "mid"]);
+    expect(reorderHorizontalTabs(movedLeft, "narrow", 70, widths, 3, 2)).toEqual(["narrow", "wide", "mid"]);
   });
 });

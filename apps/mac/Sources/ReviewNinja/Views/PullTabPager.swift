@@ -1,5 +1,6 @@
 import AppKit
 import QuartzCore
+import ReviewCore
 import SwiftUI
 import WebKit
 
@@ -90,6 +91,7 @@ struct LiquidTabBar<Tab: Hashable>: View {
     let title: (Tab) -> String
     var tooltip: ((Tab) -> String)? = nil
     let onSelect: (Tab) -> Void
+    var onReorder: (([Tab]) -> Void)? = nil
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.controlActiveState) private var activeState
@@ -97,6 +99,8 @@ struct LiquidTabBar<Tab: Hashable>: View {
     @State private var hovered: Tab?
     @State private var animatedIndex: CGFloat = 0
     @State private var scrubState: ScrubState?
+    @State private var reorderState: ReorderState?
+    @State private var settleTask: Task<Void, Never>?
 
     private struct ScrubState {
         var startX: CGFloat
@@ -105,8 +109,54 @@ struct LiquidTabBar<Tab: Hashable>: View {
         var lastTime: TimeInterval
     }
 
+    private struct ReorderState {
+        let tab: Tab
+        let startOrder: [Tab]
+        var order: [Tab]
+        let initialFrames: [Tab: CGRect]
+        let widths: [Tab: Double]
+        let baseX: CGFloat
+        let totalEndX: CGFloat
+        let startX: CGFloat
+        var currentX: CGFloat
+        var didDrag: Bool
+        var settling: Bool = false
+
+        func targetOrigins(spacing: CGFloat) -> [Tab: CGFloat] {
+            horizontalTabOrigins(
+                order: order,
+                widths: widths,
+                baseX: Double(baseX),
+                spacing: Double(spacing)
+            ).mapValues { CGFloat($0) }
+        }
+
+        func draggedVisualMinX(targetOrigins: [Tab: CGFloat]) -> CGFloat {
+            if settling, let target = targetOrigins[tab] { return target }
+            guard let initial = initialFrames[tab] else { return baseX }
+            let raw = initial.minX + (currentX - startX)
+            let minBound = baseX - 4
+            let maxBound = max(minBound, totalEndX - initial.width + 4)
+            return min(max(raw, minBound), maxBound)
+        }
+
+        func offsetX(for item: Tab, targetOrigins: [Tab: CGFloat]) -> CGFloat {
+            guard let initial = initialFrames[item] else { return 0 }
+            if item == tab {
+                return draggedVisualMinX(targetOrigins: targetOrigins) - initial.minX
+            }
+            guard let target = targetOrigins[item] else { return 0 }
+            return target - initial.minX
+        }
+    }
+
     private let trackHeight: CGFloat = 32
     private let trackPadding: CGFloat = 3
+    private let tabSpacing: CGFloat = 2
+
+    private var canReorder: Bool {
+        onReorder != nil && tabs.count > 1
+    }
 
     private var activeIndex: Int {
         tabs.firstIndex(of: selection) ?? 0
@@ -139,6 +189,11 @@ struct LiquidTabBar<Tab: Hashable>: View {
                 }
             }
             .onChange(of: tabs) { _, newTabs in
+                if reorderState != nil {
+                    settleTask?.cancel()
+                    settleTask = nil
+                    reorderState = nil
+                }
                 let valid = Set(newTabs)
                 frames = frames.filter { valid.contains($0.key) }
                 let idx = newTabs.firstIndex(of: selection) ?? 0
@@ -148,10 +203,27 @@ struct LiquidTabBar<Tab: Hashable>: View {
 
     @ViewBuilder
     private var barContent: some View {
-        let pillRect = interpolatedRect(for: progress)
-        let lift = min(max(transition.lift, 0), 1)
-        let stretchMag = min(1, abs(transition.stretch))
-        let hoveredToolTip = hovered.flatMap { tooltip?($0) }
+        let targetOrigins = reorderState?.targetOrigins(spacing: tabSpacing) ?? [:]
+        let isReorderingActive = reorderState?.tab == selection
+        let pillRect: CGRect? = {
+            if let reorder = reorderState {
+                guard let selInitial = reorder.initialFrames[selection] else { return frames[selection] }
+                let minX =
+                    reorder.tab == selection
+                    ? reorder.draggedVisualMinX(targetOrigins: targetOrigins)
+                    : (targetOrigins[selection] ?? selInitial.minX)
+                return CGRect(x: minX, y: selInitial.minY, width: selInitial.width, height: selInitial.height)
+            }
+            return interpolatedRect(for: progress)
+        }()
+        let lift: CGFloat = {
+            if let reorder = reorderState {
+                return (reorder.tab == selection && !reorder.settling) ? 0.65 : 0
+            }
+            return min(max(transition.lift, 0), 1)
+        }()
+        let stretchMag: CGFloat = reorderState != nil ? 0 : min(1, abs(transition.stretch))
+        let hoveredToolTip = reorderState == nil ? hovered.flatMap { tooltip?($0) } : nil
 
         ZStack(alignment: .leading) {
             // Layer 2: Active pill that smoothly swells out of the resting capsule into a larger Liquid Glass
@@ -159,29 +231,58 @@ struct LiquidTabBar<Tab: Hashable>: View {
             // stays razor-sharp with zero edge reflection.
             if let pillRect {
                 morphingPill(rect: pillRect, lift: lift, stretchMag: stretchMag)
+                    .animation(
+                        reorderState == nil || isReorderingActive ? nil : .snappy(duration: 0.22),
+                        value: reorderState?.order
+                    )
                     .zIndex(0)
             }
 
             // Layer 3: Crisp tab labels on top of the glass.
-            HStack(spacing: 2) {
+            HStack(spacing: tabSpacing) {
                 ForEach(Array(tabs.enumerated()), id: \.element) { index, tab in
-                    let proximity = max(0, 1 - abs(CGFloat(index) - progress))
-                    let isHovered = hovered == tab
+                    let isDragged = reorderState?.tab == tab
+                    let isDraggingInactive = isDragged && tab != selection && reorderState?.settling == false
+                    let proximity = reorderState != nil ? (tab == selection ? 1 : 0) : max(0, 1 - abs(CGFloat(index) - progress))
+                    let isHovered = reorderState == nil && hovered == tab
                     let label = title(tab)
+                    let tabOffsetX = reorderState?.offsetX(for: tab, targetOrigins: targetOrigins) ?? 0
+                    let labelScale: CGFloat = isDragged
+                        ? (reorderState?.settling == true ? 1 : 1.04)
+                        : (1 + lift * proximity * 0.045)
+
                     Text(label)
                         .font(.system(size: 13, weight: .medium))
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
-                        .foregroundStyle(labelColor(proximity: proximity, hovered: isHovered))
-                        .scaleEffect(1 + lift * proximity * 0.045)
+                        .foregroundStyle(
+                            isDragged
+                                ? Color.primary.opacity(0.96)
+                                : labelColor(proximity: proximity, hovered: isHovered)
+                        )
                         .padding(.horizontal, 13)
                         .frame(height: trackHeight - trackPadding * 2)
+                        .background {
+                            if isDragged, tab != selection {
+                                draggedInactiveBackdrop
+                                    .opacity(isDraggingInactive ? 1 : 0)
+                            }
+                        }
+                        .scaleEffect(labelScale)
                         .contentShape(Capsule())
                         .onGeometryChange(for: CGRect.self) { proxy in
                             proxy.frame(in: .named("LiquidTabBar"))
                         } action: { rect in
-                            frames[tab] = rect
+                            if reorderState == nil {
+                                frames[tab] = rect
+                            }
                         }
+                        .offset(x: tabOffsetX)
+                        .animation(
+                            reorderState == nil || isDragged ? nil : .snappy(duration: 0.22),
+                            value: reorderState?.order
+                        )
+                        .zIndex(isDragged ? 2 : 0)
                         .accessibilityElement(children: .ignore)
                         .accessibilityLabel(tooltip?(tab) ?? label)
                         .accessibilityAddTraits(tab == selection ? [.isButton, .isSelected] : .isButton)
@@ -196,16 +297,34 @@ struct LiquidTabBar<Tab: Hashable>: View {
         .overlay {
             TabBarInputOverlay(
                 toolTip: hoveredToolTip,
+                canReorder: canReorder,
                 onAttach: { transition.tabBarView = $0 },
                 onHoverX: { x in
                     hovered = x.map { tab(containingOrNearestTo: $0) }
                 },
-                onPressDown: { x in handlePressDown(at: x) },
+                onPressDown: { x, commandPressed in handlePressDown(at: x, commandPressed: commandPressed) },
                 onDrag: { x in handleDrag(at: x) },
-                onPressUp: { x in handlePressUp(at: x) }
+                onPressUp: { x in handlePressUp(at: x) },
+                onCancel: { handleCancelReorder() }
             )
         }
         .coordinateSpace(name: "LiquidTabBar")
+    }
+
+    @ViewBuilder
+    private var draggedInactiveBackdrop: some View {
+        let fill: Color = colorScheme == .dark
+            ? Color.white.opacity(0.14)
+            : Color.white.opacity(0.72)
+        let rim: Color = colorScheme == .dark
+            ? Color.white.opacity(0.24)
+            : Color.black.opacity(0.10)
+        Capsule()
+            .fill(fill)
+            .overlay {
+                Capsule().strokeBorder(rim, lineWidth: 0.75)
+            }
+            .shadow(color: .black.opacity(colorScheme == .dark ? 0.30 : 0.12), radius: 5, y: 1.5)
     }
 
     private func labelColor(proximity: CGFloat, hovered: Bool) -> Color {
@@ -360,7 +479,33 @@ struct LiquidTabBar<Tab: Hashable>: View {
         return tab(nearestTo: x)
     }
 
-    private func handlePressDown(at x: CGFloat) {
+    private func handlePressDown(at x: CGFloat, commandPressed: Bool) {
+        if reorderState?.settling == true {
+            finishReorderSettle()
+        }
+        if commandPressed, canReorder, frames.count == tabs.count {
+            let orderedFrames = tabs.compactMap { frames[$0] }
+            if let first = orderedFrames.first, let last = orderedFrames.last {
+                let picked = tab(containingOrNearestTo: x)
+                let widths = frames.mapValues { Double($0.width) }
+                let initial = ReorderState(
+                    tab: picked,
+                    startOrder: tabs,
+                    order: tabs,
+                    initialFrames: frames,
+                    widths: widths,
+                    baseX: first.minX,
+                    totalEndX: last.maxX,
+                    startX: x,
+                    currentX: x,
+                    didDrag: false
+                )
+                withAnimation(.easeOut(duration: 0.14)) {
+                    reorderState = initial
+                }
+                return
+            }
+        }
         let now = ProcessInfo.processInfo.systemUptime
         scrubState = ScrubState(startX: x, didDrag: false, lastX: x, lastTime: now)
         withAnimation(.easeOut(duration: 0.16)) {
@@ -369,9 +514,26 @@ struct LiquidTabBar<Tab: Hashable>: View {
     }
 
     private func handleDrag(at x: CGFloat) {
+        if var r = reorderState, !r.settling {
+            r.currentX = x
+            if abs(x - r.startX) > 3 { r.didDrag = true }
+            if r.didDrag {
+                let draggedMinX = r.draggedVisualMinX(targetOrigins: r.targetOrigins(spacing: tabSpacing))
+                r.order = reorderedHorizontalTabs(
+                    order: r.order,
+                    dragged: r.tab,
+                    draggedMinX: Double(draggedMinX),
+                    widths: r.widths,
+                    baseX: Double(r.baseX),
+                    spacing: Double(tabSpacing)
+                )
+            }
+            reorderState = r
+            return
+        }
         let now = ProcessInfo.processInfo.systemUptime
         guard var state = scrubState else {
-            handlePressDown(at: x)
+            handlePressDown(at: x, commandPressed: false)
             return
         }
         if abs(x - state.startX) > 4 { state.didDrag = true }
@@ -395,6 +557,28 @@ struct LiquidTabBar<Tab: Hashable>: View {
     }
 
     private func handlePressUp(at x: CGFloat) {
+        if let r = reorderState, !r.settling {
+            if !r.didDrag {
+                withAnimation(.easeOut(duration: 0.16)) {
+                    reorderState = nil
+                }
+                if r.tab != selection {
+                    onSelect(r.tab)
+                }
+                return
+            }
+            withAnimation(.easeOut(duration: 0.16)) {
+                reorderState?.settling = true
+            }
+            settleTask?.cancel()
+            settleTask = Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(175))
+                guard !Task.isCancelled else { return }
+                finishReorderSettle()
+            }
+            return
+        }
+
         let state = scrubState
         scrubState = nil
         let chosen = tab(nearestTo: x)
@@ -422,6 +606,50 @@ struct LiquidTabBar<Tab: Hashable>: View {
                     transition.lift = 0
                     transition.stretch = 0
                 }
+            }
+        }
+    }
+
+    private func handleCancelReorder() {
+        guard let r = reorderState, !r.settling else { return }
+        withAnimation(.easeOut(duration: 0.16)) {
+            reorderState?.order = r.startOrder
+            reorderState?.settling = true
+        }
+        settleTask?.cancel()
+        settleTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(175))
+            guard !Task.isCancelled else { return }
+            var tx = Transaction(animation: nil)
+            tx.disablesAnimations = true
+            withTransaction(tx) {
+                settleTask = nil
+                reorderState = nil
+            }
+        }
+    }
+
+    private func finishReorderSettle() {
+        settleTask?.cancel()
+        settleTask = nil
+        guard let r = reorderState else { return }
+        let finalOrigins = r.targetOrigins(spacing: tabSpacing)
+        var finalFrames = frames
+        for item in r.order {
+            if let initial = r.initialFrames[item], let minX = finalOrigins[item] {
+                finalFrames[item] = CGRect(x: minX, y: initial.minY, width: initial.width, height: initial.height)
+            }
+        }
+        var tx = Transaction(animation: nil)
+        tx.disablesAnimations = true
+        withTransaction(tx) {
+            reorderState = nil
+            frames = finalFrames
+            if let idx = r.order.firstIndex(of: selection) {
+                animatedIndex = CGFloat(idx)
+            }
+            if r.order != r.startOrder {
+                onReorder?(r.order)
             }
         }
     }
@@ -509,14 +737,16 @@ private func rubberBand(_ overshoot: CGFloat) -> CGFloat {
 }
 
 /// AppKit overlay for the toolbar tab bar that opts out of window dragging (`mouseDownCanMoveWindow = false`),
-/// accepts first-mouse clicks, tracks hover, and delivers smooth tap + press-drag scrub coordinates.
+/// accepts first-mouse clicks, tracks hover, and delivers smooth tap + press-drag scrub and ⌘-drag reorder coordinates.
 private struct TabBarInputOverlay: NSViewRepresentable {
     let toolTip: String?
+    let canReorder: Bool
     let onAttach: (NSView) -> Void
     let onHoverX: (CGFloat?) -> Void
-    let onPressDown: (CGFloat) -> Void
+    let onPressDown: (CGFloat, Bool) -> Void
     let onDrag: (CGFloat) -> Void
     let onPressUp: (CGFloat) -> Void
+    let onCancel: () -> Void
 
     func makeNSView(context: Context) -> TabBarInputNSView {
         let view = TabBarInputNSView()
@@ -532,22 +762,35 @@ private struct TabBarInputOverlay: NSViewRepresentable {
 
     private func update(_ view: TabBarInputNSView) {
         if view.toolTip != toolTip { view.toolTip = toolTip }
+        view.canReorder = canReorder
         view.onHoverX = onHoverX
         view.onPressDown = onPressDown
         view.onDrag = onDrag
         view.onPressUp = onPressUp
+        view.onCancel = onCancel
     }
 }
 
 @MainActor
 private final class TabBarInputNSView: NSControl {
+    var canReorder = false
     var onHoverX: ((CGFloat?) -> Void)?
-    var onPressDown: ((CGFloat) -> Void)?
+    var onPressDown: ((CGFloat, Bool) -> Void)?
     var onDrag: ((CGFloat) -> Void)?
     var onPressUp: ((CGFloat) -> Void)?
+    var onCancel: (() -> Void)?
 
     private var trackingArea: NSTrackingArea?
     private var trackingMouse = false
+    private var isCommandDragging = false
+    private var showingGrabCursor = false
+    nonisolated(unsafe) private var escapeMonitor: Any?
+
+    deinit {
+        if let escapeMonitor {
+            NSEvent.removeMonitor(escapeMonitor)
+        }
+    }
 
     override var intrinsicContentSize: NSSize {
         NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric)
@@ -560,6 +803,14 @@ private final class TabBarInputNSView: NSControl {
         guard !isHidden, alphaValue > 0 else { return nil }
         let local = convert(point, from: superview)
         return bounds.contains(local) ? self : nil
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if newWindow == nil {
+            endCommandDrag(cancelled: false)
+            resetGrabCursor()
+        }
     }
 
     override func updateTrackingAreas() {
@@ -576,26 +827,85 @@ private final class TabBarInputNSView: NSControl {
 
     override func mouseMoved(with event: NSEvent) {
         onHoverX?(convert(event.locationInWindow, from: nil).x)
+        if canReorder && event.modifierFlags.contains(.command) {
+            showingGrabCursor = true
+            NSCursor.openHand.set()
+        } else {
+            resetGrabCursor()
+        }
     }
 
     override func mouseExited(with event: NSEvent) {
         onHoverX?(nil)
+        if !isCommandDragging { resetGrabCursor() }
     }
 
     override func mouseDown(with event: NSEvent) {
         trackingMouse = true
-        onPressDown?(convert(event.locationInWindow, from: nil).x)
+        let commandPressed = canReorder && event.modifierFlags.contains(.command)
+        if commandPressed {
+            isCommandDragging = true
+            showingGrabCursor = true
+            NSCursor.closedHand.set()
+            installEscapeMonitor()
+        }
+        onPressDown?(convert(event.locationInWindow, from: nil).x, commandPressed)
     }
 
     override func mouseDragged(with event: NSEvent) {
         guard trackingMouse else { return }
+        if isCommandDragging { NSCursor.closedHand.set() }
         onDrag?(convert(event.locationInWindow, from: nil).x)
     }
 
     override func mouseUp(with event: NSEvent) {
         guard trackingMouse else { return }
         trackingMouse = false
+        endCommandDrag(cancelled: false)
         onPressUp?(convert(event.locationInWindow, from: nil).x)
+        if canReorder && event.modifierFlags.contains(.command),
+            bounds.contains(convert(event.locationInWindow, from: nil))
+        {
+            showingGrabCursor = true
+            NSCursor.openHand.set()
+        } else {
+            resetGrabCursor()
+        }
+    }
+
+    private func installEscapeMonitor() {
+        removeEscapeMonitor()
+        escapeMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            if event.keyCode == 53 { // Escape
+                self?.endCommandDrag(cancelled: true)
+                return nil
+            }
+            return event
+        }
+    }
+
+    private func removeEscapeMonitor() {
+        if let escapeMonitor {
+            NSEvent.removeMonitor(escapeMonitor)
+            self.escapeMonitor = nil
+        }
+    }
+
+    private func endCommandDrag(cancelled: Bool) {
+        removeEscapeMonitor()
+        let wasCommandDragging = isCommandDragging
+        isCommandDragging = false
+        if cancelled, wasCommandDragging {
+            trackingMouse = false
+            resetGrabCursor()
+            onCancel?()
+        }
+    }
+
+    private func resetGrabCursor() {
+        guard showingGrabCursor else { return }
+        showingGrabCursor = false
+        NSCursor.arrow.set()
     }
 }
 

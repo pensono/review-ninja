@@ -699,3 +699,70 @@ public func mergeTriageSearches(
     let total = max(pulls.count, results.map(\.total).max() ?? 0)
     return (total, Array(pulls.prefix(limit)))
 }
+
+/// Computes the resting leading X coordinate for each tab in `order` given variable tab widths.
+public func horizontalTabOrigins<Tab: Hashable>(
+    order: [Tab],
+    widths: [Tab: Double],
+    baseX: Double,
+    spacing: Double
+) -> [Tab: Double] {
+    var origins: [Tab: Double] = [:]
+    origins.reserveCapacity(order.count)
+    var x = baseX
+    for tab in order {
+        origins[tab] = x
+        x += (widths[tab] ?? 0) + spacing
+    }
+    return origins
+}
+
+/// Advances a variable-width horizontal tab strip order as `dragged` moves to `draggedMinX`.
+/// Uses trailing-edge-past-midpoint rightward and leading-edge-past-midpoint leftward, which is
+/// hysteresis-stable for arbitrary tab width ratios.
+public func reorderedHorizontalTabs<Tab: Hashable>(
+    order: [Tab],
+    dragged: Tab,
+    draggedMinX: Double,
+    widths: [Tab: Double],
+    baseX: Double,
+    spacing: Double
+) -> [Tab] {
+    guard var idx = order.firstIndex(of: dragged), order.count > 1 else { return order }
+    var nextOrder = order
+    let draggedWidth = widths[dragged] ?? 0
+    let draggedMaxX = draggedMinX + draggedWidth
+    var origins = horizontalTabOrigins(order: nextOrder, widths: widths, baseX: baseX, spacing: spacing)
+
+    while idx < nextOrder.count - 1 {
+        let neighbor = nextOrder[idx + 1]
+        let neighborWidth = widths[neighbor] ?? 0
+        let neighborMidX = (origins[neighbor] ?? 0) + neighborWidth / 2
+        if draggedMaxX > neighborMidX {
+            nextOrder.swapAt(idx, idx + 1)
+            let slotX = origins[dragged] ?? baseX
+            origins[neighbor] = slotX
+            origins[dragged] = slotX + neighborWidth + spacing
+            idx += 1
+        } else {
+            break
+        }
+    }
+
+    while idx > 0 {
+        let neighbor = nextOrder[idx - 1]
+        let neighborWidth = widths[neighbor] ?? 0
+        let neighborMidX = (origins[neighbor] ?? 0) + neighborWidth / 2
+        if draggedMinX < neighborMidX {
+            nextOrder.swapAt(idx, idx - 1)
+            let slotX = origins[neighbor] ?? baseX
+            origins[dragged] = slotX
+            origins[neighbor] = slotX + draggedWidth + spacing
+            idx -= 1
+        } else {
+            break
+        }
+    }
+
+    return nextOrder
+}

@@ -122,7 +122,7 @@ struct TriageView: View {
         .navigationTitle("Triage")
         .navigationSubtitle("")
         .toolbar { triageToolbar }
-        .onChange(of: app.triageLists.map(\.tabTitle)) { _, _ in
+        .onChange(of: app.triageLists.map(\.tabTitle).sorted()) { _, _ in
             tabBarWidth = 0
         }
         .task {
@@ -163,8 +163,12 @@ struct TriageView: View {
                     disabled: false,
                     transition: tabTransition,
                     title: { id in list(for: id)?.tabTitle ?? "" },
-                    tooltip: { id in list(for: id)?.displayName ?? "" },
-                    onSelect: { app.selectTriageList($0) }
+                    tooltip: { id in
+                        let name = list(for: id)?.displayName ?? ""
+                        return tabIDs.count > 1 ? "\(name) — ⌘-drag to reorder" : name
+                    },
+                    onSelect: { app.selectTriageList($0) },
+                    onReorder: { app.setTriageListOrder($0) }
                 )
                 .measureWidth { tabBarWidth = $0 }
 

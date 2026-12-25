@@ -14,7 +14,7 @@ import {
   X,
 } from "lucide-react";
 import Link from "next/link";
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import { ChecksBadge, CommentsBadge, ReviewBadge } from "@/components/sidebar";
 import {
@@ -44,7 +44,9 @@ import {
   applyRawTriageQuery,
   createTriageList,
   filterTriagePulls,
+  horizontalTabOrigins,
   isTriageListConfigured,
+  reorderHorizontalTabs,
   triageDisplayName,
   triageParams,
   triageSeedRawQuery,
@@ -843,12 +845,42 @@ function TriageListCard({
   );
 }
 
+function isCommandDragMod(event: { metaKey: boolean; ctrlKey: boolean }): boolean {
+  if (typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform)) {
+    return event.metaKey && !event.ctrlKey;
+  }
+  return event.ctrlKey || event.metaKey;
+}
+
+interface TabReorderDrag {
+  id: string;
+  startOrder: string[];
+  order: string[];
+  initialLefts: Record<string, number>;
+  widths: Record<string, number>;
+  baseX: number;
+  totalEndX: number;
+  startX: number;
+  currentX: number;
+  didDrag: boolean;
+}
+
 export function TriageView() {
   const prefs = usePrefs();
   const saved = useSavedPulls();
   const client = useQueryClient();
   const [editingId, setEditingId] = useState<string | null>(null);
   const [pickedRepos, setPickedRepos] = useState<string[]>([]);
+  const [tabDrag, setTabDrag] = useState<TabReorderDrag | null>(null);
+  const tabListRef = useRef<HTMLDivElement>(null);
+  const suppressTabClickRef = useRef(false);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    return () => {
+      dragCleanupRef.current?.();
+    };
+  }, []);
 
   const lists = prefs.triageLists;
   const pinnedIds = useMemo(() => new Set(saved.pinned.map((item) => item.id)), [saved.pinned]);
@@ -933,6 +965,108 @@ export function TriageView() {
     updateLists(next);
   };
 
+  const applyListOrder = (orderedIds: string[]) => {
+    const byId = new Map(lists.map((item) => [item.id, item]));
+    const ordered = orderedIds.map((id) => byId.get(id)).filter((item): item is TriageList => Boolean(item));
+    const seen = new Set(ordered.map((item) => item.id));
+    const remaining = lists.filter((item) => !seen.has(item.id));
+    updateLists([...ordered, ...remaining]);
+  };
+
+  const startTabCommandDrag = (id: string, event: React.PointerEvent<HTMLButtonElement>) => {
+    if (lists.length <= 1 || event.button !== 0 || !isCommandDragMod(event)) return;
+    const container = tabListRef.current;
+    if (!container) return;
+
+    const containerRect = container.getBoundingClientRect();
+    const initialLefts: Record<string, number> = {};
+    const widths: Record<string, number> = {};
+    for (const child of container.querySelectorAll<HTMLElement>("[data-triage-tab]")) {
+      const tabId = child.dataset.triageTab;
+      if (!tabId) continue;
+      const rect = child.getBoundingClientRect();
+      initialLefts[tabId] = rect.left - containerRect.left + container.scrollLeft;
+      widths[tabId] = rect.width;
+    }
+    const startOrder = lists.map((item) => item.id);
+    if (startOrder.some((tabId) => initialLefts[tabId] === undefined)) return;
+
+    event.preventDefault();
+    dragCleanupRef.current?.();
+
+    const firstId = startOrder[0];
+    const lastId = startOrder[startOrder.length - 1];
+    const baseX = initialLefts[firstId];
+    const totalEndX = initialLefts[lastId] + widths[lastId];
+    const draggedInitialLeft = initialLefts[id];
+    const draggedWidth = widths[id];
+
+    let state: TabReorderDrag = {
+      id,
+      startOrder,
+      order: startOrder,
+      initialLefts,
+      widths,
+      baseX,
+      totalEndX,
+      startX: event.clientX,
+      currentX: event.clientX,
+      didDrag: false,
+    };
+    setTabDrag(state);
+
+    const finish = (cancelled: boolean) => {
+      cleanup();
+      setTabDrag(null);
+      if (state.didDrag) {
+        suppressTabClickRef.current = true;
+        requestAnimationFrame(() => {
+          suppressTabClickRef.current = false;
+        });
+      }
+      if (!cancelled && state.didDrag && state.order.join("\n") !== state.startOrder.join("\n")) {
+        applyListOrder(state.order);
+      }
+    };
+
+    const onMove = (move: PointerEvent) => {
+      const didDrag = state.didDrag || Math.abs(move.clientX - state.startX) > 3;
+      let nextOrder = state.order;
+      if (didDrag) {
+        const rawMinX = draggedInitialLeft + (move.clientX - state.startX);
+        const minBound = baseX - 2;
+        const maxBound = Math.max(minBound, totalEndX - draggedWidth + 2);
+        const clampedMinX = Math.min(Math.max(rawMinX, minBound), maxBound);
+        nextOrder = reorderHorizontalTabs(state.order, id, clampedMinX, widths, baseX, 0);
+      }
+      state = { ...state, currentX: move.clientX, didDrag, order: nextOrder };
+      setTabDrag(state);
+    };
+
+    const onUp = () => finish(false);
+    const onCancel = () => finish(true);
+    const onKeyDown = (keyEvent: KeyboardEvent) => {
+      if (keyEvent.key === "Escape") {
+        keyEvent.preventDefault();
+        finish(true);
+      }
+    };
+
+    const cleanup = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onCancel);
+      window.removeEventListener("keydown", onKeyDown);
+      if (dragCleanupRef.current === cleanup) dragCleanupRef.current = null;
+    };
+
+    dragCleanupRef.current = cleanup;
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onCancel);
+    window.addEventListener("keydown", onKeyDown);
+  };
+
   const duplicateList = (index: number) => {
     const source = lists[index];
     const copy = createTriageList({
@@ -994,31 +1128,69 @@ export function TriageView() {
         {lists.length > 0 && activeList && (
           <>
             <div
-              className="flex min-w-0 max-w-full items-center overflow-x-auto rounded-md bg-active p-0.5"
+              ref={tabListRef}
+              className={cn(
+                "flex min-w-0 max-w-full items-center overflow-x-auto rounded-md bg-active p-0.5",
+                tabDrag && "cursor-grabbing select-none",
+              )}
               role="tablist"
               aria-label="Triage lists"
             >
-              {lists.map((list) => {
-                const active = list.id === activeList.id;
-                return (
-                  <button
-                    key={list.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={active}
-                    title={triageDisplayName(list)}
-                    onClick={() => selectList(list.id)}
-                    className={cn(
-                      "flex h-6 shrink-0 items-center rounded px-2.5 text-xs font-medium whitespace-nowrap transition-colors",
-                      active
-                        ? "bg-raised text-fg shadow-[0_1px_2px_rgb(0_0_0/0.12)]"
-                        : "text-fg-2 hover:text-fg",
-                    )}
-                  >
-                    {triageTabLabel(list)}
-                  </button>
-                );
-              })}
+              {(() => {
+                const targetOrigins = tabDrag
+                  ? horizontalTabOrigins(tabDrag.order, tabDrag.widths, tabDrag.baseX, 0)
+                  : null;
+                return lists.map((list) => {
+                  const active = list.id === activeList.id;
+                  const isDragged = tabDrag?.id === list.id;
+                  let translateX = 0;
+                  if (tabDrag && targetOrigins) {
+                    const initialLeft = tabDrag.initialLefts[list.id] ?? 0;
+                    if (isDragged) {
+                      const rawMinX = initialLeft + (tabDrag.currentX - tabDrag.startX);
+                      const minBound = tabDrag.baseX - 2;
+                      const maxBound = Math.max(minBound, tabDrag.totalEndX - (tabDrag.widths[list.id] ?? 0) + 2);
+                      translateX = Math.min(Math.max(rawMinX, minBound), maxBound) - initialLeft;
+                    } else {
+                      translateX = (targetOrigins[list.id] ?? initialLeft) - initialLeft;
+                    }
+                  }
+                  const displayName = triageDisplayName(list);
+                  return (
+                    <button
+                      key={list.id}
+                      type="button"
+                      role="tab"
+                      data-triage-tab={list.id}
+                      aria-selected={active}
+                      title={lists.length > 1 ? `${displayName} — ⌘-drag to reorder` : displayName}
+                      onPointerDown={(event) => startTabCommandDrag(list.id, event)}
+                      onClick={() => {
+                        if (suppressTabClickRef.current) return;
+                        selectList(list.id);
+                      }}
+                      style={
+                        tabDrag
+                          ? {
+                              transform: `translate3d(${translateX}px, 0, 0)${isDragged ? " scale(1.03)" : ""}`,
+                              transition: isDragged ? "none" : "transform 180ms cubic-bezier(0.2, 0.8, 0.2, 1)",
+                            }
+                          : undefined
+                      }
+                      className={cn(
+                        "flex h-6 shrink-0 items-center rounded px-2.5 text-xs font-medium whitespace-nowrap transition-colors",
+                        isDragged
+                          ? "relative z-10 cursor-grabbing bg-raised text-fg shadow-[0_2px_8px_rgb(0_0_0/0.18)]"
+                          : active
+                            ? "bg-raised text-fg shadow-[0_1px_2px_rgb(0_0_0/0.12)]"
+                            : "text-fg-2 hover:text-fg",
+                      )}
+                    >
+                      {triageTabLabel(list)}
+                    </button>
+                  );
+                });
+              })()}
             </div>
 
             <div className="flex shrink-0 items-center gap-1">

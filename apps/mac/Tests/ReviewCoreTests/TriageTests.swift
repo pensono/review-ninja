@@ -354,4 +354,67 @@ struct TriageTests {
         #expect(TriageList.formatTabTitle("   ") == "Untitled")
         #expect(TriageList(name: "team frontend prs").tabTitle == "Team Frontend")
     }
+
+    @Test func reordersVariableWidthHorizontalTabsWithoutOscillation() {
+        let widths: [String: Double] = ["wide": 150, "narrow": 50, "mid": 90]
+        // Initial origins with baseX=3, spacing=2:
+        // wide: [3, 153], narrow: [155, 205] (mid 180), mid: [207, 297] (mid 252)
+        let origins = horizontalTabOrigins(order: ["wide", "narrow", "mid"], widths: widths, baseX: 3, spacing: 2)
+        #expect(origins["wide"] == 3)
+        #expect(origins["narrow"] == 155)
+        #expect(origins["mid"] == 207)
+
+        // Dragging "wide" right past "narrow"'s midpoint (180): trailing edge 31+150=181 > 180 swaps.
+        let afterFirstSwap = reorderedHorizontalTabs(
+            order: ["wide", "narrow", "mid"],
+            dragged: "wide",
+            draggedMinX: 31,
+            widths: widths,
+            baseX: 3,
+            spacing: 2
+        )
+        #expect(afterFirstSwap == ["narrow", "wide", "mid"])
+
+        // Holding at the exact same X must NOT oscillate back left ("narrow" is now [3, 53], mid 28; 31 > 28).
+        let stableAtSameX = reorderedHorizontalTabs(
+            order: afterFirstSwap,
+            dragged: "wide",
+            draggedMinX: 31,
+            widths: widths,
+            baseX: 3,
+            spacing: 2
+        )
+        #expect(stableAtSameX == ["narrow", "wide", "mid"])
+
+        // Fast flick across multiple tabs jumps all the way to the end.
+        let jumpedToEnd = reorderedHorizontalTabs(
+            order: ["wide", "narrow", "mid"],
+            dragged: "wide",
+            draggedMinX: 140,
+            widths: widths,
+            baseX: 3,
+            spacing: 2
+        )
+        #expect(jumpedToEnd == ["narrow", "mid", "wide"])
+
+        // Dragging narrow tab leftward across wide tab swaps cleanly and stays stable.
+        let movedLeft = reorderedHorizontalTabs(
+            order: ["wide", "narrow", "mid"],
+            dragged: "narrow",
+            draggedMinX: 70,
+            widths: widths,
+            baseX: 3,
+            spacing: 2
+        )
+        #expect(movedLeft == ["narrow", "wide", "mid"])
+        let stableLeft = reorderedHorizontalTabs(
+            order: movedLeft,
+            dragged: "narrow",
+            draggedMinX: 70,
+            widths: widths,
+            baseX: 3,
+            spacing: 2
+        )
+        #expect(stableLeft == ["narrow", "wide", "mid"])
+    }
 }

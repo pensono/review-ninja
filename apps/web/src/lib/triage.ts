@@ -615,3 +615,74 @@ export function triageFromParams(params: URLSearchParams): TriageList {
     query: params.get("q") ?? "",
   });
 }
+
+/** Computes the resting leading X coordinate for each tab in `order` given variable tab widths. */
+export function horizontalTabOrigins(
+  order: readonly string[],
+  widths: Readonly<Record<string, number>>,
+  baseX: number,
+  spacing: number,
+): Record<string, number> {
+  const origins: Record<string, number> = {};
+  let x = baseX;
+  for (const tab of order) {
+    origins[tab] = x;
+    x += (widths[tab] ?? 0) + spacing;
+  }
+  return origins;
+}
+
+/**
+ * Advances a variable-width horizontal tab strip order as `dragged` moves to `draggedMinX`.
+ * Uses trailing-edge-past-midpoint rightward and leading-edge-past-midpoint leftward, which is
+ * hysteresis-stable for arbitrary tab width ratios.
+ */
+export function reorderHorizontalTabs(
+  order: readonly string[],
+  dragged: string,
+  draggedMinX: number,
+  widths: Readonly<Record<string, number>>,
+  baseX: number,
+  spacing: number,
+): string[] {
+  let idx = order.indexOf(dragged);
+  if (idx < 0 || order.length <= 1) return [...order];
+  const nextOrder = [...order];
+  const draggedWidth = widths[dragged] ?? 0;
+  const draggedMaxX = draggedMinX + draggedWidth;
+  const origins = horizontalTabOrigins(nextOrder, widths, baseX, spacing);
+
+  while (idx < nextOrder.length - 1) {
+    const neighbor = nextOrder[idx + 1];
+    const neighborWidth = widths[neighbor] ?? 0;
+    const neighborMidX = (origins[neighbor] ?? 0) + neighborWidth / 2;
+    if (draggedMaxX > neighborMidX) {
+      nextOrder[idx] = neighbor;
+      nextOrder[idx + 1] = dragged;
+      const slotX = origins[dragged] ?? baseX;
+      origins[neighbor] = slotX;
+      origins[dragged] = slotX + neighborWidth + spacing;
+      idx += 1;
+    } else {
+      break;
+    }
+  }
+
+  while (idx > 0) {
+    const neighbor = nextOrder[idx - 1];
+    const neighborWidth = widths[neighbor] ?? 0;
+    const neighborMidX = (origins[neighbor] ?? 0) + neighborWidth / 2;
+    if (draggedMinX < neighborMidX) {
+      nextOrder[idx] = neighbor;
+      nextOrder[idx - 1] = dragged;
+      const slotX = origins[neighbor] ?? baseX;
+      origins[dragged] = slotX;
+      origins[neighbor] = slotX + draggedWidth + spacing;
+      idx -= 1;
+    } else {
+      break;
+    }
+  }
+
+  return nextOrder;
+}
