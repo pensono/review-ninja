@@ -11,12 +11,34 @@ struct HeaderActionButton: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var displayedWidth: CGFloat = 0
+    @State private var targetWidth: CGFloat = 0
     @State private var widthTask: Task<Void, Never>?
     @State private var lastPullID: String?
-    @State private var snapNextWidth = false
+
+    private struct MeasureKey: Equatable {
+        let pullID: String?
+        let prominent: Bool
+        let busy: Bool
+        let text: String
+    }
+
+    private struct WidthMeasurement: Equatable {
+        let pullID: String?
+        let width: CGFloat
+    }
 
     private var activeMergeActivity: PullModel.MergeActivity? {
         model.mergeActivity ?? (model.isSlow(.draft(false)) ? .readying : nil)
+    }
+
+    private var liveMeasureKey: MeasureKey {
+        let detail = model.detail
+        let action = detail?.headerAction ?? .review(update: false)
+        let merge = mergeButton(options: model.mergeOptions, isDraft: detail?.summary.isDraft == true)
+        let activity = activeMergeActivity
+        let tone = buttonTone(action: action, merge: merge, activity: activity)
+        let text = activity?.label ?? Self.labelText(for: detail, mergeOptions: model.mergeOptions)
+        return MeasureKey(pullID: detail?.summary.id, prominent: tone.prominent, busy: activity != nil, text: text)
     }
 
     private var morphAnimation: Animation {
@@ -28,6 +50,7 @@ struct HeaderActionButton: View {
     private func animateWidth(to target: CGFloat) {
         widthTask?.cancel()
         widthTask = nil
+        targetWidth = target
         let start = displayedWidth
         guard start > 0, abs(target - start) > 0.5 else {
             displayedWidth = target
@@ -60,10 +83,12 @@ struct HeaderActionButton: View {
         let showsMerge = isReady && detail?.showsMergeInPopover == true
         let button = mergeButton(options: model.mergeOptions, isDraft: detail?.summary.isDraft == true)
         let activity = activeMergeActivity
+        let tone = buttonTone(action: action, merge: button, activity: activity)
         let text = activity?.label ?? Self.labelText(for: detail, mergeOptions: model.mergeOptions)
         let pending = detail?.pendingCommentCount ?? 0
         let transitionKey = (activity == nil && isReviewAction(action) && pending > 0) ? "review-pending" : text
-        let labelAnimation: Animation? = (pullID != lastPullID || snapNextWidth) ? nil : morphAnimation
+        let measureKey = MeasureKey(pullID: pullID, prominent: tone.prominent, busy: activity != nil, text: text)
+        let labelAnimation: Animation? = (pullID != lastPullID) ? nil : morphAnimation
 
         styled(
             Button {
@@ -84,41 +109,35 @@ struct HeaderActionButton: View {
                         .fixedSize()
                         .hidden()
                         .allowsHitTesting(false)
-                        .onGeometryChange(for: CGFloat.self) { proxy in
-                            ceil(proxy.size.width)
-                        } action: { newWidth in
-                            guard newWidth > 0 else { return }
-                            if displayedWidth == 0 || pullID != lastPullID || snapNextWidth {
+                        .onGeometryChange(for: WidthMeasurement.self) { proxy in
+                            WidthMeasurement(pullID: pullID, width: ceil(proxy.size.width))
+                        } action: { measured in
+                            // Switching between prominent and default toolbar button styles briefly keeps
+                            // the outgoing branch alive during teardown; ignore its stale width updates.
+                            guard measured.width > 0, measureKey == liveMeasureKey else { return }
+                            if displayedWidth == 0 || measured.pullID != lastPullID {
                                 widthTask?.cancel()
                                 widthTask = nil
-                                lastPullID = pullID
-                                snapNextWidth = false
-                                displayedWidth = newWidth
-                            } else if abs(newWidth - displayedWidth) > 0.5 {
-                                animateWidth(to: newWidth)
+                                lastPullID = measured.pullID
+                                targetWidth = measured.width
+                                displayedWidth = measured.width
+                            } else if abs(measured.width - targetWidth) > 0.5 {
+                                animateWidth(to: measured.width)
                             }
                         }
                 }
             },
-            action: action, merge: button, activity: activity
+            tone: tone
         )
         .help(activity?.label ?? help(action, merge: button))
         .disabled(!isReady)
-        .onAppear { lastPullID = pullID }
         .onDisappear {
             widthTask?.cancel()
             widthTask = nil
         }
-        .onChange(of: pullID) { _, next in
-            if next != lastPullID {
-                widthTask?.cancel()
-                widthTask = nil
-                lastPullID = next
-                snapNextWidth = true
-            }
-        }
-        .onChange(of: transitionKey) { _, _ in
-            if pullID == lastPullID { snapNextWidth = false }
+        .onChange(of: pullID) { _, _ in
+            widthTask?.cancel()
+            widthTask = nil
         }
         .task(id: "\(showsMerge):\(detail?.headOid ?? "")") {
             if showsMerge { await model.loadMergeOptions() }
@@ -270,9 +289,8 @@ struct HeaderActionButton: View {
     }
 
     @ViewBuilder private func styled(
-        _ button: some View, action: HeaderAction, merge: MergeButton, activity: PullModel.MergeActivity?
+        _ button: some View, tone: (prominent: Bool, tint: Color?)
     ) -> some View {
-        let tone = buttonTone(action: action, merge: merge, activity: activity)
         if tone.prominent {
             button.buttonStyle(.borderedProminent).tint(tone.tint)
         } else {
