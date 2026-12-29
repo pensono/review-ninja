@@ -427,14 +427,14 @@ final class AppModel {
         if let id = ref.sessionID {
             if let session = saved.session(for: id) {
                 pull = PullModel(session: session, app: self)
-                history.visit(NavigationLocation(pull: ref))
+                history.visit(.pull(ref))
             }
             return
         }
         let model = PullModel(ref: ref, app: self)
         if let detail = waitForKept({ try await kept.pull(ref) }) { model.restore(detail) }
         pull = model
-        history.visit(NavigationLocation(pull: ref))
+        history.visit(.pull(ref))
     }
 
     static func clampSplit(_ ratio: CGFloat) -> CGFloat {
@@ -2031,27 +2031,37 @@ final class AppModel {
     var canGoForward: Bool { forwardTarget != nil }
 
     func navigationLabel(for location: NavigationLocation) -> String {
-        if location.pull == pull?.ref, let file = location.file {
-            let name = (file as NSString).lastPathComponent
-            if let line = location.line { return "\(name):\(line)" }
-            return name
+        switch location {
+        case .triage:
+            return "Triage"
+        case .pull(let ref, let file, let line):
+            if !showingTriage, ref == pull?.ref, let file {
+                let name = (file as NSString).lastPathComponent
+                if let line { return "\(name):\(line)" }
+                return name
+            }
+            if let id = ref.sessionID {
+                return sessions?.first(where: { $0.id == id })?.name ?? saved.session(for: id)?.name ?? "Session"
+            }
+            return "#\(ref.number)"
         }
-        if let id = location.pull.sessionID {
-            return sessions?.first(where: { $0.id == id })?.name ?? saved.session(for: id)?.name ?? "Session"
-        }
-        return "#\(location.pull.number)"
     }
 
     private func isReachable(_ location: NavigationLocation) -> Bool {
-        guard let id = location.pull.sessionID else { return true }
-        return sessions?.first(where: { $0.id == id }) != nil || saved.session(for: id) != nil
+        switch location {
+        case .triage:
+            return true
+        case .pull(let ref, _, _):
+            guard let id = ref.sessionID else { return true }
+            return sessions?.first(where: { $0.id == id }) != nil || saved.session(for: id) != nil
+        }
     }
 
     /// Records a Go-to-Definition (or similar) code jump so Back returns to the exact origin file and line.
     func recordNavigationJump(fromFile: String, fromLine: Int?, toFile: String, toLine: Int?) {
-        guard let ref = pull?.ref else { return }
-        history.replaceCurrent(NavigationLocation(pull: ref, file: fromFile, line: fromLine))
-        history.visit(NavigationLocation(pull: ref, file: toFile, line: toLine))
+        guard !showingTriage, let ref = pull?.ref else { return }
+        history.replaceCurrent(.pull(ref, file: fromFile, line: fromLine))
+        history.visit(.pull(ref, file: toFile, line: toLine))
     }
 
     func goBack() {
@@ -2065,16 +2075,26 @@ final class AppModel {
     }
 
     private func navigate(to location: NavigationLocation) {
-        if pull?.ref != location.pull {
-            open(location.pull, recordHistory: false)
-        }
-        if let file = location.file, let pull {
-            let position: InitialPosition = location.line.map { .line($0) } ?? .automatic
-            pull.navigateToFile(file, position: position)
+        switch location {
+        case .triage:
+            openTriage(recordHistory: false)
+        case .pull(let ref, let file, let line):
+            if showingTriage || pull?.ref != ref {
+                open(ref, recordHistory: false)
+            }
+            if let file, let pull {
+                let position: InitialPosition = line.map { .line($0) } ?? .automatic
+                pull.navigateToFile(file, position: position)
+            }
         }
     }
 
     func openTriage() {
+        openTriage(recordHistory: true)
+    }
+
+    private func openTriage(recordHistory: Bool) {
+        if recordHistory { history.visit(.triage) }
         showingTriage = true
         let stale = triageRefreshedAt.map { Date().timeIntervalSince($0) > 60 } ?? true
         if stale || triageLists.contains(where: { $0.isConfigured && triageResults[$0.id] == nil }) {
@@ -2096,19 +2116,23 @@ final class AppModel {
             pull = nil
             return
         }
+        let wasShowingTriage = showingTriage
         showingTriage = false
-        if pull?.ref == ref { return }
+        if pull?.ref == ref {
+            if wasShowingTriage, recordHistory { history.visit(.pull(ref)) }
+            return
+        }
         if let outgoing {
             previewCache.touch(outgoing, activeKey: ref)
             agentCache.touch(outgoing, activeKey: ref)
         }
         if let id = ref.sessionID {
             if openSession(id), recordHistory {
-                history.visit(NavigationLocation(pull: ref))
+                history.visit(.pull(ref))
             }
             return
         }
-        if recordHistory { history.visit(NavigationLocation(pull: ref)) }
+        if recordHistory { history.visit(.pull(ref)) }
         pull = PullModel(ref: ref, app: self)
         defaults.set(ref.description, forKey: "lastPull")
         pull?.reload()

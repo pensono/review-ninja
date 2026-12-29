@@ -1,17 +1,10 @@
 import Foundation
 
-/// A place in the app that Back/Forward history can return to: a pull request or session,
-/// and optionally a specific file and one-based line number within it.
-public struct NavigationLocation: Equatable, Sendable {
-    public var pull: PullRef
-    public var file: String?
-    public var line: Int?
-
-    public init(pull: PullRef, file: String? = nil, line: Int? = nil) {
-        self.pull = pull
-        self.file = file
-        self.line = line
-    }
+/// A place in the app that Back/Forward history can return to: a pull request or session
+/// (optionally at a specific file and one-based line number), or the Triage dashboard.
+public enum NavigationLocation: Equatable, Sendable {
+    case pull(PullRef, file: String? = nil, line: Int? = nil)
+    case triage
 }
 
 /// Back/forward navigation stack for visited locations.

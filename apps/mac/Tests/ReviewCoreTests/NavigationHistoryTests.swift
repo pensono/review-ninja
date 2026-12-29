@@ -70,4 +70,21 @@ import Testing
         #expect(history.back.isEmpty)
         #expect(history.forward.isEmpty)
     }
+
+    @Test func recordsTriageAlongsidePullRequests() {
+        let pr1 = PullRef(owner: "acme", repo: "app", number: 1)
+        let pr2 = PullRef(owner: "acme", repo: "app", number: 2)
+        var history = NavigationHistory<NavigationLocation>()
+
+        history.visit(.pull(pr1))
+        history.visit(.triage)
+        history.visit(.triage) // duplicate triage visit is a no-op
+        history.visit(.pull(pr2))
+
+        #expect(history.current == .pull(pr2))
+        #expect(history.goBack() == .triage)
+        #expect(history.goBack() == .pull(pr1))
+        #expect(history.goForward() == .triage)
+        #expect(history.goForward() == .pull(pr2))
+    }
 }
