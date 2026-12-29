@@ -29,8 +29,15 @@ final class AppModel {
     private(set) var session: Session = .starting
     /// Set once GitHub has accepted the token, or once it could not be reached to check.
     private(set) var client: GitHubClient? {
-        didSet { MarkdownImageLoader.shared.setClient(client) }
+        didSet {
+            MarkdownImageLoader.shared.setClient(client)
+            replaceEventSubscriptionPool(for: client)
+        }
     }
+    /// Manages GitHub Event Streams subscriptions with bounded LRU retention, ownership tracking, and cleanup.
+    @ObservationIgnored private(set) var eventSubscriptions: EventSubscriptionPool?
+    /// Incremented whenever `eventSubscriptions` is created or torn down so active PR watchers rebind cleanly.
+    private(set) var eventSubscriptionsGeneration = 0
     @ObservationIgnored private let githubAPIURL: URL
     @ObservationIgnored let cache: ResponseCache
     /// Answers only from what was kept of GitHub's answers, to show the last known state straight away.
@@ -248,7 +255,10 @@ final class AppModel {
         NotificationCenter.default.addObserver(
             forName: NSApplication.willTerminateNotification, object: nil, queue: .main
         ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.pull?.rememberScroll() }
+            MainActor.assumeIsolated {
+                self?.pull?.rememberScroll()
+                self?.shutdownEventSubscriptionsBeforeTermination()
+            }
         }
         syncFXRuntimeConfiguration()
         startPreviewCacheMaintenance()
@@ -1635,6 +1645,38 @@ final class AppModel {
         reviewerCandidatesTasks = [:]
         let cache = cache
         Task { await cache.removeAll() }
+    }
+
+    private func replaceEventSubscriptionPool(for client: GitHubClient?) {
+        let previous = eventSubscriptions
+        if let previous {
+            Task.detached { await previous.shutdown() }
+        }
+        if let client {
+            let ledger = UserDefaultsEventSubscriptionLedger(
+                defaults: defaults,
+                scopeKey: client.eventSubscriptionScopeKey
+            )
+            let pool = EventSubscriptionPool(transport: client, ledger: ledger)
+            eventSubscriptions = pool
+            Task.detached { await pool.reapOrphansIfNeeded() }
+        } else {
+            eventSubscriptions = nil
+        }
+        eventSubscriptionsGeneration &+= 1
+    }
+
+    /// Best-effort bounded cleanup of Review Ninja-owned Event Streams subscriptions on normal app quit.
+    /// Any subscription that could not be deleted before exit remains in the persisted ledger and is reaped on launch.
+    private func shutdownEventSubscriptionsBeforeTermination() {
+        guard let pool = eventSubscriptions else { return }
+        eventSubscriptions = nil
+        let done = DispatchSemaphore(value: 0)
+        Task.detached {
+            await pool.shutdown()
+            done.signal()
+        }
+        _ = done.wait(timeout: .now() + 1.2)
     }
 
     @ObservationIgnored private var reviewerCandidatesTasks: [String: Task<[ReviewerCandidate], Never>] = [:]

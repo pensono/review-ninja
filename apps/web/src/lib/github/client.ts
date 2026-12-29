@@ -1,22 +1,34 @@
 const DEFAULT_API = "https://api.github.com";
 const API_VERSION = "2022-11-28";
 
-function apiBase(): string {
+export function apiBase(): string {
   const configured = process.env.GITHUB_API_URL?.trim();
   return configured ? configured.replace(/\/+$/, "") : DEFAULT_API;
+}
+
+/** Event Streams is currently available on `github.com` (`https://api.github.com`) only. */
+export function supportsEventStreams(): boolean {
+  return apiBase() === DEFAULT_API;
 }
 
 export class GitHubError extends Error {
   constructor(
     message: string,
     readonly status: number,
+    readonly retryAfter: number | null = null,
   ) {
     super(message);
     this.name = "GitHubError";
   }
 }
 
-function headers(token: string, accept: string): HeadersInit {
+export function parseRetryAfter(header: string | null): number | null {
+  if (!header) return null;
+  const seconds = Number(header.trim());
+  return Number.isFinite(seconds) && seconds >= 0 ? seconds : null;
+}
+
+export function githubHeaders(token: string, accept: string): Record<string, string> {
   return {
     Authorization: `Bearer ${token}`,
     Accept: accept,
@@ -25,7 +37,11 @@ function headers(token: string, accept: string): HeadersInit {
   };
 }
 
-async function failure(res: Response): Promise<GitHubError> {
+function headers(token: string, accept: string): HeadersInit {
+  return githubHeaders(token, accept);
+}
+
+export async function responseFailure(res: Response): Promise<GitHubError> {
   let message = res.statusText || `GitHub responded with ${res.status}`;
   try {
     const body = (await res.json()) as { message?: string; errors?: { message?: string }[] };
@@ -34,7 +50,11 @@ async function failure(res: Response): Promise<GitHubError> {
   } catch {
     // The body was not JSON; the status text is the best description available.
   }
-  return new GitHubError(message, res.status);
+  return new GitHubError(message, res.status, parseRetryAfter(res.headers.get("retry-after")));
+}
+
+async function failure(res: Response): Promise<GitHubError> {
+  return responseFailure(res);
 }
 
 /** Calls a REST endpoint and returns the raw response. Throws on non-2xx. */

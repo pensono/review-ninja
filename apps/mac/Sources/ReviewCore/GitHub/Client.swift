@@ -5,10 +5,13 @@ public struct GitHubError: Error, LocalizedError, Equatable, Sendable {
     public var message: String
     /// HTTP status, or the closest equivalent for a GraphQL error.
     public var status: Int
+    /// Seconds GitHub asked us to wait before retrying (e.g. from a `Retry-After` header on 503/429).
+    public var retryAfter: TimeInterval?
 
-    public init(_ message: String, status: Int) {
+    public init(_ message: String, status: Int, retryAfter: TimeInterval? = nil) {
         self.message = message
         self.status = status
+        self.retryAfter = retryAfter
     }
 
     public var errorDescription: String? { message }
@@ -82,11 +85,11 @@ public struct GitHubClient: Sendable {
     public static let defaultAPI = URL(string: "https://api.github.com")!
     public static let defaultUploads = URL(string: "https://uploads.github.com")!
 
-    private let token: String
-    private let session: URLSession
+    let token: String
+    let session: URLSession
     let cache: ResponseCache?
     public private(set) var policy: CachePolicy = .network
-    private let api: URL
+    let api: URL
     let uploads: URL
 
     /// GitHub lets its REST answers be reused for a minute, which `URLSession.shared` does without asking, so a
@@ -95,6 +98,18 @@ public struct GitHubClient: Sendable {
         let configuration = URLSessionConfiguration.default
         configuration.urlCache = nil
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        return URLSession(configuration: configuration)
+    }()
+
+    /// Dedicated session for long-lived Server-Sent Events streams. GitHub sends heartbeat comments at least every
+    /// 15 seconds, so a 60-second request idle timeout detects half-open sockets while letting healthy streams stay
+    /// open for up to a subscription's 24-hour lifetime.
+    public static let streamingSession: URLSession = {
+        let configuration = URLSessionConfiguration.default
+        configuration.urlCache = nil
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        configuration.timeoutIntervalForRequest = 60
+        configuration.timeoutIntervalForResource = 86_400
         return URLSession(configuration: configuration)
     }()
 
@@ -129,7 +144,7 @@ public struct GitHubClient: Sendable {
         return decoder
     }()
 
-    private func request(_ url: URL, accept: String) -> URLRequest {
+    func request(_ url: URL, accept: String) -> URLRequest {
         var request = URLRequest(url: url)
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         request.setValue(accept, forHTTPHeaderField: "Accept")
@@ -138,9 +153,17 @@ public struct GitHubClient: Sendable {
         return request
     }
 
+    static func retryAfter(from response: HTTPURLResponse) -> TimeInterval? {
+        guard let raw = response.value(forHTTPHeaderField: "Retry-After")?.trimmingCharacters(in: .whitespaces),
+            !raw.isEmpty
+        else { return nil }
+        if let seconds = TimeInterval(raw), seconds >= 0 { return seconds }
+        return nil
+    }
+
     /// `keep` is false for requests that change something, or whose answers are not worth keeping.
     /// `operation` names a GraphQL request in the log; REST requests go by their method and path.
-    private func send(_ request: URLRequest, keep: Bool, operation: String? = nil) async throws -> (
+    func send(_ request: URLRequest, keep: Bool, operation: String? = nil) async throws -> (
         Data, HTTPURLResponse
     ) {
         let name = operation ?? request.httpMethod ?? "GET"
@@ -188,7 +211,10 @@ public struct GitHubClient: Sendable {
             let outcome = "\(http.statusCode) in \(elapsed) ms"
             Logger.network.error("\(name, privacy: .public) \(path) \(outcome, privacy: .public): \(message ?? "")")
             throw GitHubError(
-                message ?? "GitHub request failed (\(http.statusCode))", status: http.statusCode)
+                message ?? "GitHub request failed (\(http.statusCode))",
+                status: http.statusCode,
+                retryAfter: Self.retryAfter(from: http)
+            )
         }
         let outcome = "\(http.statusCode) in \(elapsed) ms, \(data.count) bytes"
         Logger.network.info("\(name, privacy: .public) \(path) \(outcome, privacy: .public)")

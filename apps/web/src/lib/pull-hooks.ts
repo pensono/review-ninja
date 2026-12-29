@@ -7,7 +7,7 @@ import {
   type QueryKey,
   type UseQueryOptions,
 } from "@tanstack/react-query";
-import { useCallback, useMemo } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { ApiFailure, api, keys, type Session } from "@/lib/api";
 import { firstChangeToShow } from "@/lib/diff/first-change";
@@ -77,13 +77,91 @@ export function usePull(ref: PullRef) {
 
 /** GitHub doesn't count an answer that nothing changed, so asking this often costs nothing until something does. */
 const WATCH_MS = 10_000;
+/** Relaxed ETag backstop while GitHub Event Streams SSE is connected (covers legacy commit statuses & in-progress checks). */
+const WATCH_STREAM_CONNECTED_MS = 45_000;
+const STREAM_EVENT_DEBOUNCE_MS = 350;
+
+/** Sticky browser-session opt-out once the server reports Event Streams is unavailable (e.g. GHE or 403). */
+let eventStreamsUnavailableForSession = false;
 
 /**
- * Loads the pull request again as soon as GitHub says it, the checks on its head or their statuses changed. Asks
- * only while the page is in view.
+ * Loads the pull request again as soon as GitHub says it, the checks on its head or their statuses changed.
+ *
+ * Uses GitHub Event Streams (SSE) via `/api/pulls/.../stream` when enabled for the viewer's account, relaxing ETag
+ * polling from 10 s to 45 s while connected and falling back seamlessly to 10 s ETag polling whenever disconnected
+ * or unavailable.
  */
 export function useWatchPull(ref: PullRef, head: string) {
   const client = useQueryClient();
+  const [streamConnected, setStreamConnected] = useState(false);
+
+  const enabled = Boolean(head);
+
+  useEffect(() => {
+    if (!enabled || eventStreamsUnavailableForSession || typeof EventSource === "undefined") {
+      return;
+    }
+
+    const pullRef: PullRef = { owner: ref.owner, repo: ref.repo, number: ref.number };
+    const url = `/api/pulls/${encodeURIComponent(pullRef.owner)}/${encodeURIComponent(pullRef.repo)}/${pullRef.number}/stream`;
+    const source = new EventSource(url);
+    let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const scheduleReload = () => {
+      if (debounceTimer) clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(() => {
+        debounceTimer = null;
+        void client.invalidateQueries({ queryKey: keys.pull(pullRef) });
+        void client.invalidateQueries({ queryKey: keys.mergeOptions(pullRef) });
+      }, STREAM_EVENT_DEBOUNCE_MS);
+    };
+
+    const onConnected = () => {
+      setStreamConnected(true);
+      // Event Streams has no replay: run one catch-up ETag check after attach/reconnect.
+      void client.refetchQueries({ queryKey: keys.pullTags(pullRef), type: "active" });
+    };
+
+    const onChange = () => {
+      scheduleReload();
+    };
+
+    const onDisconnected = () => {
+      setStreamConnected(false);
+    };
+
+    const onUnavailable = () => {
+      eventStreamsUnavailableForSession = true;
+      setStreamConnected(false);
+      source.close();
+    };
+
+    const onAuthFailed = () => {
+      setStreamConnected(false);
+      source.close();
+    };
+
+    source.addEventListener("connected", onConnected);
+    source.addEventListener("change", onChange);
+    source.addEventListener("disconnected", onDisconnected);
+    source.addEventListener("unavailable", onUnavailable);
+    source.addEventListener("auth_failed", onAuthFailed);
+    source.onerror = () => {
+      setStreamConnected(false);
+    };
+
+    return () => {
+      if (debounceTimer) clearTimeout(debounceTimer);
+      source.removeEventListener("connected", onConnected);
+      source.removeEventListener("change", onChange);
+      source.removeEventListener("disconnected", onDisconnected);
+      source.removeEventListener("unavailable", onUnavailable);
+      source.removeEventListener("auth_failed", onAuthFailed);
+      source.close();
+      setStreamConnected(false);
+    };
+  }, [client, enabled, ref.owner, ref.repo, ref.number]);
+
   useQuery({
     queryKey: keys.pullTags(ref),
     queryFn: async () => {
@@ -105,8 +183,8 @@ export function useWatchPull(ref: PullRef, head: string) {
       }
       return { head, tags };
     },
-    enabled: Boolean(head),
-    refetchInterval: WATCH_MS,
+    enabled,
+    refetchInterval: enabled && streamConnected ? WATCH_STREAM_CONNECTED_MS : WATCH_MS,
     staleTime: 0,
     retry: false,
     meta: { persist: false },

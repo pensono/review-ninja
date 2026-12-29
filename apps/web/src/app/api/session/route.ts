@@ -1,5 +1,6 @@
 import { GitHubError } from "@/lib/github/client";
 import { fetchViewer } from "@/lib/github/pull";
+import { shutdownEventSubscriptions } from "@/lib/server/event-subscriptions";
 import { authorized, errorResponse, guardCrossSite } from "@/lib/server/http";
 import {
   clearToken,
@@ -96,6 +97,10 @@ export async function PATCH(request: Request) {
 export async function DELETE(request: Request) {
   const rejection = guardCrossSite(request);
   if (rejection) return rejection;
+  const previous = await getToken();
+  if (previous) {
+    await shutdownEventSubscriptions(previous.token);
+  }
   await clearToken();
   if ((await getGitHubLoginMethod()) === "token") {
     await setGitHubLoginMethod("auto");

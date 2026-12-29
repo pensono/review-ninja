@@ -737,6 +737,53 @@ final class PullModel {
     @ObservationIgnored private var loadedAt: ContinuousClock.Instant?
     /// GitHub's tags as last asked after, to ask whether anything changed since.
     @ObservationIgnored private var tags: PullTags?
+    /// True while a GitHub Event Streams SSE connection is live for this pull request.
+    private(set) var isEventStreamConnected = false
+
+    /// Subscribes to GitHub Event Streams for this pull request via `AppModel.eventSubscriptions`, debouncing burst
+    /// notifications into a single reload and running one catch-up check whenever the stream attaches or reconnects.
+    func watchEvents() async {
+        guard !isSession, let pool = app.eventSubscriptions else {
+            isEventStreamConnected = false
+            return
+        }
+        var pendingReload: Task<Void, Never>?
+        defer {
+            pendingReload?.cancel()
+            isEventStreamConnected = false
+        }
+
+        let stream = pool.watch(ref)
+        for await update in stream {
+            if Task.isCancelled { break }
+            switch update {
+            case .connected:
+                isEventStreamConnected = true
+                // Event Streams has no replay: check once after attach/reconnect to close the gap.
+                await checkForChanges()
+            case .event(let event):
+                Logger.pull.info("\(self.ref) received GitHub event \(event.type, privacy: .public)")
+                pendingReload?.cancel()
+                pendingReload = Task { [weak self] in
+                    try? await Task.sleep(for: .milliseconds(350))
+                    guard !Task.isCancelled, let self else { return }
+                    self.reload()
+                    if self.detail?.showsMergeInPopover == true {
+                        await self.loadMergeOptions()
+                    }
+                }
+            case .disconnected:
+                isEventStreamConnected = false
+            case .unavailable:
+                isEventStreamConnected = false
+                return
+            case .authFailed(let error):
+                isEventStreamConnected = false
+                app.handleAuthFailure(error)
+                return
+            }
+        }
+    }
 
     /// Loads the pull request again as soon as GitHub says it, the checks on its head or their statuses changed.
     /// Some changes, like a conversation being resolved, change none of those, so it is also loaded again now and

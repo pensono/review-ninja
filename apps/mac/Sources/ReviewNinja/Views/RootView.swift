@@ -883,13 +883,22 @@ private struct PullView: View {
                 if model.isSession { model.reload() } else { model.reloadCheckout() }
             }
         }
+        // Live GitHub Event Streams SSE watcher; falls back silently to ETag polling when unavailable or disconnected.
+        .task(id: "\(model.ref.description)#\(app.eventSubscriptionsGeneration)") {
+            guard !model.isSession else { return }
+            await model.watchEvents()
+        }
         // GitHub doesn't count an answer that nothing changed, so asking this often costs nothing until something
-        // does. It asks while the window can be seen, in front or not.
+        // does. Relaxes from 10 s to 45 s while Event Streams is connected, snapping back immediately on disconnect.
         .task(id: model.ref) {
             guard !model.isSession else { return }
+            var lastChecked = ContinuousClock.now
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(10))
+                try? await Task.sleep(for: .seconds(5))
                 guard NSApp.occlusionState.contains(.visible) else { continue }
+                let interval: Duration = model.isEventStreamConnected ? .seconds(45) : .seconds(10)
+                guard lastChecked.duration(to: .now) >= interval else { continue }
+                lastChecked = .now
                 await model.checkForChanges()
             }
         }
