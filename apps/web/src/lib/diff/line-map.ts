@@ -26,6 +26,30 @@ export class LineMap {
     return this.follow(line, false);
   }
 
+  /** Nearest line before the patch corresponding to a line after it, even when the patch added or changed it. */
+  backwardNearest(line: number): number {
+    let shift = 0;
+    for (const hunk of this.hunks) {
+      let from = firstLine(hunk.newStart, hunk.newCount);
+      let to = firstLine(hunk.oldStart, hunk.oldCount);
+      if (line < from) return Math.max(1, line + shift);
+      for (const hunkLine of hunk.lines) {
+        if (hunkLine.kind === "context") {
+          if (from === line) return Math.max(1, to);
+          from++;
+          to++;
+        } else if (hunkLine.kind === "add") {
+          if (from === line) return Math.max(1, to);
+          from++;
+        } else {
+          to++;
+        }
+      }
+      shift = to - from;
+    }
+    return Math.max(1, line + shift);
+  }
+
   private follow(line: number, forward: boolean): number | null {
     let shift = 0;
     for (const hunk of this.hunks) {
@@ -90,6 +114,19 @@ export class RunLines {
     if (line === null) return null;
     const startLine =
       thread.startSide === "LEFT" || thread.startLine === null ? null : this.toHead.backward(thread.startLine);
+    return { ...thread, line, startLine };
+  }
+
+  /** A conversation moved onto the run's nearest lines so it stays visible even if later commits edited it. */
+  placeApproximate(thread: ReviewThread): ReviewThread {
+    if (thread.subjectType === "FILE") return thread;
+    if (thread.side !== "RIGHT" || thread.line === null) return thread;
+    const line = this.toHead.backwardNearest(thread.line);
+    let startLine: number | null = null;
+    if (thread.startSide !== "LEFT" && thread.startLine !== null) {
+      const mappedStart = this.toHead.backwardNearest(thread.startLine);
+      startLine = mappedStart <= line ? mappedStart : null;
+    }
     return { ...thread, line, startLine };
   }
 }

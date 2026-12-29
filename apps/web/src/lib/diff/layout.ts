@@ -61,6 +61,8 @@ export interface LayoutInput {
   composer: ComposerAnchor | "file" | null;
   /** Render open conversations and the comment composer as floating windows instead of inline rows. */
   floatingComments?: boolean;
+  /** Anchor threads by excerpt / nearest line when the diff does not match the PR head exactly. */
+  approximateThreads?: boolean;
 }
 
 export interface ChangeBlock {
@@ -113,9 +115,15 @@ const CONTEXT = 3;
 const MIN_FOLD = 4;
 
 /** Finds the row a thread's line refers to. Returns -1 if it is not in the diff. */
-export function threadRow(diff: FileDiff, thread: ReviewThread, index?: RowIndex): number {
-  if (thread.line === null || thread.subjectType === "FILE") return -1;
+export function threadRow(
+  diff: FileDiff,
+  thread: ReviewThread,
+  index?: RowIndex,
+  approximate = false,
+): number {
   const lookup = index ?? indexRows(diff);
+  if (approximate) return approximateAnchor(diff, thread, lookup)?.row ?? -1;
+  if (thread.line === null || thread.subjectType === "FILE") return -1;
   const map = thread.side === "LEFT" ? lookup.byOldLine : lookup.byNewLine;
   return map.get(thread.line) ?? -1;
 }
@@ -127,19 +135,171 @@ function threadStartRow(diff: FileDiff, thread: ReviewThread, index: RowIndex): 
   return map.get(thread.startLine) ?? null;
 }
 
+function rowLineOf(row: DiffRow, side: DiffSide): number | null {
+  return side === "LEFT" ? row.oldLine : row.newLine;
+}
+
+/**
+ * Best-effort row placement when the displayed diff differs from the PR head: matches the thread's code
+ * excerpt (and preceding context) first so comments follow shifted or rewritten lines, then falls back to
+ * the closest line number in the diff.
+ */
+function approximateAnchor(
+  diff: FileDiff,
+  thread: ReviewThread,
+  index: RowIndex,
+): { row: number; startRow: number | null } | null {
+  const { rows } = diff;
+  if (thread.subjectType === "FILE" || rows.length === 0) return null;
+  const side = thread.side;
+  const excerpt = thread.excerpt ?? [];
+  let targetLine = thread.line;
+  if (targetLine === null) {
+    for (let i = excerpt.length - 1; i >= 0; i--) {
+      if (excerpt[i].commented && excerpt[i].number !== null) {
+        targetLine = excerpt[i].number;
+        break;
+      }
+    }
+    if (targetLine === null && excerpt.length > 0) targetLine = excerpt[excerpt.length - 1].number;
+  }
+  const sideRows = side === "LEFT" ? index.oldRows : index.newRows;
+
+  if (excerpt.length > 0 && sideRows.length > 0) {
+    const sideExcerpt = excerpt.filter((entry) => (side === "LEFT" ? entry.kind !== "add" : entry.kind !== "del"));
+    if (sideExcerpt.length > 0) {
+      // Pass 1: match the commented anchor line plus any preceding context lines.
+      const anchorText = sideExcerpt[sideExcerpt.length - 1].text.trim();
+      if (anchorText.length > 0) {
+        let best: { pos: number; context: number; dist: number } | null = null;
+        let matches = 0;
+        for (let pos = 0; pos < sideRows.length; pos++) {
+          if (rows[sideRows[pos]].text.trim() !== anchorText) continue;
+          matches++;
+          let context = 0;
+          const maxBack = Math.min(sideExcerpt.length - 1, pos);
+          for (let k = 1; k <= maxBack; k++) {
+            const want = sideExcerpt[sideExcerpt.length - 1 - k].text.trim();
+            const got = rows[sideRows[pos - k]].text.trim();
+            if (want === got) {
+              if (want.length > 0) context++;
+            } else {
+              break;
+            }
+          }
+          const line = rowLineOf(rows[sideRows[pos]], side);
+          const dist = targetLine !== null && line !== null ? Math.abs(line - targetLine) : 0;
+          if (!best || context > best.context || (context === best.context && dist < best.dist)) {
+            best = { pos, context, dist };
+          }
+        }
+        if (
+          best &&
+          (best.context >= 1 ||
+            best.dist === 0 ||
+            (anchorText.length >= 4 && (matches === 1 || best.dist <= 100)))
+        ) {
+          const anchorRow = sideRows[best.pos];
+          const startRow =
+            thread.line !== null &&
+            thread.startLine !== null &&
+            thread.startLine <= thread.line &&
+            (thread.startSide ?? side) === side
+              ? sideRows[Math.max(0, best.pos - (thread.line - thread.startLine))]
+              : null;
+          return { row: anchorRow, startRow };
+        }
+      }
+
+      // Pass 2: anchor line itself was edited — match a nearby context line above it.
+      for (let offset = 1; offset < sideExcerpt.length; offset++) {
+        const ctxText = sideExcerpt[sideExcerpt.length - 1 - offset].text.trim();
+        if (ctxText.length < 4) continue;
+        const expectedLine = targetLine !== null ? targetLine - offset : null;
+        let best: { pos: number; context: number; dist: number } | null = null;
+        let matches = 0;
+        for (let pos = 0; pos < sideRows.length; pos++) {
+          if (rows[sideRows[pos]].text.trim() !== ctxText) continue;
+          matches++;
+          let context = 0;
+          const maxBack = Math.min(sideExcerpt.length - 1 - offset, pos);
+          for (let k = 1; k <= maxBack; k++) {
+            const want = sideExcerpt[sideExcerpt.length - 1 - offset - k].text.trim();
+            const got = rows[sideRows[pos - k]].text.trim();
+            if (want === got) {
+              if (want.length > 0) context++;
+            } else {
+              break;
+            }
+          }
+          const line = rowLineOf(rows[sideRows[pos]], side);
+          const dist = expectedLine !== null && line !== null ? Math.abs(line - expectedLine) : 0;
+          if (!best || context > best.context || (context === best.context && dist < best.dist)) {
+            best = { pos, context, dist };
+          }
+        }
+        if (best && (best.context >= 1 || matches === 1 || best.dist <= 60)) {
+          const anchorPos = Math.min(best.pos + offset, sideRows.length - 1);
+          return { row: sideRows[anchorPos], startRow: null };
+        }
+      }
+    }
+  }
+
+  // Fallback: exact line if present, otherwise closest line number in the diff.
+  if (targetLine === null) return null;
+  const exact = (side === "LEFT" ? index.byOldLine : index.byNewLine).get(targetLine);
+  if (exact !== undefined) return { row: exact, startRow: threadStartRow(diff, thread, index) };
+  if (sideRows.length > 0) {
+    let bestRow = sideRows[0];
+    let bestDist = Infinity;
+    for (const rowIndex of sideRows) {
+      const line = rowLineOf(rows[rowIndex], side);
+      if (line === null) continue;
+      const dist = Math.abs(line - targetLine);
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestRow = rowIndex;
+      }
+    }
+    return { row: bestRow, startRow: null };
+  }
+  let bestRow = 0;
+  let bestDist = Infinity;
+  for (let rowIndex = 0; rowIndex < rows.length; rowIndex++) {
+    const line = rows[rowIndex].newLine ?? rows[rowIndex].oldLine ?? 1;
+    const dist = Math.abs(line - targetLine);
+    if (dist < bestDist) {
+      bestDist = dist;
+      bestRow = rowIndex;
+    }
+  }
+  return { row: bestRow, startRow: null };
+}
+
 interface RowIndex {
   byOldLine: Map<number, number>;
   byNewLine: Map<number, number>;
+  oldRows: number[];
+  newRows: number[];
 }
 
 function indexRows(diff: FileDiff): RowIndex {
   const byOldLine = new Map<number, number>();
   const byNewLine = new Map<number, number>();
+  const oldRows: number[] = [];
+  const newRows: number[] = [];
   diff.rows.forEach((row, i) => {
-    if (row.oldLine !== null) byOldLine.set(row.oldLine, i);
-    if (row.newLine !== null) byNewLine.set(row.newLine, i);
+    if (row.oldLine !== null) {
+      byOldLine.set(row.oldLine, i);
+      oldRows.push(i);
+    }
+    if (row.newLine !== null) {
+      byNewLine.set(row.newLine, i);
+      newRows.push(i);
+    }
   });
-  return { byOldLine, byNewLine };
+  return { byOldLine, byNewLine, oldRows, newRows };
 }
 
 /** A unit is what occupies one visual line: one row, or a left/right pair in split view. */
@@ -215,9 +375,15 @@ export function buildLayout(input: LayoutInput): Layout {
   const unanchored: ReviewThread[] = [];
   if (input.threads.length > 0) {
     const index = indexRows(diff);
+    const approximate = input.approximateThreads ?? false;
     for (const thread of input.threads) {
-      const row = threadRow(diff, thread, index);
-      if (row === -1) {
+      const placement = approximate
+        ? approximateAnchor(diff, thread, index)
+        : (() => {
+            const exact = threadRow(diff, thread, index);
+            return exact === -1 ? null : { row: exact, startRow: threadStartRow(diff, thread, index) };
+          })();
+      if (placement === null) {
         unanchored.push(thread);
         if (floatingComments && !input.collapsedThreads?.has(thread.id)) {
           floatingThreads.push({
@@ -229,6 +395,7 @@ export function buildLayout(input: LayoutInput): Layout {
         }
         continue;
       }
+      const { row } = placement;
       if (input.collapsedThreads?.has(thread.id)) {
         const list = collapsedThreads.get(row);
         if (list) list.push(thread);
@@ -240,7 +407,7 @@ export function buildLayout(input: LayoutInput): Layout {
         floatingThreads.push({
           thread,
           rowIndex: row,
-          startRowIndex: threadStartRow(diff, thread, index),
+          startRowIndex: placement.startRow,
           side: thread.side,
         });
       } else {

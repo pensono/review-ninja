@@ -112,15 +112,27 @@ private let contextLines = 3
 private let minFold = 4
 
 struct RowIndex {
+    let rows: [DiffRow]
     var byOldLine: [Int: Int] = [:]
     var byNewLine: [Int: Int] = [:]
+    var oldRows: [Int] = []
+    var newRows: [Int] = []
 
     init(_ diff: FileDiff) {
+        self.rows = diff.rows
         byOldLine.reserveCapacity(diff.rows.count)
         byNewLine.reserveCapacity(diff.rows.count)
+        oldRows.reserveCapacity(diff.rows.count)
+        newRows.reserveCapacity(diff.rows.count)
         for (i, row) in diff.rows.enumerated() {
-            if let line = row.oldLine { byOldLine[line] = i }
-            if let line = row.newLine { byNewLine[line] = i }
+            if let line = row.oldLine {
+                byOldLine[line] = i
+                oldRows.append(i)
+            }
+            if let line = row.newLine {
+                byNewLine[line] = i
+                newRows.append(i)
+            }
         }
     }
 
@@ -134,11 +146,152 @@ struct RowIndex {
         let side = thread.startSide ?? thread.side
         return side == .left ? byOldLine[line] : byNewLine[line]
     }
+
+    /// Best-effort row placement when the displayed diff differs from the PR head: matches the thread's code
+    /// excerpt (and preceding context) first so comments follow shifted or rewritten lines, then falls back to
+    /// the closest line number in the diff.
+    func approximateAnchor(of thread: ReviewThread) -> (row: Int, startRow: Int?)? {
+        guard !thread.isFileLevel, !rows.isEmpty else { return nil }
+        let side = thread.side
+        let targetLine =
+            thread.line
+            ?? thread.excerpt.last(where: \.commented)?.number
+            ?? thread.excerpt.last?.number
+        let sideRows = side == .left ? oldRows : newRows
+
+        if !thread.excerpt.isEmpty, !sideRows.isEmpty {
+            let sideExcerpt = thread.excerpt.filter { side == .left ? $0.kind != .add : $0.kind != .del }
+            if !sideExcerpt.isEmpty {
+                // Pass 1: match the commented anchor line plus any preceding context lines.
+                let anchorText = Self.trimmed(sideExcerpt[sideExcerpt.count - 1].text)
+                if !anchorText.isEmpty {
+                    var best: (pos: Int, context: Int, dist: Int)?
+                    var matches = 0
+                    for pos in sideRows.indices where Self.trimmed(rows[sideRows[pos]].text) == anchorText {
+                        matches += 1
+                        var context = 0
+                        let maxBack = min(sideExcerpt.count - 1, pos)
+                        if maxBack > 0 {
+                            for k in 1...maxBack {
+                                let want = Self.trimmed(sideExcerpt[sideExcerpt.count - 1 - k].text)
+                                let got = Self.trimmed(rows[sideRows[pos - k]].text)
+                                if want == got {
+                                    if !want.isEmpty { context += 1 }
+                                } else {
+                                    break
+                                }
+                            }
+                        }
+                        let line = Self.rowLine(rows[sideRows[pos]], side: side)
+                        let dist = (targetLine != nil && line != nil) ? abs(line! - targetLine!) : 0
+                        if best == nil || context > best!.context
+                            || (context == best!.context && dist < best!.dist)
+                        {
+                            best = (pos, context, dist)
+                        }
+                    }
+                    if let best,
+                        best.context >= 1
+                            || best.dist == 0
+                            || (anchorText.count >= 4 && (matches == 1 || best.dist <= 100))
+                    {
+                        let anchorRow = sideRows[best.pos]
+                        let startRow: Int?
+                        if let line = thread.line, let startLine = thread.startLine,
+                            startLine <= line, (thread.startSide ?? side) == side
+                        {
+                            startRow = sideRows[max(0, best.pos - (line - startLine))]
+                        } else {
+                            startRow = nil
+                        }
+                        return (anchorRow, startRow)
+                    }
+                }
+
+                // Pass 2: anchor line itself was edited — match a nearby context line above it.
+                if sideExcerpt.count > 1 {
+                    for offset in 1..<sideExcerpt.count {
+                        let ctxText = Self.trimmed(sideExcerpt[sideExcerpt.count - 1 - offset].text)
+                        guard ctxText.count >= 4 else { continue }
+                        let expectedLine = targetLine.map { $0 - offset }
+                        var best: (pos: Int, context: Int, dist: Int)?
+                        var matches = 0
+                        for pos in sideRows.indices where Self.trimmed(rows[sideRows[pos]].text) == ctxText {
+                            matches += 1
+                            var context = 0
+                            let maxBack = min(sideExcerpt.count - 1 - offset, pos)
+                            if maxBack > 0 {
+                                for k in 1...maxBack {
+                                    let want = Self.trimmed(sideExcerpt[sideExcerpt.count - 1 - offset - k].text)
+                                    let got = Self.trimmed(rows[sideRows[pos - k]].text)
+                                    if want == got {
+                                        if !want.isEmpty { context += 1 }
+                                    } else {
+                                        break
+                                    }
+                                }
+                            }
+                            let line = Self.rowLine(rows[sideRows[pos]], side: side)
+                            let dist = (expectedLine != nil && line != nil) ? abs(line! - expectedLine!) : 0
+                            if best == nil || context > best!.context
+                                || (context == best!.context && dist < best!.dist)
+                            {
+                                best = (pos, context, dist)
+                            }
+                        }
+                        if let best, best.context >= 1 || matches == 1 || best.dist <= 60 {
+                            let anchorPos = min(best.pos + offset, sideRows.count - 1)
+                            return (sideRows[anchorPos], nil)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Fallback: exact line if present, otherwise closest line number in the diff.
+        guard let targetLine else { return nil }
+        if let exact = (side == .left ? byOldLine[targetLine] : byNewLine[targetLine]) {
+            return (exact, startRow(of: thread))
+        }
+        if !sideRows.isEmpty {
+            var bestRow = sideRows[0]
+            var bestDist = Int.max
+            for rowIndex in sideRows {
+                guard let line = Self.rowLine(rows[rowIndex], side: side) else { continue }
+                let dist = abs(line - targetLine)
+                if dist < bestDist {
+                    bestDist = dist
+                    bestRow = rowIndex
+                }
+            }
+            return (bestRow, nil)
+        }
+        var bestRow = 0
+        var bestDist = Int.max
+        for (rowIndex, row) in rows.enumerated() {
+            let line = row.newLine ?? row.oldLine ?? 1
+            let dist = abs(line - targetLine)
+            if dist < bestDist {
+                bestDist = dist
+                bestRow = rowIndex
+            }
+        }
+        return (bestRow, nil)
+    }
+
+    private static func rowLine(_ row: DiffRow, side: DiffSide) -> Int? {
+        side == .left ? row.oldLine : row.newLine
+    }
+
+    private static func trimmed(_ text: String) -> String {
+        text.trimmingCharacters(in: .whitespaces)
+    }
 }
 
 /// Finds the row a thread's line refers to. Returns nil if it is not in the diff.
-public func threadRow(_ diff: FileDiff, _ thread: ReviewThread) -> Int? {
-    RowIndex(diff).row(of: thread)
+public func threadRow(_ diff: FileDiff, _ thread: ReviewThread, approximate: Bool = false) -> Int? {
+    let index = RowIndex(diff)
+    return approximate ? index.approximateAnchor(of: thread)?.row : index.row(of: thread)
 }
 
 /// A unit is what occupies one visual line: one row, or a left/right pair in split view.
@@ -213,7 +366,9 @@ public func buildLayout(
     collapsedThreads: Set<String> = [],
     composer: ComposerPlacement? = nil,
     /// Render open conversations and the comment composer as floating windows instead of inline rows.
-    floatingComments: Bool = false
+    floatingComments: Bool = false,
+    /// Anchor threads by excerpt / nearest line when the diff does not match the PR head exactly.
+    approximateThreads: Bool = false
 ) -> DiffLayout {
     let rows = diff.rows
     var anchor: ComposerAnchor?
@@ -225,14 +380,19 @@ public func buildLayout(
     if !threads.isEmpty {
         let index = RowIndex(diff)
         for thread in threads {
-            if let row = index.row(of: thread) {
+            let placement: (row: Int, startRow: Int?)? =
+                approximateThreads
+                ? index.approximateAnchor(of: thread)
+                : index.row(of: thread).map { ($0, index.startRow(of: thread)) }
+            if let placement {
+                let row = placement.row
                 if collapsedThreads.contains(thread.id) {
                     layout.collapsedThreads[row, default: []].append(thread)
                 } else if floatingComments {
                     layout.openRowThreads[row, default: []].append(thread)
                     layout.floatingThreads.append(
                         FloatingThread(
-                            thread: thread, rowIndex: row, startRowIndex: index.startRow(of: thread),
+                            thread: thread, rowIndex: row, startRowIndex: placement.startRow,
                             side: thread.side))
                 } else {
                     threadsByRow[row, default: []].append(thread)

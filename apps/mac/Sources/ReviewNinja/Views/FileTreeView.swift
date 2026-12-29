@@ -140,7 +140,7 @@ private struct FileRow: View {
     var body: some View {
         let unchanged = file.status == "unchanged"
         let viewed = !unchanged && model.isViewed(file.path)
-        let threads = unchanged ? 0 : model.threads(for: file.path).filter { !$0.isResolved }.count
+        let threads = model.openThreadCount(for: file.path)
         let local = unchanged ? nil : model.localChange(for: file.path)
         let baseHelp = file.previousPath.map { "\($0) → \(file.path)" } ?? file.path
         let rowHelp: String =
@@ -165,12 +165,8 @@ private struct FileRow: View {
             if let local {
                 LocalBadge(kind: local, emphasized: emphasized)
             }
-            if threads > 0 {
-                Label(String(threads), systemImage: "bubble.left")
-                    .labelStyle(.titleAndIcon)
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(emphasized ? Color.white.opacity(0.85) : Color.secondary)
-            }
+            CommentsBadge(count: threads, emphasized: emphasized)
+                .font(.system(size: 11))
             if !unchanged {
                 let slow = model.isSlow(.viewed(path: file.path, viewed))
                 if viewed || slow {

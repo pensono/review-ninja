@@ -761,7 +761,7 @@ final class DiffCoordinator: NSObject, NSTableViewDataSource, NSTableViewDelegat
                     return
                 }
                 if let thread = model.threads(for: parent.path).first(where: { $0.id == id }),
-                    let row = threadRow(parent.diff, thread),
+                    let row = threadRow(parent.diff, thread, approximate: model.showsCommits),
                     parent.layout.rowToItem.indices.contains(row),
                     parent.layout.rowToItem[row] != -1
                 {

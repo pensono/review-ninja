@@ -28,6 +28,11 @@ private let patch = """
         #expect([3, 4, 10, 11].map(map.backward) == [nil, nil, nil, nil])
     }
 
+    @Test func mapsEditedLinesBackToNearestPrePatchLine() {
+        let map = LineMap(patch: patch)!
+        #expect([1, 2, 3, 4, 5, 9, 10, 11, 12, 13].map(map.backwardNearest) == [1, 2, 4, 4, 4, 8, 9, 9, 9, 10])
+    }
+
     @Test func takesCommentsOnTheHeadLinesOfHunks() {
         #expect(commentableHeadLines(patch) == [2, 3, 4, 5, 10, 11])
         #expect(commentableHeadLines("not a patch") == nil)
@@ -68,5 +73,15 @@ private let patch = """
         #expect(lines.place(ReviewThread(id: "t", path: "a.swift", line: 11)) == nil)
         #expect(lines.place(ReviewThread(id: "t", path: "a.swift", line: 1, side: .left)) == nil)
         #expect(lines.place(ReviewThread(id: "t", path: "a.swift", line: nil, isFileLevel: true)) != nil)
+    }
+
+    @Test func placesConversationsApproximatelyWhenEditedInLaterCommits() {
+        let lines = RunLines(headPath: "a.swift", toHead: LineMap(patch: patch)!, commentable: [])
+        let thread = ReviewThread(id: "t", path: "a.swift", line: 12, startLine: 5, startSide: .right)
+        #expect(lines.placeApproximate(thread).line == 9)
+        #expect(lines.placeApproximate(thread).startLine == 4)
+        #expect(lines.placeApproximate(ReviewThread(id: "t", path: "a.swift", line: 11)).line == 9)
+        #expect(lines.placeApproximate(ReviewThread(id: "t", path: "a.swift", line: 1, side: .left)).line == 1)
+        #expect(lines.placeApproximate(ReviewThread(id: "t", path: "a.swift", line: nil, isFileLevel: true)).isFileLevel)
     }
 }

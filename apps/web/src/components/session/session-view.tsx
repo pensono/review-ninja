@@ -19,9 +19,11 @@ import { Resizer } from "@/components/resizer";
 import { Button, IconButton, Spinner } from "@/components/ui";
 import { api } from "@/lib/api";
 import type { ViewMode } from "@/lib/diff/layout";
+import { withRunComments } from "@/lib/diff/line-map";
 import { key, mod, useCommands, type Command } from "@/lib/commands";
 import { narrowed, rangeLabel, type CommitRange } from "@/lib/commits";
-import type { ChangedFile, PullRef, ReviewThread } from "@/lib/github/types";
+import type { ChangedFile, PullDetail, PullRef, ReviewThread } from "@/lib/github/types";
+import type { PullActions } from "@/lib/pull-hooks";
 import { useProvidePaletteFiles } from "@/lib/palette";
 import { setPrefs, usePrefs, type Prefs } from "@/lib/prefs";
 import { togglePinSession, useSessionPinned, visitSession } from "@/lib/saved-pulls";
@@ -862,6 +864,9 @@ export function LocalFilePane({
   changes,
   file,
   commits,
+  threads = NO_THREADS,
+  pull,
+  actions,
   cursorSession,
   pullRef,
   viewMode,
@@ -883,6 +888,9 @@ export function LocalFilePane({
   file: SessionFile;
   /** Null for a preset. */
   commits: (ShownCommits & { note?: string }) | null;
+  threads?: readonly ReviewThread[];
+  pull?: PullDetail;
+  actions?: PullActions;
   cursorSession?: CursorSession | null;
   pullRef?: PullRef;
   viewMode: ViewMode;
@@ -900,6 +908,10 @@ export function LocalFilePane({
   onGoToDefinition?: (request: DefinitionClickRequest) => void;
 }) {
   const state = useSessionFileDiff(id, changes, file);
+  const diff = useMemo(
+    () => (state.status === "ready" ? (pull ? withRunComments(state.diff, null) : state.diff) : null),
+    [state, pull],
+  );
   return (
     <FileFrame
       file={file}
@@ -922,14 +934,17 @@ export function LocalFilePane({
         ) : undefined
       }
     >
-      {state.status === "ready" && (
+      {state.status === "ready" && diff && (
         <DiffView
           ref={diffRef}
           path={file.path}
-          diff={state.diff}
+          diff={diff}
           isPreview={Boolean(state.preview)}
-          threads={NO_THREADS}
+          threads={threads}
+          pull={pull}
           pullRef={pullRef}
+          actions={actions}
+          run={pull ? null : undefined}
           cursorSession={cursorSession}
           mode={viewMode}
           wrap={wrap}

@@ -232,6 +232,7 @@ export function DiffView({
 }: DiffViewProps) {
   const githubReadOnly = run === null || !pull || !actions;
   const allowAllLines = Boolean(cursorSession);
+  const approximateThreads = run !== undefined;
   const readOnly = githubReadOnly && !cursorSession;
   const scroller = useRef<HTMLDivElement>(null);
   const [viewport, setViewport] = useState(lastViewport);
@@ -315,8 +316,19 @@ export function DiffView({
         collapsedThreads,
         composer,
         floatingComments,
+        approximateThreads,
       }),
-    [diff, mode, collapseUnchanged, expandedFolds, threads, collapsedThreads, composer, floatingComments],
+    [
+      diff,
+      mode,
+      collapseUnchanged,
+      expandedFolds,
+      threads,
+      collapsedThreads,
+      composer,
+      floatingComments,
+      approximateThreads,
+    ],
   );
   const { items } = layout;
   const collapsedBySide = useMemo(() => {
@@ -635,7 +647,7 @@ export function DiffView({
         if (floatingComments) {
           setFocusedFloatingId(initialPosition.threadId);
           const targetThread = threads.find((t) => t.id === initialPosition.threadId);
-          const row = targetThread ? threadRow(diff, targetThread) : -1;
+          const row = targetThread ? threadRow(diff, targetThread, undefined, approximateThreads) : -1;
           if (row !== -1) revealRow(row, null);
           else virtualizer.scrollToOffset(0);
         } else {
@@ -681,6 +693,7 @@ export function DiffView({
     scrollToBlock,
     floatingComments,
     threads,
+    approximateThreads,
   ]);
 
   // Rows above the change are estimated until drawn, and move it when measured.
@@ -928,7 +941,7 @@ export function DiffView({
           setOpen(threadId, true);
           setFocusedFloatingId(threadId);
           const targetThread = threads.find((t) => t.id === threadId);
-          const row = targetThread ? threadRow(diff, targetThread) : -1;
+          const row = targetThread ? threadRow(diff, targetThread, undefined, approximateThreads) : -1;
           if (row !== -1) revealRow(row, null);
           else virtualizer.scrollToOffset(0);
           return;
@@ -955,6 +968,7 @@ export function DiffView({
       setOpen,
       floatingComments,
       threads,
+      approximateThreads,
     ],
   );
 

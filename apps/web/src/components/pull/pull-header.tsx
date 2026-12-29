@@ -452,7 +452,12 @@ function MorphingHeaderActionButton({
       return `This has merged. ${pull.viewerHasReviewed ? "Update" : "Submit"} a review anyway (R)`;
     }
     if (activeBusy) return MERGE_ACTIVITY_LABEL[activeBusy];
-    if (action.type === "approved") return "You approved this. Merge or change your review (R)";
+    if (action.type === "approved") {
+      if (mergeState.type === "auto-merging") {
+        return `Set to ${MERGE_METHOD_ACTION[mergeState.method].toLowerCase()} once requirements are met (R)`;
+      }
+      return "You approved this. Merge or change your review (R)";
+    }
     if (mergeState.type === "conflicts") return "This branch has conflicts to resolve first (R)";
     if (mergeState.type === "draft") return "Mark this pull request ready for review (R)";
     if (mergeState.type === "auto-merging") {
@@ -465,7 +470,9 @@ function MorphingHeaderActionButton({
   const contentKey = (() => {
     if (activeBusy) return `busy:${activeBusy}`;
     if (action.type === "review") return pending > 0 ? "review:pending" : `review:${action.update}`;
-    if (action.type === "approved") return "approved";
+    if (action.type === "approved") {
+      return mergeState.type === "auto-merging" ? "merge:auto-merging" : "approved";
+    }
     if (action.type === "merged") return "merged";
     return `merge:${mergeState.type}`;
   })();
@@ -500,7 +507,9 @@ function MorphingHeaderActionButton({
         </>
       );
     }
-    if (action.type === "approved") return "Approved";
+    if (action.type === "approved") {
+      return mergeState.type === "auto-merging" ? "Auto-Merge Enabled" : "Approved";
+    }
     return (
       <>
         {mergeState.type !== "auto-merging" && mergeState.type !== "draft" && <GitMergeIcon size={13} />}

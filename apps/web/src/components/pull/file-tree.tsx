@@ -256,7 +256,7 @@ export function FileTree({
     const isUnchanged = file.status === "unchanged";
     const isViewed = !isUnchanged && file.viewed === "VIEWED";
     const slow = !isUnchanged && (isSlow?.(file) ?? false);
-    const threads = isUnchanged ? 0 : (openThreads.get(file.path) ?? 0);
+    const threads = openThreads.get(file.path) ?? 0;
     const localKind = isUnchanged ? undefined : localChanges?.get(file.path);
     return (
       <div
@@ -286,8 +286,12 @@ export function FileTree({
         <span className="ml-auto flex shrink-0 items-center gap-1.5">
           {localKind && <LocalBadge kind={localKind} />}
           {threads > 0 && (
-            <span className="flex items-center gap-0.5 text-[11px] text-fg-2" title={`${threads} open conversations`}>
-              <MessageSquare size={11} />
+            <span
+              className="flex items-center gap-0.5 text-[11px] tabular-nums text-fg-2"
+              title={`${threads} unresolved ${threads === 1 ? "comment" : "comments"}`}
+              aria-label={`${threads} unresolved ${threads === 1 ? "comment" : "comments"}`}
+            >
+              <MessageSquare size={10} aria-hidden />
               {threads}
             </span>
           )}

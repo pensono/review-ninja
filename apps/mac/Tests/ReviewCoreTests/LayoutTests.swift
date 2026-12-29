@@ -154,6 +154,45 @@ private func describe(_ item: DisplayItem) -> String {
         #expect(describe(layout.items[0]) == "gap(9)")
         #expect(describe(layout.items[layout.items.count - 1]) == "gap(nil)")
     }
+
+    @Test func anchorsThreadsApproximatelyByExcerptAndNearestLine() throws {
+        let base = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta"]
+        let head = ["added-1", "added-2", "added-3", "alpha", "beta", "gamma", "DELTA_REWRITTEN", "epsilon", "zeta"]
+        let diff = try #require(
+            buildFileDiff(
+                status: "modified", patch: nil, headText: head.joined(separator: "\n"),
+                baseText: base.joined(separator: "\n")))
+
+        let threads = [
+            ReviewThread(
+                id: "shifted", path: "file.ts", line: 5, side: .right,
+                excerpt: [
+                    ExcerptLine(kind: .context, number: 4, text: "delta", commented: false),
+                    ExcerptLine(kind: .context, number: 5, text: "epsilon", commented: true),
+                ]),
+            ReviewThread(
+                id: "rewritten", path: "file.ts", line: 4, side: .right,
+                excerpt: [
+                    ExcerptLine(kind: .context, number: 2, text: "beta", commented: false),
+                    ExcerptLine(kind: .context, number: 3, text: "gamma", commented: false),
+                    ExcerptLine(kind: .context, number: 4, text: "delta", commented: true),
+                ]),
+            ReviewThread(id: "past-end", path: "file.ts", line: 99, side: .right),
+            ReviewThread(id: "whole-file", path: "file.ts", line: nil, isFileLevel: true),
+        ]
+
+        let layout = buildLayout(
+            diff: diff, mode: .unified, collapseUnchanged: false, threads: threads, approximateThreads: true)
+        let described = layout.items.map(describe)
+
+        let shifted = try #require(described.firstIndex(of: "thread:shifted"))
+        let rewritten = try #require(described.firstIndex(of: "thread:rewritten"))
+        let pastEnd = try #require(described.firstIndex(of: "thread:past-end"))
+        #expect(described[shifted - 1] == "context:epsilon")
+        #expect(described[rewritten - 1] == "add:DELTA_REWRITTEN")
+        #expect(described[pastEnd - 1] == "context:zeta")
+        #expect(layout.unanchored.map(\.id) == ["whole-file"])
+    }
 }
 
 @Suite struct FileTreeTests {

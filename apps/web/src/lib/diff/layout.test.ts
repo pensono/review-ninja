@@ -261,6 +261,59 @@ describe("buildLayout", () => {
     expect(split.changeBlocks[0].last - split.changeBlocks[0].first + 1).toBe(1);
     expect(split.changeBlocks[1].last - split.changeBlocks[1].first + 1).toBe(2);
   });
+
+  it("anchors threads approximately by excerpt and nearest line when the diff shifted", () => {
+    const base = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta"];
+    const head = ["added-1", "added-2", "added-3", "alpha", "beta", "gamma", "DELTA_REWRITTEN", "epsilon", "zeta"];
+    const diff = buildFileDiff({
+      status: "modified",
+      patch: null,
+      headText: head.join("\n"),
+      baseText: base.join("\n"),
+    })!;
+
+    const threads = [
+      // Shifted down 3 lines: was line 5 ("epsilon"), now line 8.
+      thread({
+        id: "shifted",
+        line: 5,
+        excerpt: [
+          { kind: "context", number: 4, text: "delta", commented: false },
+          { kind: "context", number: 5, text: "epsilon", commented: true },
+        ],
+      }),
+      // Rewritten line 4 ("delta" -> "DELTA_REWRITTEN"): context lines above ("beta", "gamma") still match.
+      thread({
+        id: "rewritten",
+        line: 4,
+        excerpt: [
+          { kind: "context", number: 2, text: "beta", commented: false },
+          { kind: "context", number: 3, text: "gamma", commented: false },
+          { kind: "context", number: 4, text: "delta", commented: true },
+        ],
+      }),
+      // Past end of file with no excerpt: falls back to closest line (last line "zeta").
+      thread({ id: "past-end", line: 99 }),
+      // File-level thread remains unanchored.
+      thread({ id: "whole-file", line: null, subjectType: "FILE" }),
+    ];
+
+    const result = buildLayout({
+      diff,
+      mode: "unified",
+      collapseUnchanged: false,
+      expandedFolds: new Set(),
+      threads,
+      composer: null,
+      approximateThreads: true,
+    });
+    const described = result.items.map(describeItem);
+
+    expect(described[described.indexOf("thread:shifted") - 1]).toBe("context:epsilon");
+    expect(described[described.indexOf("thread:rewritten") - 1]).toBe("add:DELTA_REWRITTEN");
+    expect(described[described.indexOf("thread:past-end") - 1]).toBe("context:zeta");
+    expect(result.unanchored.map((t) => t.id)).toEqual(["whole-file"]);
+  });
 });
 
 describe("findChangeJump", () => {

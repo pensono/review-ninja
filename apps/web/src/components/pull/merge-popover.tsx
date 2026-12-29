@@ -26,10 +26,10 @@ const SHORT_ONLY_METHOD: Record<MergeMethod, string> = {
 export type MergeActivity = "merging" | "enabling-auto-merge" | "disabling-auto-merge" | "readying";
 
 export const MERGE_ACTIVITY_LABEL: Record<MergeActivity, string> = {
-  merging: "Merging…",
-  "enabling-auto-merge": "Enabling…",
-  "disabling-auto-merge": "Disabling…",
-  readying: "Marking Ready…",
+  merging: "Merging",
+  "enabling-auto-merge": "Enabling",
+  "disabling-auto-merge": "Disabling",
+  readying: "Marking Ready",
 };
 
 interface MergePopoverProps {

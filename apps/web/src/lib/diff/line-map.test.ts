@@ -45,6 +45,13 @@ describe("LineMap", () => {
     expect([1, 2, 5, 9, 12, 13].map((line) => map.backward(line))).toEqual([1, 2, 4, 8, 9, 10]);
     expect([3, 4, 10, 11].map((line) => map.backward(line))).toEqual([null, null, null, null]);
   });
+
+  it("maps edited or added lines back to the nearest pre-patch line", () => {
+    const map = LineMap.of(PATCH)!;
+    expect([1, 2, 3, 4, 5, 9, 10, 11, 12, 13].map((line) => map.backwardNearest(line))).toEqual([
+      1, 2, 4, 4, 4, 8, 9, 9, 9, 10,
+    ]);
+  });
 });
 
 describe("commentableHeadLines", () => {
@@ -88,6 +95,16 @@ describe("RunLines", () => {
     expect(lines.place(thread(11))).toBeNull();
     expect(lines.place(thread(1, { side: "LEFT" }))).toBeNull();
     expect(lines.place(thread(null, { subjectType: "FILE" }))).not.toBeNull();
+  });
+
+  it("places conversations approximately when lines were edited in later commits", () => {
+    expect(lines.placeApproximate(thread(12, { startLine: 5, startSide: "RIGHT" }))).toMatchObject({
+      line: 9,
+      startLine: 4,
+    });
+    expect(lines.placeApproximate(thread(11))).toMatchObject({ line: 9 });
+    expect(lines.placeApproximate(thread(1, { side: "LEFT" }))).toMatchObject({ line: 1, side: "LEFT" });
+    expect(lines.placeApproximate(thread(null, { subjectType: "FILE" }))).toMatchObject({ subjectType: "FILE" });
   });
 
   it("takes comments only on lines that carry over", () => {

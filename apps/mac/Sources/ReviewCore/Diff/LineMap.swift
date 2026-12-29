@@ -25,6 +25,30 @@ public struct LineMap: Sendable {
         follow(line, forward: false)
     }
 
+    /// Nearest line before the patch corresponding to a line after it, even when the patch added or changed it.
+    public func backwardNearest(_ line: Int) -> Int {
+        var shift = 0
+        for hunk in hunks {
+            var from = firstLine(hunk.newStart, hunk.newCount)
+            var to = firstLine(hunk.oldStart, hunk.oldCount)
+            if line < from { return max(1, line + shift) }
+            for hunkLine in hunk.lines {
+                if hunkLine.kind == .context {
+                    if from == line { return max(1, to) }
+                    from += 1
+                    to += 1
+                } else if hunkLine.kind == .add {
+                    if from == line { return max(1, to) }
+                    from += 1
+                } else {
+                    to += 1
+                }
+            }
+            shift = to - from
+        }
+        return max(1, line + shift)
+    }
+
     private func follow(_ line: Int, forward: Bool) -> Int? {
         var shift = 0
         for hunk in hunks {
@@ -92,6 +116,22 @@ public struct RunLines: Sendable {
         var placed = thread
         placed.line = local
         placed.startLine = thread.startSide == .left ? nil : thread.startLine.flatMap(toHead.backward)
+        return placed
+    }
+
+    /// A conversation moved onto the run's nearest lines so it stays visible even if later commits edited it.
+    public func placeApproximate(_ thread: ReviewThread) -> ReviewThread {
+        if thread.isFileLevel { return thread }
+        guard thread.side == .right, let line = thread.line else { return thread }
+        let local = toHead.backwardNearest(line)
+        var placed = thread
+        placed.line = local
+        if thread.startSide == .left {
+            placed.startLine = nil
+        } else if let start = thread.startLine {
+            let mappedStart = toHead.backwardNearest(start)
+            placed.startLine = mappedStart <= local ? mappedStart : nil
+        }
         return placed
     }
 }

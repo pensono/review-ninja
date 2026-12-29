@@ -450,13 +450,14 @@ function PullWorkspace({
 
   const threadsByPath = useMemo(() => {
     const map = new Map<string, ReviewThread[]>();
-    if (range) {
-      for (const [path, lines] of runs) {
-        const placed = pull.threads.flatMap((thread) => {
-          const moved = thread.path === lines.headPath ? lines.place(thread) : null;
-          return moved ? [moved] : [];
-        });
-        if (placed.length > 0) map.set(path, placed);
+    if (pullRange) {
+      for (const file of files) {
+        const lines = runs.get(file.path);
+        const headPath = lines?.headPath ?? file.path;
+        const matching = pull.threads.filter((thread) => thread.path === headPath);
+        if (matching.length > 0) {
+          map.set(file.path, lines ? matching.map((thread) => lines.placeApproximate(thread)) : matching);
+        }
       }
       return map;
     }
@@ -466,7 +467,7 @@ function PullWorkspace({
       else map.set(thread.path, [thread]);
     }
     return map;
-  }, [pull.threads, range, runs]);
+  }, [pull.threads, pullRange, files, runs]);
 
   const openThreads = useMemo(() => {
     const counts = new Map<string, number>();
@@ -795,7 +796,8 @@ function PullWorkspace({
   const openThread = useCallback(
     (thread: ReviewThread) => {
       // The file the conversation is shown in, if it is on what is shown.
-      const shownIn = [...threadsByPath].find(([, threads]) => threads.some((t) => t.id === thread.id))?.[0];
+      const matched = [...threadsByPath].find(([, threads]) => threads.some((t) => t.id === thread.id))?.[0];
+      const shownIn = matched && (range || isPending ? changedByPath.has(matched) : true) ? matched : undefined;
       if (!pull.files.some((file) => file.path === thread.path)) {
         showToast("That file is no longer part of this pull request.");
       } else if (shownIn && shownIn === target.path && diffView.current) {
@@ -806,7 +808,7 @@ function PullWorkspace({
         open(shownIn ?? thread.path, { threadId: thread.id });
       }
     },
-    [pull.files, threadsByPath, showCommits, target.path, open, unreviewed, changedByPath],
+    [pull.files, threadsByPath, range, isPending, showCommits, target.path, open, unreviewed, changedByPath],
   );
 
   const openCommits = useCallback(
@@ -1393,6 +1395,9 @@ function PullWorkspace({
               id={sessionId ?? ""}
               changes={local.data}
               file={pendingSelected}
+              threads={threadsByPath.get(pendingSelected.path) ?? NO_THREADS}
+              pull={pull}
+              actions={actions}
               commits={
                 shownCommits && {
                   ...shownCommits,

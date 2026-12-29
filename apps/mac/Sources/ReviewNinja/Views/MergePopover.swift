@@ -199,6 +199,7 @@ struct HeaderActionButton: View {
             if pending > 0 { return "Submit Review (\(pending))" }
             return update ? "Commented" : "Submit Review"
         case .approved:
+            if case .autoMerging = merge { return "Auto-Merge Enabled" }
             return "Approved"
         case .merge:
             switch merge {
@@ -221,7 +222,15 @@ struct HeaderActionButton: View {
         case .review:
             Label(title, systemImage: "text.bubble")
         case .approved:
-            Label(title, systemImage: "checkmark.circle")
+            if case .autoMerging = mergeButton(options: mergeOptions, isDraft: detail?.summary.isDraft == true) {
+                Label {
+                    Text(title)
+                } icon: {
+                    Image(nsImage: GitIconKind.pullMerged.templateNSImage(size: 14))
+                }
+            } else {
+                Label(title, systemImage: "checkmark.circle")
+            }
         case .merge:
             Label {
                 Text(title)
@@ -249,6 +258,9 @@ struct HeaderActionButton: View {
         case .review(let update):
             return "\(update ? "Update" : "Submit") your review (R)"
         case .approved:
+            if case .autoMerging(let method) = merge {
+                return "Set to \(method.action.lowercased()) once requirements are met (R)"
+            }
             return "You approved this. Merge or change your review (R)"
         case .merge:
             switch merge {

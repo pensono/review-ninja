@@ -223,6 +223,7 @@ private struct LayoutKey: Equatable, Sendable {
     var collapsedThreads: Set<String>
     var composer: ComposerPlacement?
     var floatingComments: Bool
+    var approximateThreads: Bool
 }
 
 /// One open pull request: its data, which file is showing, and review actions.
@@ -1109,9 +1110,18 @@ final class PullModel {
     }
 
     func threads(for path: String) -> [ReviewThread] {
-        guard showsCommits else { return detail?.threads.filter { $0.path == path } ?? [] }
-        guard let lines = runLines(for: path) else { return [] }
-        return detail?.threads.filter { $0.path == lines.headPath }.compactMap(lines.place) ?? []
+        guard let all = detail?.threads else { return [] }
+        guard showsCommits else { return all.filter { $0.path == path } }
+        if commitRange != nil, let lines = runLines(for: path) {
+            return all.filter { $0.path == lines.headPath }.map(lines.placeApproximate)
+        }
+        return all.filter { $0.path == path }
+    }
+
+    /// Unresolved review threads on this file in the pull request, even while viewing local changes
+    /// or a commit range where individual lines cannot be placed onto the diff.
+    func openThreadCount(for path: String) -> Int {
+        threads(for: path).filter { !$0.isResolved }.count
     }
 
     // MARK: Commits
@@ -1417,7 +1427,7 @@ final class PullModel {
     func openThread(path: String, id: String) {
         // A collapsed conversation has no place in the diff to scroll to.
         threadExpanded[id] = true
-        if showsCommits, !threads(for: path).contains(where: { $0.id == id }) {
+        if showsCommits, file(at: path) == nil || !threads(for: path).contains(where: { $0.id == id }) {
             showCommits(nil)
             // The diff is reloading, so the position applies once it is back.
             initialPosition = .thread(id)
@@ -1710,7 +1720,8 @@ final class PullModel {
             folds: expandedFolds[path] ?? [], threads: fileThreads,
             collapsedThreads: Set(fileThreads.filter { !isExpanded($0) }.map(\.id)),
             composer: selection == .file(path) ? composer : nil,
-            floatingComments: app.commentDisplayStyle == .floating)
+            floatingComments: app.commentDisplayStyle == .floating,
+            approximateThreads: showsCommits)
     }
 
     /// Warms a file's diff and highlight ahead of time, e.g. when hovering its row in the file tree.
@@ -1879,7 +1890,8 @@ final class PullModel {
                 diff: full, mode: layoutKey.mode, collapseUnchanged: layoutKey.collapse,
                 expandedFolds: layoutKey.folds, threads: layoutKey.threads,
                 collapsedThreads: layoutKey.collapsedThreads, composer: layoutKey.composer,
-                floatingComments: layoutKey.floatingComments)
+                floatingComments: layoutKey.floatingComments,
+                approximateThreads: layoutKey.approximateThreads)
             let scopes = app.stickySignatures
                 ? computeStickyScopes(full, path: file.path, model: app.stickyModel)
                 : nil
@@ -2046,7 +2058,7 @@ final class PullModel {
                 buildLayout(
                     diff: diff, mode: key.mode, collapseUnchanged: key.collapse, expandedFolds: key.folds,
                     threads: key.threads, collapsedThreads: key.collapsedThreads, composer: key.composer,
-                    floatingComments: key.floatingComments)
+                    floatingComments: key.floatingComments, approximateThreads: key.approximateThreads)
             }
             return BuiltDiff(
                 state: .ready(diff, id: id), metrics: metrics, stickyModel: stickyModel, stickyScopes: scopes,
@@ -2104,7 +2116,7 @@ final class PullModel {
             path: path, diffID: diffID, mode: app.viewMode, collapse: app.collapseUnchanged,
             folds: expandedFolds[path] ?? [], threads: threads,
             collapsedThreads: Set(threads.filter { !isExpanded($0) }.map(\.id)), composer: composer,
-            floatingComments: app.commentDisplayStyle == .floating)
+            floatingComments: app.commentDisplayStyle == .floating, approximateThreads: showsCommits)
         if let index = layoutCache.firstIndex(where: { $0.key == key }) {
             let entry = layoutCache[index]
             if index != layoutCache.count - 1 {
@@ -2116,7 +2128,7 @@ final class PullModel {
         let layout = buildLayout(
             diff: diff, mode: key.mode, collapseUnchanged: key.collapse, expandedFolds: key.folds,
             threads: key.threads, collapsedThreads: key.collapsedThreads, composer: key.composer,
-            floatingComments: key.floatingComments)
+            floatingComments: key.floatingComments, approximateThreads: key.approximateThreads)
         let version = makeID()
         layoutCache.append((key, layout, version))
         if layoutCache.count > 256 { layoutCache.removeFirst() }
@@ -3409,10 +3421,10 @@ final class PullModel {
 
         var label: String {
             switch self {
-            case .merging: "Merging…"
-            case .enablingAutoMerge: "Enabling…"
-            case .disablingAutoMerge: "Disabling…"
-            case .readying: "Marking Ready…"
+            case .merging: "Merging"
+            case .enablingAutoMerge: "Enabling"
+            case .disablingAutoMerge: "Disabling"
+            case .readying: "Marking Ready"
             }
         }
     }
