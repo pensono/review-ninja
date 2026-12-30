@@ -181,14 +181,19 @@ public struct MergeOptions: Equatable, Sendable {
     public var canBypass: Bool
     /// Set while auto-merge is turned on for this pull request.
     public var autoMerge: AutoMerge?
-    /// Whether the repository and GitHub allow the viewer to turn auto-merge on.
+    /// Whether the viewer may turn auto-merge on.
     public var canEnableAutoMerge: Bool
     /// Whether the viewer may turn auto-merge off.
     public var canDisableAutoMerge: Bool
+    /// Whether this pull request belongs to a native GitHub stack (requiring async merge / stack auto-merge).
+    public var isStacked: Bool
+    /// Whether the target branch (or stack target branch) has a `MERGE_QUEUE` rule.
+    public var usesMergeQueue: Bool
 
     public init(
         methods: [MergeMethod], preferred: MergeMethod?, status: MergeStatus?, canBypass: Bool,
-        autoMerge: AutoMerge? = nil, canEnableAutoMerge: Bool = false, canDisableAutoMerge: Bool = false
+        autoMerge: AutoMerge? = nil, canEnableAutoMerge: Bool = false, canDisableAutoMerge: Bool = false,
+        isStacked: Bool = false, usesMergeQueue: Bool = false
     ) {
         self.methods = methods
         self.preferred = preferred
@@ -197,6 +202,8 @@ public struct MergeOptions: Equatable, Sendable {
         self.autoMerge = autoMerge
         self.canEnableAutoMerge = canEnableAutoMerge
         self.canDisableAutoMerge = canDisableAutoMerge
+        self.isStacked = isStacked
+        self.usesMergeQueue = usesMergeQueue
     }
 
     /// The method to start with.
@@ -265,11 +272,21 @@ extension GitHubClient {
                         struct Rules: Decodable { var nodes: [BaseRule] }
                         var rules: Rules?
                     }
+                    struct Stack: Decodable {
+                        var number: Int
+                        var size: Int
+                        var baseRefName: String
+                    }
+                    var baseRefName: String?
                     var mergeStateStatus: String?
                     var viewerCanMergeAsAdmin: Bool
                     var viewerCanEnableAutoMerge: Bool
+                    var viewerCanEnableStackAutoMerge: Bool?
                     var viewerCanDisableAutoMerge: Bool
+                    var viewerCanDisableStackAutoMerge: Bool?
                     var autoMergeRequest: AutoMergeRequest?
+                    var stackAutoMergeRequest: AutoMergeRequest?
+                    var stack: Stack?
                     var baseRef: Base?
                 }
                 var mergeCommitAllowed: Bool
@@ -292,22 +309,64 @@ extension GitHubClient {
         if repository.mergeCommitAllowed { settings.insert(.merge) }
         if repository.squashMergeAllowed { settings.insert(.squash) }
         if repository.rebaseMergeAllowed { settings.insert(.rebase) }
-        let rules = pull.baseRef?.rules?.nodes ?? []
+
+        let isStacked = pull.stack != nil
+        var rules = pull.baseRef?.rules?.nodes ?? []
+        if let stack = pull.stack, stack.baseRefName != pull.baseRefName {
+            if let stackRules = await refRules(ref, branch: stack.baseRefName) {
+                rules = stackRules
+            }
+        }
+        let usesMergeQueue = rules.contains { $0.type == "MERGE_QUEUE" }
         let canBypass =
             if pull.viewerCanMergeAsAdmin { true } else { await canBypassRulesets(ref, rules: rules) }
-        let autoMerge = pull.autoMergeRequest.flatMap { request in
+        let activeAutoMerge = isStacked ? (pull.stackAutoMergeRequest ?? pull.autoMergeRequest) : pull.autoMergeRequest
+        let autoMerge = activeAutoMerge.flatMap { request in
             MergeMethod(rawValue: request.mergeMethod).map {
                 AutoMerge(method: $0, enabledBy: request.enabledBy?.login)
             }
         }
+        let canEnableAuto =
+            isStacked ? (pull.viewerCanEnableStackAutoMerge ?? pull.viewerCanEnableAutoMerge) : pull.viewerCanEnableAutoMerge
+        let canDisableAuto =
+            isStacked ? (pull.viewerCanDisableStackAutoMerge ?? pull.viewerCanDisableAutoMerge) : pull.viewerCanDisableAutoMerge
         return MergeOptions(
             methods: allowedMergeMethods(repository: settings, rules: rules),
             preferred: repository.viewerDefaultMergeMethod.flatMap(MergeMethod.init),
             status: pull.mergeStateStatus.flatMap(MergeStatus.init),
             canBypass: canBypass,
             autoMerge: autoMerge,
-            canEnableAutoMerge: repository.autoMergeAllowed && pull.viewerCanEnableAutoMerge,
-            canDisableAutoMerge: pull.viewerCanDisableAutoMerge)
+            canEnableAutoMerge: repository.autoMergeAllowed && canEnableAuto,
+            canDisableAutoMerge: canDisableAuto,
+            isStacked: isStacked,
+            usesMergeQueue: usesMergeQueue)
+    }
+
+    /// Reads repository rules targeting `branch` (used when a stacked PR targets a parent PR's branch rather than
+    /// the stack's ultimate target branch).
+    private func refRules(_ ref: PullRef, branch: String) async -> [BaseRule]? {
+        struct Response: Decodable {
+            struct Repository: Decodable {
+                struct Ref: Decodable {
+                    struct Rules: Decodable { var nodes: [BaseRule] }
+                    var rules: Rules?
+                }
+                var ref: Ref?
+            }
+            var repository: Repository?
+        }
+        let qualified = branch.hasPrefix("refs/") ? branch : "refs/heads/\(branch)"
+        guard
+            let data = try? await graphql(
+                Queries.refRules,
+                variables: [
+                    "owner": .string(ref.owner),
+                    "repo": .string(ref.repo),
+                    "qualifiedName": .string(qualified),
+                ],
+                as: Response.self)
+        else { return nil }
+        return data.repository?.ref?.rules?.nodes
     }
 
     /// Whether the viewer may bypass every ruleset that holds the merge back. GraphQL's

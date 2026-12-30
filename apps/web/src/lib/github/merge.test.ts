@@ -1,5 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { openDownstackEntries } from "@/components/pull/stack";
+
+import { mergeAsync, parseAction, performAction } from "./actions";
 import {
   allowedMergeMethods,
   headerAction,
@@ -9,7 +12,7 @@ import {
   showsMergeInPopover,
   stateChanges,
 } from "./merge";
-import type { MergeMethod, MergeOptions, PullDetail } from "./types";
+import type { MergeMethod, MergeOptions, PullDetail, PullStack } from "./types";
 
 const pull = (options: Partial<PullDetail> = {}) =>
   ({
@@ -195,5 +198,156 @@ describe("mergeButton", () => {
     expect(
       mergeButton(options({ status: "DIRTY", autoMerge: { method: "SQUASH", enabledBy: "alice" } }), false),
     ).toEqual({ type: "conflicts" });
+  });
+});
+
+describe("stacked pull requests & async merge", () => {
+  const ref = { owner: "acme", repo: "app", number: 42 };
+  const headOid = "a".repeat(40);
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  function jsonResponse(body: unknown, status = 200) {
+    return new Response(JSON.stringify(body), {
+      status,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+
+  it("computes open downstack pull requests in stack order", () => {
+    const stack: PullStack = {
+      number: 7,
+      size: 4,
+      position: 3,
+      baseRefName: "main",
+      entries: [
+        { position: 1, number: 101, title: "Part 1", state: "MERGED", isDraft: false, reviewDecision: null, checkState: null, url: "" },
+        { position: 2, number: 102, title: "Part 2", state: "OPEN", isDraft: false, reviewDecision: null, checkState: null, url: "" },
+        { position: 3, number: 103, title: "Part 3", state: "OPEN", isDraft: false, reviewDecision: null, checkState: null, url: "" },
+        { position: 4, number: 104, title: "Part 4", state: "OPEN", isDraft: false, reviewDecision: null, checkState: null, url: "" },
+      ],
+    };
+    expect(openDownstackEntries(stack).map((e) => e.number)).toEqual([102]);
+  });
+
+  it("submits PUT merge-async with API version 2026-03-10 and polls until merged", async () => {
+    const calls: { url: string; init?: RequestInit }[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      calls.push({ url, init });
+      if (calls.length === 1) {
+        return jsonResponse({ status: "pending", details: { uuid: "job-1" } }, 202);
+      }
+      if (calls.length === 2) {
+        return jsonResponse({ status: "pending", details: { uuid: "job-1" } }, 200);
+      }
+      return jsonResponse({ status: "merged", details: { sha: "deadbeef" } }, 200);
+    });
+
+    await mergeAsync("tok", ref, { method: "SQUASH", headOid, pollIntervalMs: 1, timeoutMs: 5000 });
+    expect(calls).toHaveLength(3);
+    expect(calls[0].url).toContain("/repos/acme/app/pulls/42/merge-async");
+    expect(calls[0].init?.method).toBe("PUT");
+    expect((calls[0].init?.headers as Record<string, string>)["X-GitHub-Api-Version"]).toBe("2026-03-10");
+    expect(JSON.parse(String(calls[0].init?.body))).toEqual({ sha: headOid, merge_method: "squash" });
+    expect(calls[1].url).toContain("/repos/acme/app/pulls/42/merge-async/job-1");
+  });
+
+  it("follows an existing pending UUID on 409 and surfaces failed messages", async () => {
+    let step = 0;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+      step += 1;
+      if (step === 1) return jsonResponse({ status: "pending", details: { uuid: "existing-9" } }, 409);
+      return jsonResponse({ status: "failed", details: { message: "Required status check failed." } }, 200);
+    });
+
+    await expect(
+      mergeAsync("tok", ref, { method: "MERGE", headOid, pollIntervalMs: 1, timeoutMs: 5000 }),
+    ).rejects.toThrow("Required status check failed.");
+  });
+
+  it("omits merge_method for merge_queue and sends bypass_rules when bypassing", async () => {
+    const bodies: unknown[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) => {
+      bodies.push(JSON.parse(String(init?.body)));
+      return jsonResponse({ status: "enqueued", details: {} }, 200);
+    });
+
+    await mergeAsync("tok", ref, { method: "SQUASH", headOid, useMergeQueue: true, pollIntervalMs: 1 });
+    await mergeAsync("tok", ref, {
+      method: "REBASE",
+      headOid,
+      bypass: true,
+      useMergeQueue: true,
+      pollIntervalMs: 1,
+    });
+    expect(bodies[0]).toEqual({ sha: headOid, merge_action: "merge_queue" });
+    expect(bodies[1]).toEqual({
+      sha: headOid,
+      merge_method: "rebase",
+      merge_action: "direct_merge",
+      bypass_rules: true,
+    });
+  });
+
+  it("falls back to merge-async when GraphQL rejects a stacked PR", async () => {
+    const urls: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      urls.push(url);
+      if (urls.length === 1) {
+        return jsonResponse({ data: { repository: { pullRequest: { id: "PR_42", pendingReviews: { nodes: [] } } } } });
+      }
+      if (urls.length === 2) {
+        return jsonResponse({
+          errors: [{ message: "This pull request is part of a stack and must be merged using the asynchronous merge REST API." }],
+        });
+      }
+      return jsonResponse({ status: "merged", details: { sha: "feed" } }, 200);
+    });
+
+    await performAction("tok", ref, { type: "merge", method: "SQUASH", headOid });
+    expect(urls).toHaveLength(3);
+    expect(urls[2]).toContain("/repos/acme/app/pulls/42/merge-async");
+  });
+
+  it("sends includeStack on stacked auto-merge mutations and parses stacked action fields", async () => {
+    const inputs: unknown[] = [];
+    let call = 0;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) => {
+      call += 1;
+      const body = JSON.parse(String(init?.body)) as { variables?: { input?: unknown } };
+      if (call === 1 || call === 3) {
+        return jsonResponse({ data: { repository: { pullRequest: { id: "PR_42", pendingReviews: { nodes: [] } } } } });
+      }
+      inputs.push(body.variables?.input);
+      return jsonResponse({ data: { ok: true } });
+    });
+
+    await performAction("tok", ref, { type: "enable-auto-merge", method: "SQUASH", headOid, isStacked: true });
+    await performAction("tok", ref, { type: "disable-auto-merge", isStacked: true });
+    expect(inputs[0]).toEqual({
+      pullRequestId: "PR_42",
+      mergeMethod: "SQUASH",
+      expectedHeadOid: headOid,
+      includeStack: true,
+    });
+    expect(inputs[1]).toEqual({ pullRequestId: "PR_42", includeStack: true });
+
+    expect(
+      parseAction({ type: "merge", method: "SQUASH", headOid, bypass: true, isStacked: true, useMergeQueue: false }),
+    ).toEqual({ type: "merge", method: "SQUASH", headOid, bypass: true, isStacked: true });
+    expect(parseAction({ type: "enable-auto-merge", method: "SQUASH", headOid, isStacked: true })).toEqual({
+      type: "enable-auto-merge",
+      method: "SQUASH",
+      headOid,
+      isStacked: true,
+    });
+    expect(parseAction({ type: "disable-auto-merge", isStacked: true })).toEqual({
+      type: "disable-auto-merge",
+      isStacked: true,
+    });
   });
 });

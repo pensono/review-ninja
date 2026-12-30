@@ -392,6 +392,34 @@ export interface ReviewerCandidate {
   group: ReviewerCandidateGroup;
 }
 
+/** One pull request inside a native GitHub pull request stack. */
+export interface PullStackEntry {
+  /** 1-based position in the stack, where `1` is closest to `PullStack.baseRefName`. */
+  position: number;
+  number: number;
+  title: string;
+  state: PullState;
+  isDraft: boolean;
+  reviewDecision: ReviewDecision;
+  checkState: CheckState;
+  headRefName?: string;
+  url: string;
+}
+
+/** A native GitHub stack of dependent pull requests that merge together into `baseRefName`. */
+export interface PullStack {
+  /** Repository-scoped stack number shown by GitHub. */
+  number: number;
+  /** Total number of pull requests in the stack. */
+  size: number;
+  /** 1-based position of the currently viewed pull request within the stack. */
+  position: number;
+  /** Branch that the entire stack ultimately targets (e.g. `main`). */
+  baseRefName: string;
+  /** Entries ordered bottom-to-top (`position` ascending, starting at `1`). */
+  entries: PullStackEntry[];
+}
+
 export interface PullDetail extends PullSummary {
   additions: number;
   deletions: number;
@@ -434,6 +462,8 @@ export interface PullDetail extends PullSummary {
   checks: CheckItem[];
   /** Empty when nothing is deployed, which hides the Preview tab. */
   previewPages: PreviewPage[];
+  /** Native GitHub pull request stack membership, when this pull request belongs to a stack. */
+  stack?: PullStack | null;
   /** True when hydrated synchronously from a synced `PullSummary` before full detail arrives from storage or GitHub. */
   isPartial?: boolean;
 }
@@ -476,6 +506,10 @@ export interface MergeOptions {
   canEnableAutoMerge: boolean;
   /** Whether the viewer may turn auto-merge off. */
   canDisableAutoMerge: boolean;
+  /** Whether this pull request belongs to a native GitHub stack (requiring async merge / stack auto-merge). */
+  isStacked?: boolean;
+  /** Whether the target branch (or stack target branch) has a `MERGE_QUEUE` rule. */
+  usesMergeQueue?: boolean;
 }
 
 /** Mutations accepted by `POST /api/pulls/:owner/:repo/:number/actions`. */
@@ -497,10 +531,17 @@ export type PullAction =
   | { type: "comment"; body: string }
   | { type: "update-comment"; commentId: string; kind: CommentKind; body: string }
   /** Refused by GitHub if the head has moved on from `headOid`, which the viewer has not seen. */
-  | { type: "merge"; method: MergeMethod; headOid: string }
+  | {
+      type: "merge";
+      method: MergeMethod;
+      headOid: string;
+      bypass?: boolean;
+      isStacked?: boolean;
+      useMergeQueue?: boolean;
+    }
   /** Turns auto-merge on; refused by GitHub if the head has moved on from `headOid`. */
-  | { type: "enable-auto-merge"; method: MergeMethod; headOid: string }
-  | { type: "disable-auto-merge" }
+  | { type: "enable-auto-merge"; method: MergeMethod; headOid: string; isStacked?: boolean }
+  | { type: "disable-auto-merge"; isStacked?: boolean }
   | { type: "closed"; closed: boolean }
   | { type: "draft"; draft: boolean }
   | { type: "rename"; title: string }

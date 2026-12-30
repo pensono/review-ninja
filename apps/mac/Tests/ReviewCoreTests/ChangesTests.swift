@@ -32,7 +32,7 @@ import Testing
         #expect(PullChange.removeReviewer(login: "ann").affects == Set(Record.allCases))
         #expect(PullChange.merge(.squash, headOid: "abc").affects == Set(Record.allCases))
         #expect(PullChange.enableAutoMerge(.squash, headOid: "abc").affects == [.mergeOptions])
-        #expect(PullChange.disableAutoMerge.affects == [.mergeOptions])
+        #expect(PullChange.disableAutoMerge().affects == [.mergeOptions])
     }
 
     @Test func togglingReactionsKeepsCanonicalOrderAndIdempotence() {

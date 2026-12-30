@@ -1,12 +1,17 @@
 import { GitHubError, graphql, rest } from "./client";
 import { allowedMergeMethods, MERGE_BLOCKING_RULES } from "./merge";
-import { MERGE_OPTIONS } from "./queries";
+import { MERGE_OPTIONS, REF_RULES_QUERY } from "./queries";
 import type { MergeMethod, MergeOptions, MergeStatus, PullRef } from "./types";
 
 interface GqlRule {
   type: string;
   parameters: { allowedMergeMethods?: string[] } | null;
   repositoryRuleset: { databaseId: number | null } | null;
+}
+
+interface GqlAutoMergeRequest {
+  mergeMethod: MergeMethod;
+  enabledBy: { login: string } | null;
 }
 
 interface GqlMergeOptions {
@@ -17,14 +22,16 @@ interface GqlMergeOptions {
     autoMergeAllowed: boolean;
     viewerDefaultMergeMethod: MergeMethod | null;
     pullRequest: {
+      baseRefName?: string | null;
       mergeStateStatus: MergeStatus | null;
       viewerCanMergeAsAdmin: boolean;
       viewerCanEnableAutoMerge: boolean;
+      viewerCanEnableStackAutoMerge?: boolean | null;
       viewerCanDisableAutoMerge: boolean;
-      autoMergeRequest: {
-        mergeMethod: MergeMethod;
-        enabledBy: { login: string } | null;
-      } | null;
+      viewerCanDisableStackAutoMerge?: boolean | null;
+      autoMergeRequest: GqlAutoMergeRequest | null;
+      stackAutoMergeRequest?: GqlAutoMergeRequest | null;
+      stack?: { number: number; size: number; baseRefName: string } | null;
       baseRef: { rules: { nodes: GqlRule[] } | null } | null;
     } | null;
   } | null;
@@ -44,7 +51,24 @@ export async function fetchMergeOptions(token: string, ref: PullRef): Promise<Me
   if (repository.mergeCommitAllowed) settings.add("MERGE");
   if (repository.squashMergeAllowed) settings.add("SQUASH");
   if (repository.rebaseMergeAllowed) settings.add("REBASE");
-  const rules = pull.baseRef?.rules?.nodes ?? [];
+
+  const isStacked = pull.stack != null;
+  let rules = pull.baseRef?.rules?.nodes ?? [];
+  if (pull.stack && pull.stack.baseRefName !== pull.baseRefName) {
+    const stackRules = await fetchRefRules(token, ref, pull.stack.baseRefName);
+    if (stackRules) rules = stackRules;
+  }
+  const usesMergeQueue = rules.some((rule) => rule.type === "MERGE_QUEUE");
+  const activeAutoMerge = isStacked
+    ? (pull.stackAutoMergeRequest ?? pull.autoMergeRequest)
+    : pull.autoMergeRequest;
+  const canEnableAuto = isStacked
+    ? (pull.viewerCanEnableStackAutoMerge ?? pull.viewerCanEnableAutoMerge)
+    : pull.viewerCanEnableAutoMerge;
+  const canDisableAuto = isStacked
+    ? (pull.viewerCanDisableStackAutoMerge ?? pull.viewerCanDisableAutoMerge)
+    : pull.viewerCanDisableAutoMerge;
+
   return {
     methods: allowedMergeMethods(
       settings,
@@ -53,12 +77,30 @@ export async function fetchMergeOptions(token: string, ref: PullRef): Promise<Me
     preferred: repository.viewerDefaultMergeMethod,
     status: pull.mergeStateStatus,
     canBypass: pull.viewerCanMergeAsAdmin || (await canBypassRulesets(token, ref, rules)),
-    autoMerge: pull.autoMergeRequest
-      ? { method: pull.autoMergeRequest.mergeMethod, enabledBy: pull.autoMergeRequest.enabledBy?.login ?? null }
+    autoMerge: activeAutoMerge
+      ? { method: activeAutoMerge.mergeMethod, enabledBy: activeAutoMerge.enabledBy?.login ?? null }
       : null,
-    canEnableAutoMerge: repository.autoMergeAllowed && pull.viewerCanEnableAutoMerge,
-    canDisableAutoMerge: pull.viewerCanDisableAutoMerge,
+    canEnableAutoMerge: repository.autoMergeAllowed && canEnableAuto,
+    canDisableAutoMerge: canDisableAuto,
+    isStacked,
+    usesMergeQueue,
   };
+}
+
+/**
+ * Reads repository rules targeting `branch` (used when a stacked PR targets a parent PR's branch rather than
+ * the stack's ultimate target branch).
+ */
+async function fetchRefRules(token: string, ref: PullRef, branch: string): Promise<GqlRule[] | null> {
+  const qualifiedName = branch.startsWith("refs/") ? branch : `refs/heads/${branch}`;
+  try {
+    const data = await graphql<{
+      repository: { ref: { rules: { nodes: GqlRule[] } | null } | null } | null;
+    }>(token, REF_RULES_QUERY, { owner: ref.owner, repo: ref.repo, qualifiedName });
+    return data.repository?.ref?.rules?.nodes ?? null;
+  } catch {
+    return null;
+  }
 }
 
 /**

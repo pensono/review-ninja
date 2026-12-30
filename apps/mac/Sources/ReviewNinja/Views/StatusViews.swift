@@ -628,6 +628,22 @@ struct StatusItems: View {
                         .help(summaryChecksHelp)
                 }
             } else {
+                if let stack = detail.stack {
+                    StatusItem(
+                        model: model,
+                        id: PullModel.stackStatus,
+                        label: "Stack: pull request \(stack.position) of \(stack.size)",
+                        help: "Stack (\(stack.position) of \(stack.size))"
+                    ) {
+                        Image(systemName: "square.stack.3d.up")
+                            .font(.system(size: 13))
+                            .foregroundStyle(.primary)
+                    } details: {
+                        StackPopover(app: app, detail: detail, stack: stack) {
+                            model.statusOpen = nil
+                        }
+                    }
+                }
                 if !detail.checks.isEmpty {
                     StatusItem(
                         model: model,
@@ -679,7 +695,11 @@ struct StatusPopoverContent: View {
     let statusID: String
 
     var body: some View {
-        if statusID == PullModel.checksStatus {
+        if statusID == PullModel.stackStatus, let stack = detail.stack {
+            StackPopover(app: app, detail: detail, stack: stack) {
+                model.statusOpen = nil
+            }
+        } else if statusID == PullModel.checksStatus {
             ChecksPopover(checks: detail.checks)
         } else if statusID == PullModel.reviewsStatus {
             ReviewsPopover(model: model, detail: detail, rules: app.reviewReadyRules)

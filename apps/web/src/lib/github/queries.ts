@@ -627,6 +627,68 @@ export const PULL_QUERY = /* GraphQL */ `
             }
           }
         }
+        stackEntry {
+          position
+        }
+        stack {
+          number
+          size
+          baseRefName
+          entries(first: 100) {
+            nodes {
+              position
+              pullRequest {
+                number
+                title
+                state
+                isDraft
+                reviewDecision
+                headRefName
+                url
+                commits(last: 1) {
+                  nodes {
+                    commit {
+                      statusCheckRollup {
+                        state
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+        stackEntry {
+          position
+        }
+        stack {
+          number
+          size
+          baseRefName
+          entries(first: 100) {
+            nodes {
+              position
+              pullRequest {
+                number
+                title
+                state
+                isDraft
+                reviewDecision
+                headRefName
+                url
+                commits(last: 1) {
+                  nodes {
+                    commit {
+                      statusCheckRollup {
+                        state
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
       }
     }
   }
@@ -732,15 +794,29 @@ export const MERGE_OPTIONS = /* GraphQL */ `
       autoMergeAllowed
       viewerDefaultMergeMethod
       pullRequest(number: $number) {
+        baseRefName
         mergeStateStatus
         viewerCanMergeAsAdmin
         viewerCanEnableAutoMerge
+        viewerCanEnableStackAutoMerge: viewerCanEnableAutoMerge(includeStack: true)
         viewerCanDisableAutoMerge
+        viewerCanDisableStackAutoMerge: viewerCanDisableAutoMerge(includeStack: true)
         autoMergeRequest {
           mergeMethod
           enabledBy {
             login
           }
+        }
+        stackAutoMergeRequest: autoMergeRequest(includeStack: true) {
+          mergeMethod
+          enabledBy {
+            login
+          }
+        }
+        stack {
+          number
+          size
+          baseRefName
         }
         baseRef {
           rules(first: 100) {
@@ -754,6 +830,28 @@ export const MERGE_OPTIONS = /* GraphQL */ `
               repositoryRuleset {
                 databaseId
               }
+            }
+          }
+        }
+      }
+    }
+  }
+`;
+
+export const REF_RULES_QUERY = /* GraphQL */ `
+  query RefRules($owner: String!, $repo: String!, $qualifiedName: String!) {
+    repository(owner: $owner, name: $repo) {
+      ref(qualifiedName: $qualifiedName) {
+        rules(first: 100) {
+          nodes {
+            type
+            parameters {
+              ... on PullRequestParameters {
+                allowedMergeMethods
+              }
+            }
+            repositoryRuleset {
+              databaseId
             }
           }
         }

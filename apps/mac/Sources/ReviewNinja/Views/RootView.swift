@@ -726,9 +726,10 @@ private struct PullView: View {
             if statusWidth > 0 {
                 pill = statusWidth + 24
             } else {
+                let stack: CGFloat = detail.stack == nil ? 0 : 30
                 let checks: CGFloat = detail.checks.isEmpty ? 0 : (detail.checksBadge.count != nil ? 40 : 30)
                 let otherBots = detail.bots.filter { !reviewingBots.contains($0.name) }.count
-                pill = 12 + checks + 48 + CGFloat(otherBots) * 32
+                pill = 12 + stack + checks + 48 + CGFloat(otherBots) * 32
             }
             return pill + 18
         }()
@@ -1193,6 +1194,14 @@ private struct PullView: View {
             }
             if fold.status, let detail = model.detail, !detail.isPartial {
                 Section {
+                    if let stack = detail.stack {
+                        Button(
+                            "Stack (\(stack.position)/\(stack.size))",
+                            systemImage: "square.stack.3d.up"
+                        ) {
+                            model.statusOpen = PullModel.stackStatus
+                        }
+                    }
                     if !detail.checks.isEmpty {
                         Button(
                             "Checks (\(detail.passingChecks)/\(detail.checks.count) passing)",

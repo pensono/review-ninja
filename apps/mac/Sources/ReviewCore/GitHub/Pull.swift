@@ -403,6 +403,36 @@ private struct WirePull: Decodable, Sendable {
         }
         var commit: Commit
     }
+    struct WireStackEntryRef: Decodable, Sendable {
+        var position: Int
+    }
+    struct WireStack: Decodable, Sendable {
+        struct Entry: Decodable, Sendable {
+            struct Pull: Decodable, Sendable {
+                struct RollupCommit: Decodable, Sendable {
+                    struct Commit: Decodable, Sendable {
+                        struct Rollup: Decodable, Sendable { var state: String? }
+                        var statusCheckRollup: Rollup?
+                    }
+                    var commit: Commit
+                }
+                var number: Int
+                var title: String
+                var state: String
+                var isDraft: Bool
+                var reviewDecision: String?
+                var headRefName: String?
+                var url: URL?
+                var commits: Nodes<RollupCommit>?
+            }
+            var position: Int
+            var pullRequest: Pull?
+        }
+        var number: Int
+        var size: Int
+        var baseRefName: String
+        var entries: Nodes<Entry>
+    }
 
     var additions: Int
     var deletions: Int
@@ -428,6 +458,8 @@ private struct WirePull: Decodable, Sendable {
     var comments: Nodes<Comment>
     var timelineItems: TimelinePage
     var checkCommit: Nodes<CheckCommit>
+    var stackEntry: WireStackEntryRef?
+    var stack: WireStack?
 
     func activity(
         summary: PullSummary,
@@ -954,6 +986,37 @@ extension GitHubClient {
         MarkdownImageMap.shared.register(body: pull.body, bodyHTML: pull.bodyHTML)
         MarkdownReferenceMap.shared.register(bodyHTML: pull.bodyHTML)
 
+        let stack: PullStack? = pull.stack.map { wire in
+            let entries: [PullStackEntry] = wire.entries.nodes
+                .compactMap { node -> PullStackEntry? in
+                    guard let pr = node.pullRequest, let state = PullState(rawValue: pr.state) else { return nil }
+                    let checkState = pr.commits?.nodes.first?.commit.statusCheckRollup?.state.flatMap(CheckState.init)
+                    return PullStackEntry(
+                        position: node.position,
+                        number: pr.number,
+                        title: pr.title,
+                        state: state,
+                        isDraft: pr.isDraft,
+                        reviewDecision: pr.reviewDecision.flatMap(ReviewDecision.init),
+                        checkState: checkState,
+                        headRefName: pr.headRefName,
+                        url: pr.url
+                    )
+                }
+                .sorted { $0.position < $1.position }
+            let position =
+                pull.stackEntry?.position
+                ?? entries.first(where: { $0.number == summary.ref.number })?.position
+                ?? 1
+            return PullStack(
+                number: wire.number,
+                size: max(wire.size, entries.count),
+                position: position,
+                baseRefName: wire.baseRefName,
+                entries: entries
+            )
+        }
+
         let detail = PullDetail(
             summary: summary,
             additions: pull.additions,
@@ -986,7 +1049,8 @@ extension GitHubClient {
             agentSessions: agentSessionLinks(
                 description: pull.body,
                 comments: pull.comments.nodes.filter { !handled.contains($0.id) }.map(\.body)
-            )
+            ),
+            stack: stack
         )
         cache?.recordPull(detail)
         return detail

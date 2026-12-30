@@ -1,4 +1,4 @@
-import { GitHubError, graphql, rest } from "./client";
+import { ASYNC_MERGE_API_VERSION, GitHubError, graphql, rest, restRaw } from "./client";
 import {
   ADD_COMMENT,
   ADD_REACTION,
@@ -117,6 +117,103 @@ async function withReview(
 const PENDING_REVIEW_CONFLICT =
   "You have a pending review on this pull request. Add the comment to it, or submit or discard the review first.";
 
+interface AsyncMergeResponse {
+  status: string;
+  details?: { uuid?: string; message?: string; sha?: string };
+  message?: string;
+}
+
+function isStackedMergeError(error: unknown): boolean {
+  if (!(error instanceof GitHubError)) return false;
+  const msg = error.message.toLowerCase();
+  return msg.includes("part of a stack") || msg.includes("asynchronous merge") || msg.includes("merge-async");
+}
+
+function isStackedAutoMergeError(error: unknown): boolean {
+  if (!(error instanceof GitHubError)) return false;
+  const msg = error.message.toLowerCase();
+  return msg.includes("stacked pull request") || msg.includes("includestack");
+}
+
+function resolveAsyncMergeState(response: AsyncMergeResponse, statusCode: number): string | null {
+  switch (response.status.toLowerCase()) {
+    case "merged":
+    case "enqueued":
+      return null;
+    case "failed":
+      throw new GitHubError(response.details?.message ?? response.message ?? "Merge failed.", 422);
+    case "pending": {
+      const uuid = response.details?.uuid;
+      if (!uuid) {
+        throw new GitHubError(
+          response.details?.message ?? response.message ?? "Merge request did not return a tracking ID.",
+          statusCode === 409 ? 409 : 502,
+        );
+      }
+      return uuid;
+    }
+    default:
+      throw new GitHubError(
+        response.details?.message ?? response.message ?? `Unexpected merge status: ${response.status}`,
+        502,
+      );
+  }
+}
+
+export async function mergeAsync(
+  token: string,
+  ref: PullRef,
+  options: {
+    method: MergeMethod;
+    headOid: string;
+    bypass?: boolean;
+    useMergeQueue?: boolean;
+    pollIntervalMs?: number;
+    timeoutMs?: number;
+  },
+): Promise<void> {
+  const basePath = `/repos/${encodeURIComponent(ref.owner)}/${encodeURIComponent(ref.repo)}/pulls/${ref.number}/merge-async`;
+  const body: Record<string, unknown> = { sha: options.headOid };
+  if (options.useMergeQueue && !options.bypass) {
+    body.merge_action = "merge_queue";
+  } else {
+    body.merge_method = options.method.toLowerCase();
+    if (options.bypass) {
+      body.merge_action = "direct_merge";
+      body.bypass_rules = true;
+    }
+  }
+
+  const initialRes = await restRaw(token, basePath, {
+    method: "PUT",
+    body,
+    apiVersion: ASYNC_MERGE_API_VERSION,
+    allowStatuses: [409],
+  });
+  const initial = (await initialRes.json()) as AsyncMergeResponse;
+  const uuid = resolveAsyncMergeState(initial, initialRes.status);
+  if (!uuid) return;
+
+  const pollPath = `${basePath}/${encodeURIComponent(uuid)}`;
+  const deadline = Date.now() + (options.timeoutMs ?? 55_000);
+  let attempt = 0;
+  while (true) {
+    const wait =
+      options.pollIntervalMs ??
+      (attempt === 0 ? 750 : attempt === 1 ? 1250 : 2000);
+    attempt += 1;
+    if (Date.now() >= deadline) {
+      throw new GitHubError("Merge is still running on GitHub. Refresh shortly to check its status.", 504);
+    }
+    await new Promise((resolve) => setTimeout(resolve, wait));
+    const pollRes = await restRaw(token, pollPath, {
+      apiVersion: ASYNC_MERGE_API_VERSION,
+    });
+    const state = (await pollRes.json()) as AsyncMergeResponse;
+    if (resolveAsyncMergeState(state, pollRes.status) === null) return;
+  }
+}
+
 export async function performAction(
   token: string,
   ref: PullRef,
@@ -172,24 +269,90 @@ export async function performAction(
     }
 
     case "merge": {
+      if (action.isStacked) {
+        await mergeAsync(token, ref, {
+          method: action.method,
+          headOid: action.headOid,
+          bypass: action.bypass,
+          useMergeQueue: action.useMergeQueue,
+        });
+        return;
+      }
       const { pullId } = await reviewContext(token, ref);
-      await graphql(token, MERGE_PULL, {
-        input: { pullRequestId: pullId, mergeMethod: action.method, expectedHeadOid: action.headOid },
-      });
+      try {
+        await graphql(token, MERGE_PULL, {
+          input: { pullRequestId: pullId, mergeMethod: action.method, expectedHeadOid: action.headOid },
+        });
+      } catch (error) {
+        if (isStackedMergeError(error)) {
+          await mergeAsync(token, ref, {
+            method: action.method,
+            headOid: action.headOid,
+            bypass: action.bypass,
+            useMergeQueue: action.useMergeQueue,
+          });
+          return;
+        }
+        throw error;
+      }
       return;
     }
 
     case "enable-auto-merge": {
       const { pullId } = await reviewContext(token, ref);
-      await graphql(token, ENABLE_AUTO_MERGE, {
-        input: { pullRequestId: pullId, mergeMethod: action.method, expectedHeadOid: action.headOid },
-      });
+      const run = async (includeStack: boolean) => {
+        await graphql(token, ENABLE_AUTO_MERGE, {
+          input: {
+            pullRequestId: pullId,
+            mergeMethod: action.method,
+            expectedHeadOid: action.headOid,
+            ...(includeStack ? { includeStack: true } : {}),
+          },
+        });
+      };
+      try {
+        await run(Boolean(action.isStacked));
+      } catch (error) {
+        if (!action.isStacked && isStackedAutoMergeError(error)) {
+          await run(true);
+          return;
+        }
+        if (
+          action.isStacked &&
+          error instanceof GitHubError &&
+          error.message.toLowerCase().includes("already mergeable")
+        ) {
+          await mergeAsync(token, ref, { method: action.method, headOid: action.headOid });
+          return;
+        }
+        throw error;
+      }
       return;
     }
 
     case "disable-auto-merge": {
       const { pullId } = await reviewContext(token, ref);
-      await graphql(token, DISABLE_AUTO_MERGE, { input: { pullRequestId: pullId } });
+      const run = async (includeStack: boolean) => {
+        await graphql(token, DISABLE_AUTO_MERGE, {
+          input: {
+            pullRequestId: pullId,
+            ...(includeStack ? { includeStack: true } : {}),
+          },
+        });
+      };
+      try {
+        await run(Boolean(action.isStacked));
+      } catch (error) {
+        if (
+          !action.isStacked &&
+          error instanceof GitHubError &&
+          (isStackedAutoMergeError(error) || error.message.toLowerCase().includes("not enabled"))
+        ) {
+          await run(true);
+          return;
+        }
+        throw error;
+      }
       return;
     }
 
@@ -581,15 +744,37 @@ export function parseAction(input: unknown): PullAction | null {
     case "rename":
       return isString(a.title) && a.title.trim() !== "" ? { type: "rename", title: a.title.trim() } : null;
     case "merge":
-      return (MERGE_METHODS as readonly unknown[]).includes(a.method) && isString(a.headOid) && SHA.test(a.headOid)
-        ? { type: "merge", method: a.method as MergeMethod, headOid: a.headOid }
+      return (MERGE_METHODS as readonly unknown[]).includes(a.method) &&
+        isString(a.headOid) &&
+        SHA.test(a.headOid) &&
+        (a.bypass === undefined || typeof a.bypass === "boolean") &&
+        (a.isStacked === undefined || typeof a.isStacked === "boolean") &&
+        (a.useMergeQueue === undefined || typeof a.useMergeQueue === "boolean")
+        ? {
+            type: "merge",
+            method: a.method as MergeMethod,
+            headOid: a.headOid,
+            ...(a.bypass ? { bypass: true } : {}),
+            ...(a.isStacked ? { isStacked: true } : {}),
+            ...(a.useMergeQueue ? { useMergeQueue: true } : {}),
+          }
         : null;
     case "enable-auto-merge":
-      return (MERGE_METHODS as readonly unknown[]).includes(a.method) && isString(a.headOid) && SHA.test(a.headOid)
-        ? { type: "enable-auto-merge", method: a.method as MergeMethod, headOid: a.headOid }
+      return (MERGE_METHODS as readonly unknown[]).includes(a.method) &&
+        isString(a.headOid) &&
+        SHA.test(a.headOid) &&
+        (a.isStacked === undefined || typeof a.isStacked === "boolean")
+        ? {
+            type: "enable-auto-merge",
+            method: a.method as MergeMethod,
+            headOid: a.headOid,
+            ...(a.isStacked ? { isStacked: true } : {}),
+          }
         : null;
     case "disable-auto-merge":
-      return { type: "disable-auto-merge" };
+      return a.isStacked === undefined || typeof a.isStacked === "boolean"
+        ? { type: "disable-auto-merge", ...(a.isStacked ? { isStacked: true } : {}) }
+        : null;
     case "request-reviewer":
       return isString(a.login) && a.login.trim() !== "" && (a.isTeam === undefined || typeof a.isTeam === "boolean")
         ? { type: "request-reviewer", login: a.login.trim(), ...(a.isTeam ? { isTeam: true } : {}) }

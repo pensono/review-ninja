@@ -7,6 +7,7 @@ import {
   Columns2,
   Ellipsis,
   FoldVertical,
+  Layers,
   PanelLeft,
   Pin,
   Rows2,
@@ -38,6 +39,7 @@ import { useDelayed } from "@/lib/use-delayed";
 import { cn } from "@/lib/util";
 
 import { MERGE_ACTIVITY_LABEL, type MergeActivity } from "./merge-popover";
+import { StackPopover } from "./stack";
 import { BotDetail, BotFace, ChecksList, passingChecks, PREVIEWABLE_BOTS, REVIEWING_BOTS, ReviewsDetail } from "./status";
 
 export type PullTab = "overview" | "changes" | "comments" | "preview";
@@ -318,6 +320,23 @@ function StatusItems({
 
   return (
     <>
+      {pull.stack && (
+        <StatusItem
+          label={`Stack: pull request ${pull.stack.position} of ${pull.stack.size}`}
+          title={`Stack (${pull.stack.position} of ${pull.stack.size})`}
+          open={open === "stack"}
+          onOpenChange={toggle("stack")}
+          button={<Layers size={14} className="text-fg" />}
+        >
+          <StackPopover
+            stack={pull.stack}
+            currentNumber={pull.number}
+            owner={pull.owner}
+            repo={pull.repo}
+            onClose={() => onOpenChange(null)}
+          />
+        </StatusItem>
+      )}
       {pull.checks.length > 0 && (
         <StatusItem
           label={`Checks: ${passingChecks(pull)} of ${pull.checks.length} passing`}

@@ -263,8 +263,9 @@ final class PullModel {
     /// The last focus request the filter field acted on. The field comes and goes with the
     /// changes, so it can miss a request made while it was gone.
     @ObservationIgnored var handledFileFilterFocus = 0
-    /// The status item whose popover is showing: `checksStatus`, `reviewsStatus`, or a bot's name.
+    /// The status item whose popover is showing: `stackStatus`, `checksStatus`, `reviewsStatus`, or a bot's name.
     var statusOpen: String?
+    static let stackStatus = "stack"
     static let checksStatus = "checks"
     static let reviewsStatus = "reviews"
 
@@ -3478,12 +3479,16 @@ final class PullModel {
 
     private(set) var mergeActivity: MergeActivity?
 
-    func startMerge(_ method: MergeMethod) {
+    private var isStackedPull: Bool {
+        detail?.stack != nil || mergeOptions?.isStacked == true
+    }
+
+    func startMerge(_ method: MergeMethod, bypass: Bool = false) {
         guard mergeActivity == nil, detail?.headOid != nil else { return }
         mergeActivity = .merging
         Task {
             defer { mergeActivity = nil }
-            _ = await merge(method)
+            _ = await merge(method, bypass: bypass)
         }
     }
 
@@ -3505,20 +3510,27 @@ final class PullModel {
         }
     }
 
-    func merge(_ method: MergeMethod) async -> Bool {
+    func merge(_ method: MergeMethod, bypass: Bool = false) async -> Bool {
         guard let headOid = detail?.headOid else { return false }
-        let merged = await send(.merge(method, headOid: headOid), id: "merge")
+        let useQueue = mergeOptions?.usesMergeQueue == true && !bypass
+        let merged = await send(
+            .merge(
+                method, headOid: headOid, bypass: bypass, isStacked: isStackedPull,
+                useMergeQueue: useQueue),
+            id: "merge")
         if merged { mergeOptions = nil }
         return merged
     }
 
     func enableAutoMerge(_ method: MergeMethod) async -> Bool {
         guard let headOid = detail?.headOid else { return false }
-        return await send(.enableAutoMerge(method, headOid: headOid), id: "merge")
+        return await send(
+            .enableAutoMerge(method, headOid: headOid, isStacked: isStackedPull),
+            id: "merge")
     }
 
     func disableAutoMerge() async -> Bool {
-        await send(.disableAutoMerge, id: "merge")
+        await send(.disableAutoMerge(isStacked: isStackedPull), id: "merge")
     }
 
     // MARK: Closing and drafts

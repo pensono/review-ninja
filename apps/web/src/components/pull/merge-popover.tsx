@@ -17,6 +17,8 @@ import { type PullActions, useMergeOptions } from "@/lib/pull-hooks";
 import { mergeComments, plainCommentExcerpt, type MergeCommentsSummary } from "@/lib/review";
 import { cn } from "@/lib/util";
 
+import { StackMergeCallout } from "./stack";
+
 const SHORT_ONLY_METHOD: Record<MergeMethod, string> = {
   MERGE: "Merge commit only",
   SQUASH: "Squash only",
@@ -191,6 +193,8 @@ function MergeForm({
           </>
         )}
 
+        {pull.stack && <StackMergeCallout stack={pull.stack} />}
+
         {(comments.approvalNotes.length > 0 || comments.openThreads.length > 0) && (
           <MergeCommentsCallout
             comments={comments}
@@ -260,7 +264,14 @@ function MergeForm({
           )}
           {autoMerge && !bypassing ? (
             options.canDisableAutoMerge && (
-              <Button size="sm" onClick={() => dispatch("disabling-auto-merge", () => actions.disableAutoMerge())}>
+              <Button
+                size="sm"
+                onClick={() =>
+                  dispatch("disabling-auto-merge", () =>
+                    actions.disableAutoMerge({ isStacked: Boolean(pull.stack || options.isStacked) }),
+                  )
+                }
+              >
                 Disable Auto Merge
               </Button>
             )
@@ -273,7 +284,14 @@ function MergeForm({
               variant="primary"
               size="sm"
               disabled={!method}
-              onClick={() => method && dispatch("enabling-auto-merge", () => actions.enableAutoMerge(method, pull.headRefOid))}
+              onClick={() =>
+                method &&
+                dispatch("enabling-auto-merge", () =>
+                  actions.enableAutoMerge(method, pull.headRefOid, {
+                    isStacked: Boolean(pull.stack || options.isStacked),
+                  }),
+                )
+              }
             >
               Enable Auto Merge
             </Button>
@@ -282,7 +300,16 @@ function MergeForm({
               variant={bypassing ? "bypass" : "merge"}
               size="sm"
               disabled={!allowed || !method}
-              onClick={() => method && dispatch("merging", () => actions.merge(method, pull.headRefOid))}
+              onClick={() =>
+                method &&
+                dispatch("merging", () =>
+                  actions.merge(method, pull.headRefOid, {
+                    bypass: bypassing,
+                    isStacked: Boolean(pull.stack || options.isStacked),
+                    useMergeQueue: Boolean(options.usesMergeQueue && !bypassing),
+                  }),
+                )
+              }
             >
               {method ? MERGE_METHOD_ACTION[method] : "Merge"}
             </Button>

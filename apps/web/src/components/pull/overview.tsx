@@ -75,6 +75,7 @@ import { cn, parsePullLink, pullHref } from "@/lib/util";
 
 import { CommentActions } from "./comment-actions";
 import { MergeCommentsCallout } from "./merge-popover";
+import { StackList } from "./stack";
 
 import { useDismiss } from "./pull-header";
 import { ReactionsBar } from "./reactions";
@@ -1006,7 +1007,11 @@ export function Overview({
   const hasSide =
     partial
       ? pull.state === "OPEN"
-      : pull.reviewers.length > 0 || pull.checks.length > 0 || pull.bots.length > 0 || canEditReviewers;
+      : Boolean(pull.stack) ||
+        pull.reviewers.length > 0 ||
+        pull.checks.length > 0 ||
+        pull.bots.length > 0 ||
+        canEditReviewers;
   const showReviewers = !partial && (pull.reviewers.length > 0 || reviewBots.length > 0 || canEditReviewers);
   const noReviewersYet = pull.reviewers.length === 0 && reviewBots.length === 0;
   const showPullReactions = !partial && ((pull.reactions?.length ?? 0) > 0 || Boolean(pull.viewerCanReact && onReact));
@@ -1220,6 +1225,16 @@ export function Overview({
 
           {!partial && hasSide && (
             <div className="flex min-w-0 flex-col gap-7 @[996px]:col-start-2 @[996px]:row-start-1 @[996px]:row-span-2">
+              {pull.stack && (
+                <Section title="Stack">
+                  <StackList
+                    stack={pull.stack}
+                    currentNumber={pull.number}
+                    owner={pull.owner}
+                    repo={pull.repo}
+                  />
+                </Section>
+              )}
               {showReviewers && (
                 <Section title="Reviewers">
                   <div className="flex flex-wrap gap-2">

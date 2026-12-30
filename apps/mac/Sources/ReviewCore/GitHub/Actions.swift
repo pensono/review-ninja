@@ -132,31 +132,213 @@ extension GitHubClient {
         if publish { try await submit(reviewID: reviewID, event: .comment, body: "") }
     }
 
+    private struct AsyncMergeResponse: Decodable {
+        struct Details: Decodable {
+            var uuid: String?
+            var message: String?
+            var sha: String?
+        }
+        var status: String
+        var details: Details?
+        var message: String?
+    }
+
+    private static func isStackedMergeError(_ error: Error) -> Bool {
+        guard let gh = error as? GitHubError else { return false }
+        let msg = gh.message.lowercased()
+        return msg.contains("part of a stack")
+            || msg.contains("asynchronous merge")
+            || msg.contains("merge-async")
+    }
+
+    private static func isStackedAutoMergeError(_ error: Error) -> Bool {
+        guard let gh = error as? GitHubError else { return false }
+        let msg = gh.message.lowercased()
+        return msg.contains("stacked pull request") || msg.contains("includestack")
+    }
+
     /// Merges the pull request, unless its head has moved on from `headOid`, which the viewer has not seen.
-    public func merge(_ ref: PullRef, method: MergeMethod, headOid: String) async throws {
+    /// Stacked pull requests use GitHub's asynchronous merge REST API (`PUT .../merge-async`) and poll until
+    /// GitHub reports `merged`, `enqueued`, or `failed`.
+    public func merge(
+        _ ref: PullRef,
+        method: MergeMethod,
+        headOid: String,
+        bypass: Bool = false,
+        isStacked: Bool = false,
+        useMergeQueue: Bool = false
+    ) async throws {
+        if isStacked {
+            try await mergeAsync(
+                ref, method: method, headOid: headOid, bypass: bypass, useMergeQueue: useMergeQueue)
+            return
+        }
         let context = try await reviewContext(ref)
-        try await mutate(
-            Queries.mergePull,
-            [
-                "pullRequestId": .string(context.pullID), "mergeMethod": .string(method.rawValue),
-                "expectedHeadOid": .string(headOid),
-            ])
+        do {
+            try await mutate(
+                Queries.mergePull,
+                [
+                    "pullRequestId": .string(context.pullID), "mergeMethod": .string(method.rawValue),
+                    "expectedHeadOid": .string(headOid),
+                ])
+        } catch where Self.isStackedMergeError(error) {
+            try await mergeAsync(
+                ref, method: method, headOid: headOid, bypass: bypass, useMergeQueue: useMergeQueue)
+        }
+    }
+
+    /// Merges a pull request (and any open downstack pull requests when stacked) through GitHub's
+    /// asynchronous merge REST API (`PUT /repos/{owner}/{repo}/pulls/{number}/merge-async`), then polls
+    /// `GET .../merge-async/{uuid}` until the operation finishes.
+    public func mergeAsync(
+        _ ref: PullRef,
+        method: MergeMethod,
+        headOid: String,
+        bypass: Bool = false,
+        useMergeQueue: Bool = false,
+        pollInterval: Duration? = nil,
+        timeout: Duration = .seconds(90)
+    ) async throws {
+        let basePath =
+            "/repos/\(Self.encodePath(ref.owner))/\(Self.encodePath(ref.repo))/pulls/\(ref.number)/merge-async"
+        var body: [String: JSON] = ["sha": .string(headOid)]
+        if useMergeQueue && !bypass {
+            body["merge_action"] = .string("merge_queue")
+        } else {
+            body["merge_method"] = .string(method.rawValue.lowercased())
+            if bypass {
+                body["merge_action"] = .string("direct_merge")
+                body["bypass_rules"] = .bool(true)
+            }
+        }
+
+        let (data, http) = try await restMutateRaw(
+            "PUT",
+            basePath,
+            body: body,
+            apiVersion: Self.asyncMergeAPIVersion,
+            allowedStatuses: [409]
+        )
+        let initial = try Self.decoder.decode(AsyncMergeResponse.self, from: data)
+        if let uuid = try Self.resolveAsyncMergeState(initial, statusCode: http.statusCode) {
+            try await pollAsyncMerge(
+                basePath: basePath, uuid: uuid, pollInterval: pollInterval, timeout: timeout)
+        }
+    }
+
+    /// Returns a UUID to poll when the async merge is still `pending`, `nil` when it completed
+    /// (`merged` or `enqueued`), or throws a `GitHubError` on failure.
+    private static func resolveAsyncMergeState(_ response: AsyncMergeResponse, statusCode: Int) throws -> String? {
+        switch response.status.lowercased() {
+        case "merged", "enqueued":
+            return nil
+        case "failed":
+            throw GitHubError(
+                response.details?.message ?? response.message ?? "Merge failed.",
+                status: 422
+            )
+        case "pending":
+            guard let uuid = response.details?.uuid, !uuid.isEmpty else {
+                throw GitHubError(
+                    response.details?.message ?? response.message ?? "Merge request did not return a tracking ID.",
+                    status: statusCode == 409 ? 409 : 502
+                )
+            }
+            return uuid
+        default:
+            throw GitHubError(
+                response.details?.message ?? response.message ?? "Unexpected merge status: \(response.status)",
+                status: 502
+            )
+        }
+    }
+
+    private func pollAsyncMerge(
+        basePath: String,
+        uuid: String,
+        pollInterval: Duration?,
+        timeout: Duration
+    ) async throws {
+        let pollPath = "\(basePath)/\(Self.encodePath(uuid))"
+        let deadline = ContinuousClock.now.advanced(by: timeout)
+        var attempt = 0
+        while true {
+            try Task.checkCancellation()
+            let wait: Duration =
+                if let pollInterval {
+                    pollInterval
+                } else {
+                    switch attempt {
+                    case 0: .milliseconds(750)
+                    case 1: .milliseconds(1250)
+                    default: .seconds(2)
+                    }
+                }
+            attempt += 1
+            if ContinuousClock.now >= deadline {
+                throw GitHubError(
+                    "Merge is still running on GitHub. Refresh shortly to check its status.",
+                    status: 504
+                )
+            }
+            try await Task.sleep(for: wait)
+            let (data, http) = try await restRaw(
+                pollPath,
+                accept: "application/vnd.github+json",
+                apiVersion: Self.asyncMergeAPIVersion,
+                keep: false
+            )
+            let state = try Self.decoder.decode(AsyncMergeResponse.self, from: data)
+            if try Self.resolveAsyncMergeState(state, statusCode: http.statusCode) == nil {
+                return
+            }
+        }
     }
 
     /// Turns auto-merge on, unless the head has moved on from `headOid`, which the viewer has not seen.
-    public func enableAutoMerge(_ ref: PullRef, method: MergeMethod, headOid: String) async throws {
+    public func enableAutoMerge(
+        _ ref: PullRef,
+        method: MergeMethod,
+        headOid: String,
+        isStacked: Bool = false
+    ) async throws {
         let context = try await reviewContext(ref)
-        try await mutate(
-            Queries.enableAutoMerge,
-            [
-                "pullRequestId": .string(context.pullID), "mergeMethod": .string(method.rawValue),
+        func run(includeStack: Bool) async throws {
+            var input: [String: JSON] = [
+                "pullRequestId": .string(context.pullID),
+                "mergeMethod": .string(method.rawValue),
                 "expectedHeadOid": .string(headOid),
-            ])
+            ]
+            if includeStack { input["includeStack"] = .bool(true) }
+            try await mutate(Queries.enableAutoMerge, input)
+        }
+        do {
+            try await run(includeStack: isStacked)
+        } catch where !isStacked && Self.isStackedAutoMergeError(error) {
+            try await run(includeStack: true)
+        } catch let gh as GitHubError
+            where isStacked && gh.message.localizedCaseInsensitiveContains("already mergeable")
+        {
+            try await mergeAsync(ref, method: method, headOid: headOid)
+        }
     }
 
-    public func disableAutoMerge(_ ref: PullRef) async throws {
+    public func disableAutoMerge(_ ref: PullRef, isStacked: Bool = false) async throws {
         let context = try await reviewContext(ref)
-        try await mutate(Queries.disableAutoMerge, ["pullRequestId": .string(context.pullID)])
+        func run(includeStack: Bool) async throws {
+            var input: [String: JSON] = ["pullRequestId": .string(context.pullID)]
+            if includeStack { input["includeStack"] = .bool(true) }
+            try await mutate(Queries.disableAutoMerge, input)
+        }
+        do {
+            try await run(includeStack: isStacked)
+        } catch let gh as GitHubError
+            where !isStacked
+                && (Self.isStackedAutoMergeError(gh)
+                    || gh.message.localizedCaseInsensitiveContains("not enabled"))
+        {
+            try await run(includeStack: true)
+        }
     }
 
     public func setClosed(_ ref: PullRef, _ closed: Bool) async throws {

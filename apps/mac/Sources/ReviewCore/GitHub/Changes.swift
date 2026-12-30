@@ -27,9 +27,10 @@ public enum PullChange: Sendable, Equatable {
     case discardReview
     case requestReviewer(login: String, isTeam: Bool = false)
     case removeReviewer(login: String, isTeam: Bool = false)
-    case merge(MergeMethod, headOid: String)
-    case enableAutoMerge(MergeMethod, headOid: String)
-    case disableAutoMerge
+    case merge(
+        MergeMethod, headOid: String, bypass: Bool = false, isStacked: Bool = false, useMergeQueue: Bool = false)
+    case enableAutoMerge(MergeMethod, headOid: String, isStacked: Bool = false)
+    case disableAutoMerge(isStacked: Bool = false)
 
     /// For a change that turns something on or off, what it turns and which way. A later change with the same key
     /// replaces one not yet sent, so only the latest goes to GitHub.
@@ -90,10 +91,14 @@ extension GitHubClient {
         case .discardReview: try await discardReview(ref)
         case .requestReviewer(let login, let isTeam): try await requestReviewer(ref, login: login, isTeam: isTeam)
         case .removeReviewer(let login, let isTeam): try await removeReviewer(ref, login: login, isTeam: isTeam)
-        case .merge(let method, let headOid): try await merge(ref, method: method, headOid: headOid)
-        case .enableAutoMerge(let method, let headOid):
-            try await enableAutoMerge(ref, method: method, headOid: headOid)
-        case .disableAutoMerge: try await disableAutoMerge(ref)
+        case .merge(let method, let headOid, let bypass, let isStacked, let useMergeQueue):
+            try await merge(
+                ref, method: method, headOid: headOid, bypass: bypass, isStacked: isStacked,
+                useMergeQueue: useMergeQueue)
+        case .enableAutoMerge(let method, let headOid, let isStacked):
+            try await enableAutoMerge(ref, method: method, headOid: headOid, isStacked: isStacked)
+        case .disableAutoMerge(let isStacked):
+            try await disableAutoMerge(ref, isStacked: isStacked)
         }
     }
 }

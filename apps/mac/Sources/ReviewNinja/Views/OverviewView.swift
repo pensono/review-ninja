@@ -346,6 +346,18 @@ struct OverviewView: View {
                     let commentsByReviewer = reviewerComments(
                         reviewers: detail.reviewers, activity: detail.activity, threads: detail.threads)
                     VStack(alignment: .leading, spacing: OverviewColumns.rowGap) {
+                        if let stack = detail.stack {
+                            SectionBox(title: "Stack") {
+                                StackCard(
+                                    stack: stack,
+                                    currentNumber: summary.ref.number,
+                                    owner: summary.ref.owner,
+                                    repo: summary.ref.repo
+                                ) { ref in
+                                    app.open(ref)
+                                }
+                            }
+                        }
                         if !detail.reviewers.isEmpty || !reviewBots.isEmpty || canEditReviewers {
                             SectionBox(title: "Reviewers") {
                                 FlowRow(spacing: 8) {
@@ -511,7 +523,7 @@ struct OverviewView: View {
     /// The widest the page gets: the header spans the description and, when there is one, the side column.
     private var contentWidth: CGFloat {
         let hasSide =
-            !detail.reviewers.isEmpty || !detail.checks.isEmpty || !detail.bots.isEmpty
+            detail.stack != nil || !detail.reviewers.isEmpty || !detail.checks.isEmpty || !detail.bots.isEmpty
             || (detail.summary.state == .open && !model.isSession)
         let main = OverviewColumns.mainWidth.upperBound
         return hasSide ? main + OverviewColumns.gap + OverviewColumns.sideWidth : main

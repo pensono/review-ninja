@@ -458,6 +458,10 @@ struct MergePopover: View {
                 }
             }
 
+            if let stack = detail.stack, !stack.openDownstackEntries.isEmpty {
+                StackMergeCallout(stack: stack)
+            }
+
             if !reviewComments.isEmpty {
                 MergeCommentsCallout(comments: reviewComments) { thread in
                     onClose()
@@ -544,7 +548,7 @@ struct MergePopover: View {
             } else {
                 Button(chosen?.action ?? "Merge") {
                     guard let chosen else { return }
-                    model.startMerge(chosen)
+                    model.startMerge(chosen, bypass: bypassing)
                     onClose()
                 }
                 .keyboardShortcut(.return, modifiers: .command)

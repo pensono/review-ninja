@@ -33,10 +33,12 @@ import {
   type PullCommit,
   type PullDetail,
   type PullRef,
+  type PullState,
   REACTION_CONTENTS,
   type PullSummary,
   type ReactionContent,
   type ReactionGroup,
+  type ReviewDecision,
   type ReviewerState,
   type ReviewState,
   type ReviewThread,
@@ -363,6 +365,29 @@ interface GqlPull extends GqlPullSummary {
       commit: { statusCheckRollup: { contexts: { nodes: GqlCheckContext[] } } | null };
     }[];
   };
+  stackEntry?: { position: number } | null;
+  stack?: {
+    number: number;
+    size: number;
+    baseRefName: string;
+    entries: {
+      nodes: ({
+        position: number;
+        pullRequest: {
+          number: number;
+          title: string;
+          state: PullState;
+          isDraft: boolean;
+          reviewDecision: ReviewDecision;
+          headRefName?: string;
+          url: string;
+          commits?: {
+            nodes: { commit: { statusCheckRollup: { state: CheckState } | null } }[];
+          };
+        } | null;
+      } | null)[];
+    };
+  } | null;
 }
 
 interface RestFile {
@@ -1004,6 +1029,40 @@ export async function fetchPull(token: string, ref: PullRef): Promise<PullDetail
 
   const lastViewerReview = pull.reviews.nodes.findLast((r) => r.viewerDidAuthor && r.commit);
 
+  const stack = pull.stack
+    ? (() => {
+        const entries = pull.stack.entries.nodes
+          .flatMap((node) => {
+            if (!node?.pullRequest) return [];
+            const pr = node.pullRequest;
+            const checkState = pr.commits?.nodes[0]?.commit.statusCheckRollup?.state ?? null;
+            return [
+              {
+                position: node.position,
+                number: pr.number,
+                title: pr.title,
+                state: pr.state,
+                isDraft: pr.isDraft,
+                reviewDecision: pr.reviewDecision ?? null,
+                checkState,
+                ...(pr.headRefName ? { headRefName: pr.headRefName } : {}),
+                url: pr.url,
+              },
+            ];
+          })
+          .sort((a, b) => a.position - b.position);
+        const position =
+          pull.stackEntry?.position ?? entries.find((e) => e.number === pull.number)?.position ?? 1;
+        return {
+          number: pull.stack.number,
+          size: Math.max(pull.stack.size, entries.length),
+          position,
+          baseRefName: pull.stack.baseRefName,
+          entries,
+        };
+      })()
+    : null;
+
   return {
     ...summary(pull),
     openThreadCount: threads.filter((t) => !t.isResolved).length,
@@ -1038,6 +1097,7 @@ export async function fetchPull(token: string, ref: PullRef): Promise<PullDetail
     bots,
     checks: contexts.map(checkItem),
     previewPages: previewPages(previews, pull.body),
+    ...(stack ? { stack } : {}),
   };
 }
 

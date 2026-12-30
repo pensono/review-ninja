@@ -1,5 +1,6 @@
 const DEFAULT_API = "https://api.github.com";
 const API_VERSION = "2022-11-28";
+export const ASYNC_MERGE_API_VERSION = "2026-03-10";
 
 export function apiBase(): string {
   const configured = process.env.GITHUB_API_URL?.trim();
@@ -28,17 +29,21 @@ export function parseRetryAfter(header: string | null): number | null {
   return Number.isFinite(seconds) && seconds >= 0 ? seconds : null;
 }
 
-export function githubHeaders(token: string, accept: string): Record<string, string> {
+export function githubHeaders(
+  token: string,
+  accept: string,
+  apiVersion: string = API_VERSION,
+): Record<string, string> {
   return {
     Authorization: `Bearer ${token}`,
     Accept: accept,
-    "X-GitHub-Api-Version": API_VERSION,
+    "X-GitHub-Api-Version": apiVersion,
     "User-Agent": "review-ninja",
   };
 }
 
-function headers(token: string, accept: string): HeadersInit {
-  return githubHeaders(token, accept);
+function headers(token: string, accept: string, apiVersion?: string): HeadersInit {
+  return githubHeaders(token, accept, apiVersion);
 }
 
 export async function responseFailure(res: Response): Promise<GitHubError> {
@@ -57,22 +62,28 @@ async function failure(res: Response): Promise<GitHubError> {
   return responseFailure(res);
 }
 
-/** Calls a REST endpoint and returns the raw response. Throws on non-2xx. */
+/** Calls a REST endpoint and returns the raw response. Throws on non-2xx unless listed in `allowStatuses`. */
 export async function restRaw(
   token: string,
   path: string,
-  init: { method?: string; body?: unknown; accept?: string } = {},
+  init: {
+    method?: string;
+    body?: unknown;
+    accept?: string;
+    apiVersion?: string;
+    allowStatuses?: readonly number[];
+  } = {},
 ): Promise<Response> {
   const res = await fetch(`${apiBase()}${path}`, {
     method: init.method ?? "GET",
     headers: {
-      ...headers(token, init.accept ?? "application/vnd.github+json"),
+      ...headers(token, init.accept ?? "application/vnd.github+json", init.apiVersion),
       ...(init.body === undefined ? {} : { "Content-Type": "application/json" }),
     },
     body: init.body === undefined ? undefined : JSON.stringify(init.body),
     cache: "no-store",
   });
-  if (!res.ok) throw await failure(res);
+  if (!res.ok && !init.allowStatuses?.includes(res.status)) throw await failure(res);
   return res;
 }
 

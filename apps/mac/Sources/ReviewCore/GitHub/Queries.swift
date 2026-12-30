@@ -437,6 +437,33 @@ enum Queries {
                   }
                 }
               }
+              stackEntry { position }
+              stack {
+                number
+                size
+                baseRefName
+                entries(first: 100) {
+                  nodes {
+                    position
+                    pullRequest {
+                      number
+                      title
+                      state
+                      isDraft
+                      reviewDecision
+                      headRefName
+                      url
+                      commits(last: 1) {
+                        nodes {
+                          commit {
+                            statusCheckRollup { state }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
             }
           }
         }
@@ -521,13 +548,25 @@ enum Queries {
             autoMergeAllowed
             viewerDefaultMergeMethod
             pullRequest(number: $number) {
+              baseRefName
               mergeStateStatus
               viewerCanMergeAsAdmin
               viewerCanEnableAutoMerge
+              viewerCanEnableStackAutoMerge: viewerCanEnableAutoMerge(includeStack: true)
               viewerCanDisableAutoMerge
+              viewerCanDisableStackAutoMerge: viewerCanDisableAutoMerge(includeStack: true)
               autoMergeRequest {
                 mergeMethod
                 enabledBy { login }
+              }
+              stackAutoMergeRequest: autoMergeRequest(includeStack: true) {
+                mergeMethod
+                enabledBy { login }
+              }
+              stack {
+                number
+                size
+                baseRefName
               }
               baseRef {
                 rules(first: 100) {
@@ -536,6 +575,22 @@ enum Queries {
                     parameters { ... on PullRequestParameters { allowedMergeMethods } }
                     repositoryRuleset { databaseId }
                   }
+                }
+              }
+            }
+          }
+        }
+        """
+
+    static let refRules = """
+        query RefRules($owner: String!, $repo: String!, $qualifiedName: String!) {
+          repository(owner: $owner, name: $repo) {
+            ref(qualifiedName: $qualifiedName) {
+              rules(first: 100) {
+                nodes {
+                  type
+                  parameters { ... on PullRequestParameters { allowedMergeMethods } }
+                  repositoryRuleset { databaseId }
                 }
               }
             }

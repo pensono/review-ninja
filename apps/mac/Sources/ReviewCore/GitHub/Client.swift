@@ -144,11 +144,14 @@ public struct GitHubClient: Sendable {
         return decoder
     }()
 
-    func request(_ url: URL, accept: String) -> URLRequest {
+    static let defaultAPIVersion = "2022-11-28"
+    static let asyncMergeAPIVersion = "2026-03-10"
+
+    func request(_ url: URL, accept: String, apiVersion: String = defaultAPIVersion) -> URLRequest {
         var request = URLRequest(url: url)
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         request.setValue(accept, forHTTPHeaderField: "Accept")
-        request.setValue("2022-11-28", forHTTPHeaderField: "X-GitHub-Api-Version")
+        request.setValue(apiVersion, forHTTPHeaderField: "X-GitHub-Api-Version")
         request.setValue("review-ninja", forHTTPHeaderField: "User-Agent")
         return request
     }
@@ -188,7 +191,11 @@ public struct GitHubClient: Sendable {
 
     /// `notModified` takes a 304 as an answer rather than a failure.
     private func fetch(
-        _ request: URLRequest, name: String, path: String, notModified: Bool = false
+        _ request: URLRequest,
+        name: String,
+        path: String,
+        notModified: Bool = false,
+        allowedStatuses: Set<Int> = []
     ) async throws -> (Data, HTTPURLResponse) {
         let started = ContinuousClock.now
         let data: Data
@@ -205,7 +212,10 @@ public struct GitHubClient: Sendable {
             Logger.network.error("\(name, privacy: .public) \(path) got a response that is not HTTP")
             throw GitHubError("Unexpected response from GitHub", status: 0)
         }
-        guard (200..<300).contains(http.statusCode) || (notModified && http.statusCode == 304) else {
+        guard (200..<300).contains(http.statusCode)
+            || (notModified && http.statusCode == 304)
+            || allowedStatuses.contains(http.statusCode)
+        else {
             struct Failure: Decodable { var message: String? }
             let message = (try? JSONDecoder().decode(Failure.self, from: data))?.message
             let outcome = "\(http.statusCode) in \(elapsed) ms"
@@ -222,13 +232,16 @@ public struct GitHubClient: Sendable {
     }
 
     /// `path` is everything after the host, already percent-encoded.
-    func restRaw(_ path: String, accept: String = "application/vnd.github+json", keep: Bool = true) async throws -> (
-        Data, HTTPURLResponse
-    ) {
+    func restRaw(
+        _ path: String,
+        accept: String = "application/vnd.github+json",
+        apiVersion: String = defaultAPIVersion,
+        keep: Bool = true
+    ) async throws -> (Data, HTTPURLResponse) {
         guard let url = URL(string: path, relativeTo: api) else {
             throw GitHubError("Invalid request path", status: 400)
         }
-        return try await send(request(url, accept: accept), keep: keep)
+        return try await send(request(url, accept: accept, apiVersion: apiVersion), keep: keep)
     }
 
     /// Asks whether what a REST endpoint answers has changed since `etag`, without keeping it. GitHub doesn't count
@@ -260,15 +273,33 @@ public struct GitHubClient: Sendable {
 
     /// Sends a REST write (`POST`, `DELETE`, `PATCH`, `PUT`) with a JSON object body. Writes are never cached.
     func restMutate(_ method: String, _ path: String, body: [String: JSON]) async throws {
+        _ = try await restMutateRaw(method, path, body: body)
+    }
+
+    /// Sends a REST write and returns its raw body and HTTP response, optionally allowing specific non-2xx statuses
+    /// (such as `409` on `merge-async`, which returns the UUID of an already-pending merge request).
+    func restMutateRaw(
+        _ method: String,
+        _ path: String,
+        body: [String: JSON],
+        apiVersion: String = defaultAPIVersion,
+        allowedStatuses: Set<Int> = []
+    ) async throws -> (Data, HTTPURLResponse) {
+        if policy == .cacheOnly { throw NotKept() }
         guard let url = URL(string: path, relativeTo: api) else {
             throw GitHubError("Invalid request path", status: 400)
         }
-        var request = request(url, accept: "application/vnd.github+json")
+        var request = request(url, accept: "application/vnd.github+json", apiVersion: apiVersion)
         request.httpMethod = method
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONEncoder().encode(body)
         request.timeoutInterval = 20
-        _ = try await send(request, keep: false)
+        return try await fetch(
+            request,
+            name: method,
+            path: url.path(percentEncoded: false),
+            allowedStatuses: allowedStatuses
+        )
     }
 
     /// Sends a binary POST request (never cached), such as uploading an image attachment.

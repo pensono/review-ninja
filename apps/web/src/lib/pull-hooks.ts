@@ -562,9 +562,13 @@ export interface PullActions {
   reply(threadId: string, body: string, publish: boolean): Promise<void>;
   /** Comments on the whole pull request, outside any review. */
   comment(body: string): Promise<void>;
-  merge(method: MergeMethod, headOid: string): Promise<void>;
-  enableAutoMerge(method: MergeMethod, headOid: string): Promise<void>;
-  disableAutoMerge(): Promise<void>;
+  merge(
+    method: MergeMethod,
+    headOid: string,
+    options?: { bypass?: boolean; isStacked?: boolean; useMergeQueue?: boolean },
+  ): Promise<void>;
+  enableAutoMerge(method: MergeMethod, headOid: string, options?: { isStacked?: boolean }): Promise<void>;
+  disableAutoMerge(options?: { isStacked?: boolean }): Promise<void>;
   setClosed(closed: boolean): Promise<void>;
   setDraft(draft: boolean): Promise<void>;
   rename(title: string): Promise<void>;
@@ -902,9 +906,27 @@ export function usePullActions(ref: PullRef): PullActions {
           (pull) => ({ ...pull, activity: pull.activity.filter((existing) => existing.id !== id) }),
         );
       },
-      merge: (method, headOid) => once({ type: "merge", method, headOid }),
-      enableAutoMerge: (method, headOid) => once({ type: "enable-auto-merge", method, headOid }),
-      disableAutoMerge: () => once({ type: "disable-auto-merge" }),
+      merge: (method, headOid, options) =>
+        once({
+          type: "merge",
+          method,
+          headOid,
+          ...(options?.bypass ? { bypass: true } : {}),
+          ...(options?.isStacked ? { isStacked: true } : {}),
+          ...(options?.useMergeQueue ? { useMergeQueue: true } : {}),
+        }),
+      enableAutoMerge: (method, headOid, options) =>
+        once({
+          type: "enable-auto-merge",
+          method,
+          headOid,
+          ...(options?.isStacked ? { isStacked: true } : {}),
+        }),
+      disableAutoMerge: (options) =>
+        once({
+          type: "disable-auto-merge",
+          ...(options?.isStacked ? { isStacked: true } : {}),
+        }),
       setClosed: (closed) => turn({ type: "closed", closed }),
       setDraft: (draft) => turn({ type: "draft", draft }),
       rename: (title) => sendRename(client, ref, title),

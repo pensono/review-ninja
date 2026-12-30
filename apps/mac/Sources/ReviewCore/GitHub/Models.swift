@@ -865,6 +865,76 @@ public struct ReviewerCandidate: Hashable, Codable, Sendable, Identifiable {
     }
 }
 
+/// One pull request inside a native GitHub pull request stack.
+public struct PullStackEntry: Sendable, Equatable, Hashable, Codable, Identifiable {
+    public var id: Int { number }
+    /// 1-based position in the stack, where `1` is closest to `PullStack.baseRefName`.
+    public var position: Int
+    public var number: Int
+    public var title: String
+    public var state: PullState
+    public var isDraft: Bool
+    public var reviewDecision: ReviewDecision?
+    public var checkState: CheckState?
+    public var headRefName: String?
+    public var url: URL?
+
+    public init(
+        position: Int,
+        number: Int,
+        title: String,
+        state: PullState,
+        isDraft: Bool = false,
+        reviewDecision: ReviewDecision? = nil,
+        checkState: CheckState? = nil,
+        headRefName: String? = nil,
+        url: URL? = nil
+    ) {
+        self.position = position
+        self.number = number
+        self.title = title
+        self.state = state
+        self.isDraft = isDraft
+        self.reviewDecision = reviewDecision
+        self.checkState = checkState
+        self.headRefName = headRefName
+        self.url = url
+    }
+}
+
+/// A native GitHub stack of dependent pull requests that merge together into `baseRefName`.
+public struct PullStack: Sendable, Equatable, Hashable, Codable {
+    /// Repository-scoped stack number shown by GitHub.
+    public var number: Int
+    /// Total number of pull requests in the stack.
+    public var size: Int
+    /// 1-based position of the currently viewed pull request within the stack.
+    public var position: Int
+    /// Branch that the entire stack ultimately targets (e.g. `main`).
+    public var baseRefName: String
+    /// Entries ordered bottom-to-top (`position` ascending, starting at `1`).
+    public var entries: [PullStackEntry]
+
+    public init(
+        number: Int,
+        size: Int,
+        position: Int,
+        baseRefName: String,
+        entries: [PullStackEntry]
+    ) {
+        self.number = number
+        self.size = size
+        self.position = position
+        self.baseRefName = baseRefName
+        self.entries = entries
+    }
+
+    /// Open pull requests below this pull request in the stack, which GitHub merges together with it.
+    public var openDownstackEntries: [PullStackEntry] {
+        entries.filter { $0.position < position && $0.state == .open }
+    }
+}
+
 public struct PullDetail: Sendable, Equatable {
     public var summary: PullSummary
     public var additions: Int
@@ -903,6 +973,8 @@ public struct PullDetail: Sendable, Equatable {
     public var previewPages: [PreviewPage]
     /// Web UI sessions for AI coding agents linked from the PR description or comments (empty hides the Agent tab).
     public var agentSessions: [AgentSessionLink] = []
+    /// Native GitHub pull request stack membership, when this pull request belongs to a stack.
+    public var stack: PullStack? = nil
     /// True when hydrated synchronously from a synced `PullSummary` before full detail arrives from disk or GitHub.
     public var isPartial: Bool = false
 
